@@ -387,6 +387,7 @@ impl BrowserTabs {
         let before = self.effects.len();
         let (pages, mut step) = self.split(cx);
         if let Some(page) = pages.get_mut(&key.tab) {
+            page.heard = false;
             page.end_agents(&mut step, ErrorCode::NoWindow, "The window has lost its core.");
         }
         let ended = self.effects.split_off(before);
@@ -397,9 +398,8 @@ impl BrowserTabs {
 
     /// The core has heard nothing of this page on this link.
     pub fn tell_again(&mut self, key: Key, cx: &mut Context<Self>) {
-        if self.page(key).is_none() {
-            return;
-        }
+        let Some(page) = self.pages.get_mut(&key.tab).filter(|p| p.key == key) else { return };
+        page.heard = true;
         self.told.remove(&key.tab);
         if self.typing.is_some_and(|(tab, _)| tab == key) {
             self.told_typing = None;
@@ -870,7 +870,7 @@ impl BrowserTabs {
     /// What is another than the core heard last.
     fn tell_news(&mut self, cx: &App) {
         let (pages, step) = self.split(cx);
-        let news: Vec<PageNews> = pages.values().map(|page| page.news(&step)).collect();
+        let news: Vec<PageNews> = pages.values().filter(|page| page.heard).map(|page| page.news(&step)).collect();
         for news in news {
             if self.told.get(&news.tab) != Some(&news) && self.link.reports(TabNews::Page(news.clone())) {
                 self.told.insert(news.tab, news);

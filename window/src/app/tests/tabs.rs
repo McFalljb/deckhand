@@ -133,8 +133,9 @@ fn the_views_say_which_tabs_live_here_and_what_shows_them() {
 /// What there is to lose: a terminal, a page and a program, and what the core and the window say of them, line by line.
 struct Story {
     desk: Desk,
-    /// The program writes a line in it for each time that it is started, and runs for as long as it is there.
+    /// The program writes a line in it for each time that it is started, and signals `ready`.
     runs: PathBuf,
+    ready: PathBuf,
     argv: [String; 3],
     /// The core waits for the start that it asked for on this link.
     starts: bool,
@@ -145,8 +146,10 @@ impl Story {
     fn new() -> Self {
         let desk = Desk::new(json!([]));
         let runs = desk._dirs[1].path().join("runs");
-        let does = format!("echo x >> '{0}'; while [ -e '{0}' ]; do sleep 0.05; done", runs.display());
-        Self { desk, runs, argv: ["/bin/sh".into(), "-c".into(), does], starts: false }
+        let ready = desk._dirs[1].path().join("ready");
+        assert!(std::process::Command::new("mkfifo").arg(&ready).status().expect("mkfifo").success());
+        let does = format!("echo x >> '{0}'; : > '{1}'; exec sleep 60", runs.display(), ready.display());
+        Self { desk, runs, ready, argv: ["/bin/sh".into(), "-c".into(), does], starts: false }
     }
     fn rows(&self, app: &str) -> [(&'static str, Value); 3] {
         [("tab_7", shell_tab()), ("tab_8", app_tab(app, &self.argv.each_ref().map(|it| &**it))), ("tab_9", page_tab("https://a.test"))]
@@ -169,11 +172,13 @@ impl Story {
                 desk.core.says(json!({ "type": "app.env", "tab": "tab_8", "attempt": 1, "env": { "PATH": "/usr/bin:/bin" } }));
                 desk.settle();
                 if std::mem::take(&mut self.starts) {
-                    let until = Instant::now() + Duration::from_secs(20);
-                    while !self.runs.exists() {
-                        assert!(Instant::now() < until, "it never started: {:?}", desk.told);
-                        std::thread::yield_now();
-                    }
+                    let ready = self.ready.clone();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = std::fs::File::open(ready);
+                        let _ = tx.send(());
+                    });
+                    rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| panic!("it never started: {:?}", desk.told));
                 }
             }
             5 | 6 => _ = desk.views(views_of(&[app, terminal])),
@@ -384,18 +389,74 @@ fn what_is_asked_for_a_tab_is_never_asked_for_another() {
 // ---- an agent ----
 
 // Its tab is there before its program is: the terminal comes once that runs, and nothing else of the tab moves.
+// Also when `terminal.gone` and the agent-ready delta arrive in one batch.
 #[test]
 fn an_agents_terminal_comes_once_its_program_runs() {
-    let mut desk = Desk::new(json!([]));
-    desk.views(of(views_of(&[("tab_7", json!({ "kind": "agent", "agent": "agt_1" }))]), json!({ "agents": {} })));
-    let asked = desk.told_of("terminal.attach").pop().expect("it is on the screen");
-    desk.core.says(json!({ "type": "terminal.gone", "tab": SEVEN, "to": { "attach": asked["attach"] }, "refusal": { "code": "not_found", "message": "There is no terminal in tab_7." } }));
-    desk.settle();
-    let terminal = desk.terminal(SEVEN);
-    assert_eq!(desk.cx.read_entity(&terminal, |t, _| t.state()), StreamState::Closed);
-    let row = json!({ "agent": "agt_1", "harness": "pi", "role": "tab_agent", "activity": { "state": "idle" }, "placement": "host", "confinement": "none", "session": "ses_1", "tab": SEVEN });
-    desk.views(json!({ "agents": { "agt_1": row } }));
-    desk.attaches(SEVEN, "hello");
+    for separate in [true, false] {
+        let mut desk = Desk::new(json!([]));
+        desk.views(of(views_of(&[("tab_7", json!({ "kind": "agent", "agent": "agt_1" }))]), json!({ "agents": {} })));
+        let asked = desk.told_of("terminal.attach").pop().expect("it is on the screen");
+        desk.core.says(json!({ "type": "terminal.gone", "tab": SEVEN, "to": { "attach": asked["attach"] }, "refusal": { "code": "not_found", "message": "There is no terminal in tab_7." } }));
+        if separate {
+            desk.settle();
+            let terminal = desk.terminal(SEVEN);
+            assert_eq!(desk.cx.read_entity(&terminal, |t, _| t.state()), StreamState::Closed);
+        }
+        let row = json!({ "agent": "agt_1", "harness": "pi", "role": "tab_agent", "activity": { "state": "idle" }, "placement": "host", "confinement": "none", "session": "ses_1", "tab": SEVEN });
+        desk.shown = of(desk.shown.take(), json!({ "agents": { "agt_1": row } }));
+        desk.core.shows(&desk.shown);
+        desk.settle();
+        desk.attaches(SEVEN, "hello");
+    }
+}
+
+#[test]
+fn plugin_and_doc_goto_follow_ups_from_a_terminal_never_cross_stores() {
+    let package = "ab".repeat(32);
+    let adds = json!({ "actions": [], "events": [], "panes": [], "link_handlers": [{ "id": "open", "pattern": r"https://plug\.test/.*", "action": "open" }], "services": [] });
+    let about = json!({ "plugin": "links", "name": "links", "version": "1", "state": "running", "package": package, "capabilities": [], "errors": 0, "adds": adds });
+    let plugins = json!({ "links": { "about": about, "shown": { "bars": [], "styles": [], "actions": [] }, "data": {} } });
+    for goes in [false, true] {
+        let mut desk = Desk::new(json!([]));
+        desk.views(of(views_of(&[("tab_7", shell_tab())]), json!({ "plugins": plugins })));
+        let (terminal, view, shown) = (desk.terminal(SEVEN), desk.view.clone(), desk.shown.clone());
+        // Queued plugin.action from terminal link click
+        desk.cx
+            .update_window(desk.handle, |_, _, cx| {
+                terminal.update(cx, |_, cx| cx.emit(TerminalEvent::OpenLink { link: url("https://plug.test/1"), in_tab: false }));
+                cx.defer(move |cx| {
+                    if goes {
+                        view.update(cx, |v, cx| takes(v, shown, cx));
+                    }
+                });
+            })
+            .unwrap();
+        let asked: Vec<String> = desk.settle().into_iter().map(|it| it["type"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(asked, if goes { vec![] } else { vec!["plugin.action"] }, "plugin.action across store switch: {goes}");
+
+        // Queued follow-up doc.goto after file.show reply
+        let mut desk = Desk::new(json!([]));
+        desk.views(views_of(&[("tab_7", shell_tab())]));
+        let (terminal, view, shown) = (desk.terminal(SEVEN), desk.view.clone(), desk.shown.clone());
+        desk.cx.update(|cx| terminal.update(cx, |_, cx| cx.emit(TerminalEvent::OpenLink { link: file(Some(4), Some(9)), in_tab: false })));
+        let asked = desk.hears().into_iter().find(|m| m["type"] == "command").unwrap();
+        let reply = json!({ "tab": "tab_21", "session": "ses_1", "path": "/p/x.rs", "shown_as": "editor", "already_open": false });
+        let req_id: deckhand_protocol::id::RequestId = serde_json::from_value(asked["id"].clone()).unwrap();
+        let deckhand_protocol::message::Final::Ok(reply) = serde_json::from_value(json!({ "end": "ok", "reply": reply })).unwrap() else { unreachable!() };
+        let end = deckhand_session::End::Done { reply: reply.reply, texts: vec![] };
+        desk.cx
+            .update_window(desk.handle, |_, _, cx| {
+                view.update(cx, |v, cx| v.has_ended(req_id, end, cx));
+                cx.defer(move |cx| {
+                    if goes {
+                        view.update(cx, |v, cx| takes(v, shown, cx));
+                    }
+                });
+            })
+            .unwrap();
+        let asked: Vec<String> = desk.settle().into_iter().map(|it| it["type"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(asked, if goes { vec![] } else { vec!["doc.goto"] }, "doc.goto across store switch: {goes}");
+    }
 }
 
 #[test]

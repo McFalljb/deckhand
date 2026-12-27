@@ -1301,3 +1301,36 @@ fn a_comment_of_a_tab_that_closes_goes_nowhere() {
     drop(view);
     assert_eq!(desk.comments.len(), 0);
 }
+
+#[test]
+fn a_closed_view_still_held_by_the_window_reports_and_sends_nothing() {
+    let mut desk = Desk::open();
+    desk.start(&[]);
+    let view = desk.view().unwrap();
+    // Focus the running view so on_blur is armed, then close while keeping the Entity alive (like rendered_frame)
+    let other_focus = desk.cx.update(|cx| cx.focus_handle());
+    desk.cx
+        .update_window(desk.window, |_, window, cx| {
+            let focus = view.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        })
+        .unwrap();
+    desk.pump();
+    desk.close_tab();
+    desk.pump();
+    desk.reported.clear();
+    desk.link.0.borrow_mut().clear();
+    // Blur the dying view and move/scroll over the window before dropping it
+    desk.cx
+        .update_window(desk.window, |_, window, cx| {
+            window.focus(&other_focus, cx);
+            let at = point(px(120.0), px(90.0));
+            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: at, ..Default::default() }), cx);
+            window.dispatch_event(PlatformInput::Scroll(ScrollEvent { position: at, delta: ScrollDelta::Lines(point(0.0, 1.0)), ..Default::default() }), cx);
+        })
+        .unwrap();
+    desk.pump();
+    assert!(desk.reported.is_empty(), "closed view must not overwrite replacement with tab.report: {:?}", desk.reported);
+    assert!(!desk.link.0.borrow().iter().any(|s| matches!(s, Said::Line(_) | Said::Reports(_))), "closed view must not send app.line or tab.report");
+    drop(view);
+}

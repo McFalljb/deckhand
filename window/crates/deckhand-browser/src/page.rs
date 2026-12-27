@@ -154,6 +154,8 @@ pub struct Page {
     pub lazy: bool,
     /// no browser was free
     pub waiting: bool,
+    /// the current core knows of this page (false between a lost link and `tell_again`, so an old store's page never reports to a new one)
+    pub heard: bool,
 
     pub browser: Option<BrowserId>,
     pub channel: u64,
@@ -235,6 +237,7 @@ impl Page {
             message: String::new(),
             lazy: false,
             waiting: false,
+            heard: true,
             browser: None,
             channel: channel(key.tab),
             slot: None,

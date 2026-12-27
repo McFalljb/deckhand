@@ -65,7 +65,7 @@ pub enum Whose {
     /// The browser tabs' own, by theirs.
     Page(u64),
     /// It shows a file, whose tab then goes to this place.
-    Place(Positive, Positive),
+    Place(Key, Positive, Positive),
     Nobody,
 }
 
@@ -428,9 +428,9 @@ impl Surfaces {
         match (whose, end) {
             (Whose::App(key, ask), end) => self.live.apps.update(cx, |apps, cx| apps.ended(key, ask, end.map(|_| ()), cx)),
             (Whose::Page(ask), end) => self.live.browsers.update(cx, |browsers, cx| browsers.ended(ask, end, cx)),
-            (Whose::Place(line, column), Ok(reply)) => {
+            (Whose::Place(key, line, column), Ok(reply)) => {
                 if let Some(FileShowReply { tab, .. }) = reply.and_then(|reply| reply.read().ok()) {
-                    self.live.to_core.asks(None, Whose::Click, DocGoto { tab, line, column: Some(column) });
+                    self.live.to_core.asks(Some(key), Whose::Click, DocGoto { tab, line, column: Some(column) });
                 }
             }
             (Whose::Click | Whose::Place(..), Err(why)) => cx.emit(SurfacesEvent::Toast(why)),
@@ -748,9 +748,9 @@ impl Surfaces {
     // ---- links ----
 
     /// A clicked link of a tab in `session`. Whether a plugin is for it: then that has it.
-    pub(super) fn plugin_takes(&mut self, link: &str, session: Option<SessionId>, cx: &mut Context<Self>) -> bool {
+    pub(super) fn plugin_takes(&mut self, key: Option<Key>, link: &str, session: Option<SessionId>, cx: &mut Context<Self>) -> bool {
         match self.live.plugin_for(link, session) {
-            Some(Ok(call)) => self.live.to_core.asks(None, Whose::Click, call),
+            Some(Ok(call)) => self.live.to_core.asks(key, Whose::Click, call),
             Some(Err((plugin, pane))) => cx.emit(SurfacesEvent::OpenPluginPane { plugin, pane, session }),
             None => return false,
         }
@@ -768,12 +768,12 @@ impl Surfaces {
         }
         let (tab, session) = (key.tab, self.session_of(key.tab));
         match link {
-            LinkTarget::Url(url) if self.plugin_takes(url, session, cx) => {}
+            LinkTarget::Url(url) if self.plugin_takes(Some(key), url, session, cx) => {}
             LinkTarget::Url(url) => match WebAddress::new(url.as_str()) {
                 Ok(url) => self.live.to_core.asks(Some(key), Whose::Click, TerminalOpenLink { tab, url, outside: Some(!in_tab) }),
                 Err(why) => cx.emit(SurfacesEvent::Toast(format!("This link can't be opened: {why}"))),
             },
-            LinkTarget::File(file) if self.plugin_takes(&file.path.to_string_lossy(), session, cx) => {}
+            LinkTarget::File(file) if self.plugin_takes(Some(key), &file.path.to_string_lossy(), session, cx) => {}
             LinkTarget::File(file) => self.show_file(key, &file.path, Some(file), cx),
         }
     }
@@ -788,7 +788,7 @@ impl Surfaces {
             Err(why) => return cx.emit(SurfacesEvent::Toast(format!("This file can't be shown: {why}"))),
         };
         // (`file.show` has no column)
-        let whose = line.zip(number(at.and_then(|at| at.column))).map_or(Whose::Click, |(line, column)| Whose::Place(line, column));
+        let whose = line.zip(number(at.and_then(|at| at.column))).map_or(Whose::Click, |(line, column)| Whose::Place(key, line, column));
         self.live.to_core.asks(Some(key), whose, FileShow { path, line, anchor, session: self.session_of(key.tab) });
     }
 
@@ -822,11 +822,11 @@ impl Surfaces {
                 let place = [f.line, f.column].into_iter().flatten().map(|n| format!(":{n}")).collect::<String>();
                 let items = vec![
                     does("Open in Deckhand", |this, key, link, cx| this.open_terminal_link(key, link, false, cx)),
-                    does("Reveal in Finder", |this, _, link, _| {
+                    does("Reveal in Finder", |this, key, link, _| {
                         if let LinkTarget::File(f) = link
                             && let Ok(path) = FileArg::new(f.path.to_string_lossy())
                         {
-                            this.live.to_core.asks(None, Whose::Click, FileRevealOutside { path });
+                            this.live.to_core.asks(Some(key), Whose::Click, FileRevealOutside { path });
                         }
                     }),
                     does("Copy path", copy),

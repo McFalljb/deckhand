@@ -521,6 +521,12 @@ impl AppTabView {
         self.lets_go(|| Refusal::new(ErrorCode::Gone, "The tab was closed."));
         self.draft = None; // (its picture can still be on its way, and whoever draws can still have this view)
         self.send_line(&wire::call_line("quit", "tab.quit", ""));
+        self.socket = Socket::default();
+        self.told = None;
+        self.visible = false;
+        self.window_subscriptions.clear();
+        self.boxes.clear();
+        self.hover = None;
         (self.events, self.watch, self.timer, self.waits_for_env) = (None, None, None, None);
         self.slot = None;
         cx.notify();

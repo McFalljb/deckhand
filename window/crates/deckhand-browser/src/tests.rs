@@ -522,6 +522,26 @@ fn nothing_late_reaches_the_tab_that_has_its_id_now() {
 }
 
 #[test]
+fn closing_one_old_page_during_store_switch_does_not_report_another_unheard_page() {
+    let mut d = Desk::new(8);
+    let (a, b) = (key(9), key(10));
+    d.page(9, "https://a.b");
+    d.page(10, "https://c.d");
+    d.update(|t, cx| {
+        t.work_ends(a, cx);
+        t.work_ends(b, cx);
+    });
+    // Page B's title changes while disconnected, before store 2 closes A then B
+    d.say(10, Report::Title("Changed offline".into()));
+    d.sent.borrow_mut().clear();
+    d.update(|t, cx| t.close(a, cx));
+    assert!(!d.sent.borrow().iter().any(|said| matches!(said, Said::Page(p) if p.tab == b.tab)), "closing A must not leak B's old state to a new store");
+    // Same-store reconnect calls tell_again and then reports B
+    d.update(|t, cx| t.tell_again(b, cx));
+    assert!(d.sent.borrow().iter().any(|said| matches!(said, Said::Page(p) if p.tab == b.tab && p.title == "Changed offline")));
+}
+
+#[test]
 fn a_hidden_idle_page_has_no_timer() {
     let mut d = Desk::new(8);
     d.page(9, "https://a.b");

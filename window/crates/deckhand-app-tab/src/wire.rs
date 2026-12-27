@@ -117,10 +117,11 @@ pub fn box_at(boxes: &[AppBox], (x, y): (f32, f32)) -> Option<usize> {
     })
 }
 
-/// The app's environment: Deckhand's without its own names and `PI_KIT_*`, then what the core has for this start, its token among it.
+/// The app's environment: Deckhand's without its own names and `PI_KIT_*`, then what the core has for this start, its token among it, and `DECKHAND_APP=1`.
 pub fn child_env(base: &[(String, String)], own: &BTreeMap<String, Secret>) -> Vec<(String, String)> {
     let kept = base.iter().filter(|(k, _)| !deckhand_core_client::env::env_desk_owned(k) && !k.starts_with("PI_KIT_") && !own.contains_key(k));
-    kept.cloned().chain(own.iter().map(|(k, v)| (k.clone(), v.reveal().to_string()))).collect()
+    let app = [("DECKHAND_APP", "1")].into_iter().filter(|(k, _)| !own.contains_key(*k)).map(|(k, v)| (k.into(), v.into()));
+    kept.cloned().chain(own.iter().map(|(k, v)| (k.clone(), v.reveal().to_string()))).chain(app).collect()
 }
 
 #[cfg(test)]
@@ -205,6 +206,6 @@ mod tests {
             ("LANG", "x"),
         ]);
         let own = [("DECKHAND_SOCKET", "/s=1"), ("DECKHAND_TOKEN", "new"), ("LANG", "y")].map(|(k, v)| (k.to_string(), Secret::new(v)));
-        assert_eq!(child_env(&base, &own.into()), pairs(&[("PATH", "/bin"), ("DECKHAND_SIGN_IDENTITY", "me"), ("DECKHAND_SOCKET", "/s=1"), ("DECKHAND_TOKEN", "new"), ("LANG", "y")]));
+        assert_eq!(child_env(&base, &own.into()), pairs(&[("PATH", "/bin"), ("DECKHAND_SIGN_IDENTITY", "me"), ("DECKHAND_SOCKET", "/s=1"), ("DECKHAND_TOKEN", "new"), ("LANG", "y"), ("DECKHAND_APP", "1")]));
     }
 }

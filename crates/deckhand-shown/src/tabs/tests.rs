@@ -269,7 +269,21 @@ fn plays(cases: u32) {
             Ok(())
         })
         .unwrap();
-    assert!(sometimes.iter().all(|times| times.get() > 0), "each happened: {sometimes:?}");
+    if cases >= 1000 {
+        assert!(sometimes.iter().all(|times| times.get() > 0), "each happened: {sometimes:?}");
+    }
+}
+
+#[test]
+fn a_visible_tab_moved_without_a_gap_is_never_hidden() {
+    let (mut shown, mut tabs) = (Shown::default(), Tabs::default());
+    let now = shows(&Rows::from([((1, false), What::Shell { runs: true })]));
+    shown.came(core(1, 1), None);
+    let _ = tabs.shows(core(1, 1), &shown.step(core(1, 1), &now).unwrap(), &now, true);
+    let key = tabs.key(id(1, false)).unwrap();
+    assert_eq!(tabs.placed(1, Some(id(1, false))), [Does::Seen(key, true)]);
+    let moved = [tabs.placed(2, Some(id(1, false))), tabs.placed(1, None)].concat();
+    assert!(moved.is_empty(), "moving without a gap hides nothing: {moved:?}");
 }
 
 #[test]

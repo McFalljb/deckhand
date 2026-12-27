@@ -136,7 +136,12 @@ impl DeckhandApp {
             let Some(news) = news else { return self.tells(heard, cx) };
             match news {
                 News::Views(seen) => {
+                    // (keep wire order: e.g. `terminal.gone` before the agent-ready delta that re-attaches it)
+                    if !heard.is_empty() {
+                        self.tells(std::mem::take(&mut heard), cx);
+                    }
                     self.snapshot.fulls += u64::from(matches!(seen, Seen::All));
+                    let Some(core) = self.core.as_ref() else { return };
                     let its = CoreIs::from(core.session.borrow().welcome().expect("whoever sent them was welcomed"));
                     let moved = if let Seen::Moved(moved) = seen { Some(moved) } else { None };
                     self.shell.update(cx, |shell, _| shell.came(its, moved));

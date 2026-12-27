@@ -2315,7 +2315,7 @@ impl Surfaces {
         cx.subscribe(&view, move |this, _, event, cx| match event {
             // the core asks back what it is (markdown_follow)
             MarkdownEvent::LinkClicked(url) => {
-                if !this.plugin_takes(url, None, cx) {
+                if !this.plugin_takes(None, url, None, cx) {
                     this.command(json!({ "type": "markdown_link", "tab_id": tab_id, "url": url.as_str() }));
                 }
             }

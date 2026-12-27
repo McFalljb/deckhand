@@ -54,7 +54,7 @@ const PLACES = Object.fromEntries(
     "tools.0": "skills",
     "tools.1": "claude_mcp",
     "tools.2": "pi_ext_guardrails pi_ext_shell pi_ext_agents pi_ext_model_rules pi_ext_action_items claude_plugins codex_plugins",
-    "tools.3": "crew",
+    "tools.3": "crew stall_minutes subagent_hours",
     "tools.4": "mods_enabled mod_allow_hide_rows",
     project: "project_files",
     "atlas.0": "agent_name atlas_model",
@@ -127,7 +127,9 @@ const WORDS = {
   pi_path: ["pi binary path for jobs…", "Custom pi executable for scheduled job runs (empty = pi on PATH)", "pi path binary executable jobs schedule"],
   job_limits: ["Global job limits", "Cost, timeout, turns, daily/weekly/monthly spend, concurrency and loop/stall/fail stops", "jobs limits cost timeout turns spend day week month concurrency loop stall fail"],
   jobs: ["Show jobs", "Atlas's scheduled jobs, their runs and limits", "jobs schedule limits pause cost"],
-  crew: ["Subagents", "The roles an agent can hand work to", "crew delegate worker agents stall threshold minutes silent"],
+  crew: ["Subagents", "The roles an agent can hand work to", "crew delegate worker agents"],
+  stall_minutes: ["When an agent stands still", "Minutes without anything happening in it before you are told. 1 to 1440.", "crew subagents stall threshold minutes silent"],
+  subagent_hours: ["How long a subagent may be at work", "Hours, unless its own profile says otherwise. 1 to 168.", "crew subagents limit time hours timeout"],
   mods_enabled: ["Mods enabled", "Run approved extensions in Deckhand's sandboxed mod host", "mods extensions enabled"],
   mod_allow_hide_rows: ["Mods may hide rows", "Allow approved mods to hide non-urgent sidebar and file rows", "mods hide rows sidebar files"],
   remote_machines: ["Machines over SSH", "Off: no link to any machine; your list is kept", "machines remote ssh links"],
@@ -148,7 +150,7 @@ const WORDS = {
 export const SHOWN = {
   set: {
     theme: "look", appearance: "appearance", text_size: "text_size", terminal_text_size: "term_text", reduce_motion: "reduce_motion", dim_panes: "dim_panes",
-    keep_sessions: "keep_sessions", tidy_projects: "tidy_projects", atlas_notifications: "agent_notify", notifications: "notify_grid", close_confirm: "confirm_close", stall_minutes: "crew", subagent_hours: "crew", // (their place: no controls yet)
+    keep_sessions: "keep_sessions", tidy_projects: "tidy_projects", atlas_notifications: "agent_notify", notifications: "notify_grid", close_confirm: "confirm_close", stall_minutes: "stall_minutes", subagent_hours: "subagent_hours",
   },
   view: {
     policy: "permission_level", accounts: "claude_accounts", choices: "claude_default_flags", choices_problem: "claude_default_flags", folders: "subfolders", extensions: "pi_ext_shell", usage_sources: "claude_usage_statusline",
@@ -433,9 +435,6 @@ export function elsewhere(was, now, asked) {
 
 /** What the harness itself calls how much it thinks. */
 export const effortOf = (harness) => ({ codex: "Reasoning effort", agy: "Effort", copilot: "Effort" })[harness] ?? "Thinking";
-
-/** The name a project goes by. */
-export const nameOf = (project) => project?.label || project?.display || project?.name || "";
 
 /** Four themes there are, with what `themes/*.json` says of each. */
 export const LOOKS = [

@@ -54,7 +54,6 @@ export const SWITCHES = {
   pi_ext_shell: forPi("shell"),
   pi_ext_agents: forPi("agents"),
   pi_ext_model_rules: forPi("model-rules"),
-  pi_ext_memory: forPi("memory"), // (no core has it any more: it goes with its row in tools.js)
   pi_ext_action_items: forPi("action-items"),
   mods_enabled: of("settings", (view) => view.plugins_on, (on) => ({ type: "plugin.set_enabled", on })),
   mod_allow_hide_rows: of("settings", (view) => view.plugins_hide_rows, (on) => ({ type: "plugin.allow_hide_rows", on })),

@@ -21,7 +21,7 @@ import { harnesses } from "./harnesses.js";
 import { instructions } from "./instructions.js";
 import { CHATS, gathered, library, libraryRail, projectTools, toPlace } from "./library.js";
 import {
-  GROUPS, HARNESSES, LIMIT, LIMITS, PAGES, SHOWN, TABS, able, described, elsewhere, focusOf, focused, held, index, isOpen, nameOf, placeFor, placeName, placeOf, projectOnScreen, search, targetOf, titled, valueOf, viewsOf, went, whyNot,
+  GROUPS, HARNESSES, LIMIT, LIMITS, PAGES, SHOWN, TABS, able, described, elsewhere, focusOf, focused, held, index, isOpen, placeFor, placeName, placeOf, projectOnScreen, search, targetOf, titled, valueOf, viewsOf, went, whyNot,
 } from "./model.js";
 import { button, sighted } from "./parts.js";
 import { project } from "./project.js";
@@ -33,9 +33,9 @@ import { web } from "./web.js";
 
 /** @typedef {import("gpui-kit").Context} Context */
 /** @typedef {ReturnType<typeof viewsOf>} Shown */
-/** What is sent: the protocol's, or the old core's for a page that is still on that. @typedef {import("../../lib/protocol.gen.js").Command | import("deckhand").Command} Command */
+/** What is sent. @typedef {import("../../lib/protocol.gen.js").Command} Command */
 /** @typedef {import("../../lib/store.js").Ended} Ended */
-/** What the core answered, or the old one: whoever asked knows what it has. @typedef {(data: object, cx: Context) => void} Then */
+/** What the core answered: whoever asked knows what it has. @typedef {(data: object, cx: Context) => void} Then */
 /** @typedef {import("gpui-kit").Element} Element */
 /** @typedef {Record<string, string>} Values */
 /** `refused` of a form: what it did about that, in words, or "" for the core's own. */
@@ -100,6 +100,8 @@ const EDITS = {
   agent_name: ["atlas", "Atlas's name", ({ atlas }) => atlas?.name],
   pi_path: ["atlas", "pi for jobs", ({ settings }) => settings?.job_pi],
   web_listen: ["web", "Address", listenOf],
+  stall_minutes: ["tools", "Stands still after (minutes)", ({ settings }) => valueOf(settings, "stall_minutes")],
+  subagent_hours: ["tools", "At work at most (hours)", ({ settings }) => valueOf(settings, "subagent_hours")],
   ...Object.fromEntries(Object.entries(LIMITS).map(([id, [label]]) => [id, ["atlas", label, ({ jobs }) => jobs?.limits[LIMIT[id]]]])),
 };
 
@@ -110,15 +112,15 @@ const FILTERS = [["all", "All"], ["library", "Library"], ["local", "Project only
 const TOOL_ICONS = ["book-open", "network", "blocks", "bot", "package", "copy"];
 /** How long a title may be on the button that leads back to it. */
 const RETURN_MAX = 28;
-/** The tab of it that has the setups: they need a project's tools as the new core has them, the others still the old one's. */
-const SETUPS = TABS.tools.indexOf("Project setups");
+/** The tabs of it that show what the store does not have: the prompts and what was removed, the templates of subagents, and a project's own choices. */
+const [SKILLS, SUBAGENTS, SETUPS] = ["Skills & prompts", "Subagents", "Project setups"].map((name) => TABS.tools.indexOf(name));
 /** The pages that show what may be changed elsewhere too: they are read again when something was. */
 const FOLLOWS = ["safety", "library", "project_tools", "instructions", "tools", "project"];
 /** What only reads or shows something: nothing that Undo would be asked for. */
-const LOOKS = ["file.open", "file.reveal_outside", "library.instruction_plan", "project.rescan", "rescan", "reveal_in_finder", "setup.open", "skill_verify", "token.copy_control", "update.check", "workspace.open"];
+const LOOKS = ["file.open", "file.reveal_outside", "library.instruction_plan", "project.rescan", "setup.open", "skill.verify", "token.copy_control", "update.check", "workspace.open"];
 const looks = (/** @type {{ type: string }} */ { type }) => LOOKS.includes(type);
 const SECOND = 1000;
-/** Sends one, whichever core it is for. (The types of `command` have the old core's answer for the old one's commands.) @type {(request: Command) => Promise<Ended>} */
+/** Sends one. @type {(request: Command) => Promise<Ended>} */
 const ask = (request) => command(/** @type {import("../../lib/store.js").PanelCommand} */ (request));
 
 /** The fields of a form that only a view of this has: the ones ticked. As the kit's states, but its own. */
@@ -178,9 +180,6 @@ export default class Settings extends View {
     this.session = shown((s) => s.views.desk?.session);
     /** How the editors are, as the window keeps it. */
     this.editor = shown((s) => s.ui?.editor);
-    // (what follows is the old core's, for the pages that still read it, and goes with the last of them)
-    this.settings = shown((s) => s.settings);
-    this.mods = shown((s) => s.atlas?.mods);
     this.origin = shown(origin);
 
     this.page = PAGES[0][0];
@@ -222,13 +221,14 @@ export default class Settings extends View {
     this.lastChange = "";
     this.sending = 0; // how many changes the core has not answered
     this.stale = false; // whether one of them was refused, and a control still shows what it asked for
+    /** What the last check of a skill said, and the skill and the project it was of. @type {(Partial<import("../../lib/protocol.gen.js").SkillVerifyReply> & { skill: string, project: string | 0 }) | null} */
     this.verified = null;
     this.verifyGen = 0; // of what a skill is checked for
     this.checked = "";
     /** How fast the window draws, as it was last looked up; `null` where nothing measures it. */
     this.perf = null;
-    /** The old core's catalog as it was last read, and the project it is of. (For the prompts in tools.js, and goes with them.) */
-    this.listed = { project: -1, catalog: null };
+    /** What a subagent can be made from, as last read. @type {(Partial<import("../../lib/protocol.gen.js").AgentProfileListReply> & { error?: string }) | null} */
+    this.templates = null;
     /** What agents read before anything else, and the files that were put away for it, as last read. @type {(Partial<import("../../lib/protocol.gen.js").InstructionsReply> & { error?: string }) | null} */
     this.instructions = null;
     /** @type {(Partial<import("../../lib/protocol.gen.js").AdoptionsReply> & { error?: string }) | null} */
@@ -237,7 +237,6 @@ export default class Settings extends View {
     this.planned = null;
     this.planGen = 0; // of what is read for it
     this.planFor = 0; // the project it is read for
-    this.backups = null;
     /** What agents may change without asking, and what was changed, as last read. @type {(Partial<import("../../lib/protocol.gen.js").GrantsReply> & { error?: string }) | null} */
     this.access = null;
     /** @type {(Partial<import("../../lib/protocol.gen.js").LedgerReply> & { error?: string }) | null} */
@@ -281,24 +280,9 @@ export default class Settings extends View {
     return this.now.value ?? {};
   }
 
-  /** The old core's settings, for the pages that still read those. */
-  get s() {
-    return this.settings.value ?? {};
-  }
-
-  /** The tools may be changed: this window is the user's, on this Mac. (The old core's word for it, for tools.js.) */
-  get manages() {
-    return this.s.can_manage_tools === true;
-  }
-
   /** Whether a command may be sent now. What the core allows is not known before it was read. @param {import("../../lib/protocol.gen.js").CommandName} type */
   may(type) {
     return !held(this) && this.views.actions?.can.includes(type) === true;
-  }
-
-  /** What a setting is called. (`value` is the old core's.) */
-  item(id) {
-    return { ...described(id), value: this.s.items?.find((item) => item.id === id)?.value };
   }
 
   /** Whether the last thing that was done here can be taken back: nothing was changed after it, by whoever. */
@@ -335,11 +319,6 @@ export default class Settings extends View {
     return id ? this.localProjects().find((project) => project.id === id) : undefined;
   }
 
-  /** What was last read of the tools; `null` while that is another project's. */
-  get catalog() {
-    return this.listed.project === this.project ? this.listed.catalog : null;
-  }
-
   /** The project a page is about: the one chosen in Project Settings, else the one on screen. Its id is 0 when there is none. */
   get planTarget() {
     const chosen = this.page === "project_tools" ? this.placeAt(this.picked) : this.page === "project" && this.projectOf(this.picked);
@@ -351,11 +330,6 @@ export default class Settings extends View {
     const { name = "", folder = "" } = this.views.projects?.[this.here.value] ?? {};
     if (this.here.value) return { id: this.here.value, name, workspace: folder };
     return this.session.value ? { id: CHATS.id, name: CHATS.name, workspace: "" } : { id: 0, name: "", workspace: "" };
-  }
-
-  /** The tools of a kind in the old core's catalog, by their names. */
-  ofKind(kind) {
-    return (this.catalog?.tools ?? []).filter(({ resolution }) => resolution.kind === kind).toSorted((a, b) => a.name.localeCompare(b.name));
   }
 
   /** The tools of the place that is shown, as last read; `undefined` while that is another place's. */
@@ -481,7 +455,7 @@ export default class Settings extends View {
   /** It is closed: say so to whoever had it open. */
   closed() {
     this.ended();
-    Object.assign(this, { access: null, history: null, ruled: "", planned: null, unfolded: "", sought: "", instructions: null, adoptions: null, fresh: false, projectTools: null, original: null, by: "tool", kind: 0, folded: false, chosen: "", placed: 0, form: null, question: null, pages: {}, picked: 0 });
+    Object.assign(this, { access: null, history: null, ruled: "", planned: null, unfolded: "", sought: "", instructions: null, adoptions: null, templates: null, fresh: false, projectTools: null, original: null, by: "tool", kind: 0, folded: false, chosen: "", placed: 0, form: null, question: null, pages: {}, picked: 0 });
     this.search.set_value("");
     this.projectSearch.set_value("");
     this.finder.set_value("");
@@ -606,7 +580,7 @@ export default class Settings extends View {
   do(cx, requests, then, refused, reads) {
     const { openGen } = this;
     this.fresh = false; // the tools are read again after this, and what is still to come of them is from before it
-    for (const type of ["catalog_list", "library.tools"]) this.readGen[type] = (this.readGen[type] ?? 0) + 1;
+    this.readGen["library.tools"] = (this.readGen["library.tools"] ?? 0) + 1;
     cx.spawn(async (cx) => {
       const ended = await this.send(cx, [requests].flat(), reads);
       const here = openGen === this.openGen && this.up && this.shell.is_open();
@@ -732,9 +706,8 @@ export default class Settings extends View {
     if (!this.up || !this.shell.is_open()) return;
     const { page, project } = this;
     let tools;
-    const setups = page === "tools" && this.tab === SETUPS;
-    if (page === "tools" && !setups) tools = this.read({ type: "catalog_list", project_id: project }, (catalog) => (this.listed = { project, catalog }));
-    if (page === "library" || (setups && project) || (this.ofProject && this.placeAt(project))) {
+    const part = page === "tools" ? this.tab : -1;
+    if (page === "library" || part === SKILLS || (part === SETUPS && project) || (this.ofProject && this.placeAt(project))) {
       this.fresh = false;
       const compare = page === "library";
       tools = this.read({ type: "library.tools", place: toPlace(project), ...(compare && { compare }) }, (reply) => {
@@ -742,11 +715,9 @@ export default class Settings extends View {
         this.fresh = (compare ? this.projectTools.cells : reply.tools) !== undefined;
       });
     }
-    if (page === "instructions") {
-      this.read({ type: "library.instructions" }, (instructions) => (this.instructions = instructions));
-      this.read({ type: "library.adoptions" }, (adoptions) => (this.adoptions = adoptions));
-    }
-    if (page === "tools" && this.manages) this.read({ type: "adoption_list" }, (backups) => (this.backups = backups));
+    if (page === "instructions") this.read({ type: "library.instructions" }, (instructions) => (this.instructions = instructions));
+    if (page === "instructions" || part === SKILLS) this.read({ type: "library.adoptions" }, (adoptions) => (this.adoptions = adoptions));
+    if (part === SUBAGENTS) this.read({ type: "agent.profile.list" }, (templates) => (this.templates = templates));
     if (page === "safety") {
       this.read({ type: "grant.list" }, (access) => (this.access = access));
       this.read({ type: "ledger.list" }, (history) => (this.history = history));

@@ -3502,58 +3502,53 @@ opened).
 
 ### Skills
 
-**Settings › Tool Library › Add and edit tools › Skills & prompts** lists skills you and your agents have added. The
-second line tells you where each one applies. Search by name, file or project, or choose
-**Filter → Needs review**. See [Assign tools](#assign-tools) for the project switches.
+**Settings › Tool Library › Add and edit tools › Skills & prompts** lists the skills you and your agents have added.
+Search by name, file or project, or show only the **Library**'s, one project's, those to review or the archived ones.
+**For** above the list is the project a new skill is for and an old one is checked in. See
+[Assign tools](#assign-tools) for the project switches.
 
-- **New → Skill…** asks for a name, description and Markdown steps, including Error Recovery.
-  **Edit** changes `SKILL.md`. Its front matter holds the description, `scope_harnesses`,
-  `scope_projects`, `scope_models` and protection settings. **Protect from agent edits**
-  locks it. If a limit can’t be read, choose both axes again before saving.
-- **More** shows each concern on its own row: whether harnesses use the skill (**Activate**
-  for a draft, **Archive…**), **Checks** (**Verify**, **Trust changed files…**) and **Remove…**.
-  A skill found in harness files has **Copy into Deckhand…** and **Remove…** rows instead.
-  **Verify** (`skill_verify`) previews checks. Review the commands
-  before **Run checks**: the temporary checkout is **not a sandbox**. Checks run as you and
-  can access your home folder and network.
-- **Filter → Found in harness files → Copy into Deckhand…** previews a copy (`skill_adopt`).
-  If the name is taken, edit **New skill name** and choose **Preview new name**. Choose
-  **All projects**, **Only current project** or several projects, then **Confirm copy**.
-  **Archive original (recommended)** is on by default. It moves the source to
-  `<data>/adoption-backups/` and removes verified symlinks. To copy several, use the library’s
-  **… → Copy all found skills…**, review the list, then **Copy listed skills** (`skills_adopt_all`).
-  **Archive originals where possible** is also on by default. Turn off archiving to keep the
-  originals, or restore them later from **Activity & Audit**. Read-only and symlinked sources
-  stay in place. **Trust changed files…**
-  in the same menu trusts changed sibling files for all non-archived skills after confirmation
-  (`skills_trust_all`).
-- **Filter → Archived or removed** lists archived skills and backups made by **Remove…**
-  (`skill_remove`). **Restore** brings back an archived skill (`skill_write`, `unarchive`)
-  or a backup (`adoption_restore`) without overwriting another file. **Delete permanently…**
-  asks first, then uses `skill_purge` or `adoption_purge`. It can’t be undone.
+- **Write a skill…** (`skill.write`) asks for a name, when to use it, the projects and Markdown steps, including
+  Error Recovery.
+- **More** on a skill shows its file and who gets it. **Edit…** changes its description and steps.
+  **Who gets it…** (`skill.scope`) sets its agents and projects; if its rules can't be read, saving
+  replaces them all. **Lock** keeps agents from editing it. **Activate** (`skill.graduate`) is for a draft, and
+  **Archive…** takes a skill from every agent until you choose **Restore**.
+- If the file changed while you were editing, nothing is saved and what you typed stays. Deckhand shows what is
+  there now, and a second **Save** puts your changes over it.
+- **Check it** (`skill.verify`) says whether the skill is well formed and which checks it has. Review the commands
+  before **Run the checks**: they run as you in a copy of the project, which is **not a sandbox**, and can
+  reach your files and the network.
+- **Trust its files** (`skill.trust`) is for a skill with files beside `SKILL.md` that you have not trusted as they
+  are now: no agent gets it until you do. **Trust all…** does it for every such skill, after a question that names them.
+- **In the agents' own folders** lists skills that Deckhand does not manage. **Copy into Deckhand…** (`skill.adopt`)
+  asks for a name and the projects, and **Copy all…** copies every one that Deckhand doesn't have yet. **The original**
+  is archived unless you choose **Leave it there**; one that can't be archived stays in place.
+- **Remove…** (`skill.remove`) keeps a copy. **Removed backups** lists those, and the originals that were
+  archived: **Restore** (`library.adoption_restore`) brings one back. **Delete for good…** (`library.adoption_purge`,
+  or `skill.purge` for an archived skill) asks first, and can't be undone.
 
 ### Subagents
 
 **Settings › Tool Library › Add and edit tools › Subagents** lists Deckhand’s built-in profiles (`worker`, `reviewer`,
-`researcher`, `simplifier`) and your library and project profiles. Choose **New → Crew
-profile…** for a starter template. **Edit → Prompt** changes the instructions without
-replacing the configuration. **Profile** changes the description, mode (`writer` or `read-only`), model, thinking,
-tools, skills and MCP servers. **Limit** sets harness and project restrictions.
+`researcher`, `simplifier`) and your library and project profiles. **Create…** (`agent.profile.create`) makes one, from
+nothing or from a template; **For** above the list is the project it can be for.
 
-**More** offers **Change model… → Save model**, **Clone…** under a new slug, and **Reset to
-default…** for a customized built-in. **Archive…** removes a custom profile from use.
-**Filter → Archived or removed** offers **Restore** and **Delete permanently…**.
-If the file changed since it was opened, reopen it rather than overwriting the change.
+**More** on a profile offers:
 
-**Filter → Found in harness files** shows profiles discovered in pi, Claude Code, Codex,
-Antigravity and Copilot. Choose **Copy into Deckhand…** and enter a new slug if the name
-is taken. The library’s **… → Copy all found profiles… → Copy profiles** copies the selected
-scope (`subagents_adopt_all`). **Archive original (recommended)** for one profile and
-**Archive originals where possible** for several are on by default. They move eligible
-originals to `<data>/adoption-backups/`. Restore them from **Activity & Audit** or turn off
-archiving before copying to keep them in place. A native profile left in place may take
-precedence over Deckhand’s copy (`shadows_deckhand`) or share a name with a different
-harness’s profile (`cross_harness_collision`).
+- **Edit…** (`agent.profile.set`): its description, prompt, whether it may write files, model, thinking,
+  agents, projects, tools, skills and MCP servers. A file that changed meanwhile is treated as a skill's is.
+- **Change model…**, and **Copy…** (`agent.profile.clone`) under another name.
+- **Set it back…** for a built-in one you changed: it gets the prompt and rules that this version of Deckhand has.
+- **Archive…** (`agent.profile.archive`) for one of your own. When archived it has **Restore** and **Delete for good…**
+  (`agent.profile.purge`), which can't be undone.
+
+**When an agent stands still** is how many minutes without anything happening pass before you are told (1 to 1440).
+**How long a subagent may be at work** is in hours (1 to 168), unless its own profile says otherwise.
+
+**In the agents' own folders** lists profiles that Deckhand found in the agents' own files. **Copy into
+Deckhand…** (`agent.profile.adopt`) asks for a name, and **Copy all…** copies every one that Deckhand doesn't have yet.
+**The original** is archived unless you choose **Leave it there**. A profile that an agent has its own of says
+that the agent **uses its own**.
 
 ### Machines
 

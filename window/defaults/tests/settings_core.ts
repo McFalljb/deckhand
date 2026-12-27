@@ -1,5 +1,5 @@
 // Settings on the test core that all panels have (core.ts: Deckhand's own engine): what the core shows at first, and what a
-// test presses. A command of the old core's, of a page that is still on that (settings.ts), goes nowhere: `old` has them.
+// test presses. What isn't the core's goes nowhere: `old` has what the window itself was asked for.
 //
 //   await start({ desk: … });  await open("web");  core.on("web.set_access", () => refuse("busy"));  await flip("web_access", true);
 //
@@ -51,7 +51,7 @@ export let ran: string[] = [];
 export let toasts: any[][] = [];
 /** What was put on the clipboard as a secret. (`copied` is what was put there in the open.) */
 export let secrets: string[] = [];
-/** What was sent, in order; and what a page asked the old core for, or the window itself. */
+/** What was sent, in order; and what the window itself was asked for. */
 export let sent: any[] = [];
 export let old: any[] = [];
 /** What the window itself answers: to a command that is its own (`set_editor`), to who asks for a folder, and how fast it draws. */
@@ -114,6 +114,7 @@ export async function start(views: { [view: string]: any } = {}, ui: object = {}
   core.on("library.tools", () => ({ tools: [], managed_only: { everywhere: false, here: "inherit", on: false } }));
   core.on("library.instructions", () => ({ files: [], native: [] }));
   core.on("library.adoptions", () => ({ backups: [] }));
+  core.on("agent.profile.list", () => ({ profiles: [], native: [], templates: [] }));
   setUi(ui);
   view = new Settings();
   view.init(undefined, cx);

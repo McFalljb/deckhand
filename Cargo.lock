@@ -536,6 +536,7 @@ dependencies = [
  "deckhand-settings",
  "deckhand-syntax",
  "deckhand-terminal",
+ "deckhand-workspace",
  "ghostty-sys",
  "hkdf",
  "itf",
@@ -824,6 +825,24 @@ dependencies = [
  "sha1_smol",
  "tempfile",
  "trybuild",
+]
+
+[[package]]
+name = "deckhand-workspace"
+version = "0.1.0"
+dependencies = [
+ "deckhand-engine",
+ "deckhand-files",
+ "deckhand-holder-wire",
+ "deckhand-launch",
+ "deckhand-policy",
+ "deckhand-protocol",
+ "deckhand-settings",
+ "deckhand-terminal",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

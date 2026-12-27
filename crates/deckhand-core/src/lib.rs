@@ -33,7 +33,6 @@ pub mod updates;
 pub mod usage;
 pub mod viewer;
 pub mod web;
-pub mod workspace;
 
 #[cfg(any(test, feature = "sim"))]
 use deckhand_engine::engine::testing::probe as script;
@@ -42,4 +41,5 @@ pub use deckhand_launch as launch;
 pub use deckhand_policy as policy;
 pub use deckhand_settings as settings;
 pub use deckhand_terminal as terminal;
+pub use deckhand_workspace as workspace;
 pub use tables::ALL;

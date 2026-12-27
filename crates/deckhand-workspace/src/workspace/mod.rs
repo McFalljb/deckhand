@@ -31,7 +31,7 @@ mod roots;
 mod rounds;
 mod says;
 mod stage;
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod tidy;
 mod tree;

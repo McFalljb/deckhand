@@ -168,7 +168,7 @@ crates/
   deckhand-syntax          tree-sitter highlighting and symbols
   ghostty-sys              libghostty-vt bindings (moved from window/crates)
   deckhand-engine          what every domain stands on: engine, model, views, limits. It names none of them
-  deckhand-settings, deckhand-policy, deckhand-terminal, deckhand-launch
+  deckhand-settings, deckhand-policy, deckhand-terminal, deckhand-launch, deckhand-workspace
                            a domain each, in a package of its own
   deckhand-core            the deep module: every other domain, and the tables that put a core together
   deckhand-not-allowed     test only: what mustn't compile against the core
@@ -183,7 +183,7 @@ crates/
 window/                    its own workspace and Cargo.lock; uses protocol, trust and ghostty-sys by path
 ```
 
-- **Domains become packages, one after the other, from the lowest up:** `settings`, `policy`, `terminal` and `launch` are, and the others are still modules, `crates/deckhand-core/src/<domain>/**`. A domain's own tests then build only what stands below it. `deckhand-core` passes each on under its old path, so whoever uses one sees no difference. **No domain is known to the engine:** it is given all of them once (`Core::start(io, setup, &ALL)`), finds a domain's state and news by their type (`cx.model[Settings]`, `news.of::<settings::News>()`), and asks what it needs of one through a table of functions (`engine/above.rs`). Lanes stay disjoint by folder.
+- **Domains become packages, one after the other, from the lowest up:** `settings`, `policy`, `terminal`, `launch` and `workspace` are, and the others are still modules, `crates/deckhand-core/src/<domain>/**`. A domain's own tests then build only what stands below it. `deckhand-core` passes each on under its old path, so whoever uses one sees no difference. **No domain is known to the engine:** it is given all of them once (`Core::start(io, setup, &ALL)`), finds a domain's state and news by their type (`cx.model[Settings]`, `news.of::<settings::News>()`), and asks what it needs of one through a table of functions (`engine/above.rs`). Lanes stay disjoint by folder.
 - **A domain has one front door.** `<domain>/mod.rs` says what the others may use; its parts are private modules and the fields of its state are private, so the compiler keeps others out. Which domain may use which is a written list without circles: two domains never use each other. A new line in it is seen in review. v1's core is one package of 173,000 lines in which every procedure reaches everything; this is what keeps v2 from growing back into that.
 - **That list is `domains!` in `crates/deckhand-core/src/tables.rs`,** the lowest first. A domain may call those on its line and hears their news; one that names somebody who doesn't stand above it in the list doesn't compile. As it was approved on 2026-12-24:
 

@@ -42,7 +42,7 @@ only() { # RULE PATTERN CRATE...: no other crate of ours leads to a package with
   done
 }
 only tokio '(tokio|mio|hyper|axum|quinn)(-.*)?' deckhand-serve
-CORE='deckhand-core deckhand-serve deckhand-sim' ENGINE='deckhand-engine deckhand-settings deckhand-policy deckhand-terminal deckhand-launch'
+CORE='deckhand-core deckhand-serve deckhand-sim' ENGINE='deckhand-engine deckhand-settings deckhand-policy deckhand-terminal deckhand-launch deckhand-workspace'
 # shellcheck disable=SC2086 # lists of crates
 only sqlite 'rusqlite|(lib)?sqlite.*' deckhand-files $ENGINE $CORE
 only appkit 'cocoa.*|appkit.*|objc2-app-kit' deckhand-serve

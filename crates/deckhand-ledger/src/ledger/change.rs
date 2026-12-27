@@ -21,7 +21,7 @@ use super::{
     is_within, purge,
     spot::{Known, Spot, UNSEEN},
     undo,
-    work::{Act, Back, Broke, Clear, Instead, Moves, NotBack, NotReady, Order, Prepare, Ready, Text, To, Todo},
+    work::{Act, Back, Broke, Clear, Instead, Moves, NotBack, NotReady, Order, Prepare, Ready, Route, Text, To, Todo},
 };
 use crate::{
     engine::{
@@ -54,6 +54,10 @@ pub enum Part {
     /// All of what is at a place: what somebody saw there, and what is to be there. `None`: nothing. A text that takes the place of a
     /// text leaves the file its permissions, and follows a link to it.
     Whole { at: Place, was: Image, to: Option<New> },
+    /// Like `Whole`, but at exactly this real place. No link on the way, also if one is put there while a change waits.
+    Direct { at: Place, was: Image, to: Option<New> },
+    /// A new copy at exactly this place. Rolls back with the change if it fails, but stays when the user takes the rest back.
+    Archive { at: Place, copy: New },
     /// One line of a file that others write, too, without its line end. A new one comes at the end. The file is made if it isn't there.
     Line { at: Place, was: Option<Arc<[u8]>>, to: Option<Arc<[u8]>> },
     /// To a place where nothing is, on the same disk. What is in a folder goes with it, whatever that is by then, and comes back with it.
@@ -125,14 +129,21 @@ pub fn change(cx: &mut Cx<'_>, change: Change) -> Result<On<ChangeId>, Refusal> 
 pub(super) fn wants(cx: &mut Cx<'_>, change: Change, under: Option<Under>) -> Result<(ChangeId, On<ChangeId>), Refusal> {
     let Change { kind, action, summary, why, parts, is_kept } = change;
     let row = Row { summary, why, under, ..Row::new(cx, kind, action.as_str()) };
+    assert!(parts.iter().any(|part| !matches!(part, Part::Archive { .. })), "a copy goes with what can be taken back");
     let todo = parts.into_iter().map(todo).collect::<Result<_, _>>()?;
     begin(cx, Start { is_kept, ..Start::new(row, todo) })
 }
 fn todo(part: Part) -> Result<Todo, Refusal> {
+    let direct = matches!(part, Part::Direct { .. });
     Ok(match part {
-        Part::Whole { at, was, to } => {
+        Part::Archive { at, copy } => {
+            assert!(matches!(copy, New::File(_)), "an archive is a copy of a file");
+            can_go_back(&copy)?;
+            Todo::Whole { at, was: Image::Nothing, to: To::New(copy), undoes: None, route: Route::Archive }
+        }
+        Part::Whole { at, was, to } | Part::Direct { at, was, to } => {
             to.iter().try_for_each(can_go_back)?;
-            Todo::Whole { at, was, to: to.map_or(To::Nothing, To::New), undoes: None }
+            Todo::Whole { at, was, to: to.map_or(To::Nothing, To::New), undoes: None, route: if direct { Route::Direct } else { Route::Follow } }
         }
         Part::Line { at, was, to } => {
             assert!(was.is_some() || to.is_some(), "a line that isn't there becomes none");

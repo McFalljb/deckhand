@@ -280,6 +280,8 @@ enum How {
     Saved,
     /// What was there was moved into the ledger, if anything was, and something new came.
     Moved,
+    /// A second copy which the user keeps when undoing the change that made it.
+    Archived,
     /// Nobody here did it: it was seen there. The text that was there before is kept, if it is known.
     Seen,
 }
@@ -415,6 +417,10 @@ impl Domain for Ledger {
 
 // ---- what others ask
 
+/// The real places of a change, for whoever invalidates a cached read on `News::Changed`, including an undo.
+pub fn places_of(model: &Model, change: ChangeId) -> impl Iterator<Item = &Place> {
+    model[Ledger].changes.get(&change).into_iter().flat_map(|row| &row.parts).flat_map(Piece::places)
+}
 /// Whether this change is remembered, undone or not.
 pub fn is_there(model: &Model, change: ChangeId) -> bool {
     model[Ledger].changes.find(&change).is_some()

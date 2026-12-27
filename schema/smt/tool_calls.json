@@ -201,6 +201,7 @@
 {"call":{"agent":"agt_5","expects_reply":true,"nobody_has_this":1,"text":"Which port does the server use?","wake":true},"how":"with a name that nobody has","refused":"There is no argument `nobody_has_this` here. There are: `agent`, `text`, `wake`, `expects_reply`, `expires_ms`, `images`, `conversation`, `folder`."},
 {"call":{"agent":"agt_5","text":"<what changes>","wake":true},"how":"shown in a text","refused":null},
 {"call":{"agent":"parent","expects_reply":true,"expires_ms":1800000,"text":"<what you need to know>","wake":true},"how":"shown in a text","refused":null},
+{"call":{"agent":"parent","expects_reply":true,"expires_ms":1800000,"text":"<what you need to know>","wake":true},"how":"shown in a text","refused":null},
 {"call":{"agent":"parent","expects_reply":true,"expires_ms":1800000,"text":"<the decision you need>","wake":true},"how":"shown in a text","refused":null},
 {"call":{"agent":"parent","expects_reply":true,"expires_ms":1800000,"text":"<the decision you need>","wake":true},"how":"shown in a text","refused":null},
 {"call":{"agent":"parent","expects_reply":true,"expires_ms":1800000,"text":"<the decision, and what you suggest>","wake":true},"how":"shown in a text","refused":null}
@@ -1767,6 +1768,7 @@
 {"call":{"task":["task_3"],"timeout_ms":"soon"},"how":"a text","refused":"`timeout_ms` is a number, and not \"soon\"."},
 {"call":{"task":["task_3"],"timeout_ms":true},"how":"a yes","refused":"`timeout_ms` is a number, and not true."},
 {"call":{"nobody_has_this":1,"task":["task_3"],"timeout_ms":600000},"how":"with a name that nobody has","refused":"There is no argument `nobody_has_this` here. There are: `task`, `agent`, `mail`, `time_ms`, `timeout_ms`."},
+{"call":{"mail":["mail_3"]},"how":"shown in a text","refused":null},
 {"call":{"mail":["mail_3"]},"how":"shown in a text","refused":null},
 {"call":{"mail":["mail_3"]},"how":"shown in a text","refused":null},
 {"call":{"mail":["mail_3"]},"how":"shown in a text","refused":null},

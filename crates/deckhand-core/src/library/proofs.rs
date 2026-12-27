@@ -4,6 +4,7 @@
 
 mod heads;
 mod lists;
+mod profiles;
 mod scans;
 mod scopes;
 

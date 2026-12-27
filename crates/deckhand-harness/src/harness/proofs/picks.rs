@@ -77,7 +77,7 @@ struct Case {
 /// The rule, tool by tool.
 impl Case {
     fn reads(&self) -> bool {
-        self.mode.map_or(self.role == "researcher", |mode| mode != "writer")
+        self.mode.is_some_and(|mode| mode != "writer")
     }
     fn starter_reads(&self) -> bool {
         [self.starter.0, self.asked.0].contains(&Confinement::ReadOnly)
@@ -95,10 +95,9 @@ impl Case {
         self.starter.1 && self.asked.1 && !self.excludes("bash") && (self.tools.is_none() || self.names("bash"))
     }
     fn may(&self, name: &str) -> bool {
-        let is_deckhands_own = self.role != "painters" && ASKS.contains(&name);
         let by_list = match self.tools {
-            Some(_) => self.names(name) || is_deckhands_own,
-            None if self.reads() || self.starter_reads() => READS.contains(&name) || ASKS.contains(&name) || self.role == "researcher" && WEB.contains(&name),
+            Some(_) => self.names(name),
+            None if self.reads() || self.starter_reads() => READS.contains(&name) || ASKS.contains(&name),
             None => true,
         };
         let by_bounds = match name {
@@ -190,7 +189,7 @@ fn nobody_has_more(every: usize) {
 fn what_is_picked_is_what_the_program_is_started_with() {
     let mut desk = desk();
     runs(&mut desk, &wish(1, Talk::New));
-    let (role, fields, has) = (line("reviewer"), ProfileFields::default(), Has { words: WORDS, tools: None, models: Models::Any });
+    let (role, fields, has) = (line("reviewer"), ProfileFields { mode: name_of("read-only"), ..ProfileFields::default() }, Has { words: WORDS, tools: None, models: Models::Any });
     let by = |asked: &Bounds| StartedBy::Agent { agent: agent(1), place: Reach::SameProject, beside: false, for_job: false, asked: Some(Box::new(asked.clone())) };
     let origin = |asked: &Bounds| policy::Origin::new(by(asked), Some(ProjectId::here(1)), Confinement::None, true);
     let profile = Profile { role: &role, builtin: true, fields: &fields };
@@ -209,9 +208,11 @@ fn what_is_picked_is_what_the_program_is_started_with() {
 fn a_named_tool_that_is_missing_refuses_the_start_and_a_tool_for_the_web_is_a_warning() {
     let without = |gone: &[&str]| ALL.into_iter().filter(|name| !gone.contains(name)).collect::<Vec<_>>();
     // (v1's cases of the researcher: no tool for the web, and two of them)
-    let none = plainly("researcher", true, &ProfileFields::default(), &without(&WEB)).unwrap();
+    let reads = ProfileFields { mode: name_of("read-only"), ..ProfileFields::default() };
+    let research = ProfileFields { tools: these(&["read", "search", "execute", "web", "agent_send", "wait"]), ..reads.clone() };
+    let none = plainly("researcher", true, &research, &without(&WEB)).unwrap();
     assert_eq!((only(&none), none.warnings.len()), (READS.into_iter().chain(ASKS).collect(), 4));
-    let two = plainly("researcher", true, &ProfileFields::default(), &without(&WEB[1..3])).unwrap();
+    let two = plainly("researcher", true, &research, &without(&WEB[1..3])).unwrap();
     assert!(only(&two).contains("web_search") && !only(&two).contains("source_check") && says(&two, "source_check") && !says(&two, "web_search"));
 
     let named = |tools: &[&str]| ProfileFields { tools: these(tools), ..ProfileFields::default() };
@@ -229,7 +230,7 @@ fn a_named_tool_that_is_missing_refuses_the_start_and_a_tool_for_the_web_is_a_wa
     missing("worker", true, &named(&[]), &without(&WEB), &["web"], &["web"]);
     missing("worker", true, &named(&["read"]), &ALL, &["read", "bash"], &["bash"]);
     missing("worker", true, &ProfileFields { without_tools: some(&["painter"]), ..ProfileFields::default() }, &ALL, &["painter"], &["painter"]);
-    missing("reviewer", true, &ProfileFields::default(), &ALL, &["edit"], &["edit"]);
+    missing("reviewer", true, &reads, &ALL, &["edit"], &["edit"]);
     let needs = lines(&["read", "web", "painter"]);
     assert!(picks("worker", true, &ProfileFields::default(), &Wants { tools: &needs, ..Wants::default() }, "", Some(&ALL), Models::Any).is_ok());
     // Nobody can tell which there are: that isn't none.
@@ -247,18 +248,18 @@ fn v1s_cases_choose_the_same_model() {
     const TWO: [&str; 2] = ["claude-bridge/claude-opus-5-5", PAID];
     type Row = (&'static str, &'static str, Option<bool>, &'static [&'static str], &'static str, &'static [&'static str], Option<&'static str>, &'static str);
     let cases: [Row; 12] = [
-        ("reviewer", "", None, &[], GEMINI, &ALL, Some(ALL[3]), ""),
+        ("reviewer", "", Some(true), &[], GEMINI, &ALL, Some(ALL[3]), ""),
         ("reviewer", GEMINI, Some(false), &[], GEMINI, &ALL, Some(GEMINI), ""),
-        ("reviewer", GEMINI, None, &[ALL[4]], "google/gemini-3-pro", &ALL, Some(ALL[4]), ""),
+        ("reviewer", GEMINI, Some(true), &[ALL[4]], "google/gemini-3-pro", &ALL, Some(ALL[4]), ""),
         ("worker", "missing/model-x", None, &[ALL[4], ALL[3]], GEMINI, &ALL, Some(ALL[4]), ""),
         ("worker", "inherit", None, &[], GEMINI, &ALL, None, ""),
         // (It is said besides, in the next and in the last three)
-        ("reviewer", "", None, &[], TWO[0], &TWO, None, "there is no other one"),
-        ("reviewer", "", None, &[PAID], TWO[0], &TWO, Some(PAID), ""),
+        ("reviewer", "", Some(true), &[], TWO[0], &TWO, None, "there is no other one"),
+        ("reviewer", "", Some(true), &[PAID], TWO[0], &TWO, Some(PAID), ""),
         // The rest of v1's rule, that its own test leaves out.
-        ("reviewer", "", None, &[], ALL[3], &["antigravity/default"], Some("antigravity/default"), ""),
+        ("reviewer", "", Some(true), &[], ALL[3], &["antigravity/default"], Some("antigravity/default"), ""),
         ("worker", "OPUS", None, &[], GEMINI, &ALL, Some(ALL[3]), ""),
-        ("reviewer", GEMINI, None, &[], GEMINI, &[GEMINI, "google/gemini-3-pro"], Some(GEMINI), "there is no other one"),
+        ("reviewer", GEMINI, Some(true), &[], GEMINI, &[GEMINI, "google/gemini-3-pro"], Some(GEMINI), "there is no other one"),
         ("worker", "missing/model-x", None, &[], GEMINI, &ALL, None, "There is no model missing/model-x"),
         // (v1 took the paid one here, though the user never wrote its provider)
         ("worker", "gpt-4o-mini", None, &[], TWO[0], &TWO, None, "paid for by use"),
@@ -446,14 +447,15 @@ fn only_nothing_said_and_zero_are_no_limit() {
 #[test]
 fn a_name_is_what_stands_between_the_blanks() {
     let all = lines(&["antigravity/gemini", " claude-bridge/opus ", "openai-codex/gpt", "acme/tiny"]);
-    let reviews = |starter: &str| picks("reviewer", true, &ProfileFields::default(), &Wants::default(), starter, None, Models::These(&all)).unwrap();
+    let reviewer = ProfileFields { other_provider: Some(true), ..ProfileFields::default() };
+    let reviews = |starter: &str| picks("reviewer", true, &reviewer, &Wants::default(), starter, None, Models::These(&all)).unwrap();
     let goes_to = |starter: &str| reviews(starter).model.map(|it| it.as_str().trim().to_string());
     assert_eq!((goes_to("   "), reviews("   ").warnings.len()), (None, 0), "nobody knows its starter's");
     assert_eq!(goes_to(" antigravity/gemini "), Some("claude-bridge/opus".into()));
     let not_openais = lines(&["openai-codex/gpt", "claude-bridge/opus"]);
-    let codex = picks("reviewer", true, &ProfileFields::default(), &Wants::default(), "5.3-Codex", None, Models::These(&not_openais)).unwrap();
+    let codex = picks("reviewer", true, &reviewer, &Wants::default(), "5.3-Codex", None, Models::These(&not_openais)).unwrap();
     assert_eq!(codex.model, name_of("claude-bridge/opus"), "it is of the same maker");
-    assert_eq!(picks("reviewer", true, &ProfileFields::default(), &Wants::default(), "claude-bridge-work/opus", None, Models::These(&not_openais)).unwrap().model, name_of("openai-codex/gpt"));
+    assert_eq!(picks("reviewer", true, &reviewer, &Wants::default(), "claude-bridge-work/opus", None, Models::These(&not_openais)).unwrap().model, name_of("openai-codex/gpt"));
 
     let fields = ProfileFields { model: name_of("openai-codex/gpt"), thinking: name_of("low"), ..ProfileFields::default() };
     let asks = |model: &str, thinking: &str| {
@@ -504,7 +506,7 @@ fn v1s_changed_profiles_come_to_the_same() {
     };
     let has: Vec<_> = ALL.into_iter().filter(|name| !WEB[1..].contains(name)).collect();
     let picked = plainly("researcher", true, &fields, &has).unwrap();
-    assert_eq!(only(&picked), ["read", "ls", "grep", "find", "edit", "web_search"].into_iter().chain(ASKS).collect());
+    assert_eq!(only(&picked), ["read", "ls", "grep", "find", "edit", "web_search"].into_iter().collect());
     assert_eq!((picked.tools.servers, picked.tools.without.contains("write")), (Some(OrAll::This(["blender".to_string()].into())), true));
     assert_eq!((picked.model, picked.thinking, picked.at_most), (fields.model.clone(), fields.thinking.clone(), Some(Duration::from_secs(45))));
     // (no shell among its tools)
@@ -520,21 +522,27 @@ fn name_of(it: &str) -> Option<Line> {
 }
 
 #[test]
-fn deckhands_own_four_are_as_their_templates_say_and_what_was_asked_for_comes_first() {
+fn templates_say_what_to_pick_and_what_was_asked_for_comes_first() {
     macro_rules! template {
         ($role:literal) => {
             ($role, include_str!(concat!("../../../../deckhand-protocol/templates/roles/", $role, ".md")))
         };
     }
     let given = |role: &str, builtin, fields: &ProfileFields, asked: &Wants<'_>| picks(role, builtin, fields, asked, "claude-bridge/opus", None, Models::Unread).unwrap();
-    for (role, text) in [template!("worker"), template!("reviewer"), template!("researcher"), template!("simplifier")] {
+    for (role, text) in [template!("worker"), template!("reviewer"), template!("researcher"), template!("simplifier"), template!("explorer")] {
         let says_it = |key: &str| text.lines().find_map(|line| line.strip_prefix(&format!("pi {key}: ")));
-        let picked = given(role, true, &ProfileFields::default(), &Wants::default());
+        let fields = ProfileFields {
+            mode: says_it("mode").map(line),
+            thinking: says_it("thinking").map(line),
+            other_provider: says_it("crossProvider").map(|value| value == "true"),
+            ..ProfileFields::default()
+        };
+        let picked = given(role, true, &fields, &Wants::default());
         assert_eq!(picked.thinking.as_ref().map(Line::as_str), says_it("thinking"), "{role}");
         assert_eq!(picked.bounds.confinement == Confinement::None, says_it("mode") == Some("writer"), "{role}");
         assert_eq!(says(&picked, "couldn't read which models"), says_it("crossProvider") == Some("true"), "{role}");
         assert_eq!((picked.at_most, picked.model), (None, None), "{role}");
-        // One of the user's own that has its name isn't one of the four.
+        // One of the user's own that has its name isn't one of the five.
         let mine = given(role, false, &ProfileFields::default(), &Wants::default());
         assert_eq!((mine.thinking, mine.bounds, mine.tools.only), (None, Bounds::none(), None), "{role}");
     }
@@ -545,10 +553,17 @@ fn deckhands_own_four_are_as_their_templates_say_and_what_was_asked_for_comes_fi
     assert_eq!((its.thinking, its.model), (fields.thinking.clone(), fields.model.clone()));
     assert_eq!((others.thinking, others.model), (Some(thinking.clone()), Some(model.clone())));
 }
-/// Whoever hands out a role says that it is one of Deckhand's, and not always what it may: then it only reads, whether it is known here or not.
+/// Switching a role's name or origin cannot grant a single tool.
 #[test]
-fn a_role_of_deckhands_only_writes_if_somebody_says_so() {
-    let reads = |role: &str, builtin| plainly(role, builtin, &ProfileFields::default(), &ALL).unwrap().bounds.confinement == Confinement::ReadOnly;
-    assert_eq!(["worker", "reviewer", "researcher", "simplifier", "explorer", "newer"].map(|role| reads(role, true)), [false, true, true, true, true, true]);
-    assert!(!reads("explorer", false), "one of the user's that only has the name");
+fn the_same_fields_give_the_same_rights_whatever_the_role() {
+    for mode in [None, name_of("writer"), name_of("read-only"), name_of("bad")] {
+        for tools in [None, these(&["read"])] {
+            let fields = ProfileFields { mode: mode.clone(), tools, ..ProfileFields::default() };
+            let mine = plainly("mine", false, &fields, &ALL).unwrap();
+            for role in ["worker", "reviewer", "researcher", "simplifier", "explorer", "newer"] {
+                let picked = plainly(role, true, &fields, &ALL).unwrap();
+                assert_eq!((&picked.bounds, &picked.tools), (&mine.bounds, &mine.tools));
+            }
+        }
+    }
 }

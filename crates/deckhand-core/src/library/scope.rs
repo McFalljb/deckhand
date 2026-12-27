@@ -136,6 +136,16 @@ impl Scope {
 
     /// `was`: the one that the file has. A folder that stays is written as it was.
     pub fn from_command(cx: &Cx<'_>, said: &OrAll<ToolScope>, was: Option<&Self>) -> Result<Self, Refusal> {
+        Self::from_fields(cx, said, was, true)
+    }
+    pub fn profile_folders(cx: &Cx<'_>, said: &OrAll<ThesePlaces>, was: Option<&Self>) -> Result<Option<Value>, Refusal> {
+        let OrAll::This(places) = said else { return Ok(None) };
+        places.check().map_err(|why| Refusal::new(ErrorCode::BadArguments, why))?;
+        let scope = ToolScope { projects: places.projects.clone(), folders: places.folders.clone(), harnesses: None, models: None };
+        let fields = Self::from_fields(cx, &OrAll::This(scope), was, false)?;
+        Ok(Some(Value::List(fields.folders.into_iter().map(|it| it.written).collect())))
+    }
+    fn from_fields(cx: &Cx<'_>, said: &OrAll<ToolScope>, was: Option<&Self>, csv: bool) -> Result<Self, Refusal> {
         let OrAll::This(said) = said else { return Ok(Self::default()) };
         let same = |fits: &dyn Fn(&Named) -> bool| was.and_then(|was| was.folders.iter().find(|it| fits(it))).cloned();
         let written = |at: &Place| at.told().into_string();
@@ -159,7 +169,7 @@ impl Scope {
         };
         let projects = said.projects.iter().flat_map(NonEmpty::as_slice).map(project);
         let folders: Vec<Named> = projects.chain(said.folders.iter().flat_map(NonEmpty::as_slice).map(folder)).collect::<Result<_, Refusal>>()?;
-        if let Some(bad) = folders.iter().find(|it| !is_plain(&it.at) && was.is_none_or(|was| !was.folders.contains(it))) {
+        if csv && let Some(bad) = folders.iter().find(|it| !is_plain(&it.at) && was.is_none_or(|was| !was.folders.contains(it))) {
             return Err(no_csv(&bad.at));
         }
         let models: Vec<Line> = said.models.clone().map(Into::into).unwrap_or_default();

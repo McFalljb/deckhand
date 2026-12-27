@@ -72,11 +72,18 @@ impl fmt::Debug for Order {
         write!(f, "{}", self.change)
     }
 }
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Route {
+    Follow,
+    Direct,
+    Archive,
+}
 pub(super) enum Todo {
     Whole {
         at: Place,
         was: Image,
         to: To,
+        route: Route,
         undoes: Option<Ours>,
     },
     Line {
@@ -117,6 +124,8 @@ pub(super) enum To {
     Kept(Place, Image),
     /// The text that is kept there, and stays there.
     Text(Place, Sha256),
+    /// An archived copy that stays on disk untouched when the change is undone.
+    Stay(Image),
 }
 pub(super) enum Text {
     New(Arc<[u8]>),
@@ -133,7 +142,7 @@ impl To {
         match self {
             Self::Nothing => Image::Nothing,
             Self::New(new) => Image::of_new(new),
-            Self::Kept(_, image) => *image,
+            Self::Kept(_, image) | Self::Stay(image) => *image,
             Self::Text(_, hash) => Image::File(*hash),
         }
     }
@@ -367,17 +376,17 @@ fn looks<'a>(files: &mut dyn Files, order: &'a Order, keeps: &mut Keeps) -> Resu
         // `keep`: what was there before. `leaves`: what will be there. Without that only what somebody else does there later couldn't be
         // taken back.
         let (piece, item, keep, leaves) = match todo {
-            Todo::Whole { at, was, to, undoes } => {
+            Todo::Whole { at, was, to, undoes, route } => {
                 let is = to.image();
                 let is_text = matches!((was, is), (Image::File(_), Image::File(_)));
-                let seen = if undoes.is_some() { exactly(files, at) } else { look(files, at, if is_text { Last::Followed } else { Last::Itself }) };
+                let seen = if *route != Route::Follow { exactly(files, at) } else { look(files, at, if is_text { Last::Followed } else { Last::Itself }) };
                 let Seen { at, is: thing, image, text } = seen?;
                 if image != *was {
                     return Err(Not { why: changed(&at), of: undoes.as_ref().map(|ours| (at, ours)) });
                 }
                 let at = named(files, at, thing.as_ref())?;
                 let leaves = match to {
-                    To::Nothing | To::New(New::Folder(_) | New::Link(_)) => None,
+                    To::Nothing | To::Stay(_) | To::New(New::Folder(_) | New::Link(_)) => None,
                     To::New(New::File(file)) => Some(file.text.to_vec()),
                     To::Kept(from, _) | To::Text(from, _) => {
                         let kept = look(files, from, Last::Itself)?;
@@ -390,13 +399,19 @@ fn looks<'a>(files: &mut dyn Files, order: &'a Order, keeps: &mut Keeps) -> Resu
                 // (what was moved is moved back, also if it is a text. And somebody else's file can be larger than any that is kept as a
                 // text: so an undo moves it away whole)
                 let is_whole = matches!(to, To::Kept(..)) || undoes.is_some() && text.as_ref().is_some_and(|text| fits(text).is_err());
-                let how = if is_text && !is_whole { How::Saved } else { How::Moved };
+                let how = if *route == Route::Archive {
+                    How::Archived
+                } else if is_text && !is_whole {
+                    How::Saved
+                } else {
+                    How::Moved
+                };
                 if how == How::Saved {
                     text.iter().chain(&leaves).try_for_each(|text| fits(text))?;
                 }
                 let from = if let To::Kept(from, _) = to { Some(from.clone()) } else { None };
-                let folders = missing_above(files, &at)?;
-                let item = thing.map(|is| Item { at: at.clone(), is });
+                let folders = if matches!(to, To::Stay(_)) { vec![] } else { missing_above(files, &at)? };
+                let item = thing.filter(|_| !matches!(to, To::Stay(_))).map(|is| Item { at: at.clone(), is });
                 (Piece::Whole { at, was: *was, is, how, from, folders }, item, text.filter(|_| how == How::Saved), leaves)
             }
             Todo::Line { at, was, to, stood, undoes } => {
@@ -566,11 +581,12 @@ impl Broke {
 }
 fn act_one(files: &mut dyn Files, kept: &Place, todo: &Todo, piece: &Piece, item: Option<&Item>) -> Result<Option<Put>, Broke> {
     match (todo, piece) {
+        (Todo::Whole { to: To::Stay(_), .. }, Piece::Whole { .. }) => Ok(None),
         (Todo::Whole { to, .. }, Piece::Whole { at, was, how: How::Saved, .. }) => {
             let text = match to {
                 To::New(New::File(file)) => file.text.clone(),
                 To::Text(from, hash) => Text::Kept(from.clone(), *hash).read(files, at)?.into(),
-                To::New(_) | To::Kept(..) | To::Nothing => unreachable!("it is a text for a text"),
+                To::New(_) | To::Kept(..) | To::Nothing | To::Stay(_) => unreachable!("it is a text for a text"),
             };
             let (dev, ino) = save(files, at, None, text, *was).map_err(Broke::of_save)?;
             // (if somebody was there since, it is theirs. If nobody can tell, nobody says that it is done)
@@ -588,7 +604,7 @@ fn act_one(files: &mut dyn Files, kept: &Place, todo: &Todo, piece: &Piece, item
             }
             let puts = |files: &mut dyn Files, new: &New| makes(files, at, new).map(Some);
             let done = match to {
-                To::Nothing => Ok(None),
+                To::Nothing | To::Stay(_) => Ok(None),
                 To::New(new) => puts(files, new),
                 To::Text(from, hash) => {
                     let text = Text::Kept(from.clone(), *hash).read(files, at)?;

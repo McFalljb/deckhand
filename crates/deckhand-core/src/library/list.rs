@@ -14,8 +14,8 @@ use deckhand_protocol::{
     command::{
         CommandArgs,
         library::{
-            AgentProfileList, AgentProfileListReply, NativeKind, NativeRow, ProfileEverywhere, ProfileFields, ProfileInProject, ProfileRow, ProfileScope, Shadow, SkillFiles, SkillList,
-            SkillListReply, SkillOrigin, SkillRow, SkillStatus,
+            AgentProfileList, AgentProfileListReply, NativeKind, NativeRow, ProfileEverywhere, ProfileInProject, ProfileRow, ProfileScope, Shadow, SkillFiles, SkillList, SkillListReply, SkillOrigin,
+            SkillRow, SkillStatus,
         },
     },
     error::{ErrorCode, Refusal},
@@ -30,14 +30,14 @@ use deckhand_protocol::{
 use super::{
     DECKHANDS_OWN, Library, Own, ROLES, STARTING_SKILLS,
     head::{self, Field, Head, Of, Value},
-    role,
+    profile, role,
     scan::{self, Contents, File, Known, Native, Root, Stands},
     scope::{For, Scope},
 };
 use crate::{
     activity,
     engine::{Cx, Handle, Outcome, Step, UnitNo, on},
-    memory,
+    ledger, memory,
     model::{Model, place::Place},
     policy,
     views::See,
@@ -251,12 +251,20 @@ pub fn for_search(model: &Model, who: &Caller) -> Vec<Searchable> {
 
 // ---- profiles
 
+pub(super) fn can_see_project(cx: &Cx<'_>, project: ProjectId) -> Result<(), Refusal> {
+    Reader::new(cx.see(), Some(project)).map(drop)
+}
+pub(super) fn can_change(cx: &Cx<'_>, file: &head::ProfileSays) -> bool {
+    Reader::new(cx.see(), None).is_ok_and(|reader| reader.has(file.scope.as_ref()) && !file.scope.as_ref().is_ok_and(|scope| scope.names_told(&reader.see, reader.only()).is_some()))
+}
+
 /// A profile of the user's, or one of Deckhand's roles.
 struct Profile<'a> {
     role: &'a str,
     /// It is only there.
     project: Option<ProjectId>,
     known: Option<&'a Known<head::ProfileSays>>,
+    archived: bool,
 }
 impl<'a> Profile<'a> {
     fn file(&self) -> Option<&'a File<head::ProfileSays>> {
@@ -269,27 +277,41 @@ impl<'a> Profile<'a> {
         static EVERYWHERE: Scope = Scope { folders: vec![], harnesses: vec![], models: vec![] };
         if self.known.is_none() { Ok(&EVERYWHERE) } else { self.file().map_or(Err(&NOBODYS), |file| file.says.scope.as_ref()) }
     }
-    /// What isn't said is as it came.
-    fn only_reads(&self) -> bool {
-        let as_came = role(self.role).filter(|_| self.is_builtin()).is_some_and(|it| it.only_reads);
-        self.file().map_or(as_came, |file| file.says.only_reads() || as_came && file.says.fields.mode.is_none())
-    }
     fn is_for(&self, harness: &HarnessId) -> bool {
         self.scope().is_ok_and(|scope| scope.is_for_harness(harness))
     }
     fn is_shadowed_by(&self, native: &NativeOne<'_>) -> bool {
-        native.kind == NativeKind::AgentProfile && native.name.eq_ignore_ascii_case(self.role) && native.harnesses().any(|it| self.is_for(it))
+        !self.archived && native.kind == NativeKind::AgentProfile && native.name.eq_ignore_ascii_case(self.role) && native.harnesses().any(|it| self.is_for(it))
     }
 }
 /// Deckhand's roles first, and then the others by their names. One of a project's that has the name of a role is none.
-fn profiles<'a>(reader: &Reader<'a>) -> Vec<Profile<'a>> {
-    let everywhere = reader.holds(&Root::Instructions).map(|holds| &holds.profiles);
-    let in_project = reader.place().and_then(|place| reader.holds(&Root::Project(place.clone()))).map(|holds| &holds.profiles);
-    let known = |role: &str| everywhere.and_then(|all| all.get(role));
-    let roles = ROLES.iter().map(|it| (it, known(it.name))).filter(|(it, known)| it.is_on || known.is_some()).map(|(it, known)| Profile { role: it.name, project: None, known });
-    let others = everywhere.into_iter().flatten().filter(|(name, _)| role(name).is_none()).map(|(name, known)| Profile { role: name, project: None, known: Some(known) });
-    let own = in_project.into_iter().flatten().filter(|(name, _)| role(name).is_none()).map(|(name, known)| Profile { role: name, project: reader.project, known: Some(known) });
-    let mut all: Vec<_> = roles.chain(others).chain(own).filter(|it| reader.has(it.scope())).collect();
+fn profiles<'a>(reader: &Reader<'a>, edit: Option<&Line>) -> Vec<Profile<'a>> {
+    let global = reader.holds(&Root::Instructions);
+    let project = reader.place().and_then(|place| reader.holds(&Root::Project(place.clone())));
+    let mut all = vec![];
+    for role in ROLES.iter() {
+        let known = global.and_then(|all| all.profiles.get(role.name));
+        let opens = reader.see.who.is_user() && edit.is_some_and(|it| it.as_str() == role.name);
+        if known.is_some() || (role.is_on || opens) && global.is_none_or(|all| !all.archived.contains_key(role.name)) {
+            all.push(Profile { role: role.name, project: None, known, archived: false });
+        }
+    }
+    for (holds, project) in [(global, None), (project, reader.project)] {
+        let Some(holds) = holds else { continue };
+        for (name, known) in &holds.profiles {
+            if role(name).is_none() {
+                all.push(Profile { role: name, project, known: Some(known), archived: false });
+            }
+        }
+        if reader.see.who.is_user() {
+            for (name, known) in &holds.archived {
+                if project.is_none() || role(name).is_none() {
+                    all.push(Profile { role: name, project, known: Some(known), archived: true });
+                }
+            }
+        }
+    }
+    all.retain(|it| reader.has(it.scope()) && reader.only().is_none_or(|who| for_a_start(reader.see.model, who, &Line::cleaned(it.role)).is_ok()));
     if reader.only().is_some() {
         // (the project's own stands before the user's of the same name)
         let own: Vec<_> = all.iter().filter(|it| it.project.is_some()).map(|it| it.role).collect();
@@ -299,29 +321,42 @@ fn profiles<'a>(reader: &Reader<'a>) -> Vec<Profile<'a>> {
 }
 fn profile_row(reader: &Reader<'_>, it: &Profile<'_>, natives: &[NativeOne<'_>], whole: bool) -> ProfileRow {
     let (see, file) = (&reader.see, it.file());
-    let mut fields = file.map(|file| file.says.fields.clone()).unwrap_or_default();
+    let builtin = role(it.role).filter(|_| it.is_builtin());
+    let customized = file.is_some_and(|file| builtin.is_none_or(|it| it.edited(&file.text)));
+    let shipped = builtin.filter(|_| !customized && it.known.is_none_or(|it| it.unread.is_none()));
+    let mut fields = profile::fields(it.role, file.map(|file| &file.says));
     fields.projects = it.scope().ok().and_then(|scope| scope.places_told(see, reader.only()));
     fields.harnesses = it.scope().ok().and_then(|scope| NonEmpty::new(scope.harnesses.clone())).map(|harnesses| OrAll::This(TheseHarnesses { harnesses }));
     let shadowed_by: Vec<_> = natives.iter().filter(|native| it.is_shadowed_by(native)).flat_map(|native| native.shadows(see, |harness| it.is_for(harness))).collect();
     let unread = it.known.and_then(|known| known.unread.as_ref()).map(|why| see.line(why));
-    let problems = file.into_iter().flat_map(|file| &file.says.problems).map(|why| Line::cleaned(why)).chain(unread).collect();
+    let newer = builtin.filter(|_| customized).and_then(|role| role.update(&file?.text, whole && see.only_here(()).is_some()));
+    let problems = file.into_iter().flat_map(|file| &file.says.problems).map(|why| Line::cleaned(why)).chain(unread).chain(newer).collect();
+    let text = if whole {
+        shipped.map(|it| Text::new(it.text).expect("a shipped profile")).or_else(|| file.and_then(|file| Text::new(&*reader.text(file, it.scope(), Of::Profile, Field::FOLDERS)).ok()))
+    } else {
+        None
+    };
     ProfileRow {
         role: Line::cleaned(it.role),
         scope: it.project.map_or(ProfileScope::Everywhere(ProfileEverywhere {}), |project| ProfileScope::Project(ProfileInProject { project })),
         builtin: it.is_builtin(),
-        customized: it.known.is_some(),
-        read_only: it.only_reads(),
+        customized,
+        read_only: fields.mode.as_ref().is_some_and(|mode| mode.as_str() == head::READS),
         fields,
-        tokens: tokens(file.map_or("", |file| &file.text)),
+        tokens: tokens(shipped.map_or_else(|| file.map_or("", |file| &*file.text), |it| it.text)),
         problems,
         path: file.and_then(|file| see.host(&file.at)),
         title: file.and_then(|file| file.says.title.clone()),
-        archived: None,
-        hash: file.map(|file| file.hash),
-        text: file.filter(|_| whole).and_then(|file| Text::new(&*reader.text(file, it.scope(), Of::Profile, Field::FOLDERS)).ok()),
-        default_text: None,
+        archived: file.filter(|_| it.archived).map(|it| it.written),
+        hash: file.map(|file| file.hash).or_else(|| it.known.is_none().then(|| ledger::Image::Nothing.hash())),
+        text,
+        default_text: builtin.filter(|_| whole).and_then(|it| Text::new(it.text).ok()),
         shadowed_by: Some(shadowed_by).filter(|all| !all.is_empty()),
     }
+}
+
+fn held(model: &Model, holds: &Contents, role: &str) -> bool {
+    profile::paths(holds, role).is_some_and(|(active, archive)| ledger::is_open(model, &active) || ledger::is_open(model, &archive))
 }
 
 /// The profile that an agent of this harness starts with in this project. **What nobody can read right now starts nobody,** also in the place
@@ -331,10 +366,8 @@ pub fn for_a_start(model: &Model, who: &For, role: &Line) -> Result<super::Profi
     let name = role.as_str();
     let ours = super::role(name);
     let is_ours = ours.is_some();
-    // (what a role may comes with it: whoever starts it hears of that, and doesn't have to know the role)
-    let with_its_mode = |fields: ProfileFields| ProfileFields { mode: fields.mode.or_else(|| ours.filter(|it| it.only_reads).map(|_| Line::cleaned(head::READS))), ..fields };
     let project = who.place.clone().map(Root::Project).filter(|_| !is_ours);
-    let mut others = vec![];
+
     for root in project.into_iter().chain([Root::Instructions]) {
         // (without a main folder, there is none of the user's)
         let is_there = matches!(root, Root::Project(_)) || model[Library].folders.iter().any(|(_, all)| all.instructions.is_some());
@@ -344,11 +377,16 @@ pub fn for_a_start(model: &Model, who: &For, role: &Line) -> Result<super::Profi
             Some(it) if it.is_fresh() => &it.holds,
             _ => return Err(not_now("The profiles are still being read. Try it again.".into())),
         };
+        if held(model, holds, name) {
+            return Err(not_now("This profile is being changed.".into()));
+        }
         let Some(known) = holds.profiles.get(name) else {
+            if is_ours && holds.archived.contains_key(name) {
+                return Err(Refusal::new(ErrorCode::NotFound, "This profile is switched off."));
+            }
             if let Some(why) = stands.filter(|it| it.missed).and_then(|it| it.problem.as_ref()) {
                 return Err(not_now(format!("Nobody can tell whether the user has a profile {role}. {}", why.told())));
             }
-            others.extend(holds.profiles.iter().filter(|(_, it)| it.file.as_ref().is_some_and(|file| file.says.scope.as_ref().is_ok_and(|scope| scope.holds(who)))).map(|(name, _)| name.clone()));
             continue;
         };
         let file = match (&known.file, &known.unread) {
@@ -357,17 +395,16 @@ pub fn for_a_start(model: &Model, who: &For, role: &Line) -> Result<super::Profi
         };
         let is_for = file.says.scope.as_ref().map_err(|_| not_now(format!("Where the profile {role} is offered can't be read, so nobody gets it.")))?;
         if is_for.holds(who) {
-            return Ok(super::Profile { role: role.clone(), builtin: is_ours, fields: with_its_mode(file.says.fields.clone()) });
+            return Ok(super::Profile { role: role.clone(), builtin: is_ours, fields: profile::fields(name, Some(&file.says)) });
         }
         if is_ours {
             return Err(Refusal::new(ErrorCode::NotFound, format!("The user offers the profile {role} to other harnesses or projects.")));
         }
     }
     if ours.is_some_and(|it| it.is_on) {
-        return Ok(super::Profile { role: role.clone(), builtin: true, fields: with_its_mode(ProfileFields::default()) });
+        return Ok(super::Profile { role: role.clone(), builtin: true, fields: profile::fields(name, None) });
     }
-    let there: Vec<_> = ROLES.iter().filter(|it| it.is_on).map(|it| it.name.into()).chain(others).collect();
-    Err(Refusal::new(ErrorCode::NotFound, format!("There is no profile {role}. These are there: {}.", there.join(", "))))
+    Err(Refusal::new(ErrorCode::NotFound, format!("There is no profile {role} here.")))
 }
 
 // ---- what harnesses have themselves
@@ -466,7 +503,7 @@ struct Lists {
 }
 fn lists(reader: &Reader<'_>, asks: &Asked<'_>) -> Lists {
     let see = &reader.see;
-    let (skills, profiles, natives) = (skills(reader, asks), profiles(reader), natives(reader));
+    let (skills, profiles, natives) = (skills(reader, asks), profiles(reader, asks.role), natives(reader));
     let skill_rows: Vec<_> = skills.iter().map(|it| skill_row(reader, it, &natives, asks.skill == Some(&it.id))).collect();
     let profile_rows: Vec<_> = profiles.iter().map(|it| profile_row(reader, it, &natives, asks.role.is_some_and(|role| role.as_str() == it.role))).collect();
     // (by what they are, and never by the rows: whoever is elsewhere is told no path, and then two are alike there)
@@ -600,7 +637,7 @@ impl List for AgentProfileList {
             }
         }
         all.native.retain(|it| it.kind == NativeKind::AgentProfile);
-        Ok(AgentProfileListReply { profiles: all.profiles, native: all.native, templates: vec![], as_of: all.as_of, problem })
+        Ok(AgentProfileListReply { profiles: all.profiles, native: all.native, templates: profile::templates(), as_of: all.as_of, problem })
     }
 }
 

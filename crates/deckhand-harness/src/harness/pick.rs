@@ -97,30 +97,14 @@ pub struct Tools {
     pub servers: Option<OrAll<BTreeSet<String>>>,
 }
 
-/// What Deckhand's own five are if the user says nothing else, as in their templates.
-struct Own {
-    role: &'static str,
-    mode: &'static str,
-    thinking: &'static str,
-    other_provider: bool,
-}
-const OWN: [Own; 5] = [
-    Own { role: "worker", mode: "writer", thinking: "medium", other_provider: false },
-    Own { role: "reviewer", mode: "read-only", thinking: "high", other_provider: true },
-    Own { role: "researcher", mode: "read-only", thinking: "high", other_provider: false },
-    Own { role: "simplifier", mode: "read-only", thinking: "high", other_provider: false },
-    Own { role: "explorer", mode: "read-only", thinking: "medium", other_provider: false },
-];
-/// With these it asks whoever started it. One of Deckhand's own always has them.
+/// Among the default tools for a reading profile, unless it names tools of its own.
 const ASKS: [&str; 2] = ["agent_send", "wait"];
 
 /// `starter`: the model of whoever starts it. `rights`: what it would have if it began with these bounds (`policy::would`).
 pub fn pick(profile: &Profile<'_>, asked: &Wants<'_>, starter: Option<&Line>, has: &Has<'_>, rights: impl Fn(&Bounds) -> Result<AgentRights, Refusal>) -> Result<Picked, Refusal> {
     let (fields, mut warnings) = (profile.fields, vec![]);
-    let own = OWN.iter().find(|own| profile.builtin && own.role == profile.role.as_str());
-    // (only a mode that isn't there is the usual one. One of Deckhand's own that isn't known here only reads)
-    let usual = own.map_or(if profile.builtin { "read-only" } else { "writer" }, |own| own.mode);
-    let mode = fields.mode.as_ref().map_or(usual, |mode| mode.as_str().trim()).to_lowercase();
+    // `library` supplies the starting point's fields. Neither a role's name nor its origin confers rights.
+    let mode = fields.mode.as_ref().map_or("writer", |mode| mode.as_str().trim()).to_lowercase();
     if !["writer", "read-only"].contains(&mode.as_str()) {
         warnings.push(format!("The mode of {} can't be read, so it only reads.", profile.role));
     }
@@ -143,17 +127,15 @@ pub fn pick(profile: &Profile<'_>, asked: &Wants<'_>, starter: Option<&Line>, ha
         warnings.push(format!("{} only reads this time, since whoever starts it wants that or can't do more.", profile.role));
     }
 
-    if let Some(only) = &mut tools.only {
-        only.extend(own.iter().flat_map(|_| ASKS.map(String::from)));
-    } else if only_reads {
-        let words = ["read", "search", "execute"].into_iter().chain(own.filter(|own| own.role == "researcher").map(|_| "web")).chain(ASKS);
+    if tools.only.is_none() && only_reads {
+        let words = ["read", "search", "execute"].into_iter().chain(ASKS);
         tools.only = Some(words.flat_map(|word| has.names(word)).collect());
     }
     tools.keeps_to(may.bounds.shell, only_reads, could_write, has, &mut warnings);
     tools.are_there(profile, named, asked.tools, has, &mut warnings)?;
     tools.servers = servers(fields, &tools.without, only_reads, could_write);
-    let model = model(fields, own, asked, starter, has.models, &mut warnings)?;
-    let thinking = asked.thinking.into_iter().chain(&fields.thinking).find(|it| said(it).is_some()).cloned().or_else(|| own.map(|own| Line::cleaned(own.thinking)));
+    let model = model(fields, asked, starter, has.models, &mut warnings)?;
+    let thinking = asked.thinking.into_iter().chain(&fields.thinking).find(|it| said(it).is_some()).cloned();
     let at_most = fields.timeout_ms.map(|ms| ms.get()).filter(|ms| *ms > 0).map(Duration::from_millis);
     let may_start_agents = fields.may_start_agents == Some(true);
     Ok(Picked { model, thinking, tools, bounds, at_most, may_start_agents, warnings: warnings.iter().map(|it| Line::cleaned(it)).collect() })
@@ -307,7 +289,7 @@ fn settle(name: &str, starter: Option<&str>, models: Models<'_>) -> Result<Line,
         None => Refusal::new(ErrorCode::NotFound, format!("There is no model {name}.")),
     })
 }
-fn model(fields: &ProfileFields, own: Option<&Own>, asked: &Wants<'_>, starter: Option<&Line>, models: Models<'_>, warnings: &mut Vec<String>) -> Result<Option<Line>, Refusal> {
+fn model(fields: &ProfileFields, asked: &Wants<'_>, starter: Option<&Line>, models: Models<'_>, warnings: &mut Vec<String>) -> Result<Option<Line>, Refusal> {
     let is_starters = |name: &str| name.eq_ignore_ascii_case("inherit");
     let starter = starter.and_then(said);
     let written: Vec<_> = fields.model.iter().chain(fields.fallback_models.iter().flatten()).filter_map(said).filter(|name| !is_starters(name)).collect();
@@ -318,7 +300,7 @@ fn model(fields: &ProfileFields, own: Option<&Own>, asked: &Wants<'_>, starter: 
         return if is_starters(name) { Ok(None) } else { settle(name, starter, models).map(Some) };
     }
     let found: Vec<_> = written.iter().map(|name| settle(name, starter, models)).collect();
-    if let Some(starter) = starter.filter(|_| fields.other_provider.unwrap_or(own.is_some_and(|own| own.other_provider))) {
+    if let Some(starter) = starter.filter(|_| fields.other_provider == Some(true)) {
         let is_other = |model: &&Line| made_by(model.as_str()).0 != made_by(starter).0;
         let all = if let Models::These(all) = models { all } else { &[] };
         // (a real one before `/default`)

@@ -341,7 +341,11 @@ fn sent_is_generated(messages: u64, examples: usize) {
         read_client(&write(&example)).unwrap_or_else(|why| panic!("{why:?}\n{example}"));
     }
     assert_eq!(commands.len(), CommandName::ALL.len(), "each was there");
-    for example in schema.examples(&core, examples) {
+    for mut example in schema.examples(&core, examples) {
+        // (it passes commands on, too)
+        if let Some(command) = example.get_mut("what").and_then(|what| what.get_mut("command")) {
+            as_checked(command);
+        }
         assert!(matches!(read_core(&write(&example)), Ok(FromCore::Message(_))), "{:?}\n{example}", read_core(&write(&example)));
     }
 }

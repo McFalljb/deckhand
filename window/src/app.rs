@@ -27,9 +27,10 @@ use deckhand_protocol::settings::{Appearance as Look, Setting};
 use deckhand_protocol::text::Line;
 use deckhand_protocol::view::{MachineState, Mark, StartState, StartView, Views, ViewsDelta};
 use deckhand_shell::{DeckhandAssets, Origin, Shell, ShellEvent, ShellOptions, Watch};
+use deckhand_shown::questions::{Question, Questions, Ticket};
 use deckhand_shown::tabs::Key;
 use deckhand_shown::{Askers, CoreIs, Moved as Differs, Step};
-use deckhand_wire::request::{Appearance, NotifyMeta};
+use deckhand_wire::request::Appearance;
 use deckhand_wire::watcher::Moved;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -54,6 +55,7 @@ use crate::watch::FileWatch;
 mod asked;
 #[cfg(unix)]
 mod link;
+mod notices;
 #[cfg(all(test, unix))]
 mod stand_in;
 #[cfg(all(test, unix))]
@@ -270,6 +272,8 @@ pub struct DeckhandApp {
     asked: HashMap<RequestId, Asked>,
     /// whose script asked for each of them, and so whose each question of the core is
     askers: Askers<Origin>,
+    questions: Questions,
+    notices: Vec<(os::About, Option<String>)>,
     /// a command that ends the core, until the user has said what becomes of the job that is written
     ending: Option<(Command, After, Origin)>,
     /// how often the user went through the search's results
@@ -438,6 +442,8 @@ impl DeckhandApp {
                 snapshot: CoreSnapshot::default(),
                 asked: HashMap::new(),
                 askers: Askers::default(),
+                questions: Questions::default(),
+                notices: Vec::new(),
                 ending: None,
                 search_steps: 0,
                 launch,
@@ -658,26 +664,6 @@ impl DeckhandApp {
     fn follow_motion(&self, cx: &mut App) {
         let still = self.machine.reduces_motion();
         deckhand_kit::set_preferences(|p| p.system_reduces_motion = still, cx);
-    }
-
-    /// The user clicked a notification, or wrote a reply in it. To what it is about the window can't go yet (W2-I T2): a
-    /// reply is given back, so that nothing that was typed is lost.
-    fn notice_answered(&mut self, response: &SystemNotificationResponse, cx: &mut Context<Self>) {
-        match response.typed() {
-            Some((_, text)) => self.reply_failed(text.to_owned(), "answer in Deckhand", cx),
-            None => cx.activate(true),
-        }
-    }
-
-    /// The reply did not arrive: that is said also to who does not look at the window, and the text is there
-    /// to be copied.
-    fn reply_failed(&mut self, text: String, why: &str, cx: &mut Context<Self>) {
-        self.machine.notify("Reply not sent", why, &NotifyMeta::default(), "", self.seen.active, cx);
-        let (said, this) = (format!("Reply not sent: {why}"), cx.weak_entity());
-        self.in_window(cx, move |_, window, cx| {
-            let copy = move |_: &mut Window, cx: &mut App| drop(this.update(cx, |this, cx| this.machine.clipboard_set(&text, cx)));
-            Toast::new(Tone::Danger, said).action("Copy Reply", copy).show(window, cx);
-        });
     }
 
     // ---- the editor's settings ----
@@ -1398,13 +1384,13 @@ impl DeckhandApp {
             Prompt::Quit(notice) if yes => self.leave(notice, window, cx),
             Prompt::Quit(_) => {
                 if let Some(command) = answer.command() {
-                    self.command(commands::command(command), After::Nothing, cx);
+                    self.command(command, After::Nothing, cx);
                 }
             }
             #[cfg(unix)]
             Prompt::Core(CoreQuestion::KeepsStopping { .. }) if yes => self.goes_back(cx),
-            // nothing opens the others until they are on the core's views (W2-I T2)
-            Prompt::Core(_) | Prompt::Confirmation(_) | Prompt::ModReview(_) | Prompt::ModPrompt(_) => {}
+            Prompt::Core(_) => {}
+            _ => self.decide(answer, cx),
         }
         self.follow_deciding(cx);
     }
@@ -1549,6 +1535,8 @@ impl DeckhandApp {
             self.shell.update(cx, |shell, cx| shell.set_ui(ui, cx));
         }
         self.connection = connection;
+        self.show_questions(cx);
+        self.follow_notices(cx);
         self.update_menus(cx);
     }
 
@@ -1652,13 +1640,18 @@ impl DeckhandApp {
     /// The window does what is different now ([`Shell::step`]), beside what the panels show of it.
     fn steps(&mut self, step: &Step, cx: &mut Context<Self>) {
         if step.anew {
-            self.askers.anew();
+            self.askers = Askers::default();
             self.in_window(cx, |this, window, cx| this.inspect.update(cx, |inspect, cx| inspect.other_core(window, cx)));
         }
         let moved = |is: fn(&ViewsDelta) -> bool| match &step.moved {
             Differs::Whole => true,
             Differs::Part(moved) => is(moved),
         };
+        if moved(|it| it.confirmations.is_some() || it.plugins.is_some()) {
+            let shell = self.shell.read(cx);
+            self.questions.step(shell.shown().core().expect("a whole revision"), shell.views());
+            self.show_questions(cx);
+        }
         if moved(|it| it.sessions.is_some() || it.projects.is_some() || it.workspaces.is_some() || it.atlas.is_some() || it.settings.is_some() || it.desk.is_some()) {
             self.dress(cx);
         }

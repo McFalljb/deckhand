@@ -7,8 +7,9 @@
 
 use deckhand_os::places::{self, Choice as ChosenCores};
 use deckhand_protocol::command::agents::Tone as Said;
+use deckhand_protocol::command::desk::{Done, NoticePost};
 use deckhand_protocol::error::{ErrorCode, Refusal};
-use deckhand_protocol::message::{CallWhat, CoreMessage, Facts, PaneRoom};
+use deckhand_protocol::message::{CallWhat, CoreMessage, Facts, Final, PaneRoom};
 use deckhand_protocol::text::Line;
 use deckhand_session::{Door, LinkIs, News, Over, Seen, Session, Waits};
 use deckhand_trust::core_peer_check;
@@ -172,6 +173,13 @@ impl DeckhandApp {
                     self.toast(tone, it.text.to_string(), cx);
                 }
                 News::Call(called) => {
+                    if let CallWhat::Notify(notice) = &called.what {
+                        self.notify_user(notice, cx);
+                        if let Some(core) = &self.core {
+                            core.session.borrow_mut().answer(called, Final::ok::<NoticePost>(&Done {}));
+                        }
+                        continue;
+                    }
                     let mut left = Some(called);
                     self.with_tabs(cx, |tabs, views, cx| left = left.take().and_then(|called| tabs.is_asked(called, views, cx)));
                     let Some(called) = left else { continue };
@@ -207,7 +215,6 @@ impl DeckhandApp {
                     eprintln!("deckhand: connected core_version={} core={}", info.version, info.core_id);
                 }
                 self.offered_previous = false;
-                self.machine.core.clone_from(&info.core_id);
                 self.set_connection(ConnectionState::Connected(info), cx);
                 self.with_tabs(cx, |tabs, _, cx| tabs.link_is(Some(its), cx));
                 self.dress(cx); // (without a link nothing waits for the user, and the views can be the same ones as before)

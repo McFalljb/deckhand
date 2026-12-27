@@ -5,7 +5,14 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use deckhand_wire::request::{Appearance, NotifyMeta};
+use deckhand_protocol::{
+    command::desk::NoticeKind,
+    id::{ConversationId, MachineId, StoreEpoch},
+    message::Notify,
+    number::Serial,
+};
+use deckhand_shown::{CoreIs, questions::conversation};
+use deckhand_wire::request::Appearance;
 use deckhand_wire::version::version_parse;
 use gpui_kit::{App, SharedString, SystemNotification, SystemNotificationAction};
 #[cfg(not(target_os = "macos"))]
@@ -158,76 +165,44 @@ fn may_open(url: &str) -> bool {
     scheme.is_some_and(|(scheme, rest)| !rest.is_empty() && matches!(scheme.as_str(), "http" | "https" | "mailto")) && !url.contains(|c: char| c.is_control() || c.is_whitespace())
 }
 
-/// What a notification is about: its tag carries it, so that a click finds its way after a restart too.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// A click can start a fresh window. The system carries typed identities, never a command or a token.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct About {
-    /// The core it came from, as its hello says it: another gives the same numbers to other sessions.
-    pub core: String,
-    pub session: u64,
-    pub tab: u64,
-    /// The conversation in that tab then: the next one there
-    /// has questions with the same names.
-    pub conversation: String,
-    pub kind: String,
-    /// The one open question it is about, which takes free text (`notice_notify_meta`, src/core), and
-    /// its revision then. "": none.
-    pub item: String,
-    pub rev: u64,
-    /// The words of that question ([`About::words`]): what the window has of its views can be newer than what it
-    /// has of State, where the conversation is.
-    pub asked: u64,
+    machine: MachineId,
+    store: StoreEpoch,
+    epoch: Serial,
+    pub conversation: Option<ConversationId>,
+    pub notice: Notify,
 }
-
 impl About {
-    /// `body`: a notification's, which has the question after these words (`notify_os`, src/core/notify.odin).
-    pub fn words(body: &str) -> u64 {
-        let mut hasher = std::hash::DefaultHasher::new();
-        std::hash::Hash::hash(body, &mut hasher);
-        std::hash::Hasher::finish(&hasher)
+    pub fn new(core: CoreIs, views: &deckhand_protocol::view::Views, notice: &Notify) -> Self {
+        let CoreIs { machine, store, epoch } = core;
+        let mut notice = notice.clone();
+        // The title and body have their own place, not in a system identifier.
+        notice.title = deckhand_protocol::text::Line::cleaned("");
+        notice.body = notice.title.clone();
+        Self { machine, store, epoch, conversation: conversation(views, &notice), notice }
     }
-
-    /// Whether it is this question that was asked.
-    pub fn asks(&self, title: &str) -> bool {
-        self.asked == Self::words(&format!("Waiting for you: {title}"))
+    pub fn core(&self) -> CoreIs {
+        CoreIs { machine: self.machine, store: self.store, epoch: self.epoch }
     }
-
-    pub fn of(meta: &NotifyMeta, body: &str, core: &str, conversation: &str) -> Self {
-        let kind = if meta.job_id.is_empty() { &meta.kind } else { "job" };
-        let item = if meta.action_item_rev == 0 { "" } else { &meta.action_item_id };
-        let asked = if item.is_empty() { 0 } else { Self::words(body) };
-        Self { core: core.into(), session: meta.session_id, tab: meta.tab_id, conversation: conversation.into(), kind: kind.into(), item: item.into(), rev: meta.action_item_rev, asked }
+    pub fn tag(&self, once: u64) -> SharedString {
+        let thread = match self.notice.session {
+            Some(session) => format!("deckhand.session.{session}"),
+            None if self.notice.job.is_some() => "deckhand.jobs".into(),
+            None => "deckhand.general".into(),
+        };
+        SystemNotification::tag_in(&thread, &serde_json::to_string(&(std::process::id(), once, self)).expect("a notification tag"))
     }
-
-    /// `once` makes the tag one of its own: a notification with the tag of another takes its place.
-    pub fn tag(&self, once: &str) -> SharedString {
-        let Self { core, session, tab, conversation, kind, item, rev, asked } = self;
-        SystemNotification::tag_in(&self.thread(), &format!("{core}|{session}|{tab}|{kind}|{once}|{rev}|{asked}|{conversation}|{item}"))
-    }
-
-    /// None: another's, or one that an earlier version showed, of which nobody can say what it is about.
     pub fn of_tag(tag: &str) -> Option<Self> {
-        let (_, tag) = SystemNotification::thread_of(tag)?;
-        let mut parts = tag.splitn(9, '|');
-        let mut next = || parts.next();
-        let (core, session, tab, kind) = (next()?.into(), next()?.parse().ok()?, next()?.parse().ok()?, next()?.into());
-        next()?;
-        Some(Self { core, session, tab, kind, rev: next()?.parse().ok()?, asked: next()?.parse().ok()?, conversation: next()?.into(), item: next()?.into() })
+        let (_, body) = SystemNotification::thread_of(tag)?;
+        serde_json::from_str::<(u32, u64, Self)>(body).ok().map(|(_, _, about)| about)
     }
-
-    /// What it is shown together with.
-    fn thread(&self) -> String {
-        match self.kind.as_str() {
-            _ if self.session != 0 => format!("deckhand.session.{}", self.session),
-            "job" => "deckhand.jobs".into(),
-            "atlas" => "deckhand.atlas".into(),
-            _ => "deckhand.general".into(),
-        }
-    }
-
     fn actions(&self) -> Vec<SystemNotificationAction> {
-        // (elsewhere it would be a button that takes no text)
-        let reply = (cfg!(target_os = "macos") && !self.item.is_empty() && !self.conversation.is_empty()).then(|| SystemNotificationAction::with_input("reply", "Reply", "Type a reply…"));
-        let leads = self.session != 0 || matches!(self.kind.as_str(), "job" | "atlas");
+        let n = &self.notice;
+        let takes_text = n.kind != NoticeKind::Plugin && self.conversation.is_some() && matches!((n.ask, &n.item, n.rev), (Some(_), None, None) | (None, Some(_), Some(_)));
+        let reply = (cfg!(target_os = "macos") && takes_text).then(|| SystemNotificationAction::with_input("reply", "Reply", "Type a reply…"));
+        let leads = n.session.is_some() || n.job.is_some() || n.tab.is_some();
         reply.into_iter().chain(leads.then(|| SystemNotificationAction { id: "open".into(), label: "Open".into() })).collect()
     }
 }
@@ -247,8 +222,6 @@ pub struct Machine {
     /// ...and the last path shown in the Finder
     #[cfg(feature = "test-hooks")]
     pub revealed: String,
-    /// whose notifications it shows ([`About::core`])
-    pub core: String,
     /// what a quiet one would have done
     #[cfg(test)]
     pub did: Vec<String>,
@@ -266,7 +239,6 @@ impl Machine {
             opened: String::new(),
             #[cfg(feature = "test-hooks")]
             revealed: String::new(),
-            core: String::new(),
             #[cfg(test)]
             did: Vec::new(),
         }
@@ -520,18 +492,16 @@ impl Machine {
     }
 
     /// Shows a notification. GPUI does it beside this thread, and not at all outside of a bundle. `active`:
-    /// Deckhand is in front, where only what is asked for always (`meta.front`) shows.
-    pub fn notify(&mut self, title: &str, body: &str, meta: &NotifyMeta, conversation: &str, active: bool, cx: &App) {
-        if active && !meta.front {
+    /// Deckhand is in front, where only what was requested even in front shows.
+    pub fn notify(&mut self, title: &str, body: &str, about: Option<&About>, active: bool, cx: &App) {
+        let front = about.is_some_and(|a| a.notice.in_front);
+        if active && !front || self.hush(if front { "notify (front)" } else { "notify" }, &format!("{title} - {body}")) {
             return;
         }
         self.notified += 1;
-        if self.hush(if meta.front { "notify (front)" } else { "notify" }, &format!("{title} - {body}")) {
-            return;
-        }
-        let about = About::of(meta, body, &self.core, conversation);
-        let tag = about.tag(&format!("{}.{}", std::process::id(), self.notified));
-        cx.show_system_notification(SystemNotification { tag, title: title.to_owned().into(), body: body.to_owned().into(), actions: about.actions() });
+        let tag = about.map_or_else(|| SystemNotification::tag_in("deckhand.general", &format!("{}.{}", std::process::id(), self.notified)), |a| a.tag(self.notified));
+        let actions = about.map(About::actions).unwrap_or_default();
+        cx.show_system_notification(SystemNotification { tag, title: title.to_owned().into(), body: body.to_owned().into(), actions });
     }
 
     #[cfg(all(test, target_os = "macos"))]
@@ -597,6 +567,16 @@ mod tests {
         assert_eq!(machine.did, ["open https://a.test"]);
     }
 
+    fn notification() -> About {
+        let n = serde_json::from_value(
+            serde_json::json!({"kind":"waiting","title":"Title","body":"Question","shown":true,"in_front":false,"sound":"none","session":"ses_3","tab":"tab_7","agent":"agt_1","item":"q|1","rev":2}),
+        )
+        .unwrap();
+        let mut a = About::new(CoreIs::nobodys(), &serde_json::from_str("{}").unwrap(), &n);
+        a.conversation = Some("conv_p".parse().unwrap());
+        a
+    }
+
     #[test]
     fn a_quiet_machine_does_nothing_and_says_what_it_would() {
         let dir = tempfile::tempdir().unwrap();
@@ -607,10 +587,11 @@ mod tests {
             m.sound("Tink");
             m.sound("none");
             m.sound("");
-            let always = NotifyMeta { front: true, ..Default::default() };
-            m.notify("a", "in front", &NotifyMeta::default(), "", true, cx);
-            m.notify("b", "behind", &NotifyMeta::default(), "", false, cx);
-            m.notify("c", "always", &always, "", true, cx);
+            let mut always = notification();
+            always.notice.in_front = true;
+            m.notify("a", "in front", None, true, cx);
+            m.notify("b", "behind", None, false, cx);
+            m.notify("c", "always", Some(&always), true, cx);
         });
         assert_eq!(machine.did, [format!("reveal {path}"), "sound Tink".into(), "notify b - behind".into(), "notify (front) c - always".into()]);
     }
@@ -623,21 +604,26 @@ mod tests {
         cx.update(|cx| {
             cx.set_app_identity(APP_ID, "Deckhand");
             let mut machine = Machine::new(false);
-            machine.notify("Fix login", "waits for you", &NotifyMeta { session_id: 3, kind: "waiting".into(), ..Default::default() }, "p", false, cx);
-            machine.notify("Done", "", &NotifyMeta::default(), "", false, cx);
-            let asks = NotifyMeta { session_id: 3, tab_id: 7, action_item_id: "q|1".into(), action_item_rev: 2, ..Default::default() };
-            machine.notify("Which one?", "", &asks, "p", false, cx);
-            machine.notify("Whose?", "", &asks, "", false, cx);
-            machine.notify("Nightly", "", &NotifyMeta { job_id: "j".into(), ..Default::default() }, "", false, cx);
+            let mut about = notification();
+            about.notice.item = None;
+            machine.notify("Fix login", "waits for you", Some(&about), false, cx);
+            machine.notify("Done", "", None, false, cx);
+            about = notification();
+            machine.notify("Which one?", "", Some(&about), false, cx);
+            about.conversation = None;
+            machine.notify("Whose?", "", Some(&about), false, cx);
+            about.notice.session = None;
+            about.notice.job = Some("job_nightly".parse().unwrap());
+            machine.notify("Nightly", "", Some(&about), false, cx);
         });
         let shown: Vec<_> = cx.shown_system_notifications().into_iter().map(|n| (n.title.to_string(), SystemNotification::thread_of(&n.tag).unwrap().0.to_owned(), n.actions)).collect();
         let (open, reply) = (SystemNotificationAction { id: "open".into(), label: "Open".into() }, SystemNotificationAction::with_input("reply", "Reply", "Type a reply…"));
         let asks = if cfg!(target_os = "macos") { vec![reply, open.clone()] } else { vec![open.clone()] };
         let want = [
-            ("Fix login".into(), "deckhand.session.3".into(), vec![open.clone()]),
+            ("Fix login".into(), "deckhand.session.ses_3".into(), vec![open.clone()]),
             ("Done".into(), "deckhand.general".into(), vec![]),
-            ("Which one?".into(), "deckhand.session.3".into(), asks),
-            ("Whose?".into(), "deckhand.session.3".into(), vec![open.clone()]), // no reply without its conversation
+            ("Which one?".into(), "deckhand.session.ses_3".into(), asks),
+            ("Whose?".into(), "deckhand.session.ses_3".into(), vec![open.clone()]), // no reply without its conversation
             ("Nightly".into(), "deckhand.jobs".into(), vec![open]),
         ];
         assert_eq!(shown, want);
@@ -645,18 +631,15 @@ mod tests {
 
     #[test]
     fn a_tag_says_what_its_notification_is_about() {
-        let meta = NotifyMeta { session_id: 3, tab_id: 7, kind: "waiting".into(), ..Default::default() };
-        let (one, two) = (About::of(&meta, "Waiting for you: Which?", "c", "p").tag("1"), About::of(&meta, "Waiting for you: Which?", "c", "p").tag("2"));
-        assert_ne!(one, two, "neither takes the other's place");
-        assert_eq!(About::of_tag(&one), Some(About { core: "c".into(), session: 3, tab: 7, conversation: "p".into(), kind: "waiting".into(), ..Default::default() }));
-        let asks = NotifyMeta { action_item_id: "q|1".into(), action_item_rev: 2, ..meta };
-        let about = About::of_tag(&About::of(&asks, "Waiting for you: Which?", "c", "p").tag("1")).unwrap();
-        assert_eq!((about.item.as_str(), about.rev), ("q|1", 2));
-        let unsaid = NotifyMeta { action_item_rev: 0, ..asks };
-        assert_eq!(About::of_tag(&About::of(&unsaid, "Waiting for you: Which?", "c", "p").tag("1")).unwrap().item, "", "no revision to hold an answer to");
-        let job = NotifyMeta { job_id: "a|b".into(), kind: "error".into(), ..Default::default() };
-        assert_eq!(About::of_tag(&About::of(&job, "Waiting for you: Which?", "c", "").tag("1")).unwrap().kind, "job");
-        assert_eq!([About::of_tag(""), About::of_tag("3|7|waiting|1"), About::of_tag(&SystemNotification::tag_in("", "c|x|1|k|1|0||"))], [None, None, None]);
+        let about = notification();
+        assert_ne!(about.tag(1), about.tag(2));
+        assert_eq!(About::of_tag(&about.tag(1)), Some(about.clone()));
+        for tag in ["", "broken", &SystemNotification::tag_in("", "[]")] {
+            assert!(About::of_tag(tag).is_none());
+        }
+        let mut stale = about;
+        stale.notice.rev = None;
+        assert!(stale.actions().iter().all(|a| a.input().is_none()));
     }
 
     #[cfg(target_os = "macos")]

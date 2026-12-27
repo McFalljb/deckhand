@@ -2,6 +2,8 @@
 //! the views, the terminals that are shown, and coming back after a loss. No screen sees a frame, and none chooses a link.
 //!
 //! ```no_run
+//! # #[cfg(unix)]
+//! # {
 //! # use deckhand_session::{Door, LinkIs, News, Session};
 //! # fn draws(_: Option<&deckhand_protocol::view::Views>) {}
 //! # fn some_door() -> Door { unimplemented!() }
@@ -17,6 +19,7 @@
 //!         }
 //!     }
 //! }
+//! # }
 //! ```
 //!
 //! # What its owner does

@@ -94,7 +94,8 @@ impl Entry {
     }
 }
 
-pub(super) fn key(id: &TimelineId, it: Span) -> String {
+/// Storage key for an entry (`width == 1`) or summary block (`width > 1`) in the far tables.
+pub fn key(id: &TimelineId, it: Span) -> String {
     if it.width == 1 { format!("{id}.{:010}", it.first) } else { format!("{id}.{:010}.{}", it.first, it.width) }
 }
 fn lost(it: impl std::fmt::Display) -> Refusal {

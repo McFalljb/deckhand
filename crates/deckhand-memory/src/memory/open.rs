@@ -15,7 +15,7 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Memory, Sees,
+    Memory, Sees, Those,
     ask::{Ask, Before, Got, Question, asks, tells},
     asked,
     index::{chat::pieces, finds},
@@ -43,7 +43,16 @@ fn no(what: &MemoryRef) -> Refusal {
     Refusal::new(ErrorCode::NotFound, format!("There is no {what} that you can see, or not any more."))
 }
 fn a_note(cx: &Cx<'_>, sees: &Sees, id: &NoteId) -> Option<MemoryOpenReply> {
-    let (note, see) = (seen(cx.model, sees, id)?, cx.see());
+    let Some(note) = seen(cx.model, sees, id) else {
+        if sees.nobodys
+            && sees.notes == Those::All
+            && let Some(archived) = cx.model[Memory].history.get(id)
+        {
+            return Some(opened(MemoryRef::Note(id.clone(), Some(rev_of(archived))), "", tells(&archived.text), archived.at));
+        }
+        return None;
+    };
+    let see = cx.see();
     let Author { source, agent, .. } = &note.by;
     let author = match (source, agent) {
         (Source::User, _) => Caller::UserHere {},

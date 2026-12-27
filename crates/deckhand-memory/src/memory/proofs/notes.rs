@@ -4,9 +4,9 @@ use deckhand_protocol::{
     command::{
         CommandArgs,
         desk::ConfirmCancel,
-        library::{LedgerList, LedgerUndo, MemoryForget, MemoryLock, MemoryMove, MemoryNote, MemoryPin, MemoryUndo, NoteOwner, NoteReply, OwnedByEveryone, OwnedByFolder, OwnedByProject},
+        library::{LedgerList, LedgerUndo, MemoryForget, MemoryLock, MemoryMove, MemoryNote, MemoryOpen, MemoryPin, MemoryUndo, NoteOwner, NoteReply, OwnedByEveryone, OwnedByFolder, OwnedByProject},
     },
-    memory::{NoteOrEntry, NoteRef, NoteRev},
+    memory::{MemoryRef, NoteOrEntry, NoteRef, NoteRev},
     message::{CoreMessage, Final, Finally, Finished, ResultMessage, Said},
 };
 
@@ -320,9 +320,20 @@ fn what_is_brought_in_as_forgotten_keeps_notes_out() {
     };
     assert_eq!(brings(&mut desk, "note_a1b2c3", "Changed since"), Err(ErrorCode::Forgotten));
     assert_eq!(brings(&mut desk, "note_b1", "Note: the staging key is with Ada."), Err(ErrorCode::Forgotten));
-    assert_eq!([brings(&mut desk, "note_b1", "Fine"), brings(&mut desk, "note_b1", "Changed since")], [Ok(true), Ok(false)]);
-    let note = row(&desk, &"note_b1".parse().unwrap());
+    let b1: NoteId = "note_b1".parse().unwrap();
+    let derived = changed_note_id(&b1, "Changed since");
+    assert_eq!(
+        [brings(&mut desk, "note_b1", "Fine"), brings(&mut desk, "note_b1", "Fine"), brings(&mut desk, "note_b1", "Changed since"), brings(&mut desk, "note_b1", "Changed since")],
+        [Ok(Brought::Added(b1.clone())), Ok(Brought::AlreadyThere), Ok(Brought::Beside(derived.clone())), Ok(Brought::AlreadyThere)]
+    );
+    let note = row(&desk, &b1);
     assert_eq!(note, Note { at: Wall::at(7), pinned: true, version: note.version, ..a_note(Owner::Unknown, "Fine") });
+    assert_eq!(row(&desk, &derived).text, "Changed since");
+    // Forgetting the original id removes and blocks the derived changed-text copy as well.
+    desk.does(|cx| brings_forgotten(cx, "", Some(b1.clone())));
+    assert!(desk.model()[Memory].notes.get(&b1).is_none() && desk.model()[Memory].notes.get(&derived).is_none());
+    assert_eq!(brings(&mut desk, "note_b1", "Changed since"), Err(ErrorCode::Forgotten));
+    assert_eq!(desk.tries(|cx| brings_note(cx, &derived, a_note(Owner::Unknown, "Another text"))).unwrap_err().code(), ErrorCode::Forgotten);
     window = {
         drop(window);
         desk.window()
@@ -579,4 +590,98 @@ fn it_is_off_for_agents_and_not_for_the_user() {
     assert!(does(&mut desk, &mut window, MemorySetEnabled { on: false }).is_ok());
     assert!(does(&mut desk, &mut agent, new("One more.")).is_err() && does(&mut desk, &mut agent, forget(note.clone())).is_err());
     does(&mut desk, &mut window, forget(note)).unwrap();
+}
+
+/// Forgotten fingerprints copied into a fresh store block notes without needing the original plaintext.
+#[test]
+fn forgotten_fingerprints_survive_reimport_without_plaintext() {
+    let (mut first, mut window) = a_desk();
+    let note = does(&mut first, &mut window, MemoryNote { owner: Some(for_all()), ..new("Never repeat this secret phrase") }).unwrap().note;
+    does(&mut first, &mut window, forget(note.clone())).unwrap();
+    let carried: Vec<_> = forgotten(first.model()).unwrap().cloned().collect();
+    assert_eq!(carried.len(), 1);
+
+    let (mut second, _) = a_desk();
+    second.does(|cx| {
+        for row in carried {
+            brings_forgotten_row(cx, row);
+        }
+    });
+    let id: NoteId = "note_fresh1".parse().unwrap();
+    assert_eq!(second.tries(|cx| brings_note(cx, &id, a_note(Owner::Everyone, "Note: never repeat this secret phrase."))).unwrap_err().code(), ErrorCode::Forgotten);
+    assert_eq!(second.tries(|cx| brings_note(cx, &note.note, a_note(Owner::Everyone, "Unrelated text"))).unwrap_err().code(), ErrorCode::Forgotten);
+}
+
+/// Archived and superseded notes stay visible only to the user here and Atlas, never to agents or browsers.
+#[test]
+fn archived_history_is_visible_only_to_user_and_atlas() {
+    let (mut desk, mut window) = a_desk();
+    let id: NoteId = "note_arch1".parse().unwrap();
+    let archived = Archived {
+        owner: Owner::Everyone,
+        text: "Old rule kept as history.".into(),
+        at: Wall::at(100),
+        by: Author { source: Source::User, agent: None, harness: None },
+        error: None,
+        chats: vec![],
+        why: Some("archived".into()),
+    };
+    let res = desk.tries(|cx| brings_history(cx, vec![(id.clone(), archived)])).unwrap();
+    assert_eq!(res, vec![Ok(true)]);
+
+    let opened = does(&mut desk, &mut window, MemoryOpen { what: MemoryRef::Note(id.clone(), None), tools: None, after: None }).unwrap();
+    assert_eq!((opened.note, opened.text.as_str()), (None, "Old rule kept as history."));
+    let mut agent = an_agent_there(&mut desk);
+    assert_eq!(code(does(&mut desk, &mut agent, MemoryOpen { what: MemoryRef::Note(id.clone(), None), tools: None, after: None })), ErrorCode::NotFound);
+
+    let mut saw = vec![];
+    for case in cases() {
+        let (mut case_desk, _) = a_desk();
+        let archived = Archived {
+            owner: Owner::Everyone,
+            text: "Old rule kept as history.".into(),
+            at: Wall::at(100),
+            by: Author { source: Source::User, agent: None, harness: None },
+            error: None,
+            chats: vec![],
+            why: Some("archived".into()),
+        };
+        case_desk.tries(|cx| brings_history(cx, vec![(id.clone(), archived)])).unwrap();
+        let who = case.begins(&mut case_desk);
+        let s = sees(case_desk.model(), &who, Route::Asked);
+        let found: Vec<_> = history(case_desk.model(), &s).unwrap().map(|(k, _)| k.clone()).collect();
+        let may = case.asked.says(Act::See, "note: unknown");
+        assert_eq!(found.contains(&id), may, "history visibility for {}", case.name);
+        if may {
+            saw.push(case.name);
+        }
+    }
+    assert!(saw.contains(&"the user here") && saw.contains(&"Atlas"), "expected user and Atlas to see history: {saw:?}");
+    assert!(!saw.contains(&"a browser") && !saw.contains(&"an agent in a project"), "agents and browsers must not see history: {saw:?}");
+}
+
+/// Bulk-bringing 10,000 notes indexes once and runs every check without quadratic blowup.
+#[test]
+fn bulk_brings_ten_thousand_notes_with_checks() {
+    let (mut desk, _) = a_desk();
+    desk.does(|cx| {
+        brings_forgotten(cx, "never bring this back", None);
+        brings_forgotten(cx, "", Some("note_gone99".parse().unwrap()));
+    });
+    let owners: Vec<_> = (0..5).map(|i| Owner::Project(place(&format!("/w/proj_{i}")))).collect();
+    let mut batch = Vec::with_capacity(10_002);
+    batch.push(("note_gone99".parse().unwrap(), a_note(owners[0].clone(), "Would be blocked by id")));
+    batch.push(("note_gone_txt".parse().unwrap(), a_note(owners[1].clone(), "Do not forget: never bring this back.")));
+    for n in 0..10_000usize {
+        let id: NoteId = format!("note_bulk{n:05}").parse().unwrap();
+        let owner = owners[n % owners.len()].clone();
+        batch.push((id, a_note(owner, &format!("Fact number {n} for project {}", n % owners.len()))));
+    }
+    let outcomes = desk.tries(|cx| brings_notes(cx, batch)).unwrap();
+    assert_eq!(outcomes.len(), 10_002);
+    assert_eq!(outcomes[0].as_ref().unwrap_err().code(), ErrorCode::Forgotten);
+    assert_eq!(outcomes[1].as_ref().unwrap_err().code(), ErrorCode::Forgotten);
+    let added = outcomes[2..].iter().filter(|r| matches!(r, Ok(Brought::Added(_)))).count();
+    assert_eq!(added, 10_000);
+    assert_eq!(desk.model()[Memory].notes.len(), 10_000);
 }

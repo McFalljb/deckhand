@@ -466,11 +466,12 @@ impl Search {
 /// One tab, from nothing: whoever goes away, and whatever was on its way then.
 #[test]
 fn whoever_goes_away_no_program_runs_twice_or_without_an_owner() {
-    whoever_goes_away(&[(&[], 3), (&[Starts(1), Reads, Begins(0)], 3)], &["whoever waits hears that the disk is full", REPLACED]);
+    // (the third for whoever hears that it never ran: from nothing that takes four steps)
+    whoever_goes_away(&[(&[], 3), (&[Starts(1), Reads, Begins(0)], 3), (&[Starts(1), Reads, Fails(0), IsSeen(0)], 1)], &["whoever waits hears that the disk is full", REPLACED]);
 }
 #[test]
 #[ignore = "the same for long: with two steps more"]
-fn whoever_goes_away_with_one_step_more_too() {
+fn whoever_goes_away_with_two_steps_more_too() {
     whoever_goes_away(&[(&[], 5), (&[Starts(1), Reads, Begins(0)], 5)], &["whoever waits hears that the disk is full", REPLACED]);
 }
 fn whoever_goes_away(from: &'static [Begun], never: &'static [&'static str]) {

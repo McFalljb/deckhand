@@ -342,8 +342,9 @@ pub const fn of(command: CommandName) -> Row {
         JobPause => workspace(Jobs, Job).lasting().plugin(RunProcess),
         // (the job runs again by itself, with whatever its note says)
         JobResume => deckhand(OWNER, Jobs, Job).act(WriteLibrary).starts_programs(),
-        JobSetEnabled => deckhand(OWNER, Jobs, Job).act(WriteLibrary).may_start_programs(),
-        JobSetOwner => deckhand(OWNER, Jobs, Job).act(WriteLibrary),
+        // (both write the note, and what is switched on runs with whatever it says: D19)
+        JobSetEnabled => deckhand(OWNER, Jobs, JobText).act(WriteLibrary).may_start_programs(),
+        JobSetOwner => deckhand(OWNER, Jobs, JobText).act(WriteLibrary),
         JobSave => deckhand(HERE, Jobs, JobText).act(WriteLibrary).starts_programs(),
         JobCreate => workspace(Jobs, JobText).starts_programs().plugin(FileWrite),
         JobMarkRead => workspace(Jobs, Job).plugin(Display),

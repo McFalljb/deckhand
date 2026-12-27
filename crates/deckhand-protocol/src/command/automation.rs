@@ -20,7 +20,8 @@ use crate::{
 
 // ---- jobs
 args! {
-    pub struct JobList { ; unread_only: bool }
+    /// With `job`: only that one, with the text of its note.
+    pub struct JobList { ; unread_only: bool, job: JobId }
     pub struct JobRuns { job: JobId ; limit: Positive }
     /// Without `run`: the last one.
     pub struct JobReport { job: JobId ; run: RunId }
@@ -97,7 +98,10 @@ union! {
 }
 wire! {
     pub struct JobReply { job: JobId ; path: HostPath, run: RunId }
-    pub struct JobListReply { jobs: Vec<JobRow>, broken: Vec<BrokenNote>, paused: bool, unread: Count ; folder: HostPath }
+    /// `note`: of the one that was asked for. Only for the user at this machine's window.
+    pub struct JobListReply { jobs: Vec<JobRow>, broken: Vec<BrokenNote>, paused: bool, unread: Count ; folder: HostPath, note: JobText }
+    /// A job's note, byte for byte, with the line ends that it has. `hash`: of those bytes, as `JobSave` wants it.
+    pub struct JobText { text: Text, hash: Sha256 }
     /// A note whose job no command can name, since it has no id, none that is one, or that of another note. So it doesn't
     /// run either, until the note is mended. `name`: that of the job, or of the file. `why`: what is wrong with it.
     pub struct BrokenNote { note: FileArg, name: Line, why: Line }

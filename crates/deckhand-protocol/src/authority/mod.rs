@@ -332,7 +332,7 @@ pub enum Is {
         other_account: bool,
     },
     Job,
-    /// `beyond_author`: it has a script, `script_env` or `access: full`, before or after the change.
+    /// `beyond_author`: it has a script, `script_env` or `access: full`, before or after the change. Not for one that is only switched off.
     JobText {
         beyond_author: bool,
     },

@@ -146,6 +146,7 @@ export class Memory {
 
   /** Another filter is searched for at once, but not with words that nobody has searched for yet. */
   narrow(cx) {
+    if (this.hit?.kind !== "notes") Object.assign(this, { hit: null, opened: null });
     const { words } = JSON.parse(this.filters());
     if (!words || (this.found && JSON.parse(this.found.key).words === words)) this.find(cx);
     else cx.notify();
@@ -373,7 +374,7 @@ export class Memory {
       ...(stale ? [line("The note changed since you began. This is what it says now:", "warning"), Text.new(row.text).wrap()] : []),
       side(
         press("note-save", stale ? "Save over it" : "Save", (cx) => this.save(cx, id, row)).variant("primary").disabled(off),
-        !stale && text && edit.similar === JSON.stringify([text, row.note]) && press("note-both", "Keep both", (cx) => this.save(cx, id, row, true)).disabled(off),
+        text && edit.similar === JSON.stringify([text, row.note]) && press("note-both", "Keep both", (cx) => this.save(cx, id, row, true)).disabled(off),
         press("note-cancel", "Cancel", (cx) => this.leave(cx, id)),
       ),
     ];

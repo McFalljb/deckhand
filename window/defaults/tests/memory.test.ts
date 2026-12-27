@@ -317,16 +317,15 @@ describe("Memory", () => {
     core.on("memory.note", ({ keep_both }) => (keep_both ? { note: "note_a#00000002", owner: EVERYONE, change: "chg_90" } : refuse("similar_exists", "In any words at all.")));
     await press("note-save");
     expect(control("note-both")).toBeDefined();
-    // a newer revision arrives: Keep both disappears so the user must Save over it
+    // a newer revision arrives: Keep both disappears until Save over it is explicitly pressed against the new revision
     core.on("memory.open", () => ({ what: "note_a#00000002", title: "Moved on.", text: "Moved on.", date: NOW, note: mine("a", 2, "Moved on.") }));
     await news();
     expect([control("note-both"), last(control("note-save"), "label")]).toEqual([undefined, "Save over it"]);
-    // on the same revision, Keep both succeeds
-    core.on("memory.open", () => ({ what: "note_a#00000001", title: "Small commits.", text: "Small commits.", date: NOW, note: mine("a", 1, "Small commits.") }));
-    await news();
+    // Save over it returns similar_exists on revision 2: Keep both now appears and succeeds against revision 2
     await press("note-save");
+    expect(control("note-both")).toBeDefined();
     await press("note-both");
-    expect([take().at(-1), draft()]).toEqual([{ type: "memory.note", text: "Wants clang!", replace: "note_a#00000001", keep_both: true }, undefined]);
+    expect([take().at(-1), draft()]).toEqual([{ type: "memory.note", text: "Wants clang!", replace: "note_a#00000002", keep_both: true }, undefined]);
   });
 
   test("review guards: vanished owner blocks Remember, filter/tab changes drop late opens, and drafts stay visible offline or gone", async () => {
@@ -346,8 +345,18 @@ describe("Memory", () => {
     await settle();
     expect(take()).toEqual([]);
 
-    // 2. Clearing filters / changing kind / leaving Memory drops an in-flight chat open
+    // 2. Clearing filters / changing kind without submitting / leaving Memory drops an in-flight chat open
     core.on("memory.search", () => ({ hits: [chat("1", "Fixing clang")] }));
+    words("clang");
+    await enter();
+    await row("Fixing clang");
+    core.on("memory.open", () => LATER);
+    await press("hit-open");
+    words("other");
+    await select(memory().within, "notes");
+    await finish("memory.open", 0, { what: "conv_1#3-4", title: "Fixing clang", text: "Kind-changed body", date: NOW });
+    expect(texts().includes("Kind-changed body")).toBe(false);
+    await press("memory-clear");
     words("clang");
     await enter();
     await row("Fixing clang");

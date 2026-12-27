@@ -47,7 +47,7 @@ elif [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME:${GITHUB_REF
       esac
       # the root workspace, and what its build and tests read outside crates/
       case "$path" in
-        crates/*|Cargo.toml|Cargo.lock|.cargo/*|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|devbox.*|scripts/check-rust*|scripts/check-ci.py|tests/check-rust*|scripts/check-linked-libs.sh|tests/check-linked-libs-test.sh|tests/linux-systemd-check.sh|window/link/*|schema/*|vendor/*|src/js_sandbox/*|docs/plans/rust-core-rewrite.md|tests/agy-sqlite/*|tests/authority/*|tests/codex-zst/*|tests/credential-paths/*|tests/fixtures.lock|tests/import-v1/*|tests/job-notes/*|tests/markdown/*|tests/readonly-corpus/*|tests/vt-corpus/*|.github/*) rust=true rules=true ;;
+        crates/*|Cargo.toml|Cargo.lock|.cargo/*|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|devbox.*|scripts/check-rust*|scripts/rust_source.py|scripts/check-ci.py|scripts/check-window-rows.py|tests/check-rust*|scripts/check-linked-libs.sh|tests/check-linked-libs-test.sh|tests/linux-systemd-check.sh|window/link/*|schema/*|vendor/*|src/js_sandbox/*|docs/plans/rust-core-rewrite.md|tests/agy-sqlite/*|tests/authority/*|tests/codex-zst/*|tests/credential-paths/*|tests/fixtures.lock|tests/import-v1/*|tests/job-notes/*|tests/markdown/*|tests/readonly-corpus/*|tests/vt-corpus/*|.github/*) rust=true rules=true ;;
         window/*|docs/plans/rust-core-*|docs/plans/v1-*|scripts/*parity*|tests/parity/*) rules=true ;;
       esac
       # the core that the web client's tests talk to (`deckhand-sim stand-in`, and Pi's link to it over a socket:
@@ -60,7 +60,7 @@ elif [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME:${GITHUB_REF
         # anything of v1's core, which has none of them
         crates/*) crate=${path#crates/}; if grep -qx "name = \"${crate%%/*}\"" window/Cargo.lock; then window=true crates=true; fi ;;
         Cargo.toml|.cargo/*) window=true crates=true ;; # what those crates inherit, and cargo's settings in window/
-        Cargo.lock|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|scripts/check-rust*|scripts/check-ci.py|tests/check-rust*|tests/linux-systemd-check.sh) ;;
+        Cargo.lock|.config/nextest.toml|clippy.toml|deny.toml|rust-toolchain.toml|rustfmt.toml|scripts/check-rust*|scripts/rust_source.py|scripts/check-ci.py|scripts/check-window-rows.py|tests/check-rust*|tests/linux-systemd-check.sh) ;;
         # what only v2 has: nothing of v1's, of the app or its scenes reads it (tests/changed.py: V2)
         schema/v2/*) web=true ;; # (the page's types and Pi's, and what the panels' tests check)
         schema/smt/*|schema/holder-v2.json|tests/fixtures.lock|tests/import-v1/*|tests/readonly-corpus/*|tests/parity/*|scripts/check-parity.py|scripts/parity_inventory.py) ;;

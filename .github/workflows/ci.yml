@@ -350,7 +350,7 @@ jobs:
         with: { odin: "false", cef: "false", crates: "true", kept: mac }
       - name: Bun
         run: npm install -g --no-audit --no-fund "bun@$BUN_VERSION"
-      - run: scripts/check-rust.sh ${{ inputs.mac_all && 'test links' || 'mac' }}
+      - run: scripts/check-rust.sh ${{ inputs.mac_all && 'test links' || 'mac links' }}
       - uses: actions/upload-artifact@v4
         if: always()
         continue-on-error: true

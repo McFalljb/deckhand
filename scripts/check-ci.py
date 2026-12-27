@@ -38,7 +38,7 @@ PARTS = {
 }
 SHARED = re.compile(r"--partition|strategy\.job-total|matrix\.(part|shard)\b")
 COMPILES = re.compile(r"\bcargo (\+\S+ )?(build|test|check|clippy|run|rustc)\b|\bnextest archive\b|\bwindow_cargo\.py\b|\btests/window\.py\b|(?<![\w-])build\.sh\b|"
-                      r"\bcheck-rust\.sh\b(?! (boundary|deny|fmt)\b)|\bodin (build|test)\b")
+                      r"\bcheck-rust\.sh\b(?!(?: +(?:boundary|deny|fmt))+(?: *(?:\n|$|;|&&|\|)))|\bodin (build|test)\b")
 RUNS = re.compile(r"\bnextest run\b(?![^\n]*--archive-file)")
 LONG_TESTS = re.compile(r"check-rust\.sh[^\n]*\blong|--profile long\b|--run-ignored")
 
@@ -99,6 +99,9 @@ def jobs(file, text):
                 yield f"timeout: {file}: `{name}` may take {most} minutes, and {LIMIT} is the most"
             if LONG_TESTS.search(block):
                 yield f"apart: {file}: `{name}` runs the long tests: they are a run of their own"
+            for dep in sorted(set(needs[name]) & apart):
+                if name != "ci-ok":
+                    yield f"apart: {file}: `{name}` waits for `{dep}`"
         if SHARED.search(block) and "    strategy:\n" in block and name not in PARTS and (built := COMPILES.search(block) or RUNS.search(block)):
             yield f"shards: {file}: each machine of `{name}` builds (`{built[0]}`): let one pack it with `cargo nextest archive`, and these run that"
     if "ci-ok" in all_jobs:
@@ -137,6 +140,8 @@ def self_test(files):
     refused("run: scripts/check-rust.sh pack links", "run: scripts/check-rust.sh pack long", "apart: ci.yml: `rust-build` runs the long tests")
     refused("cargo-nextest nextest run --profile ci --archive-file target/tests.tar.zst", "cargo-nextest nextest run --profile ci", "shards: ci.yml: each machine of `rust` builds")
     refused("      - name: The core as a systemd user unit\n", "      - run: scripts/check-rust.sh links\n      - name: The core as a systemd user unit\n", "shards: ci.yml: each machine of `rust` builds")
+    refused("      - name: The core as a systemd user unit\n", "      - run: scripts/check-rust.sh fmt clippy\n      - name: The core as a systemd user unit\n", "shards: ci.yml: each machine of `rust` builds")
+    refused("  rust-build:\n    needs: paths\n", "  rust-build:\n    needs: [paths, rust-long]\n", "apart: ci.yml: `rust-build` waits for `rust-long`")
     refused("          others=$(", "          cargo build --profile long\n          others=$(", "shards: ci.yml: each machine of `rust-long` builds")
     assert COMPILES.search(build) and SHARED.search(tests), "the job that packs and those that run are found as such"
 
@@ -145,7 +150,7 @@ folder = Path(__file__).resolve().parent.parent / ".github"
 files = {path.name: path.read_text(encoding="utf-8") for path in sorted([*folder.glob("workflows/*.yml"), *folder.glob("actions/*/action.yml")])}
 if sys.argv[1:] == ["--self-test"]:
     self_test(files)
-    print("check-ci: self-test ok, 13 planted")
+    print("check-ci: self-test ok, 15 planted")
     sys.exit(0)
 found = list(wrong(files))
 print("\n".join(f"check-ci: {it}" for it in found) or "check-ci: ok")

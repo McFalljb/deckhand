@@ -34,7 +34,7 @@ tool() { is "$1 $(sed -n "s/^ *\"$1@\([^\"]*\)\".*/\1/p" devbox.json)" cargo "${
 REFUSED='test(=mistakes_that_dont_compile)'
 # The packages that have code of their own for macOS, or whose tests start programs, use sockets, terminals or folders there. The others
 # say the same on every system, and Linux says it.
-MAC='os trust files holder-wire holder release terminal client session cli plugin-host fake-app serve'
+MAC='os trust files engine launch holder-wire holder release terminal client session cli plugin-host fake-app serve'
 
 # Everything in one go. (Some tests start another crate's program. Only `cargo build` writes down what one was built from, which tells
 # them that it isn't an old one. `--bins` alone has other features of toml_datetime than the tests have, and then all is built twice)

@@ -117,7 +117,7 @@
 @unit | | | | examples/mods/*
 @unit | | | | window/crates/deckhand-find/* window/crates/tests/* window/src/look.rs window/src/rename.rs window/src/replace.rs window/src/travel.rs window/src/editor_file.rs window/src/recent_tabs.rs window/src/watch.rs
 @unit | | | | window/crates/deckhand-kit/*
-@unit | | | | crates/* Cargo.toml Cargo.lock clippy.toml deny.toml rust-toolchain.toml rustfmt.toml .cargo/config.toml .config/nextest.toml scripts/check-rust*.sh
+@unit | | | | crates/* Cargo.toml Cargo.lock clippy.toml deny.toml rust-toolchain.toml rustfmt.toml .cargo/config.toml .config/nextest.toml scripts/check-rust*.sh scripts/check-ci.py
 @unit | | | | window/defaults/AGENTS.md window/defaults/package.json window/defaults/tsconfig.json
 @unit | | | | window/defaults/lib/* window/defaults/tests/* window/defaults/types/*
 @unit | | | | window/defaults/panels/dry_dock/* window/defaults/panels/inspector/* window/defaults/panels/kit_gallery/* window/defaults/panels/modals/* window/defaults/panels/status_bar/* window/defaults/panels/update_bar/*

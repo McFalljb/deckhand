@@ -7,7 +7,7 @@ import type { Ended } from "../../net/requests.ts";
 import { Badge, Button, cx, FIELD, TAP } from "../../ui/kit.tsx";
 import { useGoes, useHost, usePage, useShown, useViews } from "../app/context.ts";
 import { answerNow, change, isEmpty, keyOf, type Draft, type For } from "../store/drafts.ts";
-import type { Page } from "../store/page.ts";
+import { keyOf as actionKey, type Page } from "../store/page.ts";
 import { agentTab, type AgentTab } from "../store/select.ts";
 import { useMayEver, useStore } from "../use.ts";
 
@@ -19,12 +19,12 @@ function useDraft(of: For, title: string, send: (page: Page, draft: Draft) => Pr
   const set = (more: Partial<Draft>) => change(page.drafts, key, { ...draft, mayBeSent: false, ...more });
   const sends = async (more: Partial<Draft> = {}) => {
     const now = { ...draft, ...more, isSending: true };
-    if (draft.isSending || isEmpty(now)) return;
+    if (draft.isSending || isEmpty(now) || page.drafts.getState().get(key) !== kept) return;
     change(page.drafts, key, now);
     const ended = await send(page, now), { end } = ended;
     // (they are told that somebody has answered since, and the page has that answer by now. If they send it all the same, it takes the place of it)
     const isLate = ended.end === "refused" && ["stale", "already_answered"].includes(ended.refusal.code);
-    // (nobody can change it meanwhile. If it isn't there any more, its pairing or its store has ended)
+    // The user may already be writing the next message, or the pairing or store may have ended.
     if (page.drafts.getState().get(key) === now) change(page.drafts, key, end === "ok" || end === "done" ? null : { ...now, ...(isLate ? { changes: changes() } : {}), isSending: false, mayBeSent: now.mayBeSent || end === "unknown" });
   };
   return { draft, set, sends };
@@ -72,6 +72,7 @@ export function Waiting({ row }: { row: AskRow }) {
   if (asked.kind === "question" && mayAnswer)
     return <Question of={{ ask }} asks={asked} send={(page, draft) => page.run("ask.answer", { ask, ...says(draft) })} />;
   if (inBar) return null;
+  if (asked.kind === "plugin") return <p class="text-md">{asked.question} · Answer at your Mac.</p>;
   const words = asked.kind === "confirm" ? asked.summary : asked.question;
   return (
     <>
@@ -106,8 +107,10 @@ export function ActionItems({ tab, shows }: { tab: TabId; shows: AgentTab }) {
 
 /** A message to the agent as the user. */
 export function Reply({ agent, tab, title }: { agent: AgentId; tab: TabId; title: string }) {
+  const message = (text: string) => ({ to: agent as `agt_${string}`, text, wake: true });
   const send = async (page: Page, { text }: Draft) => {
-    const ended = await page.run("agent.send", { to: agent as `agt_${string}`, text, wake: true });
+    if (agentTab(page.core.shown.getState().views, tab)?.agent !== agent) return { end: "not_run", why: "changed" } as const;
+    const ended = await page.run("agent.send", message(text));
     if (ended.end === "ok" && ended.reply.waits) page.says(`It gets that later: ${ended.reply.waits}`);
     return ended;
   };
@@ -115,8 +118,8 @@ export function Reply({ agent, tab, title }: { agent: AgentId; tab: TabId; title
   if (!mayWrite) return null;
   return (
     <form class="flex gap-2" onSubmit={(event) => (event.preventDefault(), void sends())}>
-      <input class={FIELD} aria-label="Reply" placeholder="Reply…" value={draft.text} readOnly={draft.isSending} onInput={(event) => set({ text: event.currentTarget.value })} />
-      <Button type="submit" intent="primary" icon="send" label="Send reply" isBusy={draft.isSending} disabled={isEmpty(draft)} />
+      <input class={FIELD} aria-label="Reply" placeholder="Reply…" value={draft.text} onInput={(event) => set({ text: event.currentTarget.value, isSending: false })} />
+      <Button key={actionKey(["run", "agent.send", message(draft.text)])} type="submit" intent="primary" icon="send" label="Send reply" isBusy={draft.isSending} disabled={isEmpty(draft)} />
     </form>
   );
 }

@@ -45,7 +45,7 @@ fn within(most: Duration, path: &str, text: &str) -> Vec<Symbol> {
     // (an empty line at the end is in none)
     let last = text.lines().count().max(1);
     let own = |one: deckhand_syntax::Symbol| Symbol {
-        name: one.name.trim_matches(['"', '\'']).into(),
+        name: one.name,
         kind: match one.kind {
             SymbolKind::Interface => "interface",
             SymbolKind::Module => "module",
@@ -145,6 +145,10 @@ mod tests {
             ("a.toml", "top = 1\n[a.b]\nc = 1\n[[d]]\n", &["0 key top @1:1 1-1", "0 key a.b @2:2 2-3", "0 key d @4:3 4-4"]),
             ("Makefile", "all: a\n\techo\n", &["0 fn all @1:1 1-2"]),
             ("a.ini", "[one]\na=1\n[two]\n", &["0 key one @1:1 1-2", "0 key two @3:1 3-3"]),
+            // (only the quotes around a key aren't its name's)
+            ("a.ini", "[remote \"origin\"]\na=1\n", &["0 key remote \"origin\" @1:1 1-2"]),
+            ("a.json", "{\"'\": 1, \"\": 2, \"'a'\": 3}\n", &["0 key ' @1:2 1-1", "0 key 'a' @1:17 1-1"]),
+            ("a.md", "# \"One\"\n", &["0 heading \"One\" @1:1 1-1"]),
             ("a.txt", "fn f() {}\n", &[]),
         ] {
             assert_eq!(told(path, text), want, "{path}");

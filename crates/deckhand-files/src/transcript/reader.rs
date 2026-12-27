@@ -297,6 +297,9 @@ impl Reader {
         if !self.is_helper && !self.origin.see(line) {
             return;
         }
+        if self.history {
+            self.is_called(filled(line, "sessionId"));
+        }
         self.begun_in(filled(line, "cwd"));
         self.goes_on(text(line, "timestamp"));
         self.with_model(text(line, "model"));

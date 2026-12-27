@@ -324,12 +324,12 @@ fn many_views_are_one_step() {
     assert!(stage.settles());
     stage.window.screen.at_once = 0;
     // (how much is there at one look is the machine's to say: again, until it was more than one)
-    let until = Instant::now() + SOON;
+    let until = Instant::now() + Duration::from_secs(3);
     while stage.window.screen.at_once < 2 {
-        assert!(Instant::now() < until, "they never came together");
+        let left = until.checked_duration_since(Instant::now()).expect("they never came together");
         stage.does(Step::Looks(false));
         (0..5).for_each(|_| stage.does(Step::Asks(Does::AtOnce)));
-        assert!(stage.until(SOON, |it| it.asked.iter().all(|asked| asked.done.did == 1)));
+        assert!(stage.until(left, |it| it.asked.iter().all(|asked| asked.done.did == 1)));
         assert!(stage.settles());
     }
 }

@@ -57,8 +57,8 @@ fn nothing_that_an_agent_is_told_comes_from_what_isnt_its_own() {
         assert!(painter.read_only && matches!(painter.scope, ProfileScope::Project(_)), "the project's own stands before the user's");
         let all = serde_json::to_string(&(reply, profiles)).unwrap();
         for secret in ["other", "secret", "payroll", "biller", "ledger-bot", "codex", "broken", ".pi", ".claude"] {
-            // (`other_projects` is the word for how many there are)
-            assert!(!all.replace("other_projects", "").contains(secret), "{secret} is in {all}");
+            // Only the two wire keys can contain `other`, never their values.
+            assert!(!all.replace("\"other_projects\":", ":").replace("\"other_provider\":", ":").contains(secret), "{secret} is in {all}");
         }
         // Somebody else's project is refused, whether there is something for it or not.
         assert_eq!(asks(&mut desk, &mut agent, list(None, Some(other), None)).unwrap_err().code(), ErrorCode::UserOnly);
@@ -303,7 +303,7 @@ fn a_start_gets_the_profile_that_it_is_offered_or_none() {
     reads(&mut desk);
     let ok = |mode: &str| Ok(mode.to_string());
     for (harness, project, role, want) in [
-        ("claude", site, "worker", ok("")),
+        ("claude", site, "worker", ok("writer")),
         ("claude", site, "painter", ok("read-only")),
         ("claude", other, "painter", ok("writer")),
         // (the project's own isn't for Pi, so the user's is)

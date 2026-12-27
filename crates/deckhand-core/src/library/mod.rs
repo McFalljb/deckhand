@@ -8,6 +8,7 @@
 //! | `scope` | where something is offered. [`Scope::holds`] is the one rule: harness, project or folder, and model |
 //! | `lint` | whether a skill is good enough to be given to an agent |
 //! | `scan` | reads the folders, each by itself, and only those that somebody looks at or needs |
+//! | `profile` | the starting points and changes to the user's and projects' profiles |
 //! | `list` | what somebody is told: first what is theirs at all, then all else |
 //!
 //! **What others use** is in this file.
@@ -21,6 +22,7 @@
 mod head;
 mod lint;
 mod list;
+mod profile;
 #[cfg(test)]
 mod proofs;
 mod scan;
@@ -42,6 +44,7 @@ use crate::{
     workspace,
 };
 pub use list::{Searchable, for_search, library};
+use profile::{ROLES, role};
 use scan::{Root, Stands};
 use scope::For;
 
@@ -88,23 +91,6 @@ impl Own {
     }
 }
 
-/// A role that Deckhand comes with. It is where the user begins: they switch it off, edit it, and set it back.
-struct Role {
-    name: &'static str,
-    /// If the user hasn't said anything else.
-    is_on: bool,
-    only_reads: bool,
-}
-const ROLES: [Role; 5] = [
-    Role { name: "worker", is_on: true, only_reads: false },
-    Role { name: "reviewer", is_on: true, only_reads: true },
-    Role { name: "researcher", is_on: true, only_reads: true },
-    Role { name: "simplifier", is_on: true, only_reads: true },
-    Role { name: "explorer", is_on: false, only_reads: true },
-];
-fn role(name: &str) -> Option<&'static Role> {
-    ROLES.iter().find(|it| it.name == name)
-}
 /// The same among skills.
 const STARTING_SKILLS: [&str; 5] = ["delegate", "adversarial-review", "research", "simplify", "worktree-discipline"];
 /// These are Deckhand's own: they come with each version as they are, and a file of the user's by such a name is offered to nobody.
@@ -117,6 +103,9 @@ pub enum News {
 }
 impl Domain for Library {
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        if let Some(crate::ledger::News::Changed(id)) = news.of() {
+            scan::profiles_changed(cx, *id);
+        }
         match news.of() {
             Some(workspace::News::OnDisk(folders)) => scan::changed(cx, folders),
             Some(workspace::News::Stands { .. }) => scan::stand_otherwise(cx),
@@ -185,7 +174,7 @@ pub fn profile(model: &Model, harness: &HarnessId, project: Option<ProjectId>, r
 stubs! {
     Library;
     library: SkillWrite SkillGraduate SkillScope SkillTrust SkillVerify SkillRemove SkillPurge SkillRecordUse SkillAdopt
-        AgentProfileSet AgentProfileCreate AgentProfileClone AgentProfileRemove AgentProfileArchive AgentProfilePurge AgentProfileAdopt LibraryInstructions
+        AgentProfileAdopt LibraryInstructions
         LibraryInstructionsSet LibraryInstructionsAdopt LibraryInstructionPlan LibraryInstructionApply LibraryTools LibraryToolActivate LibraryToolPolicy
         LibraryPromptCreate LibraryTemplateSave LibraryTemplateApply LibraryTemplateSync LibraryTemplateUnlink LibraryAdoptions LibraryAdoptionRestore
         LibraryAdoptionPurge;

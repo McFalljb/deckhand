@@ -15,7 +15,7 @@ use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     command::{desk::Done, library::NativeKind},
     error::{ErrorCode, Refusal},
-    id::ProjectId,
+    id::{ChangeId, ProjectId},
     text::{HarnessId, Sha256, Wall},
     view::ViewName,
 };
@@ -31,6 +31,7 @@ use crate::{
         },
         on,
     },
+    ledger,
     model::{
         Model,
         place::{Place, Words},
@@ -128,7 +129,10 @@ impl Stands {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Contents {
     pub skills: Those<String, head::SkillSays>,
+    /// Real, including when nobody has made it yet. Only a worker can follow the way to the main folder.
+    pub agents: Option<Place>,
     pub profiles: Those<String, head::ProfileSays>,
+    pub archived: Those<String, head::ProfileSays>,
     /// What a harness has itself, by its name and where it is, too: it can have several folders.
     pub own: Those<(NativeKind, String, Place), Native>,
 }
@@ -147,6 +151,7 @@ pub struct File<T> {
     pub says: T,
     pub text: Arc<str>,
     pub hash: Sha256,
+    pub written: Wall,
     pub beside: Beside,
 }
 /// The files beside a skill.
@@ -199,7 +204,9 @@ struct Reads {
 #[derive(Default)]
 struct Seen {
     skills: Saw<String, head::SkillSays>,
+    agents: Option<Place>,
     profiles: Saw<String, head::ProfileSays>,
+    archived: Saw<String, head::ProfileSays>,
     own: Saw<(NativeKind, String, Place), Native>,
     /// Why something can be there that isn't among these.
     missed: Option<Words>,
@@ -222,6 +229,7 @@ struct Text {
     at: Place,
     text: Arc<str>,
     hash: Sha256,
+    written: Wall,
 }
 
 impl Work for Reads {
@@ -276,14 +284,22 @@ impl Work for Reads {
             }
         }
         for folder in &self.places.profiles {
-            for entry in self.entries(outside.files(), &mut seen, folder, profile) {
-                let read = |files: &mut dyn Files| {
-                    let text = a_text(files, &entry.at, entry.real.folder().as_ref())?;
-                    let mut says = head::ProfileSays::read(&text.text, &entry.name, &self.home);
-                    says.scope.iter_mut().for_each(|scope| scope.look(files, &self.mains));
-                    Ok(Some(a_file(text, says, Beside::default())))
-                };
-                saw(&mut seen.profiles, entry.name.clone(), read(outside.files()));
+            let base = self.places.base.as_ref().expect("a managed folder");
+            let real = outside.files().at(base, Last::Followed)?.real;
+            seen.agents = base.way_to(folder).and_then(|way| real.inside(way));
+            let archive = folder.inside(".archived");
+            for dir in [Some(folder), archive.as_ref()].into_iter().flatten() {
+                for entry in self.entries(outside.files(), &mut seen, dir, profile) {
+                    let read = |files: &mut dyn Files| {
+                        let text = a_text(files, &entry.at, entry.real.folder().as_ref())?;
+                        let effective = super::role(&entry.name).filter(|role| !role.edited(&text.text)).map_or(&*text.text, |role| role.text);
+                        let mut says = head::ProfileSays::read(effective, &entry.name, &self.home);
+                        says.scope.iter_mut().for_each(|scope| scope.look(files, &self.mains));
+                        Ok(Some(a_file(text, says, Beside::default())))
+                    };
+                    let all = if dir == folder { &mut seen.profiles } else { &mut seen.archived };
+                    saw(all, entry.name.clone(), read(outside.files()));
+                }
             }
         }
         // (what it didn't come to, it can't tell from what isn't there)
@@ -366,10 +382,10 @@ fn a_text(files: &mut dyn Files, at: &Place, within: Option<&Place>) -> Result<T
     let read = files.read_to_remember(at, within, BYTES_MAX)?;
     let hash = Sha256(sha2::Sha256::digest(&read.bytes).into());
     let text = String::from_utf8(read.bytes).map_err(|_| Refusal::new(ErrorCode::NotReadable, format!("{} is no text.", at.name())))?;
-    Ok(Text { at: read.is.at, text: text.into(), hash })
+    Ok(Text { at: read.is.at, text: text.into(), hash, written: Wall::at(read.is.is.written / 1_000_000) })
 }
-fn a_file<T>(Text { at, text, hash }: Text, says: T, beside: Beside) -> File<T> {
-    File { at, says, text, hash, beside }
+fn a_file<T>(Text { at, text, hash, written }: Text, says: T, beside: Beside) -> File<T> {
+    File { at, says, text, hash, written, beside }
 }
 fn a_native(text: Text, beside: Beside, real: Place, entry: &Entry) -> File<Native> {
     let is_toml = entry.at.name().ends_with(".toml");
@@ -432,16 +448,23 @@ pub fn are_read_since(model: &Model, roots: &[Root], unit: UnitNo) -> bool {
 }
 /// Something changed right in one of these folders, or may have.
 pub fn changed(cx: &mut Cx<'_>, folders: &[Place]) {
-    marks(cx, |it| folders.iter().any(|folder| it.hears_of(folder)));
+    marks(cx, |it| folders.iter().any(|folder| it.places.hears_of(folder)));
+}
+/// In the same unit that a save or undo becomes visible, withdraw even a scan still in flight.
+pub fn profiles_changed(cx: &mut Cx<'_>, change: ChangeId) {
+    let places: Vec<_> = ledger::places_of(cx.model, change).cloned().collect();
+    if !places.is_empty() {
+        marks(cx, |it| it.holds.agents.as_ref().is_some_and(|dir| places.iter().any(|at| dir.way_to(at).is_some() || at.way_to(dir).is_some())));
+    }
 }
 /// What stands for a folder can be another one now, and each file can name it.
 pub fn stand_otherwise(cx: &mut Cx<'_>) {
     settle(cx);
-    marks(cx, |it| it.base.is_some());
+    marks(cx, |it| it.places.base.is_some());
 }
-fn marks(cx: &mut Cx<'_>, which: impl Fn(&Places) -> bool) {
+fn marks(cx: &mut Cx<'_>, which: impl Fn(&Stands) -> bool) {
     let now = cx.unit();
-    let which = cx.model[Library].roots.iter().filter(|(_, it)| which(&it.places)).map(|(root, _)| root.clone()).collect::<Vec<_>>();
+    let which = cx.model[Library].roots.iter().filter(|(_, it)| which(it)).map(|(root, _)| root.clone()).collect::<Vec<_>>();
     for root in &which {
         if let Some(it) = cx.model[Library].roots.change(root) {
             (it.changed, it.wanted) = (now, true);
@@ -564,7 +587,9 @@ impl Step for Came {
             let [skills, profiles, own] = it.places.most();
             let holds = Contents {
                 skills: taken(&it.holds.skills, seen.skills, missed, skills),
+                agents: seen.agents,
                 profiles: taken(&it.holds.profiles, seen.profiles, missed, profiles),
+                archived: taken(&it.holds.archived, seen.archived, missed, profiles),
                 own: taken(&it.holds.own, seen.own, missed, own),
             };
             if *it.holds != holds {
@@ -575,6 +600,7 @@ impl Step for Came {
         }
         begin(cx);
         list::answers(cx);
+        super::profile::answers(cx);
         Ok(Done {}.into())
     }
 }
@@ -610,7 +636,7 @@ pub fn check(model: &Model) {
         assert!(it.is_being_read() || it.looked.is_some_and(|(sent, _)| sent >= it.changed), "{root:?}: something changed, and nobody looks");
         let is_known = |file: bool, unread: bool| assert!(file || unread, "{root:?}: there is something of which nobody knows anything");
         it.holds.skills.values().for_each(|it| is_known(it.file.is_some(), it.unread.is_some()));
-        it.holds.profiles.values().for_each(|it| is_known(it.file.is_some(), it.unread.is_some()));
+        it.holds.profiles.values().chain(it.holds.archived.values()).for_each(|it| is_known(it.file.is_some(), it.unread.is_some()));
         it.holds.own.values().for_each(|it| is_known(it.file.is_some(), it.unread.is_some()));
     }
 }

@@ -470,7 +470,7 @@ impl ProfileSays {
         let mut words = |field| head.text(field).unwrap_or_else(|why| (says(why), None).1).filter(|text| !text.trim().is_empty()).map(|text| line(&text));
         let (name, description, model) = (words(Field::NAME), words(Field::DESCRIPTION), words(Field::MODEL));
         // **One that can't be read may only read.**
-        let mode = match head.word(Field::MODE) {
+        let mode = match head.text(Field::MODE).map(|word| word.map(|it| it.trim().to_lowercase())) {
             Ok(None) => None,
             Ok(Some(mode)) if mode == WRITES => Some(line(WRITES)),
             Ok(Some(mode)) if [READS, "readonly"].contains(&&*mode) => reads(),

@@ -398,6 +398,9 @@ impl Drive for System {
             Err(why) => Saved::Untouched(Why::Failed(io::Error::other(why.to_string()))),
         }
     }
+    fn promises_restore(&self) -> bool {
+        matches!(self.trash, Trash::Folder(_))
+    }
     fn bin(&mut self) -> Result<Bin, Errno> {
         let Trash::Folder(trash) = &self.trash else { return Ok(Bin::Systems) };
         let there = |name| {

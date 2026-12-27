@@ -243,6 +243,11 @@ impl Repository {
         &self.common_dir
     }
 
+    /// The shared git directory, with no checkout. A linked checkout of a bare repository can remove even itself from here.
+    pub fn without_checkout(&self) -> Self {
+        Self { work_tree: self.common_dir.clone(), git_dir: self.common_dir.clone(), common_dir: self.common_dir.clone() }
+    }
+
     /// Whether it still is what was recorded, belongs to `owner`, if there is one, and no guest can write to it.
     fn check(&self, guests: &[PathBuf], owner: Option<u32>) -> Result<(), GitError> {
         for folder in [&self.work_tree, &self.git_dir, &self.common_dir] {
@@ -250,7 +255,7 @@ impl Repository {
             let is_it = |real: PathBuf| real == *folder;
             let about = if there(folder.canonicalize())?.is_some_and(is_it) { there(folder.symlink_metadata())? } else { None };
             let about = about.filter(|about| about.is_dir()).ok_or_else(|| GitError::Missing(folder.clone()))?;
-            if *folder != self.work_tree {
+            if *folder == self.git_dir || *folder == self.common_dir {
                 if owner.is_some_and(|owner| owner != about.uid()) {
                     return Err(GitError::NotOurs(folder.clone()));
                 }
@@ -917,7 +922,10 @@ impl<G: Gate> Git<G> {
 
     fn command(&self, repository: &Repository) -> Result<Command, GitError> {
         let mut git = self.bare_command()?;
-        git.args(ALWAYS).arg("--git-dir").arg(&repository.git_dir).arg("--work-tree").arg(&repository.work_tree).current_dir(&repository.work_tree);
+        git.args(ALWAYS).arg("--git-dir").arg(&repository.git_dir).current_dir(&repository.work_tree);
+        if repository.work_tree != repository.common_dir {
+            git.arg("--work-tree").arg(&repository.work_tree);
+        }
         Ok(git)
     }
 

@@ -22,7 +22,7 @@ pub enum Answer<R> {
     /// It waits for something, and its next step answers. Only `Cx` makes one.
     Later(Later),
 }
-pub struct Later(pub(super) ());
+pub struct Later(pub(super) Option<AskId>);
 
 impl<R> From<R> for Answer<R> {
     fn from(reply: R) -> Self {
@@ -99,6 +99,8 @@ pub const fn proposes(command: CommandName) -> bool {
 /// What a domain writes for each of its commands. **`Of` is that domain, by its state:** `impl Handle<Settings> for SettingSet`. (Both the
 /// command and this are of another package, so without it no domain could.)
 pub trait Handle<Of>: CommandArgs {
+    /// Before asking for approval, this command needs a read-only look. It must call `Cx::confirm` with what it found.
+    const PREFLIGHT: bool = false;
     /// What it is about, as the core knows it. The policy decides by it, before the first step and before each later one.
     /// Left out where there is nothing to look up; elsewhere it doesn't build without.
     fn about(&self, _: &Cx<'_>) -> Result<Target, Refusal> {
@@ -133,6 +135,9 @@ pub enum Told {
     Asks(AskId),
 }
 pub trait AnyCommand {
+    fn preflight(&self) -> bool {
+        false
+    }
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal>;
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning>;
     fn asks(&self, cx: &Cx<'_>) -> String;
@@ -145,6 +150,9 @@ pub fn by<Of: 'static, C: Handle<Of>>(command: &C) -> Box<dyn AnyCommand + '_> {
     Box::new(By::<C, Of>(command, PhantomData))
 }
 impl<C: Handle<Of>, Of> AnyCommand for By<'_, C, Of> {
+    fn preflight(&self) -> bool {
+        C::PREFLIGHT
+    }
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         Handle::about(self.0, cx)
     }
@@ -164,7 +172,7 @@ impl<C: Handle<Of>, Of> AnyCommand for By<'_, C, Of> {
 pub fn told<R: Wire>(answer: Answer<R>) -> Told {
     match answer {
         Answer::Now(reply) => Told::Reply(Final::Ok(WithReply { reply: Typed::of(&reply) })),
-        Answer::Later(_) => Told::Later,
+        Answer::Later(Later(ask)) => ask.map_or(Told::Later, Told::Asks),
     }
 }
 

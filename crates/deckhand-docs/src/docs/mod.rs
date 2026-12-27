@@ -106,6 +106,34 @@ impl Domain for Docs {
         if let Some(links::News::Went(link)) = news.of() {
             open::went(cx, *link);
         }
+        if let Some(workspace::News::Moved { from, to }) = news.of() {
+            let moved = |at: &Place| from.way_to(at).and_then(|way| to.inside(way));
+            let mut changed = vec![];
+            let mut aliases = BTreeMap::new();
+            let unit = cx.unit();
+            cx.model[Docs].open.change_each(|id, doc| {
+                if let Some(real) = moved(&doc.opened.real) {
+                    if doc.place != doc.opened.real {
+                        aliases.insert(doc.place.clone(), real.clone());
+                    }
+                    doc.place = real.clone();
+                    doc.opened.real = real;
+                    doc.settled = unit;
+                    changed.push(*id);
+                } else if let Some(path) = moved(&doc.place) {
+                    doc.place = path;
+                }
+            });
+            cx.model[Docs].shown.change_each(|_, at| {
+                if let Some(new) = aliases.get(at).cloned().or_else(|| moved(at)) {
+                    *at = new;
+                }
+            });
+            for id in changed {
+                journal::changed(cx, id);
+            }
+            disk::follow(cx);
+        }
         if let Some(workspace::News::OnDisk(folders)) = news.of() {
             disk::heard(cx, folders);
         }
@@ -358,7 +386,7 @@ fn may_decide(cx: &Cx<'_>, id: DocId, then: Option<UnsavedFate>) -> Result<(), R
 pub struct InFolders;
 impl workspace::Above for InFolders {
     fn unsaved_in(&self, cx: &Cx<'_>, folder: &Place) -> Option<Warning> {
-        let docs = cx.model[Docs].open.iter().filter(|(_, doc)| doc.is_unsaved() && folder.way_to(&doc.place).is_some());
+        let docs = cx.model[Docs].open.iter().filter(|(_, doc)| (doc.is_unsaved() || doc.saving.is_some()) && (folder.way_to(&doc.place).is_some() || folder.way_to(&doc.opened.real).is_some()));
         let warning = |(id, doc): (&DocId, &Doc)| Warning::new(&(id, doc.rev), format!("{} has changes that aren't saved.", cx.see().named(&doc.place)));
         Warning::all(docs.map(warning))
     }

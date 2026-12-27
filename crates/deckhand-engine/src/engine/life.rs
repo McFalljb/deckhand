@@ -84,6 +84,9 @@ impl Wait {
     }
 }
 impl Living {
+    pub fn acted(&self) -> bool {
+        self.part.as_ref().map_or(self.did, |part| part.did)
+    }
     /// What goes on: its part, if it has one.
     pub fn task(&self) -> &Task {
         self.part.as_ref().map_or(&self.whole, |part| &part.task)
@@ -249,7 +252,7 @@ impl Life {
         let Some(id) = of else { return refusal };
         let request = self.change(id);
         request.why = why.or(request.why.take());
-        let did = request.part.as_ref().map_or(request.did, |part| part.did);
+        let did = request.acted();
         let by_somebody = matches!(refusal.code(), ErrorCode::Cancelled | ErrorCode::Declined | ErrorCode::Interrupted);
         if !did || by_somebody || request.why.as_ref() != Some(&refusal) {
             return refusal;

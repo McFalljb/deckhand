@@ -425,7 +425,7 @@ pub fn changed(cx: &mut Cx<'_>, place: &Place) {
 
 pub fn is_acting(cx: &Cx<'_>, top: &Place) -> bool {
     let is_it = |step: &Acts| step.top == *top;
-    cx.waiting::<Acts>().any(is_it) || cx.is_at_work(is_it)
+    cx.waiting::<Acts>().any(is_it) || cx.is_at_work(is_it) || super::worktrees::busy(cx, top)
 }
 /// All is looked at again, but no sooner than this, and not before an act is over.
 pub fn again(cx: &mut Cx<'_>, top: &Place, after: Duration) -> Result<(), Refusal> {

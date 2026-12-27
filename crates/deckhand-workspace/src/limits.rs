@@ -4,6 +4,8 @@
 pub use deckhand_engine::limits::*;
 
 deckhand_engine::limits! {
+    /// Trash receipts kept only in this core.
+    RESTORE_MAX: usize = 200, Wire DropOldest;
     /// Checkouts of one repository that are shown. (v1: `WT_MAX`)
     CHECKOUTS_MAX: usize = 32, Wire DropOldest;
     /// Folders that were opened by themselves, for the list of the last ones. (v1: `RECENT_FOLDERS_MAX`)

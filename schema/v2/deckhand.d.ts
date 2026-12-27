@@ -259,9 +259,9 @@ declare module "deckhand" {
   export type DocTab = { view: DocView, path: FileArg, doc?: DocId, compared_with?: CompareWith, };
   export type DocView = "editor" | "page" | "image" | "diff";
   export type DockId = `dock_${string}` | `dock_${string}@${string}`;
-  export type DockMethod = "worktree" | "copy" | "symlink";
+  export type DockMethod = "clone" | "worktree" | "copy" | "symlink";
   export type DockResource = { alias: Line, method: DockMethod, source: FileArg, branch?: Line, };
-  export type DockRow = { dock: DockId, name: Line, created: Wall, resources: Array<DockedResource>, opened?: Wall, project?: ProjectId, recipe?: RecipeId, folder?: HostPath, };
+  export type DockRow = { dock: DockId, name: Line, created: Wall, resources: Array<DockedResource>, unfinished?: Line, opened?: Wall, project?: ProjectId, recipe?: RecipeId, folder?: HostPath, };
   /**
    * `live`: an edit in the dock changes the original, and `warning` says so. `at`: only at this machine.
    */

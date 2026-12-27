@@ -4,8 +4,10 @@
 //! many takes. `trees` has what somebody sees of the files. `seen` has two who look while folders
 //! become others. `real` has what git itself makes, on this machine's disk. `world` is the core that all of them have.
 
+mod actions;
 mod changes;
 mod discard;
+mod docks;
 mod finds;
 mod looks;
 mod orders;
@@ -657,7 +659,7 @@ fn a_recent_folder_is_forgotten_and_its_unsaved_text_is_named_first() {
     desk.does(|cx| super::opened_alone(cx, &place("/w/alone")));
     looks(&mut desk);
     let mut window = desk.window();
-    UNSAVED.set(Some("/w/alone/a.md"));
+    UNSAVED.set(Some(place("/w/alone/a.md")));
     desk.asks(&mut window, WorkspaceForget { path: arg("/w/alone") });
     let [Heard::Asks(ask, says, Some(token))] = &desk.heard(&mut window)[..] else { panic!("it asks") };
     assert!(says.contains("a.md has changes that aren't saved"), "{says}");
@@ -883,6 +885,7 @@ fn of_a_repository_only_so_many_checkouts_are_known() {
 const _: fn(crate::limits::Which) -> fn() = |of| {
     use crate::limits::Which as W;
     match of {
+        W::RESTORE_MAX => actions::only_the_last_two_hundred_items_of_this_run_come_back,
         W::CHECKOUTS_MAX => of_a_repository_only_so_many_checkouts_are_known,
         W::RECENT_FOLDERS_MAX => the_first_recent_folder_goes_when_there_are_too_many,
         W::TREE_ROOTS_MAX => of_too_many_trees_the_first_shows_its_own_folder_again,

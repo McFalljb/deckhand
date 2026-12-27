@@ -19,14 +19,18 @@
 
 mod changes;
 mod checkouts;
+mod copy;
 mod diff;
+mod docks;
 mod find;
 mod folders;
 mod git;
 mod listing;
+mod place;
 mod projects;
 #[cfg(test)]
 mod proofs;
+mod recipes;
 mod roots;
 mod rounds;
 mod says;
@@ -34,7 +38,9 @@ mod stage;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod tidy;
+mod trash;
 mod tree;
+mod worktrees;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -44,7 +50,9 @@ use std::{
 pub use self::{
     changes::{Finds, InCheckout, IsIn, in_file_tree as changes_in_file_tree, list as list_changes},
     diff::{let_go as closes_changes, looks_at as looks_at_changes, select as select_change},
+    docks::make_dock,
     stage::{Does, commit, discard, discard_loses, may_discard, stage},
+    worktrees::{clean_up, make_checkout, remove_checkout},
 };
 
 use deckhand_holder_wire::Moment;
@@ -64,7 +72,7 @@ use crate::{
     engine::{
         Cx, Now, UnitNo, Warning,
         above::{self, ForEngine},
-        command::{commands, stubs},
+        command::commands,
         io::{
             Where,
             files::{Files, Id, Kind, Last},
@@ -93,6 +101,9 @@ state! {
         /// The folders that were opened by themselves: which came last has the highest number.
         recent: Kept<Place, Count> = "recent_folders",
 
+        docks: Kept<deckhand_protocol::id::DockId, docks::Dock> = "workspace_docks",
+        recipes: Kept<deckhand_protocol::id::RecipeId, deckhand_protocol::command::files::RecipeRow> = "workspace_recipes",
+        trashed: Live<deckhand_protocol::id::TrashId, trash::Back>,
         /// Told: the folder of each open session.
         open: Live<SessionId, OpenIn>,
         /// Told: what the user does with a project.
@@ -227,6 +238,8 @@ struct Shown {
 
 #[derive(Debug)]
 pub enum News {
+    /// Files, documents and tabs follow this move in the same unit.
+    Moved { from: Place, to: Place },
     /// It is on the list now, by hand or because somebody talked there.
     Added(ProjectId),
     /// It isn't any more, with its id: nobody decided anything about it, and no conversation is left.
@@ -290,6 +303,10 @@ impl Domain for Workspace {
 
 /// What stands above this domain and knows something of its folders. A core is given all of them at its start: `AllAbove`.
 pub trait Above: Sync {
+    /// A program is running in this folder or below it.
+    fn running_in(&self, _: &Model, _: &Place) -> bool {
+        false
+    }
     /// Reads anew which conversations there are, of all harnesses, and tells `seen_all` in the end, also if it couldn't. `false`: that
     /// isn't for this one to do.
     fn reads_again(&self, _: &mut Cx<'_>, _: Reading) -> bool {
@@ -596,6 +613,10 @@ impl Workspace {
     }
 
     fn check(&self) {
+        assert!(self.trashed.len() <= crate::limits::RESTORE_MAX);
+        for (_, dock) in self.docks.iter() {
+            dock.check();
+        }
         let mut folders = BTreeSet::new();
         for (id, project) in self.projects.iter() {
             assert!(folders.insert(&project.folder), "{id} has the folder of another one");
@@ -627,9 +648,7 @@ pub fn file_tree(see: &See<'_>) -> Option<FileTreeView> {
 /// The recent folders and the Dry Docks.
 pub fn in_workspaces(see: &See<'_>, view: &mut WorkspacesView) {
     view.recent = folders::recent(see);
-}
-
-stubs! {
-    Workspace;
-    files: FileCreate FileCreateFolder FileMove FileCopy FileTrash FileRestore FileRevealOutside FileCopyPath DockList DockAddResource DockRemoveResource DockRecipeSave DockRecipeDelete;
+    let list = recipes::list(see, None);
+    view.docks = list.docks;
+    view.recipes = list.recipes;
 }

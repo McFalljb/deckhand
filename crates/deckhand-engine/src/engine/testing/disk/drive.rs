@@ -340,6 +340,9 @@ impl Drive for Disk {
         let saved = self.changes().map_err(|why| Why::Failed(why.into())).and_then(|mut tree| tree.save(to, text, instead_of, within, most, policy));
         saved.unwrap_or_else(Saved::Untouched)
     }
+    fn promises_restore(&self) -> bool {
+        self.looks().is_ok_and(|tree| !matches!(tree.trash, Trashes::Systems { says: false }))
+    }
     fn bin(&mut self) -> Result<Bin, Errno> {
         if matches!(self.looks()?.trash, Trashes::Systems { .. }) {
             return Ok(Bin::Systems);

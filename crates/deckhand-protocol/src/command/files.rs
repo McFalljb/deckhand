@@ -20,7 +20,7 @@ args! {
     pub struct FileCreateFolder { path: FileArg }
     pub struct FileMove { from: FileArg, to: FileArg }
     pub struct FileCopy { from: FileArg, to: FileArg ; unique: bool }
-    pub struct FileTrash { paths: Vec<FileArg> }
+    pub struct FileTrash { paths: Vec<FileArg> ; undoable: bool }
     pub struct FileRestore { trash: TrashId }
     pub struct FileRevealOutside { path: FileArg }
     pub struct FileCopyPath { path: FileArg }
@@ -58,10 +58,10 @@ wire! {
     /// stop at 1,000. `problem`: why there can be some that nobody saw.
     pub struct FileFindReply { root: FileArg, paths: Vec<String>, more: Count, loading: bool ; problem: Line }
     /// `skipped`: what is never copied, like a socket. `failed`: what should have been.
-    pub struct FileCopyReply { path: FileArg, copied: Count, skipped: Vec<PathProblem>, failed: Vec<PathProblem> }
+    pub struct FileCopyReply { path: FileArg, copied: Count, skipped: Vec<PathProblem>, failed: Vec<PathProblem> ; stopped: Line }
     pub struct PathProblem { path: FileArg, why: Line }
     pub struct FileTrashReply { trashed: Vec<TrashedFile>, failed: Vec<PathProblem> }
-    pub struct TrashedFile { trash: TrashId, path: FileArg }
+    pub struct TrashedFile { path: FileArg ; trash: TrashId }
     pub struct FileShowReply { tab: TabId, session: SessionId, path: FileArg, shown_as: crate::view::DocView, already_open: bool }
 }
 
@@ -236,6 +236,8 @@ args! {
 }
 choice! {
     pub enum DockMethod {
+        /// An independent repository.
+        Clone,
         /// A checkout of its own that shares the repository's history.
         Worktree,
         Copy,
@@ -247,7 +249,7 @@ wire! {
     /// `folder`: of a new one. `missing`: tools of its recipe that aren't here.
     pub struct DockReply { dock: DockId ; folder: HostPath, project: ProjectId, session: SessionId, tools: Vec<Line>, missing: Vec<Line>, tools_problem: Line }
     pub struct DockListReply { docks: Vec<DockRow>, recipes: Vec<RecipeRow> }
-    pub struct DockRow { dock: DockId, name: Line, created: Wall, resources: Vec<DockedResource> ; opened: Wall, project: ProjectId, recipe: RecipeId, folder: HostPath }
+    pub struct DockRow { dock: DockId, name: Line, created: Wall, resources: Vec<DockedResource> ; unfinished: Line, opened: Wall, project: ProjectId, recipe: RecipeId, folder: HostPath }
     /// `live`: an edit in the dock changes the original, and `warning` says so. `at`: only at this machine.
     pub struct DockedResource { resource: DockResource, live: bool ; at: HostPath, warning: Line }
     pub struct RecipeRow { recipe: RecipeId, name: Line, resources: Vec<DockResource> ; description: Line, tools: Vec<super::library::ToolChoice> }

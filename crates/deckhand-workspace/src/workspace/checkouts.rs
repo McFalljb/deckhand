@@ -339,7 +339,15 @@ pub fn rows(see: &See<'_>, base: &Place) -> Vec<WorktreeRow> {
 }
 fn row(see: &See<'_>, it: &Checkout) -> WorktreeRow {
     // (P5: whether it can be removed)
-    WorktreeRow { path: see.file(&it.folder), main: it.is_main(), can_remove: false, git: it.git.clone(), work: it.work.clone(), removing: None, not_removed: None }
+    WorktreeRow {
+        path: see.file(&it.folder),
+        main: it.is_main(),
+        can_remove: !it.is_main() && it.sure && it.is.is_some() && it.git.as_ref().is_some_and(|git| !git.bare && !git.locked && !git.missing),
+        git: it.git.clone(),
+        work: it.work.clone(),
+        removing: None,
+        not_removed: None,
+    }
 }
 
 impl Handle<Workspace> for FileTreeSetRoot {
@@ -439,9 +447,9 @@ impl super::Workspace {
 #[derive(Debug, Clone, PartialEq)]
 pub struct OneCheckout {
     pub folder: Place,
-    common: Place,
+    pub(super) common: Place,
     /// The very folders of the repository and of the checkout.
-    are: (Id, Id),
+    pub(super) are: (Id, Id),
 }
 impl super::Workspace {
     /// The one that is in this folder now. If somebody has looked there, that says of which repository; one that has it on record only,

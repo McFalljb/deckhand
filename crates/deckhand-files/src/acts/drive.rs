@@ -74,6 +74,8 @@ pub trait Drive {
     /// [`crate::save`], if this is there, and `within` this very folder. `None`: if nothing is, and whatever folder that is. Neither text may
     /// be larger than `most`. `policy`: whether to keep existing permissions or write the replacement temporary file `0o600`.
     fn save(&mut self, to: &Path, text: &[u8], instead_of: Option<Was>, within: Option<Id>, most: usize, policy: SavePolicy) -> Saved;
+    /// Whether this Trash tells where every item goes, without making its folders yet.
+    fn promises_restore(&self) -> bool;
     /// (Its folders stay, once they are made. `EXIST`: something else is in the place of one.)
     fn bin(&mut self) -> Result<Bin, Errno>;
     /// Into the [`Bin::Systems`], and where it is there, if that is said.

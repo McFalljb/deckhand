@@ -211,6 +211,8 @@ pub(super) enum ForClient {
 /// What was done besides changing the model. It leaves once that is stored.
 #[derive(Default)]
 pub(super) struct Turn {
+    /// Policy wants a yes, but the command hasn't said what it found yet.
+    pub preflight: bool,
     pub news: VecDeque<News>,
     /// What this request goes on with.
     pub waiting: Option<Begun>,
@@ -254,7 +256,10 @@ impl Turn {
         self.waiting.iter().chain(&self.begun)
     }
     pub fn did(&self) -> bool {
-        self.all_begun().next().is_some()
+        self.waiting.is_some() || self.did_besides_waiting()
+    }
+    pub fn did_besides_waiting(&self) -> bool {
+        !self.begun.is_empty()
             || self.ends.is_some()
             || self.watches.is_some()
             || self.guards.is_some()
@@ -544,7 +549,7 @@ impl Cx<'_> {
     /// The request goes on with `step` once `on` came. It is the last thing a handler does: `return cx.wait(…)`.
     pub fn wait<S: Step>(&mut self, on: On<S::Came>, step: S) -> Outcome<S::Reply> {
         self.goes_on_after(on.what, on.at_most, Rc::new(step))?;
-        Ok(Answer::Later(Later(())))
+        Ok(Answer::Later(Later(None)))
     }
     // (Each of these that is generic is a thin shell over one that isn't: only the shell is compiled in every package that uses it.)
     fn goes_on_after(&mut self, what: What, at_most: Duration, step: Rc<dyn AnyStep>) -> Result<(), Refusal> {

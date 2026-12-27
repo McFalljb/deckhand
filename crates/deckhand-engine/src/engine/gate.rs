@@ -13,7 +13,7 @@ use deckhand_protocol::{
 
 use super::{
     Cx,
-    command::{AnyCommand, Elsewhere, proposes, stays_here},
+    command::{Answer, AnyCommand, Elsewhere, Later, Told, Warning, proposes, stays_here},
     life::Task,
     tokens::Given,
 };
@@ -71,15 +71,36 @@ pub(super) enum May {
 
 impl<'a> Cx<'a> {
     /// What has to happen before this request is done: run, propose, or ask the user.
-    pub(super) fn may(&mut self) -> Result<May, Refusal> {
+    pub(super) fn may(&mut self, may_look: bool) -> Result<May, Refusal> {
         let request = self.life.request(self.asked.expect("a request").id);
         if request.part.is_some() {
             // What it is a part of has to be right still, too.
-            agreed(self.may_do(&request.whole)?, request.whole.proposed)?;
+            agreed(self.may_do(&request.whole, None, false)?, request.whole.proposed)?;
         }
-        self.may_do(request.task())
+        self.may_do(request.task(), None, may_look && !request.acted())
     }
-    fn may_do(&mut self, task: &'a Task) -> Result<May, Refusal> {
+    /// Policy asks for a yes, or a previous yes must be checked against what this look found.
+    pub fn needs_confirmation(&self) -> bool {
+        self.turn.preflight || self.asked.is_some_and(|it| self.life.request(it.id).task().agreed.is_some())
+    }
+    /// After looking, before doing anything: return this answer if the user has yet to agree to what was found.
+    /// A yes starts the command again, so it looks again. Never replay an act, even if the user would agree.
+    pub fn confirm<R>(&mut self, warning: Warning) -> Result<Option<Answer<R>>, Refusal> {
+        self.wanted()?;
+        let request = self.life.request(self.asked.expect("a request").id);
+        if request.acted() || self.turn.did() || self.model.is_touched() || !self.turn.news.is_empty() {
+            return Err(Refusal::new(ErrorCode::Interrupted, "Work has already begun. It cannot be repeated for confirmation."));
+        }
+        let (seen, words) = match self.may_do(request.task(), Some(warning), false)? {
+            May::Run => return Ok(None),
+            May::Ask(seen, words) => (seen, words),
+            May::Propose => return Err(Refusal::new(ErrorCode::Stale, "Meanwhile this has to be proposed to the user.")),
+        };
+        let Told::Asks(ask) = self.ask(seen, words)? else { unreachable!() };
+        self.turn.preflight = false;
+        Ok(Some(Answer::Later(Later(Some(ask)))))
+    }
+    fn may_do(&mut self, task: &'a Task, found: Option<Warning>, preflight: bool) -> Result<May, Refusal> {
         let asked = &task.asked;
         self.asked = Some(asked);
         // (whoever only hung up has theirs still)
@@ -91,7 +112,7 @@ impl<'a> Cx<'a> {
         let whose = Whose::of(&asked.command, self.model.domains().commands)?;
         let command = whose.it();
         let about = command.about(self)?;
-        let warning = command.warns(self);
+        let warning = Warning::all(command.warns(self).into_iter().chain(found));
         let verdict = decide_losing(asked.caller.asker(&Given(self.model)), asked.command.name(), &about, warning.as_ref().map(|warning| &*warning.words));
         self.granted = verdict == Verdict::Granted;
         let asks = match verdict {
@@ -119,6 +140,10 @@ impl<'a> Cx<'a> {
         if task.agreed.as_ref().is_some_and(|agreed| agreed.covers(&seen)) {
             return Ok(May::Run);
         }
+        if preflight && seen.lost.is_empty() && command.preflight() {
+            self.turn.preflight = true;
+            return Ok(May::Run);
+        }
         let words = format!("{}{loses}", seen.words);
         Ok(May::Ask(seen, words))
     }
@@ -130,8 +155,8 @@ impl<'a> Cx<'a> {
         }
     }
     /// Whether what has begun may go on. Nobody is asked any more.
-    pub(super) fn still(&mut self) -> Result<(), Refusal> {
-        let may = self.may()?;
+    pub(super) fn still(&mut self, may_look: bool) -> Result<(), Refusal> {
+        let may = self.may(may_look)?;
         let proposed = self.life.request(self.asked.expect("a request").id).task().proposed;
         agreed(may, proposed)
     }

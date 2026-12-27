@@ -536,7 +536,7 @@ commands! {
     #[doc = "Show a file or folder in the file manager."]
     "file.reveal_outside" FileRevealOutside -> Done;
     #[doc = "Copy a path to the clipboard."]
-    "file.copy_path" FileCopyPath -> Done;
+    "file.copy_path" FileCopyPath -> TextReply;
     #[doc = "Open a file in an editor tab."]
     "file.open" FileOpen -> TabReply;
     #[doc = "Show the user a file, beside what they are looking at."]

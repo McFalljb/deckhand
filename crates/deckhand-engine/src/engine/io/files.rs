@@ -124,6 +124,8 @@ pub trait Files {
     /// Waits until the drive has the item, the `entries` that [`Files::list`] said were in it, and its name, as far as that can promise it.
     /// Nobody else waits for a copy or a move: so whoever lets go of the only other copy of something asks for this first.
     fn keep(&mut self, what: &Listed) -> Result<(), NotDone>;
+    /// Whether a successful move to this Trash always tells where the item went. This look makes no folders.
+    fn promises_restore(&self) -> bool;
     fn trash(&mut self, item: &Item) -> Result<Trashed, NotDone>;
     /// To where it was, if nothing is there now, and it is still that one.
     fn bring_back(&mut self, trashed: &Trashed) -> Result<Item, NotDone>;
@@ -338,6 +340,9 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
     }
     fn keep(&mut self, what: &Listed) -> Result<(), NotDone> {
         Acts::keep(self, what).map_err(not_done)
+    }
+    fn promises_restore(&self) -> bool {
+        self.drive.promises_restore()
     }
     fn trash(&mut self, item: &Item) -> Result<Trashed, NotDone> {
         let now = Acts::trash(self, item.at.path(), &item.is).map_err(not_done)?;

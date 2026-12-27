@@ -270,6 +270,24 @@ fn something_changes_since_the_question(every: usize) {
     });
 }
 
+/// Something else of it is staged between the question and the yes, and is nowhere but in the index. The file itself is as it was, so only
+/// what git says of it tells that.
+#[test]
+fn what_was_staged_since_the_question_is_not_discarded() {
+    const OTHER: &str = "staged meanwhile\n";
+    let case = &CASES[0];
+    let mut it = case.machine();
+    let tab = it.opens(None);
+    it.asks_only(case.discard(tab));
+    fs::write(it.root.join("w/other"), OTHER).unwrap();
+    let id = it.git("w/site", &["hash-object", "-w", "../other"]);
+    it.git("w/site", &["update-index", "--cacheinfo", &format!("100644,{},{}", id.trim(), case.path)]);
+    let before = all_files(&it);
+    assert_eq!(it.says_yes().map_err(|why| why.code()), Err(ErrorCode::Stale));
+    assert_eq!(it.git("w/site", &["show", &format!(":{}", case.path)]), OTHER);
+    assert_eq!((all_files(&it), in_trash(&it)), (before, vec![]));
+}
+
 /// Where git would have to take something else out of its way, nothing is done.
 #[test]
 fn nothing_else_goes_with_a_discard() {

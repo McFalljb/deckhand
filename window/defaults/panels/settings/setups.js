@@ -19,8 +19,8 @@ import { beside, button, group, note, pill, row, said, wide } from "./parts.js";
 const chosenHere = (v) => (v.kit?.tools ?? []).filter(({ here, why }) => here !== "inherit" || why === "template").map(({ tool, on }) => ({ tool, set: on ? "on" : "off" }));
 /** A setup as the core has it now. @param {Settings} v @param {string} id */
 const templateOf = (v, id) => v.views.tools?.templates.find(({ template }) => template === id);
-/** Who has it, and whether each of them has what was saved last. @param {TemplateRow} template @param {TemplateLink} link */
-const waits = (template, { applied_rev, pinned_rev }) => pinned_rev === undefined && applied_rev !== template.rev;
+/** Whether one that follows it has not what was saved last. @param {TemplateRow} template @param {TemplateLink} link */
+const waits = (template, { applied_rev }) => applied_rev !== template.rev;
 
 /** Saves this project's choices as a setup, or a setup under other words: its choices then stay as they are. @param {Settings} v @param {Context} cx @param {TemplateRow} [template] */
 function askSetup(v, cx, template) {

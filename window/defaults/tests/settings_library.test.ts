@@ -174,13 +174,18 @@ describe("who has what", () => {
     core.finish(core.running("library.tools"), read({ compare: true }));
     await settle();
     expect([bulk(), on("place-prj_5-on")]).toEqual([[true, true], true]);
+    // opened again, what was known before is no longer
+    await escape();
+    core.on("library.tools", () => LATER);
+    await open("library");
+    expect([named("EmptyState").length, named("Switch"), ids().filter((id) => /^everywhere-/.test(id))]).toEqual([1, [], []]);
   });
 
   test("all places are looked at again right before: when they are not what was shown nothing is sent, and it takes a second press", async () => {
     await review();
     tools[1].at!.prj_2 = { on: true, why: "template" }; // done elsewhere, and nobody told
     await press("everywhere-off");
-    expect([changes(), toasts.map(([, tone]) => tone), texts().includes("From its setup")]).toEqual([[], ["warning"], true]);
+    expect([changes(), toasts, texts().includes("From its setup")]).toEqual([[], [["Nothing was changed: where it is on is not as it was shown, or could not be read. Look again.", "warning"]], true]);
     await press("everywhere-off");
     expect(changes()).toEqual([set(["default", "skill:review", "off"], ["prj_2", "skill:review", "off"])]);
     // nor when it can't be read then, or Settings was closed before that
@@ -233,6 +238,14 @@ describe("who has what", () => {
     expect([texts().filter((text) => text === "Not allowed here").length, texts().includes("On in 1 of 3"), on("place-prj_2-on"), bulk()]).toEqual([2, true, true, [false, true]]);
     await press("everywhere-off");
     expect(changes()).toEqual([set(["prj_2", "skill:review", "off"])]);
+    // a prompt of Deckhand's is not where a project has its own of that name
+    tools[4].at = { prj_2: { on: false, why: "restricted" } };
+    change();
+    await settle();
+    await go("Prompts");
+    expect([on("place-prj_1-on"), on("place-prj_2-on"), off("place-prj_2-on"), texts().includes("On in 2 of 3")]).toEqual([true, false, true, true]);
+    await go("Skills");
+    await go("review");
     await press("tool-limit");
     expect([view.page, TABS.tools[view.tab], view.finder.value()]).toEqual(["tools", "Skills & prompts", "review"]);
   });
@@ -371,6 +384,9 @@ describe("a place, and its tools", () => {
     core.finish(core.running("library.tools"), { ...read({}), tools: [] });
     await settle();
     expect([view.projectTools.project, view.kit.tools.length]).toEqual(["prj_2", 6]);
+    // nor are its tools, while the next is read
+    await go("One");
+    expect([named("Switch"), texts().includes("Reading them…")]).toEqual([[], true]);
   });
 
   test("of a long list a page is shown, and more when asked", async () => {
@@ -450,11 +466,14 @@ describe("the instructions", () => {
     expect([toasts, pills().includes("Written")]).toEqual([[["Written", "success"]], true]);
     core.on("library.instruction_apply", () => ({ plans: [{ ...PLAN, ...about, failed: "read-only disk" }] }) as any);
     await press("instructions-agy-write");
+    core.on("library.instruction_apply", () => ({ plans: [] }));
+    await press("instructions-agy-write");
+    await press("instructions-agy-plan");
     core.on("ledger.undo", () => ({ undone: [], skipped: ["chg_77"] }) as any);
     await press("instructions-agy-undo");
-    expect(toasts.slice(1)).toEqual([["read-only disk", "danger"], ["Nothing was undone: it was changed again since.", "warning"]]);
+    expect(toasts.slice(1)).toEqual([["read-only disk", "danger"], ["The file could not be written", "danger"], ["Nothing was undone: it was changed again since.", "warning"]]);
     const [plan, write] = [{ type: "library.instruction_plan", ...about, project: "prj_1" }, { type: "library.instruction_apply", which: about, place: { project: "prj_1" } }];
-    expect(changes()).toEqual([plan, write, write, { type: "ledger.undo", what: { kind: "change", change: "chg_77" } }, plan]);
+    expect(changes()).toEqual([plan, write, write, write, plan, { type: "ledger.undo", what: { kind: "change", change: "chg_77" } }, plan]);
     await press("instructions-agy-hide");
     expect(ids()).not.toContain("instructions-agy-write");
     await onScreen(undefined); // Chats are in no project
@@ -489,7 +508,7 @@ describe("the instructions", () => {
     view.planned = null;
     for (const click of stale) click({}, cx);
     await settle();
-    expect([changes(), toasts.length]).toEqual([[], 2]);
+    expect([changes(), toasts]).toEqual([[], Array(2).fill(["Another project is on screen now: look at what its agents get first", "warning"])]);
   });
 
   test("an agent's own file is copied in as it was read, over what is there only when that was said, and can come back", async () => {
@@ -585,6 +604,7 @@ describe("the project setups", () => {
     await press("setup-0-sync");
     expect(toasts).toEqual([["Synced, but for 1 choice: each project says which", "warning"]]);
     await press("setup-0-unlink");
+    expect(toasts.at(-1)).toEqual(["Unlinked: the choices stay, as the project's own"]);
     expect(changes()).toEqual([{ type: "library.template_sync", template: "tpl_1" }, { type: "library.template_unlink", place: { project: "prj_2" } }]);
     show({ tools: { links: [{ ...LINK, pinned_rev: 2 }] } });
     await settle();

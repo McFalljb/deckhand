@@ -416,7 +416,7 @@ function EditNoteForm({ note, onSaved }: { note: NonNullable<MemoryOpenReply["no
     if (!trimmed || busy) return;
     setBusy(true);
     try {
-      const ended = await page.run("memory.note", { text: trimmed, replace: note.note, owner: note.owner });
+      const ended = await page.run("memory.note", { text: trimmed, replace: note.note });
       if (ended.end === "ok") {
         setEditing(false);
         page.says("Updated memory note.");

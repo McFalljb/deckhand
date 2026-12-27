@@ -302,9 +302,8 @@ function wireLX({ core }: OnScreen): void {
     conversation,
     harness: "pi",
     title: "An earlier one",
-    folder: "/work/app",
-    file: "/work/transcript.jsonl",
-    text: "Project: /work/app\nTranscript: /work/transcript.jsonl",
+    folder: `${ROOT_W}/packages/api`,
+    text: "Project: app (packages/api)",
   }));
   core.on("atlas.draft", () => ({ copied: false }));
   core.on("agent.reload", () => ({ now: ["agt_1"], once_idle: [], cant: [] }));
@@ -316,7 +315,16 @@ function wireLX({ core }: OnScreen): void {
     date: 1,
     note: { note: "note_1#1234abcd", text: "Remember this", date: 1, owner: { kind: "everyone" }, author: { kind: "user_here" }, pinned: false, locked: false },
   }));
-  core.on("memory.note", ({ owner }) => ({ note: "note_1#5678ef01", owner: owner ?? { kind: "everyone" } }));
+  core.on("memory.note", ({ replace, owner }) => {
+    if (replace && owner) throw new Error("memory.note must not send both replace and owner");
+    return { note: "note_1#5678ef01", owner: owner ?? { kind: "everyone" } };
+  });
+  core.on("skill.list", ({ edit }) => ({
+    skills: edit === "deploy-check"
+      ? [{ skill: "deploy-check", origin: "user", description: "Check deploy", version: 2, status: "active", by_agent: false, locked: false, pinned: false, uses: 1, files: { count: 1, bytes: 20, trusted: true, changed: false }, atlas_may_change: true, hash: "1".repeat(64), text: "Run check" }]
+      : [],
+    native: [],
+  }));
   core.on("skill.write", ({ skill, op }) => ({ skill, version: 2, status: op === "archive" ? "archived" : "active" }));
   core.on("job.runs", () => ({ runs: [{ run: "run_1", status: "ok", started: 1, ended: 2, read: true, headline: "Run 1 is done" }] }));
   core.on("job.create", () => ({ job: "daily" }));
@@ -363,7 +371,7 @@ const EVERY: { readonly [name: string]: (it: OnScreen) => Promise<unknown> } = {
   "memory item": async ({ hand }) => (await hand.press(/^Atlas/), await hand.press("Memory"), await hand.press("Open A note")),
   instructions: async ({ hand }) => (await hand.press(/^Atlas/), await hand.press("Instructions")),
   skills: async ({ hand, core }) => (
-    core.show({ library: { skills: [{ skill: "deploy-check", origin: "user", description: "Check deploy", version: 2, status: "active", by_agent: false, locked: false, pinned: false, uses: 1, files: { count: 1, bytes: 20, trusted: true, changed: false }, atlas_may_change: true, hash: "1".repeat(64), text: "Run check" }], profiles: [], native: [], refreshing: false } }),
+    core.show({ library: { skills: [{ skill: "deploy-check", origin: "user", description: "Check deploy", version: 2, status: "active", by_agent: false, locked: false, pinned: false, uses: 1, files: { count: 1, bytes: 20, trusted: true, changed: false }, atlas_may_change: true, hash: "1".repeat(64) }], profiles: [], native: [], refreshing: false } }),
     await hand.pass(),
     await hand.press(/^Atlas/),
     await hand.press("Skills"),
@@ -395,7 +403,7 @@ const HERE: { readonly [where: string]: readonly CommandName[] } = {
   notices: ["notice.clear", "notice.mark_read"],
   palette: ["session.next_needing_you"], "a new session": ["agent.start"],
   settings: ["agent.account.remove", "agent.account.rename", "agent.reload", "agent.reload_later", "project.rescan", "setting.set", "setup.refresh_shell_env", "usage.refresh"],
-  Atlas: ["atlas.start", "ledger.list", "ledger.undo", "library.instructions", "memory.note", "memory.open", "memory.rebuild", "memory.search", "skill.write"],
+  Atlas: ["atlas.start", "ledger.list", "ledger.undo", "library.instructions", "memory.note", "memory.open", "memory.rebuild", "memory.search", "skill.list", "skill.write"],
   jobs: ["job.create", "job.follow_up", "job.mark_read", "job.open", "job.pause", "job.report", "job.resume", "job.run", "job.runs", "job.set_enabled", "job.set_limits", "job.set_owner", "job.stop", "job.trash"],
 };
 const SENDS = Object.values(HERE).flat();
@@ -405,7 +413,7 @@ const NOT_HERE: { readonly [what: string]: string } = {
   "the views say it": "state.get help wait notice.list agent.list agent.held agent.capabilities agent.rule.list doc.state changes.list comment.list file.list dock.list job.list browser.tabs app.list proposal.list proposal.rejected grant.list service.list plugin.list",
   "the page does it itself": "terminal.copy_selection terminal.open_link terminal.send_text view.focus view.layout view.panel view.panel_collapse view.sidebar view.fold view.expand_row view.sort view.filter view.left_tab view.page_detail doc.goto doc.wrap doc.scroll doc.open_markdown doc.view_source doc.follow_link",
   "only the machine shows it": "tab.keep tab.move pane.split pane.close pane.focus pane.resize pane.equalize pane.zoom atlas.show atlas.pick_model atlas.set_model atlas.set_name atlas.overview setup.open quit update.check update.skip update.later update.download browser.open browser.navigate browser.back browser.forward browser.reload browser.stop browser.read browser.screenshot browser.wait browser.console browser.network browser.click browser.hover browser.type browser.press browser.scroll browser.select browser.upload browser.zoom browser.find browser.find_close browser.edit browser.devtools browser.stop_agent app.open app.restart app.input app.events app.call app.screenshot app.inspect grant.create grant.pause grant.resume grant.revoke grant.narrow grant.undo_group",
-  "agents and scripts": "memory.sql ledger.check skill.list skill.lint skill.record_use agent.profile.list library.instruction_plan library.tools library.template_apply library.template_sync library.adoptions",
+  "agents and scripts": "memory.sql ledger.check skill.lint skill.record_use agent.profile.list library.instruction_plan library.tools library.template_apply library.template_sync library.adoptions",
   "nobody yet": "request.cancel doc.recover agent.stop agent.dismiss_banner",
   "W5-C S": "agent.status",
   "W5-C P": "service.start service.stop service.restart plugin.check plugin.propose plugin.disable plugin.revert plugin.open plugin.pause_all plugin.action",

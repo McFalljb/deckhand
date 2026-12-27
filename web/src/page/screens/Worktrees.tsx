@@ -5,7 +5,6 @@ import { useEffect, useState } from "preact/hooks";
 import type { FileArg, ProjectRow, WorktreeRow } from "../../net/protocol.ts";
 import { Badge, Button, Card, Empty, Section } from "../../ui/kit.tsx";
 import { usePage, useShown, useViews } from "../app/context.ts";
-import { goesBy } from "../store/page.ts";
 import { useMayEver } from "../use.ts";
 import { named } from "../words.ts";
 import { May, Press, Read } from "./look.tsx";
@@ -97,16 +96,11 @@ function WorktreeCard({ project, row, filesRoot, base, onChanged }: {
   const isInFiles = currentRoot === row.path;
 
   const startsHere = async () => {
-    const startEpoch = page.core.shown.getState().welcome?.store_epoch;
-    const ended = await page.run("worktree.session", { project: project.project, path: row.path, size: page.size() });
-    if (ended.end !== "ok") return;
-    if (page.core.shown.getState().welcome?.store_epoch !== startEpoch) return;
-    const { session, tab } = ended.reply;
-    if (page.core.can(goesBy(tab))) page.toSession(session, tab ?? null);
+    await page.startsWorktree(project.project, row.path);
   };
 
   const removes = async () => {
-    const ended = await page.run("worktree.remove", { path: row.path });
+    const ended = await page.run("worktree.remove", { path: row.path }, { link: linkNo });
     setConfirming(false);
     if (ended.end === "ok") onChanged();
   };

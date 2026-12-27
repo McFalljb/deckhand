@@ -201,7 +201,7 @@ test("Worktrees: list checkouts, open in Files without moving Changes root, star
   });
 });
 
-test("Session Info: copies actual project folder and transcript file locally (never display name, no credentials), renames, and Send to Atlas falls back to local copy", async () => {
+test("Session Info: respects browser handle contract (no opaque handle/host path leaks), copies relative path & facts, renames, and Send to Atlas falls back to local copy", async () => {
   const base = desk();
   const views: Views = {
     sessions: {
@@ -210,10 +210,11 @@ test("Session Info: copies actual project folder and transcript file locally (ne
     },
   };
   await onScreen({ isPhone: true, views }, async ({ hand, core }) => {
-    const folder = "/work/demo-project";
-    const file = "/home/user/.pi/transcripts/conv_1.jsonl";
-    const infoText = `Project: ${folder}\nTranscript: ${file}\nTitle: Friendly Display Name`;
+    const nestedHandle = `@${"0".repeat(32)}/packages/api`;
+    const bareHandle = `@${"0".repeat(32)}`;
+    const infoText = "Project: app (packages/api)\nTitle: Friendly Display Name";
     let currentTitle = "Friendly Display Name";
+    let currentFolder = nestedHandle;
 
     core.on("conversation.info", ({ conversation, copy }) => {
       assert.equal(copy, undefined, "browser must not ask the Mac to copy to the Mac clipboard");
@@ -221,8 +222,8 @@ test("Session Info: copies actual project folder and transcript file locally (ne
         conversation,
         harness: "pi",
         title: currentTitle,
-        folder,
-        file,
+        folder: currentFolder,
+        // Real browser wire contract: `file` is local-only HostPath and omitted for browsers.
         text: infoText,
         project: "prj_1",
         model: "sonnet",
@@ -239,8 +240,13 @@ test("Session Info: copies actual project folder and transcript file locally (ne
     await hand.press("Session info for Friendly Display Name");
 
     const sheet = () => hand.dialog("Session info")!;
-    assert.match(sheet().textContent, /\/work\/demo-project.*\/home\/user\/\.pi\/transcripts\/conv_1\.jsonl/s);
+    // Opaque @<32hex> handle must NEVER be displayed or offered as a host path!
+    assert.doesNotMatch(sheet().textContent, new RegExp(`@${"0".repeat(32)}`));
+    assert.match(sheet().textContent, /packages\/api/);
+    assert.match(sheet().textContent, /Available on desk only/);
     assert.doesNotMatch(sheet().textContent, /Bearer|sk-|token/i);
+    assert.equal(hand.buttons("Copy folder path").length, 0, "never label browser handle as host folder path");
+    assert.equal(hand.buttons("Copy transcript path").length, 0, "omitted local-only transcript file has no copy button");
 
     const closeCopy = async () => {
       const btn = hand.dialog("Copy")!.find((it) => it.localName === "button" && hand.nameOf(it) === "Close")!;
@@ -248,15 +254,10 @@ test("Session Info: copies actual project folder and transcript file locally (ne
       await hand.pass();
     };
 
-    // Copy folder path -> actual folder, NEVER display name!
-    await hand.press("Copy folder path");
-    assert.equal(hand.field("Text to copy").value, folder);
-    assert.notEqual(hand.field("Text to copy").value, "Friendly Display Name");
-    await closeCopy();
-
-    // Copy transcript path -> actual transcript file, NEVER display name!
-    await hand.press("Copy transcript path");
-    assert.equal(hand.field("Text to copy").value, file);
+    // Copy relative path -> nested path under handle, NEVER opaque handle or display name!
+    await hand.press("Copy relative path");
+    assert.equal(hand.field("Text to copy").value, "packages/api");
+    assert.notEqual(hand.field("Text to copy").value, nestedHandle);
     assert.notEqual(hand.field("Text to copy").value, "Friendly Display Name");
     await closeCopy();
 
@@ -285,13 +286,162 @@ test("Session Info: copies actual project folder and transcript file locally (ne
     assert.equal(hand.field("Text to copy").value, infoText);
     await closeCopy();
 
-    // Rename conversation
+    // Rename conversation (also switches to bare handle on refresh to verify bare-handle desktop-only handling)
+    currentFolder = bareHandle;
     await hand.types("Conversation title", "Renamed Session");
     await hand.press("Rename conversation");
     assert.deepEqual(hand.sent().filter((c) => c.type === "conversation.rename"), [
       { type: "conversation.rename", conversation: "conv_1", title: "Renamed Session" },
     ]);
     assert.match(sheet().textContent, /Renamed Session/);
+    assert.doesNotMatch(sheet().textContent, new RegExp(`@${"0".repeat(32)}`));
+    assert.match(sheet().textContent, /stays on desk/);
+    assert.equal(hand.buttons("Copy relative path").length, 0, "bare handle has no relative path to copy");
+    assert.equal(hand.buttons("Copy folder path").length, 0, "bare handle is never copied as host path");
+  });
+});
+
+test("Regression (F4): pending atlas.draft never restores old session facts after unpair or switching conversations", async () => {
+  const base = desk();
+  const views: Views = {
+    sessions: {
+      ...base.sessions,
+      ses_1: session(1, { mark: "working", conversation: "conv_1", title: "Alpha" }),
+      ses_2: session(2, { mark: "waiting", conversation: "conv_2", title: "Beta" }),
+    },
+  };
+  await onScreen({ isPhone: true, views }, async ({ hand, core, browser }) => {
+    core.on("conversation.info", ({ conversation }) => ({
+      conversation,
+      harness: "pi",
+      title: conversation === "conv_1" ? "Alpha" : "Beta",
+      folder: `@${"0".repeat(32)}`,
+      text: `Facts of ${conversation}`,
+      project: "prj_1",
+    }));
+    core.on("atlas.draft", () => LATER);
+
+    // Case 1: switch conversations while atlas.draft is pending, then refuse -> no stale copy sheet!
+    await hand.press("Spaces");
+    await hand.press(/^app/);
+    await hand.press("Session info for Alpha");
+    await hand.press("Send to Atlas");
+    const firstReq = core.running("atlas.draft");
+    // Close Alpha's sheet and open Beta's sheet
+    await hand.press("Close");
+    await hand.press("Session info for Beta");
+    core.finish(firstReq, refuse("not_installed", "Atlas is not installed."));
+    await hand.pass();
+    assert.equal(hand.dialog("Copy"), null, "delayed refusal for old conversation must not open Copy sheet");
+
+    // Case 2: unpair while atlas.draft is pending -> Requests.giveUp resolves unknown -> never opens Copy sheet!
+    await hand.press("Send to Atlas");
+    assert.equal(core.runningAll("atlas.draft").length, 1);
+    browser.cut();
+    browser.paired = null;
+    await hand.pass(1100);
+    assert.equal(hand.dialog("Copy"), null, "unpair during pending atlas.draft must never open Copy sheet with old facts");
+  });
+});
+
+test("Regression (F6): worktree.remove is link-bound and never replays across reconnect after not_run", async () => {
+  const worktrees: WorktreeRow[] = [
+    { path: ROOT_MAIN, main: true, can_remove: false, git: { bare: false, detached: false, locked: false, missing: false, forgettable: false, branch: "main", commit: "111122223333" }, work: { changed: 0, merged: true } },
+    { path: ROOT_FEAT, main: false, can_remove: true, git: { bare: false, detached: false, locked: false, missing: false, forgettable: false, branch: "feat/login", commit: "aaaabbbbcccc" }, work: { changed: 0, merged: true } },
+  ];
+  await onScreen({ isPhone: true }, async ({ hand, core, browser }) => {
+    core.on("worktree.list", () => ({ root: ROOT_MAIN, base: ROOT_MAIN, loading: false, worktrees, branches: [] }));
+    core.on("worktree.remove", () => ({}));
+
+    await hand.press("Spaces");
+    await hand.press(/^app/);
+    await hand.press("Worktrees");
+    await hand.press("Remove worktree…");
+    // Click confirm and cut link before command arrives at core; on reconnect core replies not_run.
+    hand.button("Confirm remove worktree").click();
+    browser.cut();
+    await hand.pass(1500);
+    assert.equal(
+      core.did.filter((it) => it.command.type === "worktree.remove").length,
+      0,
+      "destructive worktree.remove must not replay on new link after not_run",
+    );
+  });
+});
+
+test("Regression (F7): delayed worktree.session, project.add, and session.hide replies never override newer navigation", async () => {
+  const base = desk();
+  const views: Views = {
+    workspaces: {
+      ...base.workspaces!,
+      docks: [{ dock: "dock_1", name: "API Bundle", created: 1, resources: [] }],
+    },
+  };
+  await onScreen({ isPhone: true, views }, async ({ hand, core, page }) => {
+    const worktrees: WorktreeRow[] = [
+      { path: ROOT_MAIN, main: true, can_remove: false, git: { bare: false, detached: false, locked: false, missing: false, forgettable: false, branch: "main", commit: "111122223333" } },
+    ];
+    core.on("worktree.list", () => ({ root: ROOT_MAIN, base: ROOT_MAIN, loading: false, worktrees, branches: [] }));
+    core.on("worktree.session", () => LATER);
+    core.on("project.add", () => LATER);
+    core.on("session.hide", () => LATER);
+
+    // 1. Start worktree.session, navigate to Session 2 before it finishes -> must stay on Session 2!
+    await hand.press("Spaces");
+    await hand.press(/^app/);
+    await hand.press("Worktrees");
+    await hand.press("New session here");
+    const wtReq = core.running("worktree.session");
+    await hand.press(/^Now/);
+    await hand.press("Open Session 2");
+    assert.equal(page.shown.getState().views.desk?.session, "ses_2");
+    core.finish(wtReq, { session: "ses_4", tab: "tab_40" });
+    await hand.pass();
+    assert.equal(page.shown.getState().views.desk?.session, "ses_2", "delayed worktree.session must not hijack newer session navigation");
+
+    // 2. Start project.add (Dry Dock), navigate to Atlas before it finishes -> must stay on Atlas!
+    await hand.press("Back");
+    await hand.press("Spaces");
+    await hand.press("Open session");
+    const addReq = core.running("project.add");
+    await hand.press(/^Atlas/);
+    const selectBefore = hand.sent().filter((c) => c.type === "project.select").length;
+    core.finish(addReq, { project: "prj_9" });
+    await hand.pass();
+    assert.equal(hand.sent().filter((c) => c.type === "project.select").length, selectBefore, "delayed project.add must not select project after navigating away");
+
+    // 3. Hide project, navigate to Session 1 before it finishes -> must stay on Session 1!
+    await hand.press("Spaces");
+    await hand.press(/^app/);
+    await hand.press("Hide project");
+    const hideReq = core.running("session.hide");
+    await hand.press(/^Now/);
+    await hand.press(/^Session 1/);
+    assert.equal(page.shown.getState().views.desk?.session, "ses_1");
+    core.finish(hideReq, {});
+    await hand.pass();
+    assert.equal(page.shown.getState().views.desk?.session, "ses_1", "delayed project hide must not navigate back to Spaces");
+  });
+});
+
+test("Spaces: refused machine offers machine-specific Try again while offline offers Connect", async () => {
+  const base = desk();
+  const REFUSED_BOX = "2".repeat(16);
+  const views: Views = {
+    workspaces: {
+      ...base.workspaces!,
+      machines: [
+        { os: "linux", arch: "x86_64", machine: "1".repeat(16), name: "Offline box", state: "offline" },
+        { os: "linux", arch: "x86_64", machine: REFUSED_BOX, name: "Refused box", state: "refused" },
+      ],
+    },
+  };
+  await onScreen({ isPhone: true, views }, async ({ hand }) => {
+    await hand.press("Spaces");
+    assert.equal(hand.buttons("Connect").length, 1);
+    assert.equal(hand.buttons("Try again").length, 1);
+    await hand.press("Try again");
+    assert.deepEqual(hand.sent().at(-1), { type: "machine.connect", machine: REFUSED_BOX });
   });
 });
 

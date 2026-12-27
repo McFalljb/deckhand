@@ -102,8 +102,8 @@ export class Document {
   isMarking = false;
   /** The editor that shows it. */
   editor: ((act: Act) => boolean) | null = null;
-  /** Those that show it, each by its tab. `null`: only to read it. */
-  private screens: (TabId | null)[] = [];
+  /** Those that show it, each by its tab (or inline editor when `tab` is null and `isEditor` is true). */
+  private screens: { readonly tab: TabId | null; readonly isEditor: boolean }[] = [];
   private readonly core: Core;
   private readonly others: Others;
   /** Whoever shows this one shows that one now. */
@@ -122,6 +122,8 @@ export class Document {
   /** This client, as the document's history has it. */
   private serial: Serial = "0";
   private lineEnd: LineEnd = "lf";
+  private isReadonly = false;
+  private savedRev: Count | undefined = undefined;
   private readonly named: FileArg;
   /** What the batch under way was of, and whose. `isDone`: the core said that it was taken, and not as which revision. */
   private sent: { readonly base: Count; readonly serial: Serial; readonly isDone: boolean } | null = null;
@@ -151,20 +153,41 @@ export class Document {
   get path(): FileArg {
     return this.row?.path ?? this.named;
   }
-  /** A screen shows it, as this tab does, or only to read it. What comes back: it doesn't any more. */
+  /** A screen shows it, as this tab does, as an inline editor, or only to read it. What comes back: it doesn't any more. */
   enters(tab: TabId | null, isEditor: boolean): () => void {
     if (this.heir) return this.heir.enters(tab, isEditor);
-    if (tab && (this.tab !== tab || (isEditor && !this.isEditor))) [this.tab, this.isEditor, this.needsText] = [tab, isEditor || this.isEditor, true];
-    this.shown([...this.screens, tab]);
+    if ((tab && this.tab !== tab) || (isEditor && !this.isEditor)) {
+      if (tab) this.tab = tab;
+      this.isEditor ||= isEditor;
+      this.needsText = true;
+    }
+    const screen = { tab, isEditor };
+    this.shown([...this.screens, screen]);
     return () => {
-      const { now } = this, { screens } = now, at = screens.indexOf(tab);
+      const { now } = this, { screens } = now, at = screens.indexOf(screen);
       now.shown(screens.filter((_, n) => n !== at));
     };
   }
-  private shown(screens: (TabId | null)[]): void {
+  private shown(screens: { readonly tab: TabId | null; readonly isEditor: boolean }[]): void {
     this.screens = screens;
-    this.state.setState({ isShown: screens.some(Boolean) });
+    this.state.setState({ isShown: screens.some((it) => it.tab !== null || it.isEditor) });
     void this.work();
+  }
+  /** Fallback row from `doc.open`/`doc.save` replies when `views.docs` has not published a row yet. */
+  fallbackRow(): DocRow | null {
+    const layers = this.state.getState().layers;
+    if (!this.doc || !layers) return null;
+    return {
+      doc: this.doc,
+      path: this.path,
+      rev: layers.rev,
+      saved: this.savedRev,
+      disk: "same",
+      line_end: this.lineEnd,
+      readonly: this.isReadonly,
+      tabs: [],
+      recovery: "kept",
+    };
   }
   /** Something that was typed isn't in the core's text, as far as this page knows. */
   get holds(): boolean {
@@ -399,7 +422,7 @@ export class Document {
     if (fate === "taken") now = layered.wasTaken(now, reply.mine ?? rev);
     if (fate === "not_taken") now = layered.wasNotTaken(now);
     if (fate !== "unknown") changed = layered.anew(now, text, rev);
-    [this.serial, this.lineEnd, this.sent] = [reply.serial, reply.line_end, null];
+    [this.serial, this.lineEnd, this.isReadonly, this.savedRev, this.sent] = [reply.serial, reply.line_end, reply.readonly, reply.saved, null];
     if (changed) return this.show(changed.layers, changed.theirs);
     if (now.text === text) return this.show(layered.hasAll(now, rev), [], { isParked: false });
     // Nobody can tell. (What the user wanted done with that text isn't done with another one.)
@@ -448,6 +471,7 @@ export class Document {
     // The core tells everybody of a text that it changes itself, also whoever asked, and before it answers.
     const made = end?.end === "ok" && "rev" in end.reply ? end.reply.rev : null, now = layered.acted(this.state.getState().layers!, made);
     if (made === null ? end?.end === "unknown" || end?.end === "done" : made > now.rev) this.needsText = true;
+    if (wish.does === "save" && end?.end === "ok" && "saved" in end.reply) this.savedRev = end.reply.saved;
     if (end?.end === "ok" || end?.end === "done") return this.state.setState({ layers: now, problem: null });
     // (what comes after it was meant for the text as it would be then)
     this.state.setState({ layers: layered.typedOnly(now), problem: whyEnds(end ? words(end) : "The text is another one now, so nothing was written: compare again.", now) });
@@ -459,6 +483,7 @@ export class Document {
   private becomes(heir: Document): void {
     if (!heir.screens.length) heir.key = this.key;
     heir.isAttached ||= heir.doc === this.doc && this.isAttached;
+    heir.isEditor ||= this.isEditor;
     this.goes();
     this.heir = heir;
     heir.shown([...heir.screens, ...this.screens]);

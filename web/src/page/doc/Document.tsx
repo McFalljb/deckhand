@@ -55,6 +55,23 @@ export function FileToRead({ core, path }: { core: Core; path: FileArg }) {
     </div>
   );
 }
+/** A file edited inline without its own tab (e.g. project instruction files in Atlas Library), owned by `Documents`. */
+export function FileToEdit({ core, path }: { core: Core; path: FileArg }) {
+  const store = useStore(core.shown, (it) => it.welcome?.store_epoch), isPaired = useStore(core.shown, (it) => it.welcome !== null), isLive = useStore(core.shown, (it) => it.link.is === "live");
+  const docs = Documents.get(core);
+  const { file, layers, mine, problem } = useFile(docs, useMemo(() => docs.reads(path), [docs, path, store, isPaired]), null, true);
+  const docRow = useStore(core.shown, (it) => it.views.docs?.[file.doc!]);
+  const row = docRow ?? file.fallbackRow();
+  return (
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+      {problem ? <Problem file={file} words={problem} isLive={isLive} /> : null}
+      {!layers ? (problem ? null : <p class="ed-empty">Opening…</p>)
+        : mine !== null ? <BothTexts file={file} theirs={layers.text} mine={mine} />
+        : row ? <Editor key={file.key} core={core} file={file} row={row} isLive={isLive} />
+        : <Reader core={core} file={file} path={file.path} />}
+    </div>
+  );
+}
 function Problem({ file, words, isLive }: { file: File; words: string; isLive: boolean }) {
   const { isStuck, isParked } = useStore(file.state, (it) => it), holds = useStore(file.state, () => file.holds);
   return (

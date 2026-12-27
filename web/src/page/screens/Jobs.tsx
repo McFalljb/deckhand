@@ -225,13 +225,15 @@ function LimitsForm({ limits, onDone }: { limits: JobSetLimits; onDone: () => vo
       <Card class="mx-1 mb-2">
         <form class="flex flex-col gap-2" onSubmit={(e) => void submit(e)}>
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {LIMIT_FIELDS.map(([key, label]) => (
+            {LIMIT_FIELDS.map(([key, label, kind, min]) => (
               <label key={key} class="flex flex-col gap-1 text-sm text-secondary">
                 <span>{label}</span>
                 <input
                   class={FIELD}
                   type="number"
-                  inputMode="decimal"
+                  step={kind === "float" ? "any" : "1"}
+                  min={min}
+                  inputMode={kind === "float" ? "decimal" : "numeric"}
                   aria-label={label}
                   value={values[key] ?? ""}
                   readOnly={busy}
@@ -283,10 +285,9 @@ function Job({ row }: { row: JobRow }) {
   }, [job, epoch]);
 
   const openPart = async (what: "note" | "report") => {
-    const startEpoch = page.core.shown.getState().welcome?.store_epoch;
+    const still = page.stillHere();
     const ended = await page.run("job.open", { job, what });
-    if (ended.end !== "ok") return;
-    if (page.core.shown.getState().welcome?.store_epoch !== startEpoch) return;
+    if (ended.end !== "ok" || !still()) return;
     const { tab } = ended.reply;
     const tabRow = tab ? page.core.shown.getState().views.tabs?.[tab] : undefined;
     if (tab && tabRow && page.core.can(goesBy(tab))) page.toSession(tabRow.session, tab);
@@ -302,11 +303,12 @@ function Job({ row }: { row: JobRow }) {
   };
 
   const trashJob = async () => {
-    const ended = await page.run("job.trash", { job });
+    const still = page.stillHere();
+    const ended = await page.run("job.trash", { job }, { link: linkNo });
     setConfirmTrash(false);
     if (ended.end === "ok") {
       page.says(`Moved ${row.name} to trash.`);
-      page.toPage("jobs");
+      if (still()) page.toPage("jobs");
     }
   };
 
@@ -423,7 +425,7 @@ function Job({ row }: { row: JobRow }) {
       {shownRun ? (
         <May command="job.report">
           <Section title={pickedRun && pickedRun !== last?.run ? `Run ${pickedRun}` : `Last run ${ago(endOf(last))}`}>
-            <Read command="job.report" args={{ job, run: shownRun }}>{({ text, truncated }) => <div class="px-3"><Markdown src={text || last?.headline || "No report."} />{truncated ? <Empty>It goes on: this is only its beginning.</Empty> : null}</div>}</Read>
+            <Read command="job.report" args={{ job, run: shownRun }}>{({ run, text, truncated }) => <div class="px-3"><Markdown src={text || run.headline || "No report."} />{truncated ? <Empty>It goes on: this is only its beginning.</Empty> : null}</div>}</Read>
           </Section>
         </May>
       ) : null}

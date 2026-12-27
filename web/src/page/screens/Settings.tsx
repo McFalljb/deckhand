@@ -30,6 +30,7 @@ export function Settings() {
     useMayEver(page.core, "setup.refresh_shell_env") ||
     useMayEver(page.core, "agent.reload") ||
     useMayEver(page.core, "agent.reload_later") ||
+    useMayEver(page.core, "agent.restart") ||
     useMayEver(page.core, "agent.account.rename") ||
     useMayEver(page.core, "agent.account.remove") ||
     useMayEver(page.core, "machine.connect");
@@ -119,6 +120,16 @@ function HarnessesPanel() {
     if (ended.end === "ok") reloadResult(ended.reply);
   };
 
+  const restartClaude = async () => {
+    const ended = await page.run("agent.restart", { which: { kind: "all", harness: "claude" } });
+    if (ended.end === "ok") reloadResult(ended.reply);
+  };
+
+  const rescanAccounts = async () => {
+    const ended = await page.run("project.rescan", {});
+    if (ended.end === "ok") page.says("Looked for accounts again.");
+  };
+
   return (
     <>
       <Section title="Maintenance">
@@ -179,13 +190,23 @@ function HarnessesPanel() {
                 Reload {nameOf(harness)} tabs
               </Press>
             ))}
+            <Press key="restart:claude" command="agent.restart" does={restartClaude}>
+              Restart Claude tabs
+            </Press>
           </div>
         ) : (
           <Empty>No harnesses ready to reload.</Empty>
         )}
       </Section>
 
-      <Section title="Accounts">
+      <Section
+        title="Accounts"
+        end={
+          <Press command="project.rescan" does={rescanAccounts}>
+            Find accounts again
+          </Press>
+        }
+      >
         <p class="px-3 text-sm text-muted">Adding accounts and setting defaults stay on {host}.</p>
         {!accounts ? (
           <Empty>The accounts aren't known yet.</Empty>
@@ -252,7 +273,7 @@ function AccountCard({ row }: { row: AccountRow }) {
   };
 
   const remove = async () => {
-    const ended = await page.run("agent.account.remove", { harness: row.harness, account: row.account });
+    const ended = await page.run("agent.account.remove", { harness: row.harness, account: row.account }, { link: linkNo });
     setConfirmRemove(false);
     if (ended.end === "ok") page.says(`Removed account ${row.account}.`);
   };

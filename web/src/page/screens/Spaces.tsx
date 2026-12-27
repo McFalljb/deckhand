@@ -45,10 +45,9 @@ function All() {
   const addableDocks = docks.filter((it) => !existingDocks.has(it.dock));
 
   const addProject = async (what: { kind: "dock"; dock: `dock_${string}` } | { kind: "folder"; folder: string }) => {
-    const startEpoch = page.core.shown.getState().welcome?.store_epoch;
+    const still = page.stillHere();
     const ended = await page.run("project.add", { what });
-    if (ended.end !== "ok") return;
-    if (page.core.shown.getState().welcome?.store_epoch !== startEpoch) return;
+    if (ended.end !== "ok" || !still()) return;
     if (page.core.can("project.select")) void page.looksInto(ended.reply.project);
   };
 
@@ -192,13 +191,19 @@ const STATES: { readonly [S in MachineState]: string } = {
   needs_login: "Needs a login", needs_update: "Needs an update", not_installed: "Deckhand isn't installed", refused: "Lets nobody in", unsupported: "Not supported",
 };
 /** What else a machine can need is done at the computer itself. */
-const CONNECTS: readonly MachineState[] = ["stale", "offline", "refused"];
+const RECONNECTS: { readonly [S in MachineState]?: string } = {
+  offline: "Connect",
+  stale: "Connect",
+  refused: "Try again",
+  unsupported: "Try again",
+};
 function Machine({ row }: { row: MachineRow }) {
   const page = usePage();
+  const label = RECONNECTS[row.state];
   return (
     <>
       <span class="truncate text-sm text-muted">{row.doing ?? row.problem ?? STATES[row.state]}</span>
-      {CONNECTS.includes(row.state) ? <Press command="machine.connect" does={() => page.run("machine.connect", { machine: row.machine })}>Connect</Press> : null}
+      {label ? <Press key={`connect:${row.machine}:${label}`} command="machine.connect" does={() => page.run("machine.connect", { machine: row.machine })}>{label}</Press> : null}
     </>
   );
 }
@@ -262,8 +267,9 @@ function Looked({ space }: { space: Space }) {
                 key={`hide:${projectRow.project}`}
                 command="session.hide"
                 does={async () => {
+                  const still = page.stillHere();
                   const ended = await page.run("session.hide", { what: { kind: "project", project: projectRow.project }, hidden: true });
-                  if (ended.end === "ok") page.toPage("spaces");
+                  if (ended.end === "ok" && still()) page.toPage("spaces");
                 }}
               >
                 Hide project

@@ -1,12 +1,33 @@
-// Session info: actual project folder and transcript path (never display name, never credentials),
-// local copy via the page's CopySheet, rename conversation, and Send to Atlas with local fallback.
+// Session info: respects the browser handle contract (`See::file` sends `@<checkout>/...` handles
+// and `See::host` omits local-only transcript `file`), never leaks opaque handles as host paths,
+// copies relative path / formatted facts locally via CopySheet, renames conversation, and sends
+// to Atlas with stale-navigation / unpair guards and local copy fallback.
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { ConversationId, ConversationInfoReply } from "../../net/protocol.ts";
 import { Button, Card, Empty, FIELD, Section } from "../../ui/kit.tsx";
-import { usePage } from "../app/context.ts";
+import { useHost, usePage } from "../app/context.ts";
 import { ago, May, nameOf, Press, Read } from "./look.tsx";
 import { useUnsent } from "./unsent.ts";
+
+const BROWSER_HANDLE = /^@[0-9a-f]{32}(?:\/(.*))?$/;
+
+type FolderInfo =
+  | { readonly kind: "relative"; readonly path: string }
+  | { readonly kind: "host"; readonly path: string }
+  | { readonly kind: "desktop_only"; readonly label?: string };
+
+function describeFolder(folder: string): FolderInfo {
+  const match = BROWSER_HANDLE.exec(folder);
+  if (match) {
+    const inside = match[1] ?? "";
+    return inside ? { kind: "relative", path: inside } : { kind: "desktop_only" };
+  }
+  if (folder.startsWith("/") || folder.startsWith("~/")) {
+    return { kind: "host", path: folder };
+  }
+  return { kind: "desktop_only", label: folder || undefined };
+}
 
 export function SessionInfo({ conversation, onBack }: { conversation: ConversationId; onBack?: () => void }) {
   const [rev, setRev] = useState(0);
@@ -28,11 +49,20 @@ export function SessionInfo({ conversation, onBack }: { conversation: Conversati
 
 function InfoBody({ info, onRenamed }: { info: ConversationInfoReply; onRenamed: () => void }) {
   const page = usePage();
+  const host = useHost();
   const [title, setTitle] = useState(info.title);
   const [busy, setBusy] = useState(false);
   const [draftNote, setDraftNote] = useState("");
+  const mounted = useRef(true);
   const trimmed = title.trim();
   const isDirty = trimmed !== info.title;
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     setTitle(info.title);
@@ -40,14 +70,18 @@ function InfoBody({ info, onRenamed }: { info: ConversationInfoReply; onRenamed:
 
   useUnsent(page.core, isDirty, () => setTitle(info.title));
 
+  const folderInfo = describeFolder(info.folder);
+
   const copyLocal = (text: string) => {
     if (!text) return;
     page.asks({ is: "copy", text });
   };
 
   const sendToAtlas = async () => {
+    const still = page.stillHere();
     setDraftNote("");
     const ended = await page.run("atlas.draft", { conversation: info.conversation });
+    if (!mounted.current || !still()) return;
     if (ended.end === "ok") {
       if (!ended.reply.copied) {
         page.says("Pasted into Atlas without sending.");
@@ -69,9 +103,9 @@ function InfoBody({ info, onRenamed }: { info: ConversationInfoReply; onRenamed:
     setBusy(true);
     try {
       const ended = await page.run("conversation.rename", { conversation: info.conversation, title: trimmed });
-      if (ended.end === "ok") onRenamed();
+      if (ended.end === "ok" && mounted.current) onRenamed();
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   };
 
@@ -85,23 +119,38 @@ function InfoBody({ info, onRenamed }: { info: ConversationInfoReply; onRenamed:
           </p>
         </div>
         <dl class="flex flex-col gap-2 text-sm">
-          {info.folder ? (
+          {folderInfo.kind === "relative" ? (
+            <div>
+              <dt class="text-muted">Subfolder in checkout</dt>
+              <dd class="break-all font-mono text-code">{folderInfo.path}</dd>
+            </div>
+          ) : folderInfo.kind === "host" ? (
             <div>
               <dt class="text-muted">Project folder</dt>
-              <dd class="break-all font-mono text-code">{info.folder}</dd>
+              <dd class="break-all font-mono text-code">{folderInfo.path}</dd>
             </div>
-          ) : null}
-          {info.file ? (
+          ) : (
             <div>
-              <dt class="text-muted">Transcript file</dt>
-              <dd class="break-all font-mono text-code">{info.file}</dd>
+              <dt class="text-muted">Project folder</dt>
+              <dd class="text-muted">
+                {folderInfo.label ? `${folderInfo.label} · ` : ""}Full folder path stays on {host}.
+              </dd>
             </div>
-          ) : null}
+          )}
+          <div>
+            <dt class="text-muted">Transcript file</dt>
+            {info.file ? (
+              <dd class="break-all font-mono text-code">{info.file}</dd>
+            ) : (
+              <dd class="text-muted">Available on {host} only.</dd>
+            )}
+          </div>
         </dl>
         {info.text ? <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md bg-subtle p-2 font-mono text-code">{info.text}</pre> : null}
         {draftNote ? <p class="break-words text-sm text-warning" role="status">{draftNote}</p> : null}
         <div class="flex flex-wrap gap-2">
-          {info.folder ? <Button onClick={() => copyLocal(info.folder)}>Copy folder path</Button> : null}
+          {folderInfo.kind === "relative" ? <Button onClick={() => copyLocal(folderInfo.path)}>Copy relative path</Button> : null}
+          {folderInfo.kind === "host" ? <Button onClick={() => copyLocal(folderInfo.path)}>Copy folder path</Button> : null}
           {info.file ? <Button onClick={() => copyLocal(info.file!)}>Copy transcript path</Button> : null}
           {info.text ? <Button onClick={() => copyLocal(info.text)}>Copy session info</Button> : null}
           <Press key={`atlas:${info.conversation}`} command="atlas.draft" intent="primary" icon="atlas" does={sendToAtlas}>

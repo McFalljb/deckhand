@@ -1,6 +1,6 @@
 // The open session: its tabs, and the one on the screen as what it is.
 
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { TabId, TabRow, TabShows } from "../../net/protocol.ts";
 import { Icon, type IconName } from "../../app/icons.tsx";
 import { Button, cx, Empty, Row, TAP } from "../../ui/kit.tsx";
@@ -90,6 +90,7 @@ export function SessionActions() {
   const page = usePage(), place = usePlace(), row = useViews((views) => views.sessions?.[place?.session!]), { agent, isOff } = useViews((views) => leader(views, row));
   const mayBeClosed = useViews((views) => row !== undefined && canClose(views, row));
   const [showInfo, setShowInfo] = useState(false);
+  useEffect(() => setShowInfo(false), [place?.session]);
   if (!row) return <Empty>No session is open.</Empty>;
   if (showInfo && row.conversation) return <SessionInfo conversation={row.conversation} onBack={() => setShowInfo(false)} />;
   const { session } = row, isPinned = row.pinned !== undefined;

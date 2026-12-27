@@ -1,10 +1,11 @@
 // Atlas Library: Instructions preview (with editable source via doc.open, never read-only Markdown)
 // and Skills management (create, edit, archive/unarchive bound to version/hash).
 
-import { useEffect, useState } from "preact/hooks";
-import type { AtlasView, DocId, FileArg, InstructionFile, InstructionRow, InstructionWarning, OrAll, ProjectId, SkillRow, ToolScope } from "../../net/protocol.ts";
+import { useEffect, useRef, useState } from "preact/hooks";
+import type { AtlasView, InstructionFile, InstructionRow, InstructionWarning, OrAll, ProjectId, SkillRow, ToolScope } from "../../net/protocol.ts";
 import { Badge, Button, Card, Chip, Empty, FIELD, Section } from "../../ui/kit.tsx";
 import { useHost, usePage, useShown, useViews } from "../app/context.ts";
+import { FileToEdit } from "../doc/Document.tsx";
 import { projects } from "../store/select.ts";
 import { useMayEver } from "../use.ts";
 import { words } from "../words.ts";
@@ -29,12 +30,27 @@ export function Instructions({ atlas }: { atlas: AtlasView | undefined }) {
   });
   const fileTreeRoot = useViews((views) => views.file_tree?.root);
   const mayOpenDoc = useMayEver(page.core, "doc.open");
+  const mayCreateFile = useMayEver(page.core, "file.create");
   const [editing, setEditing] = useState<InstructionFile | null>(null);
   const epoch = useShown((it) => it.welcome?.store_epoch);
+  const projectFolder = activeProject?.folder;
 
-  useEffect(() => setEditing(null), [epoch]);
+  const wrongCheckout = Boolean(projectFolder && fileTreeRoot && fileTreeRoot !== projectFolder);
 
-  const wrongCheckout = Boolean(activeProject && fileTreeRoot && fileTreeRoot !== activeProject.folder);
+  // Invalidate and close any open instruction editor whenever the store or active checkout changes.
+  useEffect(() => setEditing(null), [epoch, projectFolder, fileTreeRoot, wrongCheckout]);
+
+  const createAndEdit = async (file: InstructionFile) => {
+    if (!file.path || wrongCheckout) return;
+    const still = page.stillHere();
+    const expectedFolder = projectFolder;
+    const ended = await page.run("file.create", { path: file.path });
+    if (ended.end !== "ok" || !still()) return;
+    const views = page.core.shown.getState().views;
+    const nowRoot = views.file_tree?.root;
+    if (expectedFolder && nowRoot && nowRoot !== expectedFolder) return;
+    setEditing({ ...file, there: true, path: ended.reply.path });
+  };
 
   return (
     <div class="flex flex-col gap-5">
@@ -51,15 +67,29 @@ export function Instructions({ atlas }: { atlas: AtlasView | undefined }) {
                   </div>
                   <Badge tone={file.there ? "success" : "plain"}>{file.there ? "Present" : "Missing"}</Badge>
                   {!wrongCheckout && !file.why_not && file.path && mayOpenDoc ? (
-                    <Button intent="primary" onClick={() => setEditing(file)}>
-                      {file.there ? "Edit here" : "Create & edit"}
-                    </Button>
+                    file.there ? (
+                      <Button intent="primary" onClick={() => setEditing(file)}>
+                        Edit here
+                      </Button>
+                    ) : mayCreateFile ? (
+                      <Press key={`create:${file.path}`} command="file.create" intent="primary" does={() => createAndEdit(file)}>
+                        Create & edit
+                      </Press>
+                    ) : null
                   ) : null}
                 </div>
               </Card>
             ))}
           </div>
-          {editing && editing.path ? <InstructionEditor key={editing.path} file={editing} path={editing.path} onClose={() => setEditing(null)} /> : null}
+          {!wrongCheckout && editing && editing.path ? (
+            <Card class="mx-1">
+              <div class="flex items-center gap-2">
+                <p class="min-w-0 flex-1 truncate text-md font-semibold">Editing {editing.name} (source)</p>
+                <Button intent="ghost" onClick={() => setEditing(null)}>Close editor</Button>
+              </div>
+              <FileToEdit key={editing.path} core={page.core} path={editing.path} />
+            </Card>
+          ) : null}
         </Section>
       ) : null}
 
@@ -106,102 +136,6 @@ function InstructionCard({ row }: { row: InstructionRow }) {
       </div>
       {row.note ? <p class="break-words text-sm text-muted">{row.note}</p> : null}
       {row.text ? <pre class="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md bg-subtle p-2 font-mono text-code">{row.text}</pre> : <Empty>Empty.</Empty>}
-    </Card>
-  );
-}
-
-/** Opens the instruction file's editable source via `doc.open` (never read-only Markdown preview). */
-function InstructionEditor({ file, path, onClose }: { file: InstructionFile; path: FileArg; onClose: () => void }) {
-  const page = usePage();
-  const [state, setState] = useState<{ status: "loading" } | { status: "error"; message: string } | { status: "ready"; doc: DocId; rev: number; readonly: boolean; original: string }>({ status: "loading" });
-  const [text, setText] = useState("");
-  const [saving, setSaving] = useState(false);
-  const isDirty = state.status === "ready" && text !== state.original;
-
-  useUnsent(page.core, isDirty, () => {
-    setText("");
-    onClose();
-  });
-
-  useEffect(() => {
-    let active = true;
-    let openedDoc: DocId | null = null;
-    void (async () => {
-      const ended = await page.core.run("doc.open", { target: { kind: "path", path }, attach: true, interactive: true });
-      if (!active) return;
-      if (ended.end !== "ok") {
-        setState({ status: "error", message: words(ended) ?? "Could not open file." });
-        return;
-      }
-      openedDoc = ended.reply.doc;
-      const payload = await page.core.payload(ended.reply.text);
-      if (!active) return;
-      if (payload.end !== "whole") {
-        setState({ status: "error", message: "The file contents were lost before arriving." });
-        return;
-      }
-      const source = new TextDecoder().decode(payload.bytes);
-      setText(source);
-      setState({ status: "ready", doc: ended.reply.doc, rev: ended.reply.rev, readonly: ended.reply.readonly, original: source });
-    })();
-    return () => {
-      active = false;
-      if (openedDoc && page.core.can("doc.close")) {
-        void page.core.run("doc.close", { doc: openedDoc, which: { all: true } }, { link: page.core.shown.getState().link.no });
-      }
-    };
-  }, [page.core, path]);
-
-  const save = async () => {
-    if (state.status !== "ready" || state.readonly || !isDirty || saving) return;
-    setSaving(true);
-    try {
-      const edited = await page.run("doc.edit", {
-        doc: state.doc,
-        base_rev: state.rev,
-        changes: [{ at: 0, delete: new TextEncoder().encode(state.original).length, insert: text }],
-      });
-      if (edited.end !== "ok") return;
-      const saved = await page.run("doc.save", { doc: state.doc, rev: edited.reply.rev });
-      if (saved.end === "ok") {
-        setState({ ...state, rev: edited.reply.rev, original: text });
-        page.says(`Saved ${file.name}.`);
-      }
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Card class="mx-1">
-      <div class="flex items-center gap-2">
-        <p class="min-w-0 flex-1 truncate text-md font-semibold">Editing {file.name} (source)</p>
-        <Button intent="ghost" onClick={onClose}>Close editor</Button>
-      </div>
-      {state.status === "loading" ? <Empty>Opening source…</Empty> : null}
-      {state.status === "error" ? <Empty>{state.message}</Empty> : null}
-      {state.status === "ready" ? (
-        <>
-          <textarea
-            class={`${FIELD} font-mono`}
-            rows={8}
-            aria-label={`Edit ${file.name}`}
-            readOnly={state.readonly || saving}
-            value={text}
-            onInput={(e) => setText(e.currentTarget.value)}
-          />
-          {state.readonly ? <p class="text-sm text-muted">This file is read-only.</p> : null}
-          <div class="flex flex-wrap gap-2">
-            {!state.readonly ? (
-              <May command="doc.save">
-                <Button intent="primary" isBusy={saving} disabled={!isDirty} onClick={() => void save()}>
-                  Save source
-                </Button>
-              </May>
-            ) : null}
-          </div>
-        </>
-      ) : null}
     </Card>
   );
 }
@@ -333,36 +267,82 @@ export function Skills() {
 
 function SkillCard({ row }: { row: SkillRow }) {
   const page = usePage();
+  const mayList = useMayEver(page.core, "skill.list");
   const [editing, setEditing] = useState(false);
+  const [loaded, setLoaded] = useState<
+    | { status: "idle" }
+    | { status: "loading" }
+    | { status: "error"; message: string }
+    | { status: "ready"; row: SkillRow & { readonly text: string } }
+  >({ status: "idle" });
   const [description, setDescription] = useState(row.description);
-  const [body, setBody] = useState(row.text ?? "");
+  const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
+  const loadSeq = useRef(0);
 
   const hasRevision = row.version > 0 || Boolean(row.hash);
   const editable = row.origin !== "deckhand" && !row.locked && hasRevision;
   const revArgs = { ...(row.version > 0 ? { version: row.version } : {}), ...(row.hash ? { hash: row.hash } : {}) };
-  const isDirty = editing && (description !== row.description || body !== (row.text ?? ""));
+  const isDirty = editing && loaded.status === "ready" && (description !== loaded.row.description || body !== loaded.row.text);
+
+  useEffect(() => () => { loadSeq.current++; }, []);
 
   useUnsent(page.core, isDirty, () => {
+    loadSeq.current++;
     setEditing(false);
+    setLoaded({ status: "idle" });
     setDescription(row.description);
-    setBody(row.text ?? "");
+    setBody("");
   });
+
+  const toggleEdit = async () => {
+    if (editing) {
+      loadSeq.current++;
+      setEditing(false);
+      setLoaded({ status: "idle" });
+      setDescription(row.description);
+      setBody("");
+      return;
+    }
+    setEditing(true);
+    setLoaded({ status: "loading" });
+    const seq = ++loadSeq.current;
+    const ended = await page.core.run("skill.list", { edit: row.skill });
+    if (seq !== loadSeq.current) return;
+    if (ended.end !== "ok") {
+      setLoaded({ status: "error", message: words(ended) ?? "Could not load skill instructions." });
+      return;
+    }
+    const found = ended.reply.skills.find((it) => it.skill === row.skill && it.text !== undefined);
+    if (!found || found.text === undefined) {
+      setLoaded({ status: "error", message: "Skill text could not be read." });
+      return;
+    }
+    setDescription(found.description);
+    setBody(found.text);
+    setLoaded({ status: "ready", row: found as SkillRow & { readonly text: string } });
+  };
 
   const saveEdit = async (event: Event) => {
     event.preventDefault();
-    if (!editable || busy) return;
+    if (!editable || busy || loaded.status !== "ready") return;
+    const trimmedDesc = description.trim();
+    const descChanged = trimmedDesc !== loaded.row.description;
+    const bodyChanged = body !== loaded.row.text;
+    if (!descChanged && !bodyChanged) return;
     setBusy(true);
     try {
       const ended = await page.run("skill.write", {
         skill: row.skill,
         op: "update",
-        description: description.trim(),
-        body,
-        ...revArgs,
+        ...(descChanged ? { description: trimmedDesc } : {}),
+        ...(bodyChanged ? { body } : {}),
+        ...(loaded.row.version > 0 ? { version: loaded.row.version } : {}),
+        ...(loaded.row.hash ? { hash: loaded.row.hash } : {}),
       });
       if (ended.end === "ok") {
         setEditing(false);
+        setLoaded({ status: "idle" });
         page.says(ended.reply.proposal ? "Skill update proposed for review." : `Updated ${row.skill}.`);
       }
     } finally {
@@ -386,9 +366,11 @@ function SkillCard({ row }: { row: SkillRow }) {
           <div class="flex flex-wrap gap-2">
             {row.status !== "archived" ? (
               <>
-                <Button label={`Edit ${row.skill}`} onClick={() => setEditing((v) => !v)}>
-                  {editing ? "Cancel edit" : "Edit"}
-                </Button>
+                {mayList ? (
+                  <Button label={`Edit ${row.skill}`} onClick={() => void toggleEdit()}>
+                    {editing ? "Cancel edit" : "Edit"}
+                  </Button>
+                ) : null}
                 <Press
                   key={`archive:${row.skill}:${row.version}:${row.hash ?? ""}`}
                   command="skill.write"
@@ -410,29 +392,35 @@ function SkillCard({ row }: { row: SkillRow }) {
             )}
           </div>
           {editing ? (
-            <form class="flex flex-col gap-2" onSubmit={(e) => void saveEdit(e)}>
-              <input
-                class={FIELD}
-                type="text"
-                aria-label={`Description for ${row.skill}`}
-                value={description}
-                readOnly={busy}
-                onInput={(e) => setDescription(e.currentTarget.value)}
-              />
-              <textarea
-                class={FIELD}
-                rows={4}
-                aria-label={`Instructions for ${row.skill}`}
-                value={body}
-                readOnly={busy}
-                onInput={(e) => setBody(e.currentTarget.value)}
-              />
-              <div class="flex flex-wrap gap-2">
-                <Button type="submit" intent="primary" isBusy={busy}>
-                  Save skill changes
-                </Button>
-              </div>
-            </form>
+            loaded.status === "loading" ? (
+              <Empty>Loading skill…</Empty>
+            ) : loaded.status === "error" ? (
+              <Empty>{loaded.message}</Empty>
+            ) : loaded.status === "ready" ? (
+              <form class="flex flex-col gap-2" onSubmit={(e) => void saveEdit(e)}>
+                <input
+                  class={FIELD}
+                  type="text"
+                  aria-label={`Description for ${row.skill}`}
+                  value={description}
+                  readOnly={busy}
+                  onInput={(e) => setDescription(e.currentTarget.value)}
+                />
+                <textarea
+                  class={FIELD}
+                  rows={4}
+                  aria-label={`Instructions for ${row.skill}`}
+                  value={body}
+                  readOnly={busy}
+                  onInput={(e) => setBody(e.currentTarget.value)}
+                />
+                <div class="flex flex-wrap gap-2">
+                  <Button type="submit" intent="primary" isBusy={busy} disabled={!isDirty}>
+                    Save skill changes
+                  </Button>
+                </div>
+              </form>
+            ) : null
           ) : null}
         </May>
       ) : null}

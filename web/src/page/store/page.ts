@@ -15,8 +15,8 @@
 
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { Confirm } from "../../net/asks.ts";
-import type { Core, Runs } from "../../net/core.ts";
-import type { AccountName, Commands, ConversationId, HarnessId, JobId, Line, ProjectId, SessionId, StartSize, TabId, Views, Welcome } from "../../net/protocol.ts";
+import type { Core, RunOptions, Runs } from "../../net/core.ts";
+import type { AccountName, Commands, ConversationId, FileArg, HarnessId, JobId, Line, ProjectId, SessionId, StartSize, TabId, Views, Welcome } from "../../net/protocol.ts";
 import type { Ended } from "../../net/requests.ts";
 import { Documents } from "../doc/documents.ts";
 import type { Parts } from "../parts.ts";
@@ -190,8 +190,8 @@ export class Page {
     if (!Documents.get(this.core).does(tab, { line })) this.says("This file isn't open in an editor here.", true);
   }
   /** Runs a command, and says how it ended unless it is just done. Whoever calls this shows until then that it goes on. */
-  run<C extends Runs>(type: C, args: Commands[C]["arguments"]): Promise<Ended<C>> {
-    return this.told(this.core.run(type, args));
+  run<C extends Runs>(type: C, args: Commands[C]["arguments"], options?: RunOptions): Promise<Ended<C>> {
+    return this.told(this.core.run(type, args, options));
   }
   /** The user's yes or no to what they read. */
   async decides(it: Confirm, yes: boolean): Promise<void> {
@@ -235,10 +235,21 @@ export class Page {
     const ended = await this.run("agent.restart", { which: { kind: "one", agent } });
     if (ended.end === "ok" && ended.reply.cant.length) this.says("Deckhand couldn't restart this agent.", true);
   }
+  startsWorktree(project: ProjectId, path: FileArg): Promise<Ended<"worktree.session">> {
+    return this.shows(this.run("worktree.session", { project, path, size: this.size() }));
+  }
+  /** True while the user is still in the same pairing, store, and place (no navigation, palette, or different drawer). */
+  stillHere(): () => boolean {
+    const { pairing, moves } = this, isSame = sameStore(this.core), { drawer: from } = this.ui.getState();
+    return () => {
+      const { drawer, palette } = this.ui.getState();
+      return pairing === this.pairing && isSame() && moves === this.moves && palette === null && (!drawer || drawer === from);
+    };
+  }
   /** What was opened comes to the front, if the core hasn't put it there and the user hasn't chosen anything else since. */
-  private async shows<C extends "session.open" | "shell.open" | "agent.start" | "atlas.start" | "session.next_needing_you">(opens: Promise<Ended<C>>): Promise<Ended<C>> {
-    const isSame = sameStore(this.core), { moves } = this, { drawer: from } = this.ui.getState(), opened = await opens, { drawer, palette } = this.ui.getState();
-    if (opened.end !== "ok" || !isSame() || moves !== this.moves || palette !== null || (drawer && drawer !== from)) return opened;
+  private async shows<C extends "session.open" | "shell.open" | "agent.start" | "atlas.start" | "session.next_needing_you" | "worktree.session">(opens: Promise<Ended<C>>): Promise<Ended<C>> {
+    const still = this.stillHere(), opened = await opens;
+    if (opened.end !== "ok" || !still()) return opened;
     const { session, tab = null } = opened.reply as { readonly session?: SessionId; readonly tab?: TabId };
     if (!session) return opened;
     this.ui.setState({ drawer: null });

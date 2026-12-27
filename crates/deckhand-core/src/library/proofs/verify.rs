@@ -40,6 +40,9 @@ fn preview_validates_every_operand_and_starts_nothing() {
     disk.put(skill_file("test"), skill("`./test 'two words'`\nverify: `go test ./...`\n```\nmake test\n```"));
     let shown = run(&mut desk, &mut user, preview(site)).unwrap();
     assert_eq!(shown.checks, [vec!["./test", "two words"], vec!["go", "test", "./..."], vec!["make", "test"]]);
+    disk.put(skill_file("test"), skill("cargo check").replace("- cargo check", "Run the test suite:\n```\ncargo check\n```"));
+    let prose = run(&mut desk, &mut user, preview(site)).unwrap();
+    assert!(prose.problems.is_empty() && prose.checks == [vec!["cargo", "check"]]);
     let mut browser = desk.browser();
     assert!(run(&mut desk, &mut browser, preview(site)).is_err());
 }
@@ -71,8 +74,10 @@ fn real_detached_run_drains_redacts_and_expires() {
     let secret = concat!("password", "=hunter2");
     fs::write(&script,format!("#!/bin/sh\nset -eu\ntest \"$1\" = 'two words'\ntest -d .git\n! git symbolic-ref -q HEAD || exit 2\npwd > \"$HOME/ran\"\ntouch tracked\nyes 'some output' | head -n 12000\necho {secret} >&2\necho finish\nsleep 3 &\n")).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(repo.join("fail"), "#!/bin/sh\npwd > \"$HOME/ran\"\necho failed >&2\nexit 9\n").unwrap();
+    fs::set_permissions(repo.join("fail"), fs::Permissions::from_mode(0o755)).unwrap();
     git(&["init", "-q"]);
-    git(&["add", "test"]);
+    git(&["add", "test", "fail"]);
     git(&["commit", "-qm", "first"]);
     let file = managed.join("SKILL.md");
     let raw = skill("./test 'two words'\n- ./test 'two words'");
@@ -110,6 +115,8 @@ fn real_detached_run_drains_redacts_and_expires() {
     let cloned = fs::read_to_string(home.join("ran")).unwrap();
     assert!(!std::path::Path::new(cloned.trim()).exists() && !repo.join("tracked").exists());
     assert_eq!(run(&mut desk, &mut user, cmd.clone()).unwrap().state, CheckState::Passed);
+    git(&["pack-refs", "--all", "--prune"]);
+    assert_eq!(run(&mut desk, &mut user, cmd.clone()).unwrap().state, CheckState::Passed);
     fs::write(&file, format!("{raw}\n")).unwrap();
     assert_eq!(run(&mut desk, &mut user, cmd.clone()).unwrap().state, CheckState::NotRun);
     assert_eq!(run(&mut desk, &mut user, go.clone()).unwrap_err().code(), ErrorCode::Stale);
@@ -124,6 +131,24 @@ fn real_detached_run_drains_redacts_and_expires() {
     crate::ledger::testing::rests(&mut desk);
     assert_eq!(answer::<SkillVerify>(&mut desk, &mut user).unwrap().unwrap_err().code(), ErrorCode::Stale);
     assert_eq!(run(&mut desk, &mut user, cmd).unwrap().state, CheckState::NotRun);
+    let linked = home.join("linked");
+    git(&["worktree", "add", "-q", "-b", "topic", linked.to_str().unwrap()]);
+    git(&["pack-refs", "--all", "--prune"]);
+    let linked_project = adds(&mut desk, &mut user, linked.to_str().unwrap()).unwrap();
+    let linked_cmd = preview(linked_project);
+    let check = run(&mut desk, &mut user, linked_cmd.clone()).unwrap();
+    let linked_go = SkillVerify { run: Some(true), checks: Some(check.digest), ..linked_cmd.clone() };
+    assert_eq!(run(&mut desk, &mut user, linked_go).unwrap().state, CheckState::Passed);
+    git(&["commit", "--allow-empty", "-qm", "other branch"]);
+    assert_eq!(run(&mut desk, &mut user, linked_cmd).unwrap().state, CheckState::Passed);
+    fs::write(&file, skill("./fail")).unwrap();
+    let failing = run(&mut desk, &mut user, preview(project)).unwrap();
+    let failed = run(&mut desk, &mut user, SkillVerify { run: Some(true), checks: Some(failing.digest), ..preview(project) }).unwrap();
+    assert_eq!(failed.state, CheckState::Failed);
+    assert_eq!(failed.last.unwrap().results[0].output.as_str(), "failed");
+    let cloned = fs::read_to_string(home.join("ran")).unwrap();
+    assert!(!std::path::Path::new(cloned.trim()).exists());
+    fs::write(&file, &raw).unwrap();
     let request = desk.asks(&mut user, go);
     desk.works("ReadChecks");
     desk.works("Prepare(");
@@ -132,4 +157,76 @@ fn real_detached_run_drains_redacts_and_expires() {
     desk.asks(&mut user, deckhand_protocol::command::desk::RequestCancel { request });
     crate::ledger::testing::rests(&mut desk);
     assert!(!fs::read_dir(at).unwrap().any(|it| it.unwrap().file_name().to_string_lossy().starts_with("verify-")));
+}
+
+fn scheduled() -> (Desk, Someone, deckhand_protocol::id::RequestId) {
+    let (mut desk, [site, ..]) = a_desk();
+    let mut user = desk.window();
+    let disk = files(&desk);
+    disk.put(skill_file("test"), skill("cargo check\n- cargo test"));
+    desk.does(|cx| launch::users_environment(cx, [("PATH".into(), "/bin".into())].into()));
+    let cmd = preview(site);
+    let digest = run(&mut desk, &mut user, cmd.clone()).unwrap().digest;
+    let request = desk.asks(&mut user, SkillVerify { run: Some(true), checks: Some(digest), ..cmd });
+    desk.works("ReadChecks");
+    (desk, user, request)
+}
+#[test]
+fn cancel_during_preparation_removes_exactly_the_created_folder() {
+    let (mut desk, mut user, request) = scheduled();
+    let disk = files(&desk);
+    let slot = *desk.there.0.borrow().jobs.keys().next().unwrap();
+    desk.asks(&mut user, deckhand_protocol::command::desk::RequestCancel { request });
+    assert!(desk.works_in(slot, true));
+    crate::ledger::testing::rests(&mut desk);
+    assert!(!disk.all().iter().any(|(path, _, _)| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("verify-"))));
+}
+#[test]
+fn commands_share_the_clone_deadline_and_keep_timeout_diagnostics() {
+    use crate::engine::{
+        io::git::{Cloned, End, Found},
+        testing::answers,
+    };
+    for exhausted in [false, true] {
+        let (mut desk, mut user, _) = scheduled();
+        desk.works("Prepare(");
+        let disk = files(&desk);
+        let root = disk.all().into_iter().map(|(path, _, _)| path).find(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("verify-"))).unwrap();
+        let checkout = root.join("checkout");
+        const HEAD: &str = "1234567890123456789012345678901234567890";
+        disk.put(format!("{SITE}/.git/HEAD"), HEAD);
+        let script = desk.there.0.borrow().answers.clone();
+        script.to(&format!("find {SITE}"), || Ok(Some(Found { repository: answers::repository(SITE), is_redirected: false })));
+        script.to(&format!("{SITE}: rev-parse --verify HEAD"), || answers::answer(HEAD));
+        let cloned = checkout.clone();
+        let drive = disk.clone();
+        let clock = script.clone();
+        script.to(&format!("{SITE}: clone {} --at={HEAD} --shared", checkout.display()), move || {
+            clock.time_left(if exhausted { Duration::ZERO } else { Duration::from_secs(12) });
+            drive.folder(&cloned);
+            Ok(Cloned { is: Some(drive.thing(&cloned).unwrap().id), ran: answers::ran(End::Code(0), ""), left: None })
+        });
+        if !exhausted {
+            let clock = script.clone();
+            script.to(&format!("{}: cargo check", checkout.display()), move || {
+                clock.time_left(Duration::from_secs(2));
+                Ok(answers::ran(End::Code(0), "first"))
+            });
+            script.to(&format!("{}: cargo test", checkout.display()), || Ok(answers::ran(End::TimeUp, "diagnostic")));
+        }
+        desk.later(Duration::from_secs(30));
+        assert!(desk.there.0.borrow().cancelled.is_empty(), "the worker must have time to finish reporting the timeout");
+        crate::ledger::testing::rests(&mut desk);
+        let reply = answer::<SkillVerify>(&mut desk, &mut user).unwrap().unwrap();
+        assert_eq!(reply.state, CheckState::Failed);
+        let last = reply.last.unwrap();
+        if exhausted {
+            assert!(script.run_limits().is_empty() && last.results.is_empty());
+        } else {
+            assert_eq!(script.run_limits(), [Duration::from_secs(12), Duration::from_secs(2)]);
+            assert_eq!(last.results[1].output.as_str(), "diagnostic");
+        }
+        assert!(last.summary.unwrap().as_str().contains("30"));
+        assert!(disk.thing(root).is_none());
+    }
 }

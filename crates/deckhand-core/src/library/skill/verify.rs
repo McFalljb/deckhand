@@ -13,7 +13,7 @@ use crate::{
         io::{
             Effect, Outside, Pool, Run, UsersGit, Work,
             files::{self, Files, Id, Kind, Last},
-            git::{Ask, CloneAs, End, Git, Look, Repository},
+            git::{AFTER, Ask, CloneAs, End, Git, Look, Repository},
         },
         on,
     },
@@ -37,7 +37,11 @@ use deckhand_protocol::{
     text::{Line, Sha256, Text, Wall},
 };
 use sha2::Digest;
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 const LIMIT: Duration = Duration::from_secs(30);
 const OUTPUT: usize = 4096;
@@ -96,7 +100,7 @@ fn parse(body: &str, reply: &mut SkillVerifyReply) -> BTreeSet<String> {
         let commands = if !code && bare.get(..7).is_some_and(|it| it.eq_ignore_ascii_case("verify:")) {
             let cmd = bare[7..].trim();
             vec![cmd.strip_prefix('`').and_then(|it| it.split_once('`')).filter(|(_, end)| !end.contains([';', '|', '&', '`', '$', '>', '<'])).map_or(cmd, |(it, _)| it)]
-        } else if verify && (code || !bare.contains('`')) {
+        } else if verify && (code || (line != bare && !bare.contains('`'))) {
             vec![bare]
         } else if verify {
             spans().collect()
@@ -279,12 +283,14 @@ impl Step for Read {
             runs.push(launch::run(cx, launch::ToRun { program, args: args[1..].to_vec(), folder: folder.clone(), env, within: LIMIT })?);
         }
         let job = Verify { git: launch::git(cx)?, file, project: project.clone(), folder: folder.clone(), reply, runs, now: cx.now().wall };
-        cx.wait(on::work(Prepare(root.clone())), Prepared { cmd: self.cmd, id, root, job })
+        let made = Arc::new(OnceLock::new());
+        cx.wait(on::work(Prepare(root.clone(), made.clone())), Prepared { cmd: self.cmd, id, root, job, made })
     }
 }
-/// Reserve the enclosing directory before starting anything. Even a cancelled job has an owner that knows what it may remove.
+/// Reserve the enclosing directory before starting anything. Cancellation may discard the answer,
+/// so give `Prepared` the identity for cleanup even then.
 #[derive(Debug, PartialEq)]
-struct Prepare(Place);
+struct Prepare(Place, Arc<OnceLock<Id>>);
 impl Work for Prepare {
     type Made = Id;
     const POOL: Pool = Pool::Files;
@@ -298,7 +304,9 @@ impl Work for Prepare {
         }
         let no_room = |_| bad("No folder for the verification copy.");
         files::folders_above(files, &self.0).1.map_err(no_room)?;
-        Ok(files.make(&self.0, &files::New::Folder(files::NewFolder { mode: 0o700, files: vec![] })).map_err(no_room)?.is.id)
+        let id = files.make(&self.0, &files::New::Folder(files::NewFolder { mode: 0o700, files: vec![] })).map_err(no_room)?.is.id;
+        self.1.set(id).expect("a directory is created once");
+        Ok(id)
     }
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -307,6 +315,7 @@ struct Prepared {
     id: ProjectId,
     root: Place,
     job: Verify,
+    made: Arc<OnceLock<Id>>,
 }
 impl Step for Prepared {
     type Came = Id;
@@ -315,6 +324,11 @@ impl Step for Prepared {
         let clean = Remove { folder: self.root, id: came? };
         let ran = Ran { cmd: self.cmd, id: self.id, project: self.job.project.clone(), file: self.job.file.clone(), clean };
         cx.wait(on::work(self.job), ran)
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
+        if let Some(&id) = self.made.get() {
+            Remove { folder: self.root, id }.after_cancel(cx);
+        }
     }
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -342,7 +356,8 @@ impl Work for Verify {
     type Made = (Repository, SkillVerifyReply);
     const POOL: Pool = Pool::Programs;
     const EFFECT: Effect = Effect::Acts;
-    const AT_MOST: Duration = LIMIT;
+    // The worker must be able to report the deadline, including process-group teardown.
+    const AT_MOST: Duration = LIMIT.saturating_add(AFTER);
     fn work(mut self, outside: &mut dyn Outside) -> Result<Self::Made, Refusal> {
         let git = outside.git(&self.git, LIMIT);
         let repo = git.find(&self.project)?.filter(|found| !found.is_redirected).ok_or_else(|| bad("Choose a Git checkout."))?.repository;
@@ -366,7 +381,8 @@ impl Verify {
     fn check(&mut self, outside: &mut dyn Outside, git: &dyn Git, repo: &Repository, head: String, id: Id) -> Result<(), Refusal> {
         let mut results = vec![];
         let mut state = CheckState::Passed;
-        for (args, run) in self.reply.checks.iter().zip(&self.runs) {
+        let mut timed_out = false;
+        for (args, run) in self.reply.checks.iter().zip(&mut self.runs) {
             let found = outside.files().at(&self.folder, Last::Itself)?;
             if found.real != self.folder || found.is.is_none_or(|it| it.id != id) {
                 return Err(stale());
@@ -376,11 +392,17 @@ impl Verify {
             {
                 return Err(bad("Only executable files in the committed copy can be checked."));
             }
+            if !run.shorten(git.remaining()) {
+                timed_out = true;
+                state = CheckState::Failed;
+                break;
+            }
             let ran = outside.run(run)?;
+            timed_out = ran.end == End::TimeUp || git.remaining().is_zero();
             if ran.end == End::Stopped {
                 return Err(Refusal::new(ErrorCode::Cancelled, "Verification stopped."));
             }
-            if ran.end != End::Code(0) {
+            if timed_out || ran.end != End::Code(0) {
                 state = CheckState::Failed;
             }
             let begins = if ran.cut { Begins::Cut } else { Begins::There };
@@ -391,7 +413,7 @@ impl Verify {
                 break;
             }
         }
-        if commit(git, repo)? != head || digest(&read(outside.files(), &self.file, 32 << 10)?, Some(&self.project)) != self.reply.digest {
+        if !timed_out && (commit(git, repo)? != head || digest(&read(outside.files(), &self.file, 32 << 10)?, Some(&self.project)) != self.reply.digest) {
             return Err(stale());
         }
         // The budget is for the run, not per command. Shorten only diagnostics that were already redacted.
@@ -405,7 +427,8 @@ impl Verify {
             left -= result.output.as_str().len();
         }
         self.reply.state = state;
-        self.reply.last = Some(CheckRun { state, at: self.now, head: Some(Line::cleaned(&head)), summary: None, results });
+        let summary = timed_out.then(|| Line::cleaned("The checks ran out of time (30 seconds)."));
+        self.reply.last = Some(CheckRun { state, at: self.now, head: Some(Line::cleaned(&head)), summary, results });
         Ok(())
     }
 }

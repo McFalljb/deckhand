@@ -29,7 +29,7 @@
 //! The world has them from `deckhand_files::system::git`: in `deckhand-serve`, and in a domain's test in a temporary folder
 //! (`testing::a_real_worker`). A `Desk` has answers that the test writes (`testing::answers`): nobody imitates git.
 
-use std::{io::ErrorKind, path::Path};
+use std::{io::ErrorKind, path::Path, time::Duration};
 
 use deckhand_files::{
     acts::Gate,
@@ -49,6 +49,8 @@ pub type Cloned = git::Cloned<Place>;
 pub type Committed = git::Committed<Place>;
 
 pub trait Git {
+    /// Time left in this job's shared git budget.
+    fn remaining(&self) -> Duration;
     /// The repository that a folder is in, if any. Once, for a folder that the user trusts: keep what it says.
     fn find(&self, folder: &Place) -> Result<Option<Found>, Refusal>;
     /// Those of its submodules that are checked out. No answer says what was changed in one: ask each like any other repository.
@@ -65,6 +67,9 @@ pub trait Git {
 // ---- this machine's, with places
 
 impl<G: Gate> Git for git::Git<G> {
+    fn remaining(&self) -> Duration {
+        git::Git::remaining(self)
+    }
     fn find(&self, folder: &Place) -> Result<Option<Found>, Refusal> {
         git::Git::find(self, folder.path()).map_err(refusal)
     }

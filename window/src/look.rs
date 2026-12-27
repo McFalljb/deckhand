@@ -124,16 +124,19 @@ pub fn guard() -> Guard {
 
 fn guard_of(env: &Env, data: PathBuf, [claude_accounts, codex_accounts, mut antigravity_accounts]: Accounts) -> Guard {
     let place = |said: Option<String>| said.map(PathBuf::from);
+    let home = place(env.get("HOME"));
+    let run = if cfg!(target_os = "linux") { home.as_ref().map(|home| home.join(".local/state/deckhand/run")) } else { Some(data.join("run")) };
     antigravity_accounts.extend(self::antigravity_accounts(&data));
     let accounts = [(Agent::Claude, claude_accounts), (Agent::Codex, codex_accounts), (Agent::Antigravity, antigravity_accounts)];
     Guard::new(&Places {
-        home: place(env.get("HOME")),
+        home,
         pi: place(env.get("PI_CODING_AGENT_DIR")),
         claude: place(env.get("CLAUDE_CONFIG_DIR")),
         codex: place(env.get("CODEX_HOME")),
         copilot: place(env.get("COPILOT_HOME")),
         config: place(env.get("XDG_CONFIG_HOME")),
         data,
+        run,
         accounts: accounts.into_iter().flat_map(|(agent, dirs)| dirs.into_iter().map(move |(dir, removed)| Account { agent, dir, removed })).collect(),
     })
 }

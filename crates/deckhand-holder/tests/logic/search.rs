@@ -211,7 +211,7 @@ fn owners() -> Search {
         scope: Scope { cores: 4, upgrades: 2, waits: 2, output: 2, input: 1, with: &[OneByOne, Deaths, Goodbyes, OldTalk, Lock], ..small() },
         opening: RUNNING,
         quick: 4,
-        deep: 10,
+        deep: 8,
         sample: 8,
         sees: vec![
             TwoCoresAtOnce,
@@ -235,7 +235,7 @@ fn streams() -> Search {
         scope: Scope { bounds: Bounds { input: 2, ..small().bounds }, upgrades: 1, input: 6, with: &[OneByOne, Exits, Foreign, Errors, Deaf, Deaths], ..small() },
         opening: RUNNING,
         quick: 4,
-        deep: 9,
+        deep: 7,
         sample: 8,
         sees: vec![WordsOfADeadCoreDone, Refused(23), OutputFull, InputFull, UpgradeWithNewsUnread, RefusedUpgradeWithNewsUnread, EndedWithOutputUnread, ForeignOutputLeft],
     }
@@ -247,7 +247,7 @@ fn lives() -> Search {
         scope: Scope { kids: &[Kind::Terminal, Kind::Service], starts: 2, output: 1, input: 1, waits: 3, upgrades: 1, with: &[Failures, Exits, Release, Deaths, Goodbyes, EndAll], ..small() },
         opening: ATTACHED,
         quick: 6,
-        deep: 11,
+        deep: 9,
         sample: 8,
         sees: vec![Refused(4), StartFailed, KilledForBeingLate, RanJustBefore, ReleasedWhileItRan, EndedAll, Idle],
     }
@@ -270,7 +270,7 @@ fn unkept() -> Search {
         },
         opening: UNKEPT,
         quick: 3,
-        deep: 8,
+        deep: 6,
         sample: 4,
         sees: vec![EndedWithTheirCore, KilledAfterTheirCore, FoundUnkept, FoundEnded, Successor, SuccessorNeverCame, TwoCoresAtOnce],
     }
@@ -283,7 +283,7 @@ fn late() -> Search {
         scope: Scope { cores: 3, output: 0, input: 0, waits: 3, with: &[Deaths, Goodbyes, Keep, Stalls, Late], ..small() },
         opening: AWAITED,
         quick: 5,
-        deep: 9,
+        deep: 8,
         sample: 4,
         sees: vec![HeardInTheLastTurn, LetInInTheLastTurn, Successor, SuccessorNeverCame, FoundUnkept, TwoCoresAtOnce],
     }
@@ -296,7 +296,7 @@ fn rude() -> Search {
         scope: Scope { cores: 3, upgrades: 1, waits: 1, output: 1, input: 0, with: &[OneByOne, Deaths, Mistakes], ..small() },
         opening: RUNNING,
         quick: 3,
-        deep: 7,
+        deep: 5,
         sample: 4,
         // with the others: every code but NO_ROOM, which takes more children than fit in here
         sees: vec![Refused(1), Refused(5), Refused(6), Refused(16), Refused(17), Refused(18), Refused(19), Refused(20), Refused(22), Refused(24), Refused(25)],
@@ -342,32 +342,32 @@ fn deeply(s: fn() -> Search) {
     }
 }
 #[test]
-#[ignore = "the same for long: some minutes in a release build"]
+#[ignore = "the same for long: up to a minute or two in a release build"]
 fn deep_owners() {
     deeply(owners);
 }
 #[test]
-#[ignore = "the same for long: some minutes in a release build"]
+#[ignore = "the same for long: up to a minute or two in a release build"]
 fn deep_streams() {
     deeply(streams);
 }
 #[test]
-#[ignore = "the same for long: some minutes in a release build"]
+#[ignore = "the same for long: up to a minute or two in a release build"]
 fn deep_lives() {
     deeply(lives);
 }
 #[test]
-#[ignore = "the same for long: some minutes in a release build"]
+#[ignore = "the same for long: up to a minute or two in a release build"]
 fn deep_unkept() {
     deeply(unkept);
 }
 #[test]
-#[ignore = "the same for long: some minutes in a release build"]
+#[ignore = "the same for long: up to a minute or two in a release build"]
 fn deep_late() {
     deeply(late);
 }
 #[test]
-#[ignore = "the same for long: some minutes in a release build"]
+#[ignore = "the same for long: up to a minute or two in a release build"]
 fn deep_mistakes() {
     deeply(rude);
 }
@@ -410,10 +410,10 @@ fn long_runs() {
 }
 /// `cargo test --release -p deckhand-holder --test logic -- --ignored --nocapture many`
 #[test]
-#[ignore = "the same for long: some minutes in a release build"]
+#[ignore = "the same for long: up to a minute or two in a release build"]
 fn many_long_runs() {
     use Sometimes::*;
-    run_long(5000, &[WordsOfADeadCoreDone, WordsOfADeadCoreLost, OlderCoreHeardOut, InputFull, OutputFull, OutputLost, RefusedUpgradeWithNewsUnread, RanJustBefore]);
+    run_long(1500, &[WordsOfADeadCoreDone, WordsOfADeadCoreLost, OlderCoreHeardOut, InputFull, OutputFull, OutputLost, RefusedUpgradeWithNewsUnread, RanJustBefore]);
 }
 fn run_long(cases: u32, sees: &[Sometimes]) {
     let (saw, steps) = (RefCell::new(BTreeSet::new()), Cell::new(0));

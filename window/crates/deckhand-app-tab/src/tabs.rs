@@ -242,7 +242,7 @@ impl AppTabs {
                 tab.update(cx, |tab, cx| tab.restart(launch, cx));
                 Ok(Some(if opens { Final::ok::<AppOpen>(&TabReply { tab: asked.tab, session: tab.read(cx).launch().session }) } else { Final::ok::<AppRestart>(&Done {}) }))
             }
-            Command::AppInput(it) => tab.update(cx, |tab, _| tab.agent_input(it.events.as_slice())).map(|taken| Some(Final::ok::<AppInput>(&CountReply { count: taken }))),
+            Command::AppInput(it) => tab.update(cx, |tab, _| tab.agent_input(it.events.as_slice())).map(|taken| Some(Final::ok::<AppInput>(&CountReply { count: taken, failures: None }))),
             Command::AppCall(it) => tab.update(cx, |tab, cx| tab.call(it, call, cx)).map(|()| None),
             Command::AppScreenshot(it) => tab.update(cx, |tab, cx| tab.screenshot(it.rect.clone(), call, cx)).map(|()| None),
             Command::AppInspect(it) => {

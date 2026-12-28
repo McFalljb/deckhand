@@ -152,6 +152,11 @@ impl DeckhandApp {
                     self.tells(std::mem::take(&mut heard), cx);
                     self.link_is(is, cx);
                 }
+                // Don't queue a turn's worth of multi-megabyte packages for one frame.
+                news @ News::Plugin(_) => {
+                    heard.push(news);
+                    break;
+                }
                 news => heard.push(news),
             }
         }
@@ -163,6 +168,8 @@ impl DeckhandApp {
         self.shows(cx);
         for news in heard {
             match news {
+                News::Plugin(one) => self.shell.update(cx, |shell, cx| shell.run_mods(vec![one], cx)),
+                News::PluginGone(id) => self.shell.update(cx, |shell, cx| shell.forget_mods(Some(id), cx)),
                 News::Says(CoreMessage::Toast(it)) => {
                     let tone = match it.tone {
                         Said::Danger => Tone::Danger,
@@ -201,6 +208,9 @@ impl DeckhandApp {
     }
 
     fn link_is(&mut self, is: LinkIs, cx: &mut Context<Self>) {
+        if matches!(is, LinkIs::Lost(_) | LinkIs::Ended(_)) {
+            self.shell.update(cx, |shell, cx| shell.forget_mods(None, cx));
+        }
         match is {
             LinkIs::Starting => {}
             LinkIs::Live => {

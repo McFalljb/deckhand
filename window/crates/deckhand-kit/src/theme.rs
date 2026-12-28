@@ -5,7 +5,13 @@
 //! global that kit elements read with [`KitThemeExt::kit`]. `tools/theme-sync.py` copies the same
 //! files' terminal palettes into the Odin core.
 
-use std::{cell::Cell, fmt, rc::Rc, str::FromStr, sync::Arc};
+use std::{
+    cell::Cell,
+    fmt,
+    rc::Rc,
+    str::FromStr,
+    sync::{Arc, LazyLock},
+};
 
 use gpui_kit::{
     App, BoxShadow, Global, Hsla, Pixels, Rgba, SharedString, TextSystem,
@@ -642,6 +648,10 @@ impl KitThemeExt for App {
     }
 }
 
+// Only the compiled bytes can supply host recovery chrome. A personal file may shadow a
+// shipped name in the ordinary picker without changing these arcs.
+static SHIPPED: LazyLock<[Arc<DeckhandTheme>; 4]> = LazyLock::new(|| BUILTIN.map(|source| Arc::new(DeckhandTheme::from_json(source).expect("shipped themes are valid"))));
+
 /// The looks on offer: the shipped four, then the user's (`~/.../themes/<name>.json`).
 #[derive(Clone, Debug)]
 pub struct ThemeRegistry {
@@ -652,8 +662,11 @@ impl Global for ThemeRegistry {}
 
 impl ThemeRegistry {
     pub fn builtin() -> Self {
-        let themes = BUILTIN.iter().map(|source| Arc::new(DeckhandTheme::from_json(source).expect("shipped themes are valid"))).collect();
-        Self { themes }
+        Self { themes: SHIPPED.to_vec() }
+    }
+
+    pub fn shipped(name: &str) -> Option<&'static Arc<DeckhandTheme>> {
+        SHIPPED.iter().find(|theme| theme.name == name)
     }
 
     pub fn themes(&self) -> &[Arc<DeckhandTheme>] {
@@ -692,7 +705,7 @@ impl ThemeRegistry {
 /// An unknown name shows the default look.
 pub fn apply_theme(name: &str, appearance: ThemeAppearance, cx: &mut App) {
     let registry = cx.global::<ThemeRegistry>();
-    let theme = registry.get(name).or_else(|| registry.get(DEFAULT_THEME)).expect("the default look is always registered").clone();
+    let theme = registry.get(name).or_else(|| ThemeRegistry::shipped(DEFAULT_THEME)).expect("the default look is always registered").clone();
     let preferences = cx.try_global::<ActiveTheme>().map(|now| now.preferences).unwrap_or_default();
     show(theme, appearance, preferences, cx);
 }
@@ -755,6 +768,7 @@ mod tests {
         let good = BUILTIN[0].replace("\"label\": \"Standard\"", "\"label\": \"Mine\"");
         registry.load(&good).unwrap();
         assert_eq!((registry.themes().len(), registry.get("standard").unwrap().label.as_ref()), (4, "Mine"));
+        assert_eq!(ThemeRegistry::shipped("standard").unwrap().label.as_ref(), "Standard");
         for bad in [good.replace("\"panel\"", "\"pannel\""), good.replace("#141415", "#14141"), good.replace("#141415", "red"), "{".into()] {
             assert!(registry.load(&bad).is_err());
             assert_eq!(registry.get("standard").unwrap().label.as_ref(), "Mine");

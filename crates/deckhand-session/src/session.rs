@@ -1,7 +1,7 @@
 //! The session: which link there is, how far it is, and what the owner is told next.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fmt, mem,
     sync::Arc,
     time::{Duration, Instant},
@@ -13,10 +13,11 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     frame::{Channel, Frame, Grid},
     hello::Welcome,
-    id::{AskId, RequestId, TabId},
+    id::{AskId, PluginId, RequestId, TabId},
     limits::VIEWS_BYTES_MAX,
-    message::{Answer, AppStarts, Call, CallWhat, ClientMessage, CoreMessage, Facts, Final, FromCore, Panes, Ping, TabReportMessage, ToApp, ViewSubscribe, write},
+    message::{Answer, AppStarts, Call, CallWhat, ClientMessage, CoreMessage, Facts, Final, FromCore, Panes, Ping, PluginBundles, TabReportMessage, ToApp, ViewSubscribe, write},
     number::Count,
+    plugin::PluginBundle,
     stream::Incoming,
     text::Line,
     version::PROTOCOL,
@@ -24,8 +25,10 @@ use deckhand_protocol::{
 };
 
 use crate::{
+    ModCode,
     in_terminal::InTerminal,
     io::{Came, Door, Link, Piece, Wake},
+    plugin_is_live,
     redial::Redial,
     requests::{End, Nonsense, Requests, WhyNot},
     terminals::Terminals,
@@ -33,6 +36,46 @@ use crate::{
 
 /// So many messages about documents wait for an answer that came before them.
 const LATER_MAX: usize = 1024;
+
+// The package limits also bound a delivery. Messages may overtake the last stream of another
+// package, but never let stalled streams pin an unbounded number of packages on this link.
+const PACKAGES_IN_FLIGHT: usize = 16;
+const PACKAGE_BYTES: u64 = 4 << 20;
+const PACKAGE_FILES: usize = 256;
+
+struct Package {
+    one: ModCode,
+    waiting: BTreeMap<Channel, (usize, Incoming)>,
+}
+impl Package {
+    fn new(bundle: PluginBundle) -> Option<Self> {
+        if bundle.files.len() > PACKAGE_FILES {
+            return None;
+        }
+        let mut left = PACKAGE_BYTES;
+        let mut waiting = BTreeMap::new();
+        for (index, file) in bundle.files.iter().enumerate() {
+            let stream = Incoming::new(file.code.clone(), left).ok()?;
+            left -= file.code.bytes.get();
+            if waiting.insert(file.code.channel, (index, stream)).is_some() {
+                return None;
+            }
+        }
+        let code = vec![String::new(); bundle.files.len()];
+        Some(Self { one: ModCode { bundle, code }, waiting })
+    }
+    fn piece(&mut self, channel: Channel, piece: Piece) -> Option<()> {
+        match piece {
+            Piece::Data { offset, bytes } => self.waiting.get_mut(&channel)?.1.piece(offset, &bytes).ok(),
+            Piece::Close => {
+                let (i, stream) = self.waiting.remove(&channel)?;
+                self.one.code[i] = String::from_utf8(stream.done().ok()?).ok()?;
+                Some(())
+            }
+            _ => None,
+        }
+    }
+}
 
 /// What the owner is told, one thing after the other.
 #[derive(Debug)]
@@ -53,7 +96,11 @@ pub enum News {
     Doc(CoreMessage),
     /// The core asks for something: [`Session::answer`] it.
     Call(Called),
-    /// `app.env`, `app.said`, `app.link`, `plugin.bundles` or `toast`.
+    /// Forget the previous package immediately, even if its replacement never finishes.
+    PluginGone(PluginId),
+    /// Every file is complete, verified and from this link.
+    Plugin(ModCode),
+    /// `app.env`, `app.said`, `app.link` or `toast`.
     Says(CoreMessage),
 }
 /// What of the views is another.
@@ -151,6 +198,7 @@ pub struct Session {
     is_whole: bool,
     /// They come in pieces now.
     large: Option<(ViewRev, Channel, Incoming)>,
+    packages: BTreeMap<PluginId, Package>,
     requests: Requests,
     terminals: Terminals,
     panes: Option<Panes>,
@@ -181,6 +229,7 @@ impl Session {
             has_views: false,
             is_whole: false,
             large: None,
+            packages: BTreeMap::new(),
             requests: Requests::new(),
             terminals: Terminals::default(),
             panes: None,
@@ -331,6 +380,7 @@ impl Session {
     /// Everything that was only of this link goes with it.
     fn drops(&mut self) {
         (self.link, self.stage, self.ping, self.large, self.is_whole) = (None, Stage::Down, None, None, false);
+        self.packages.clear();
         self.later.clear();
         self.requests.lost();
         self.terminals.lost();
@@ -468,7 +518,8 @@ impl Session {
                     self.wakes_in(self.door.waits.quiet);
                 }
             }
-            CoreMessage::AppEnv(_) | CoreMessage::AppSaid(_) | CoreMessage::AppLink(_) | CoreMessage::PluginBundles(_) | CoreMessage::Toast(_) => self.ready.push_back(News::Says(message)),
+            CoreMessage::PluginBundles(it) => self.bundles(it),
+            CoreMessage::AppEnv(_) | CoreMessage::AppSaid(_) | CoreMessage::AppLink(_) | CoreMessage::Toast(_) => self.ready.push_back(News::Says(message)),
             CoreMessage::Welcome(_) => return Err("a second welcome"),
             CoreMessage::Refused(_) => unreachable!("it was looked at before"),
             // (nobody asked for them)
@@ -480,11 +531,39 @@ impl Session {
     fn replies(&self, answer: Answer) {
         self.link.as_ref().inspect(|link| says(link, &ClientMessage::Answer(answer)));
     }
+    fn bundles(&mut self, changes: PluginBundles) {
+        for id in changes.removed {
+            self.packages.remove(&id);
+            self.ready.push_back(News::PluginGone(id));
+        }
+        let mut seen = BTreeSet::new();
+        for bundle in changes.plugins {
+            let id = bundle.plugin.clone();
+            self.ready.push_back(News::PluginGone(id.clone()));
+            self.packages.remove(&id);
+            // A header can overtake the final pieces of a large view. Its files cannot.
+            if !seen.insert(id.clone()) || self.packages.len() >= PACKAGES_IN_FLIGHT || (self.large.is_none() && (!self.is_whole || !plugin_is_live(&bundle, self.replica.views()))) {
+                continue;
+            }
+            let Some(package) = Package::new(bundle) else { continue };
+            if self.packages.values().any(|other| package.waiting.keys().any(|c| other.waiting.contains_key(c))) {
+                continue;
+            }
+            self.packages.insert(id, package);
+        }
+    }
     fn piece(&mut self, channel: Channel, piece: Piece) -> Result<(), Nonsense> {
         if self.large.as_ref().is_some_and(|it| it.1 == channel) {
             self.of_views(piece)?;
         } else if !self.requests.piece(channel, &piece) {
-            self.ready.extend(self.terminals.piece(channel, piece)?);
+            if let Some((id, package)) = self.packages.iter_mut().find(|(_, p)| p.waiting.contains_key(&channel)) {
+                if package.piece(channel, piece).is_none() {
+                    let id = id.clone();
+                    self.packages.remove(&id);
+                }
+            } else {
+                self.ready.extend(self.terminals.piece(channel, piece)?);
+            }
         }
         self.settles();
         Ok(())
@@ -518,6 +597,7 @@ impl Session {
     }
     fn is_seen(&mut self, seen: Seen) {
         (self.is_whole, self.has_views) = (true, true);
+        self.packages.retain(|_, p| plugin_is_live(&p.one.bundle, self.replica.views()));
         self.ready.push_back(News::Views(seen));
     }
 
@@ -534,6 +614,13 @@ impl Session {
             self.is(LinkIs::Live);
             self.terminals.attach_all(self.link.as_ref().expect("it is live"));
             self.wakes_in(self.door.waits.quiet);
+        }
+        if self.stage == Stage::Live && self.large.is_none() {
+            for (_, package) in self.packages.extract_if(.., |_, p| p.waiting.is_empty()) {
+                if plugin_is_live(&package.one.bundle, self.replica.views()) {
+                    self.ready.push_back(News::Plugin(package.one));
+                }
+            }
         }
     }
 }

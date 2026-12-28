@@ -15,12 +15,12 @@ use deckhand_protocol::{
         Command,
         desk::{LeftTab, ViewLayout},
     },
-    number::Count,
-    plugin::{PaneKind, PluginBundle},
+    id::PluginId,
+    plugin::{PaneKind, PluginBundle, PluginCapability},
     settings::{self, Appearance, Setting},
-    text::Sha256,
     view::{NavigationView, Views, ViewsDelta},
 };
+pub use deckhand_session::ModCode;
 use deckhand_shown::{CoreIs, Moved, Shown, Step};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter, ExternalPaths, InteractiveElement as _, IntoElement, MouseButton,
@@ -99,26 +99,20 @@ struct Panel {
 }
 
 struct Mod {
-    package: Sha256,
-    generation: Count,
-    /// Selecting or resetting a placement changes the roots, not the approved bytes or generation.
-    panes: Vec<String>,
-    /// `None`: it failed, or was stopped too often.
+    bundle: PluginBundle,
+    // A failed integrity check leaves a diagnostic in the slot, never an advertised destination.
+    verified: bool,
+    themes: BTreeMap<String, Arc<DeckhandTheme>>,
+    /// `None`: no script panes, it failed, or was stopped too often.
     provider: Option<Provider>,
-}
-
-/// A mod that runs, with the code of each of its files, in their order.
-#[derive(Clone, Debug)]
-pub struct ModCode {
-    pub bundle: PluginBundle,
-    pub code: Vec<String>,
 }
 
 /// What the scripts have not been told of yet.
 #[derive(Default)]
 struct Pending {
     steps: Vec<Rc<Step>>,
-    mods: Option<Vec<ModCode>>,
+    mods: Option<BTreeMap<String, Option<ModCode>>>,
+    reset_mods: bool,
     /// They speak of what the steps show.
     ended: Vec<(u64, End)>,
     /// What working the steps out took.
@@ -250,6 +244,9 @@ impl Shell {
     pub fn step(&mut self, core: CoreIs, now: &Views, cx: &mut Context<Self>) -> Option<Rc<Step>> {
         let started = Instant::now();
         let step = Rc::new(self.shown.step(core, now)?);
+        if step.anew {
+            self.forget_mods(None, cx);
+        }
         self.pend(cx, |pending| {
             pending.steps.push(step.clone());
             pending.took += started.elapsed();
@@ -271,9 +268,32 @@ impl Shell {
         self.shown.views()
     }
 
-    /// The mods that run now, as the core approved them. No mod's script comes from anywhere else.
+    /// Complete deliveries are changes, not a snapshot of every package.
     pub fn run_mods(&mut self, mods: Vec<ModCode>, cx: &mut Context<Self>) {
-        self.pend(cx, |pending| pending.mods = Some(mods));
+        self.pend(cx, |pending| {
+            pending.mods.get_or_insert_default().extend(mods.into_iter().map(|one| (one.bundle.plugin.to_string(), Some(one))));
+        });
+    }
+
+    /// A removal, a refresh that may never finish, or (with `None`) the end of this link.
+    pub fn forget_mods(&mut self, plugin: Option<PluginId>, cx: &mut Context<Self>) {
+        self.pend(cx, |pending| {
+            if let Some(id) = plugin {
+                pending.mods.get_or_insert_default().insert(id.to_string(), None);
+            } else {
+                pending.mods = None;
+                pending.reset_mods = true;
+            }
+        });
+    }
+
+    /// Verified resources are not in the registry addressable by a setting or personal file.
+    pub fn plugin_theme(&self, look: &settings::PluginLook) -> Option<&Arc<DeckhandTheme>> {
+        let one = self.mods.get(&look.plugin.to_string())?;
+        if one.bundle.package != look.package || !approved(&one.bundle, self.views()) {
+            return None;
+        }
+        one.themes.get(&format!("plugin:{}/{}", look.plugin, look.id))
     }
 
     /// The one end of what [`HostApi::send`] had as `id`. The script hears of it once it has been told of every step before.
@@ -321,6 +341,16 @@ impl Shell {
     /// Tells every context what changed, and none of them what is not for it.
     pub(crate) fn flush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pending) = self.pending.take() else { return };
+        // Retire obsolete providers before any of them hears a new store or command reply.
+        let mut changes = pending.mods;
+        for (id, one) in &self.mods {
+            if pending.reset_mods || !approved(&one.bundle, self.views()) {
+                changes.get_or_insert_default().entry(id.clone()).or_default();
+            }
+        }
+        if let Some(changes) = changes {
+            self.runs(changes, pending.reset_mods, window, cx);
+        }
         if !pending.steps.is_empty() {
             let started = Instant::now();
             // (all there is says everything that the steps beside it do)
@@ -334,9 +364,6 @@ impl Shell {
             self.follow_layout(cx);
             self.link.took(Timing::Frame, "views", pending.took + started.elapsed());
         }
-        if let Some(mods) = pending.mods {
-            self.runs(&mods, window, cx);
-        }
         pending.ended.iter().for_each(|(id, end)| self.link.ended(*id, end));
     }
 
@@ -347,12 +374,9 @@ impl Shell {
                 provider.call(function, &text, window, cx);
             }
         }
-        // the same for each of them, and long
-        let mut redacted = None;
         for provider in self.mods.values().filter_map(|one| one.provider.as_ref()) {
-            let text = redacted.get_or_insert_with(|| views::message(self.views(), moved, &provider.trust));
-            if let Some(text) = text {
-                provider.call(function, text, window, cx);
+            if let Some(text) = views::message(self.views(), moved, &provider.trust) {
+                provider.call(function, &text, window, cx);
             }
         }
     }
@@ -421,9 +445,9 @@ impl Shell {
             },
         };
         deckhand_kit::set_preferences(|p| ((p.text_size, p.code_size), p.reduce_motion) = (sizes, still), cx);
-        let wanted = cx.global::<ThemeRegistry>().get(name).cloned();
+        let wanted = cx.global::<ThemeRegistry>().get(name).or_else(|| ThemeRegistry::shipped(deckhand_kit::DEFAULT_THEME)).expect("the default ships");
         let now = cx.kit();
-        if wanted.is_some_and(|wanted| !Arc::ptr_eq(&wanted, &now.theme)) || now.appearance != appearance {
+        if !Arc::ptr_eq(wanted, &now.theme) || now.appearance != appearance {
             apply_theme(name, appearance, cx);
         }
     }
@@ -778,50 +802,72 @@ impl Shell {
 
     // ---- mods ----
 
-    fn runs(&mut self, mods: &[ModCode], window: &mut Window, cx: &mut Context<Self>) {
-        self.mods_slice = views::mods_slice(mods.iter().map(|one| &one.bundle));
+    fn runs(&mut self, changes: BTreeMap<String, Option<ModCode>>, reset: bool, window: &mut Window, cx: &mut Context<Self>) {
+        for (id, next) in changes {
+            let next = next.and_then(|mut one| {
+                // A replacement root is never an ordinary destination, even if selected in a snapshot.
+                let spec = &mut one.bundle.manifest;
+                if let Some(panes) = &mut spec.panes {
+                    panes.retain(|p| !spec.panel_overrides.iter().flatten().any(|slot| slot.pane == p.id));
+                }
+                approved(&one.bundle, self.views()).then_some(one)
+            });
+            let checked = next.map(|one| {
+                let sources = mod_sources(&one.bundle, one.code);
+                (one.bundle, sources)
+            });
+            if !reset
+                && let Some((bundle, Ok(_))) = &checked
+                && self.mods.get(&id).is_some_and(|old| old.verified && same_delivery(&old.bundle, bundle))
+            {
+                continue;
+            }
+            self.replaced |= self.mods.remove(&id).is_some_and(|one| one.provider.is_some() || !one.themes.is_empty());
+            self.link.packages.borrow_mut().remove(&id);
+            self.link.panes.borrow_mut().retain(|(own, _), _| *own != id);
+            self.problems.remove(&format!("mod:{id}"));
+            let Some((bundle, sources)) = checked else { continue };
+            let mut themes = BTreeMap::new();
+            let verified = sources.is_ok();
+            if let Ok(files) = &sources {
+                for item in bundle.manifest.themes.iter().flatten() {
+                    let key = format!("plugin:{id}/{}", item.id);
+                    let path = item.file.as_str().strip_prefix("ui/").expect("mod_sources checked the resource path");
+                    match readable_theme(&files[path]) {
+                        Ok(mut theme) => {
+                            theme.name = key.clone().into();
+                            themes.insert(key, Arc::new(theme));
+                        }
+                        Err(why) => {
+                            self.problems.insert(format!("mod:{id}"), format!("{key}: {why}"));
+                        }
+                    }
+                }
+                self.link.packages.borrow_mut().insert(id.clone(), (bundle.package, bundle.generation));
+            }
+            let provider = self.run_mod(&id, &bundle, sources, window, cx);
+            self.replaced |= provider.is_some() || !themes.is_empty();
+            self.mods.insert(id, Mod { bundle, verified, themes, provider });
+        }
+        self.mods_slice = views::mods_slice(self.mods.values().filter(|one| one.verified).map(|one| &one.bundle));
         let slice = self.mods_slice.to_string();
         for provider in std::iter::once(&self.bundled).chain(&self.local) {
             provider.call("mods", &slice, window, cx);
         }
-        let running: BTreeMap<String, &ModCode> = mods.iter().map(|one| (one.bundle.plugin.to_string(), one)).collect();
-        let gone: Vec<String> = self
-            .mods
-            .iter()
-            .filter(|(id, one)| {
-                running.get(*id).is_none_or(|now| {
-                    now.bundle.package != one.package || now.bundle.generation != one.generation || script_panes(&now.bundle).map(|(id, _)| id).ne(one.panes.iter().map(String::as_str))
-                })
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in gone {
-            self.replaced |= self.mods.remove(&id).is_some_and(|one| one.provider.is_some());
-            self.link.packages.borrow_mut().remove(&id);
-            self.link.panes.borrow_mut().retain(|(own, _), _| *own != id);
-            self.problems.remove(&format!("mod:{id}"));
-        }
-        for (id, one) in running {
-            if !self.mods.contains_key(&id) {
-                self.link.packages.borrow_mut().insert(id.clone(), (one.bundle.package, one.bundle.generation));
-                let provider = self.run_mod(&id, one, window, cx);
-                self.replaced |= provider.is_some();
-                let panes = script_panes(&one.bundle).map(|(id, _)| id.to_owned()).collect();
-                self.mods.insert(id, Mod { package: one.bundle.package, generation: one.bundle.generation, panes, provider });
-            }
-        }
+        self.follow_theme(window, cx);
         self.count_generation();
         self.show_problems(cx);
         self.redraw_panels(cx);
     }
 
-    /// Mounts the panes of `one` that are scripts, from the bytes the core sent and no others.
-    fn run_mod(&mut self, id: &str, one: &ModCode, window: &mut Window, cx: &mut Context<Self>) -> Option<Provider> {
-        let panes: Vec<(&str, &str)> = script_panes(&one.bundle).collect();
-        if panes.is_empty() {
+    /// Mounts only script panes. Data files never become script modules.
+    fn run_mod(&mut self, id: &str, bundle: &PluginBundle, sources: Result<Sources, String>, window: &mut Window, cx: &mut Context<Self>) -> Option<Provider> {
+        let panes: Vec<(&str, &str)> = script_panes(bundle).collect();
+        if panes.is_empty() && sources.is_ok() {
             return None;
         }
-        let provider = mod_sources(one).and_then(|sources| {
+        let provider = sources.and_then(|mut sources| {
+            sources.retain(|path, _| path.ends_with(".js"));
             let provider = Provider::new(Trust::Mod(id.into()), &self.defaults, &self.link).map_err(|error| format!("{error:#}"))?;
             Ok((Rc::new(sources), provider))
         });
@@ -1037,7 +1083,7 @@ impl Shell {
     /// What is on screen, for tests and `deckhand shot`'s log.
     pub fn state(&self) -> Value {
         let panels = self.panels.iter().map(|(name, panel)| (name.clone(), json!({ "slot": panel.manifest.slot, "user": panel.origin == Origin::UserOverride, "error": panel.view.as_ref().err() })));
-        let mods = self.mods.iter().map(|(id, one)| (id.clone(), json!({ "hash": one.package, "running": one.provider.is_some() })));
+        let mods = self.mods.iter().map(|(id, one)| (id.clone(), json!({ "hash": one.bundle.package, "running": one.provider.is_some() })));
         json!({ "layout": self.layout.name, "panels": Map::from_iter(panels), "mods": Map::from_iter(mods), "problems": self.problems, "ui": &*self.link.ui.borrow() })
     }
 
@@ -1266,9 +1312,38 @@ pub(crate) fn key_sources(files: &Sources) -> impl Iterator<Item = &str> {
 
 /// A theme by its file's name without `.json`: `themes/mine`.
 pub(crate) fn check_theme(name: &str, source: &str) -> Result<(), String> {
-    let theme = DeckhandTheme::from_json(source).map_err(|error| error.to_string())?;
+    let theme = readable_theme(source)?;
     let own = name.trim_start_matches("themes/");
+    if own.starts_with("plugin:") {
+        return Err("plugin theme names are reserved".into());
+    }
     if theme.name != own { Err(format!("its `name` is {:?}; it must be {own:?}, as the file's", theme.name)) } else { Ok(()) }
+}
+
+fn readable_theme(source: &str) -> Result<DeckhandTheme, String> {
+    let theme = DeckhandTheme::from_json(source).map_err(|error| error.to_string())?;
+    for appearance in ThemeAppearance::ALL {
+        if let Some(c) = deckhand_kit::contrast::audit(theme.palette(appearance))?.into_iter().find(|c| !c.passes()) {
+            return Err(format!("{}: {} contrast is {:.2}; needs {}", appearance.name(), c.what, c.ratio, c.required));
+        }
+    }
+    Ok(theme)
+}
+
+/// Match the approved contributions, not what the pending version would add.
+fn approved(bundle: &PluginBundle, views: &Views) -> bool {
+    let Some(adds) = views.plugins.as_ref().and_then(|p| p.0.get(&bundle.plugin)).and_then(|row| row.about.adds.as_ref()) else { return false };
+    let spec = &bundle.manifest;
+    let overrides = spec.panel_overrides.iter().flatten().next().is_some();
+    let display = overrides || adds.panes.iter().any(|p| p.kind == PaneKind::Panel) || spec.themes.iter().flatten().next().is_some() || spec.layouts.iter().flatten().next().is_some();
+    deckhand_session::plugin_is_live(bundle, views)
+        && spec.api == 1
+        && spec.panes.as_deref().unwrap_or_default() == adds.panes
+        && spec.themes == adds.themes
+        && spec.layouts == adds.layouts
+        && spec.panel_overrides == adds.panel_overrides
+        && (!display || bundle.capabilities.contains(&PluginCapability::Display))
+        && (!overrides || bundle.capabilities.contains(&PluginCapability::UiOverride))
 }
 
 /// Whether it is a path from a root, as the core writes them: none that is another way to say one.
@@ -1287,20 +1362,48 @@ fn script_panes(bundle: &PluginBundle) -> impl Iterator<Item = (&str, &str)> {
     panes.filter_map(|pane| Some((pane.id.as_str(), pane.entry.as_ref()?.as_str())))
 }
 
-/// The scripts of a mod, each checked against the hash that the core approved.
-fn mod_sources(one: &ModCode) -> Result<Sources, String> {
-    let files = one.bundle.files.iter().zip(one.code.iter().map(Some).chain(std::iter::repeat(None)));
-    let scripts = files.filter(|(file, _)| file.path.ends_with(".js"));
-    scripts
-        .map(|(file, source)| {
-            let path = &file.path;
-            if !is_path(path) {
-                return Err(format!("{path:?} is not a path in the mod's ui/"));
-            }
-            let source = source.ok_or_else(|| format!("{path} did not come"))?;
-            if sha2::Sha256::digest(source)[..] == file.code.hash.0 { Ok((path.clone(), source.clone())) } else { Err(format!("{path} is not the file that was approved")) }
-        })
-        .collect()
+/// Channel numbers are transport details: a repeat must not reset a provider's budgets.
+fn same_delivery(a: &PluginBundle, b: &PluginBundle) -> bool {
+    a.package == b.package
+        && a.generation == b.generation
+        && a.manifest == b.manifest
+        && a.files.len() == b.files.len()
+        && a.files.iter().zip(&b.files).all(|(x, y)| x.path == y.path && x.code.hash == y.code.hash)
+}
+
+/// Verify every announced source before parsing any of them, even on a same-run refresh.
+fn mod_sources(bundle: &PluginBundle, code: Vec<String>) -> Result<Sources, String> {
+    let spec = &bundle.manifest;
+    let resources = spec.themes.iter().flatten().map(|t| &t.file).chain(spec.layouts.iter().flatten().map(|l| &l.file));
+    let mut required = BTreeSet::new();
+    for file in resources {
+        let Some(path) = file.as_str().strip_prefix("ui/").filter(|p| p.ends_with(".json") && is_path(p)) else { return Err(format!("{file} is not a UI resource")) };
+        required.insert(path);
+    }
+    let mut sources = Sources::new();
+    let mut code = code.into_iter();
+    for file in &bundle.files {
+        let path = &file.path;
+        if !is_path(path) || (!path.ends_with(".js") && !required.remove(path.as_str())) || sources.contains_key(path) {
+            return Err(format!("{path:?} is not a path in the mod's ui/ or was repeated"));
+        }
+        let source = code.next().ok_or_else(|| format!("{path} did not come"))?;
+        if source.contains('\0') || source.len() as u64 != file.code.bytes.get() || sha2::Sha256::digest(&source)[..] != file.code.hash.0 {
+            return Err(format!("{path} is not the file that was approved"));
+        }
+        sources.insert(path.clone(), source);
+    }
+    for (_, entry) in script_panes(bundle) {
+        if let Ok(path) = mod_entry(entry)
+            && !sources.contains_key(path)
+        {
+            return Err(format!("{path} did not come"));
+        }
+    }
+    if !required.is_empty() || code.next().is_some() {
+        return Err("The UI files do not match the manifest".into());
+    }
+    Ok(sources)
 }
 
 #[cfg(test)]

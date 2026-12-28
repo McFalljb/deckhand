@@ -437,3 +437,55 @@ fn a_running_request_is_not_repeated_and_a_retry_is_not_acknowledged_early() {
     assert_eq!(peer.hears_a("received")["serial"], 4);
     assert!(window.end_of(running).is_none());
 }
+
+#[test]
+fn plugin_files_belong_to_one_live_generation_and_arrive_whole() {
+    let core = Listens::new();
+    let (mut window, mut peer) = live(&core);
+    let hash = "12".repeat(32);
+    let view = |generation: u32| {
+        json!({"type":"view.full","at":{"epoch":"1","rev":generation},"views":{"plugins":{"tidy":{
+            "about":{"plugin":"tidy","package":hash,"approved":hash,"generation":generation,"name":"Tidy","version":"1","state":"running","capabilities":["display"],"errors":0},
+            "shown":{"bars":[],"styles":[],"actions":[]},"data":{}
+        }}}})
+    };
+    let channel = |n| Channel::new(n).unwrap();
+    let announce = |n, generation: u32| {
+        json!({"type":"plugin.bundles","removed":[],"plugins":[{
+            "plugin":"tidy","package":hash,"generation":generation,"local":true,"capabilities":["display"],
+            "manifest":{"id":"tidy","version":"1","api":1,"name":"Tidy","capabilities":["display"]},
+            "files":[{"path":"a.js","code":Streamed::new(channel(n),b"ab")},{"path":"b.json","code":Streamed::new(channel(n+1),b"{}")}]
+        }]})
+    };
+    peer.says(view(2));
+    for n in (2..=16).step_by(2) {
+        let mut message = announce(n, 2);
+        if n == 10 {
+            message["plugins"][0]["files"][1]["code"]["channel"] = json!(n);
+        }
+        if n == 12 {
+            message["plugins"][0]["files"][1]["code"]["bytes"] = json!(4 << 20);
+        }
+        peer.says(message);
+        peer.sends(&Frame::Data { channel: channel(n + 1), offset: 0, bytes: if n == 4 { b"[]" } else { b"{}" } });
+        peer.sends(&Frame::Close { channel: channel(n + 1) });
+        peer.sends(&Frame::Data { channel: channel(n), offset: 0, bytes: b"a" });
+        if n == 8 {
+            peer.says(json!({"type":"plugin.bundles","plugins":[],"removed":["tidy"]}));
+        }
+        if n == 14 {
+            peer.says(view(3));
+        }
+        if n != 6 {
+            peer.sends(&Frame::Data { channel: channel(n), offset: 1, bytes: b"b" });
+        }
+        peer.sends(&Frame::Close { channel: channel(n) });
+    }
+    peer.says(toast(1));
+    window.until(|w| toasts(w) == 1);
+    let mut received = window.news.iter().filter_map(|news| if let News::Plugin(one) = news { Some(one) } else { None });
+    let one = received.next().expect("one complete package");
+    assert_eq!((one.bundle.files[0].code.channel, one.code.as_slice()), (channel(2), ["ab".to_string(), "{}".to_string()].as_slice()));
+    assert!(received.next().is_none());
+    assert_eq!(window.news.iter().filter(|n| matches!(n, News::PluginGone(_))).count(), 9);
+}

@@ -60,13 +60,13 @@ fn asks(id: &str) -> Value {
 fn a_mods_action_is_the_users_to_ask_for() {
     let init = "this.log = []; const t = this.t = (when) => { try { action(when); this.log.push(when + ' sent'); } catch (e) { this.log.push(when + ' refused'); } };
         t('init'); cx.timer.after(20, (cx) => { t('timer'); cx.notify(); }); cx.spawn(async (cx) => { await cx.sleep(20); t('task'); });
-        this.n = watch((s) => { t('watch'); return s.views.jobs?.unread; });";
+        this.n = watch((s) => { t('watch'); return s.views.plugins?.tidy?.data.tick; });";
     let body = "(() => { this.t('render'); return div().id('all').size_full().on_mouse_move(() => this.t('move')).on_hover(() => this.t('hover'))
         .on_click((_, cx) => { this.t('click'); cx.timer.after(20, () => this.t('later')); cx.notify(); }).child(text(this.log.join())); })()";
     let mut rig = with_pane(&main(init, body));
     assert_eq!(rig.problems(), json!({}));
     rig.cx.advance_clock(std::time::Duration::from_millis(100));
-    rig.delta(2, json!({ "jobs": { "unread": 1 } }));
+    rig.tick(1);
     let to = gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent { position: gpui_kit::point(px(600.), px(400.)), ..Default::default() });
     rig.cx.update_window(rig.window, |_, window, cx| window.dispatch_event(to, cx)).unwrap();
     rig.settle();
@@ -74,7 +74,7 @@ fn a_mods_action_is_the_users_to_ask_for() {
 
     rig.press(600., 400.);
     rig.cx.advance_clock(std::time::Duration::from_millis(100));
-    rig.delta(3, json!({ "jobs": { "unread": 2 } }));
+    rig.tick(2);
     assert_eq!(rig.sent(), [asks("click")]);
     let log = rig.pane("tidy", "main");
     for when in ["init", "timer", "task", "watch", "render", "move", "later"] {
@@ -210,13 +210,13 @@ fn what_a_mod_passes_the_window_is_bounded() {
     assert!(rig.pane("tidy", "main").contains("budget of 8 MiB of text"), "{}", rig.problems());
 
     // a list whose count changed asks for keys until it finds the one it had at the top, here never
-    let init = "this.n = watch((s) => s.views.jobs?.unread); this.asked = 0; const long = 'x'.repeat(1 << 20);
+    let init = "this.n = watch((s) => s.views.plugins?.tidy?.data.tick); this.asked = 0; const long = 'x'.repeat(1 << 20);
         this.key = (i) => { if (this.n.value === 0) return `k${i}`; this.asked += 1; return long; };";
     let body = "div().size_full().child(text(`asked ${this.asked} times`)).child(gpuiKit.list('l', this.n.value === 0 ? 200 : 201, this.key, () => div().h(200)).h(300))";
     let mut rig = with_pane(&format!("import * as gpuiKit from \"gpui-kit\";\n{}", main(init, body)));
     assert_eq!(rig.problems(), json!({}));
-    rig.delta(2, json!({ "jobs": { "unread": 1 } }));
-    rig.delta(3, json!({ "jobs": { "unread": 2 } }));
+    rig.tick(1);
+    rig.tick(2);
     let shown = rig.pane("tidy", "main");
     let asked: u32 = shown.split_once("asked ").unwrap().1.split_once(' ').unwrap().0.parse().unwrap();
     assert!((9..100).contains(&asked), "nine of them are over the budget: {shown}");
@@ -322,12 +322,12 @@ fn a_mod_has_no_code_editor() {
 #[test]
 fn text_that_is_put_back_goes_on_at_its_end() {
     for (state, field) in [("InputState", "ui.Input.new(this.t)"), ("TextAreaState", "ui.TextArea.new(this.t).height(60)")] {
-        let init = format!("this.t = ui.{state}.new('', ''); this.n = watch((s) => s.views.jobs?.unread); this.t.set_value('a draft \u{e9}!');");
+        let init = format!("this.t = ui.{state}.new('', ''); this.n = watch((s) => s.views.plugins?.tidy?.data.tick); this.t.set_value('a draft \u{e9}!');");
         let mut rig = with_pane(&main(&init, &format!("div().size_full().child({field}).child(text(`${{this.n.value}}<${{this.t.value()}}>`))")));
         assert_eq!(rig.problems(), json!({}), "{state}");
         rig.key("tab");
         rig.key("backspace");
-        rig.delta(2, json!({ "jobs": { "unread": 2 } }));
+        rig.tick(2);
         let tree = rig.pane("tidy", "main");
         assert!(tree.contains("<a draft \u{e9}>"), "{state}: {tree}");
     }
@@ -339,13 +339,13 @@ fn text_that_is_put_back_goes_on_at_its_end() {
 fn a_mods_text_field_opens_no_menu() {
     use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point};
     for (state, field) in [("InputState", "ui.Input.new(this.t)"), ("TextAreaState", "ui.TextArea.new(this.t).height(60)")] {
-        let init = format!("this.t = ui.{state}.new('', 'some text'); this.n = watch((s) => s.views.jobs?.unread);");
+        let init = format!("this.t = ui.{state}.new('', 'some text'); this.n = watch((s) => s.views.plugins?.tidy?.data.tick);");
         let mut rig = with_pane(&main(&init, &format!("div().size_full().child({field}).child(text(`${{this.n.value}}<${{this.t.value()}}>`))")));
         assert_eq!(rig.problems(), json!({}), "{state}");
         // only what is before the cursor is erased
         let erased = |rig: &mut Rig, revision: u64| {
             rig.key("backspace");
-            rig.delta(revision, json!({ "jobs": { "unread": revision } }));
+            rig.tick(revision);
             rig.pane("tidy", "main")
         };
         let press = |rig: &mut Rig, button, x| {
@@ -456,10 +456,15 @@ fn a_bundle_as_the_core_writes_it_runs() {
     assert_eq!(rig.problems(), json!({}));
     assert!(rig.pane("jsmod", "one").contains("first") && rig.pane("jsmod", "two").contains("second"), "{}", rig.pane("jsmod", "two"));
     // nothing else names a file
-    for entry in ["panes/main.js", "ui/../ui/main.js", "ui/./main.js", "ui//main.js", "/ui/main.js", "ui/ui/main.js", "ui/main.mjs", "ui/", "UI/main.js"] {
+    for entry in ["panes/main.js", "ui/../ui/main.js", "ui/./main.js", "ui//main.js", "/ui/main.js", "ui/main.mjs", "ui/", "UI/main.js"] {
         rig.mods(vec![with(entry, &sources)]);
         assert!(rig.pane("jsmod", "two").starts_with("failed: "), "{entry}: {}", rig.pane("jsmod", "two"));
         assert!(rig.pane("jsmod", "one").contains("first"), "{entry}");
+    }
+    // A well-formed path naming an absent file makes the entire delivery incomplete.
+    rig.mods(vec![with("ui/ui/main.js", &sources)]);
+    for pane in ["one", "two"] {
+        assert!(rig.pane("jsmod", pane).contains("ui/main.js did not come"));
     }
     rig.mods(vec![with("ui/main.js", &[("../main.js", &first)])]);
     assert!(rig.pane("jsmod", "one").contains("not a path"), "{}", rig.pane("jsmod", "one"));
@@ -471,56 +476,24 @@ fn a_bundle_as_the_core_writes_it_runs() {
 
 #[test]
 fn a_mods_store_has_no_more_than_a_mod_may_see() {
-    let own = panel("this.all = watch((s) => s);", "ui.Panel.new().child(text(JSON.stringify(this.all.value))).child(deckhand.ModSlot.new('a', { mod: 'tidy', pane: 'main' }))");
-    let mut rig = Rig::new(&in_slot("own", "work", &own), &[]);
-    let text = |text: &str, unread: u32| {
-        json!({
-            "library": { "notes": 1 }, "jobs": { "unread": unread, "broken": [] }, "navigation": { "filter": { "text": text, "running": false, "waiting": false, "pinned": false, "show_hidden": false }, "focus": text },
-            "sessions": { "ses_1": session(1, "seen") },
-            "tabs": {
-                "tab_1": { "tab": "tab_1", "session": "ses_1", "title": "agent", "mark": "quiet", "unseen": false, "placement": "host", "preview": false, "pinned": false, "report": { "state": "working", "by": "x", "at": 1, "message": text },
-                    "shows": { "kind": "agent", "agent": "agt_1", "needs": [], "held": [{ "text": text, "at": 1, "from": { "kind": "user_here" }, "maybe_there": false }], "held_why": "working", "held_revision": 1, "panels": [], "action_items": [], "todos": [], "waiting_mail": [] } },
-                "tab_2": { "tab": "tab_2", "session": "ses_1", "title": text, "mark": "quiet", "unseen": false, "placement": "host", "preview": false, "pinned": false,
-                    "shows": { "kind": "browser", "url": text, "loading": false, "page": "unloaded", "private_page": true, "per_cent_zoom": 100, "error": text } },
-            },
-        })
-    };
-    let mut first = text("secret-1", 3);
-    first.as_object_mut().unwrap().remove("library");
-    rig.full(first.clone());
+    let mut rig = Rig::new(&[], &[]);
+    rig.full(json!({ "sessions": { "ses_1": session(1, "host-only") }, "settings": {}, "jobs": {} }));
     let source = main("this.all = watch((s) => s);", "text(JSON.stringify(this.all.value))");
-    rig.mods(vec![a_mod("tidy", "h1", &[("main.js", &source)])]);
-    assert_eq!(rig.tree("own").matches("secret-1").count(), 7, "the window's own panel sees all of it: {}", rig.tree("own"));
-    let seen = rig.pane("tidy", "main");
-    assert!(seen.contains("unread") && seen.contains("seen") && !seen.contains("secret-"), "{seen}");
-    // the same of a delta that changes what is withheld, and something that is not
-    let mut second = text("secret-2", 9);
-    second.as_object_mut().unwrap().remove("library");
-    rig.delta(2, second);
-    assert_eq!(rig.tree("own").matches("secret-2").count(), 7);
-    let seen = rig.pane("tidy", "main");
-    assert!((seen.contains(r#"\"unread\":9"#) || seen.contains(r#""unread":9"#)) && !seen.contains("secret-"), "{seen}");
-}
-
-/// What is taken out leaves what the protocol calls such a view, and only the views that are named.
-#[test]
-fn what_a_mod_gets_is_still_the_protocols() {
-    let views =
-        views_of(json!({ "jobs": { "unread": 1 }, "navigation": { "focus": "x" }, "desk": {}, "sessions": { "ses_1": session(1, "One") }, "settings": {}, "history": {}, "confirmations": {} }));
-    let mine = Trust::Mod("tidy".into());
-    let whole: Views = serde_json::from_str(&crate::views::message(&views, &deckhand_shown::Moved::Whole, &mine).unwrap()).unwrap();
-    assert_eq!(whole.there().iter().map(|view| view.as_str()).collect::<Vec<_>>(), ["sessions", "jobs", "desk", "navigation"]);
-    assert_eq!((&whole.sessions, &whole.desk), (&views.sessions, &views.desk));
-    let part = |now: Value| {
-        let mut next = views.clone();
-        let mut now = views_of(now);
-        now.there().into_iter().for_each(|view| now.take(view, &mut next));
-        crate::views::message(&next, &deckhand_shown::Moved::Part(views.diff(&next).unwrap().into()), &mine)
-    };
-    assert_eq!(part(json!({ "settings": look("warm", "dark") })), None, "nothing to say, not even that it moved");
-    let moved = part(json!({ "jobs": { "unread": 2 }, "settings": look("warm", "dark") })).unwrap();
-    let moved: deckhand_protocol::view::ViewsDelta = serde_json::from_str(&moved).unwrap();
-    assert!(moved.jobs.is_some() && moved.settings.is_none());
+    rig.mods(["tidy", "other"].map(|id| a_mod(id, "h", &[("main.js", &source)])).into());
+    for tick in [0, 2] {
+        if tick > 0 {
+            rig.tick(tick);
+        }
+        for (id, sibling) in [("tidy", "other"), ("other", "tidy")] {
+            let Some(Pane::View(view)) = rig.update(|shell, _, _| shell.pane(id, "main")) else { panic!("{id}") };
+            rig.cx.update_window(rig.window, |_, window, cx| gpui_shell::ShellRuntime::trial_render(&view, window, cx)).unwrap().unwrap();
+            let seen = rig.pane(id, "main").replace('\\', "");
+            assert!(seen.contains(&format!("store-{id}")) && seen.contains(&format!(r#""tick":{tick}"#)), "{seen}");
+            for withheld in [sibling, "host-only", "settings", "about", "jobs", "confirmations"] {
+                assert!(!seen.contains(withheld), "{seen}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -634,7 +607,9 @@ fn a_mod_runs_the_bytes_the_core_sent_and_no_others() {
     rig.mods(vec![a_mod("tidy", "h2", &[("main.js", &source)])]);
     assert!(rig.pane("tidy", "main").contains("approved"));
     let before = rig.update(|shell, _, _| shell.pane("tidy", "main"));
-    rig.mods(vec![a_mod("tidy", "h2", &[("main.js", &source)])]);
+    let mut refresh = a_mod("tidy", "h2", &[("main.js", &source)]);
+    refresh.bundle.files[0].code.channel = deckhand_protocol::frame::Channel::new(17).unwrap();
+    rig.mods(vec![refresh]);
     let same = |a: &Option<Pane>, b: &Option<Pane>| matches!((a, b), (Some(Pane::View(a)), Some(Pane::View(b))) if a == b);
     assert!(same(&before, &rig.update(|shell, _, _| shell.pane("tidy", "main"))), "the same version runs on");
     // Selection and reset change the pane set, not the approval or run.
@@ -657,8 +632,8 @@ fn a_mod_runs_the_bytes_the_core_sent_and_no_others() {
 fn a_mod_that_loops_throws_or_hoards_harms_only_itself() {
     let own = in_slot("own", "work", &panel("this.n = watch((s) => s.views.jobs?.unread);", "text(`own ${this.n.value}`).child(ui.Badge.new('x'))"));
     let slot = in_slot("slot", "work", &panel("", "ui.Panel.new().child(deckhand.ModSlot.new('a', { mod: 'bad', pane: 'main' })).child(deckhand.ModSlot.new('b', { mod: 'good', pane: 'main' }))"));
-    let good = main("this.n = watch((s) => s.views.jobs?.unread);", "text(`good ${this.n.value}`)");
-    let unread = "this.n = watch((s) => s.views.jobs?.unread);";
+    let good = main("this.n = watch((s) => s.views.plugins?.good?.data.tick);", "text(`good ${this.n.value}`)");
+    let unread = "this.n = watch((s) => s.views.plugins?.bad?.data.tick);";
     for (what, init, body, why) in [
         ("throws in render", unread, "(() => { if (this.n.value > 1) throw new Error('on purpose'); return text('bad') })()", "on purpose"),
         ("throws in init", "throw new Error('on purpose')", "text('bad')", "on purpose"),
@@ -672,7 +647,7 @@ fn a_mod_that_loops_throws_or_hoards_harms_only_itself() {
         rig.full(json!({ "jobs": { "unread": 1 } }));
         let started = time_budget::ran();
         rig.mods(vec![a_mod("bad", "h", &[("main.js", &bad)]), a_mod("good", "h", &[("main.js", &good)])]);
-        rig.delta(2, json!({ "jobs": { "unread": 2 } }));
+        rig.tick(2);
         time_budget::expect(&format!("a mod that {what}"), time_budget::ran() - started, std::time::Duration::from_secs(2), time_budget::REST);
         assert!(rig.pane("bad", "main").contains(why), "{what}: {}", rig.pane("bad", "main"));
         assert!(rig.problems()["mod:bad"].as_str().unwrap_or_default().contains(why), "{what}: {}", rig.problems());
@@ -696,7 +671,7 @@ fn a_mod_that_queues_work_without_end_leaves_the_window_its_time() {
     let started = time_budget::ran();
     let body = vec![a_mod("bad", "h", &[("main.js", &main(endless, "text('bad')"))])];
     let shell = rig.shell.clone();
-    rig.cx.update_window(rig.window, |_, _, cx| shell.update(cx, |shell, cx| shell.run_mods(body, cx))).unwrap();
+    rig.cx.update_window(rig.window, |_, _, cx| shell.update(cx, |shell, cx| approved(shell, body, cx))).unwrap();
     rig.cx.update_window(rig.window, |_, _, cx| shell.update(cx, |shell, cx| shows(shell, json!({ "jobs": { "unread": 5 } }), cx))).unwrap();
     rig.cx.update_window(rig.window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
     time_budget::expect("a mod's work without end", time_budget::ran() - started, std::time::Duration::from_millis(500), time_budget::REST);
@@ -710,7 +685,7 @@ fn a_mods_timers_without_end_leave_the_window_its_time() {
         "this.n = watch((s) => s.views.jobs?.unread);",
         "ui.Panel.new().child(text(`own ${this.n.value}`)).child(deckhand.ModSlot.new('a', { mod: 'bad', pane: 'main' })).child(deckhand.ModSlot.new('b', { mod: 'good', pane: 'main' }))",
     );
-    let good = main("this.n = watch((s) => s.views.jobs?.unread);", "text(`good ${this.n.value}`)");
+    let good = main("this.n = watch((s) => s.views.plugins?.good?.data.tick);", "text(`good ${this.n.value}`)");
     let show = "text(`ticks ${this.n}`)";
     for (init, hangs) in [
         ("this.n = 0; const again = (cx) => { this.n += 1; cx.notify(); cx.timer.after(0, again); }; cx.timer.after(0, again);", false),
@@ -722,11 +697,7 @@ fn a_mods_timers_without_end_leave_the_window_its_time() {
         assert!(rig.pane("bad", "main").contains("ticks 0"), "it starts: {init}: {}", rig.pane("bad", "main"));
         for rev in 1..=10 {
             rig.cx.advance_clock(std::time::Duration::from_millis(20));
-            if rev == 1 {
-                rig.full(json!({ "jobs": { "unread": 1 } }))
-            } else {
-                rig.delta(rev, json!({ "jobs": { "unread": rev } }))
-            }
+            rig.tick(rev);
             assert!(rig.tree("own").contains(&format!("own {rev}")) && rig.pane("good", "main").contains(&format!("good {rev}")), "{init}: {}", rig.tree("own"));
         }
         let shown = rig.pane("bad", "main");
@@ -747,13 +718,13 @@ fn a_mods_timers_without_end_leave_the_window_its_time() {
 #[test]
 fn an_overrun_is_one_strike() {
     // the loop takes the time of all jobs of its turn
-    let jobs = "this.n = watch((s) => s.views.jobs?.unread); this.done = 0; this.go = () => { Promise.resolve().then(() => { while (true) {} }); for (let i = 0; i < 3; i++) Promise.resolve().then(() => { for (let k = 0; k < 12000; k++); this.done += 1; }); };";
+    let jobs = "this.n = watch((s) => s.views.plugins?.tidy?.data.tick); this.done = 0; this.go = () => { Promise.resolve().then(() => { while (true) {} }); for (let i = 0; i < 3; i++) Promise.resolve().then(() => { for (let k = 0; k < 12000; k++); this.done += 1; }); };";
     let mut rig = with_pane(&main(jobs, "div().id('all').size_full().on_click(() => this.go()).child(text(`done ${this.done} at ${this.n.value}`))"));
     let strikes = |rig: &mut Rig| rig.update(|shell, _, _| shell.strikes("tidy"));
     assert_eq!(strikes(&mut rig), Some(0));
     rig.press(600., 400.);
-    rig.delta(2, json!({ "jobs": { "unread": 2 } }));
-    rig.delta(3, json!({ "jobs": { "unread": 3 } }));
+    rig.tick(2);
+    rig.tick(3);
     assert_eq!(strikes(&mut rig), Some(1), "{}", rig.problems());
     assert!(rig.pane("tidy", "main").contains("done 3 at 3"), "the others ran later: {}", rig.pane("tidy", "main"));
 
@@ -768,14 +739,14 @@ fn a_mistake_after_an_overrun_is_no_strike() {
     // what `init` left to do is stopped, the pane's own or that of a view in it; `render` only throws, later
     let kid = "class Kid extends View { init() { Promise.resolve().then(() => { while (true) {} }); } render() { return div(); } }";
     for looping in ["Promise.resolve().then(() => { while (true) {} });", "this.kid = cx.new(Kid);"] {
-        let init = format!("{looping} this.n = watch((s) => s.views.jobs?.unread);");
+        let init = format!("{looping} this.n = watch((s) => s.views.plugins?.tidy?.data.tick);");
         let source = main(&init, "(() => { if (this.n.value > 0) throw new Error('on purpose'); return text('fine') })()");
         let mut rig = with_pane(&format!("{source}\n{kid}"));
         assert!(rig.pane("tidy", "main").contains("fine"), "{}", rig.pane("tidy", "main"));
         let strikes = |rig: &mut Rig| rig.update(|shell, _, _| shell.strikes("tidy"));
         assert_eq!(strikes(&mut rig), Some(1), "{looping} {}", rig.problems());
         for rev in 2..7 {
-            rig.delta(rev, json!({ "jobs": { "unread": rev } }));
+            rig.tick(rev);
         }
         assert!(rig.pane("tidy", "main").contains("on purpose"), "{}", rig.pane("tidy", "main"));
         assert_eq!(strikes(&mut rig), Some(1), "{looping}");
@@ -784,20 +755,20 @@ fn a_mistake_after_an_overrun_is_no_strike() {
 
 #[test]
 fn a_mod_that_hangs_again_and_again_is_stopped_for_good() {
-    let source = main("this.n = watch((s) => s.views.jobs?.unread);", "(() => { while (this.n.value > 0) {} return text('calm') })()");
+    let source = main("this.n = watch((s) => s.views.plugins?.bad?.data.tick);", "(() => { while (this.n.value > 0) {} return text('calm') })()");
     let slot = in_slot("slot", "work", &panel("", "deckhand.ModSlot.new('a', { mod: 'bad', pane: 'main' })"));
     let mut rig = Rig::new(&slot, &[]);
     rig.full(json!({ "jobs": { "unread": 0 } }));
     rig.mods(vec![a_mod("bad", "h", &[("main.js", &source)])]);
     assert!(rig.pane("bad", "main").contains("calm"));
     for rev in 2..5 {
-        rig.delta(rev, json!({ "jobs": { "unread": rev } }));
+        rig.tick(rev);
     }
     assert!(rig.pane("bad", "main").contains("too long"), "{}", rig.pane("bad", "main"));
     let failures = |rig: &Rig| rig.events.borrow().iter().filter(|event| matches!(event, ShellEvent::ScriptFailed(failure) if failure.origin == Origin::Mod("bad".into()))).count();
     let before = failures(&rig);
     assert_eq!(before, 3);
-    rig.delta(9, json!({ "jobs": { "unread": 99 } }));
+    rig.tick(99);
     assert_eq!(failures(&rig), before, "it does not run any more");
     rig.mods(vec![a_mod("bad", "h2", &[("main.js", &main("", "text('mended')"))])]);
     assert!(rig.pane("bad", "main").contains("mended"));
@@ -820,4 +791,122 @@ fn a_loop_is_a_strike_wherever_it_is() {
             assert_eq!(rig.update(|shell, _, _| shell.strikes("tidy")), Some(strikes), "{body}: {}", rig.problems());
         }
     }
+}
+
+#[test]
+fn a_plugin_refresh_verifies_all_files_even_when_the_run_did_not_change() {
+    let mut rig = Rig::new(&[], &[]);
+    let script = main("", "text('live')");
+    let mut one = a_mod("tidy", "h", &[("main.js", &script), ("layout.json", "{}")]);
+    one.bundle.manifest.layouts = Some(serde_json::from_value(json!([{"id":"compact","title":"Compact","file":"ui/layout.json"}])).unwrap());
+    for i in [1, 0] {
+        rig.mods(vec![one.clone()]);
+        assert!(rig.pane("tidy", "main").contains("live"));
+        let mut broken = one.clone();
+        broken.code[i].replace_range(0..1, " ");
+        rig.mods(vec![broken]);
+        assert!(rig.pane("tidy", "main").contains("not the file that was approved"));
+    }
+}
+
+#[test]
+fn a_plugin_needs_the_live_grant_not_the_hash_on_the_card() {
+    let mut rig = Rig::new(&[], &[]);
+    let script = main("", "text('approved')");
+    let one = a_mod("tidy", "approved", &[("main.js", &script)]);
+    let mut pending = a_mod("tidy", "pending", &[("main.js", &script)]);
+    rig.mods(vec![one.clone()]);
+    let mut rows = rig.update(|shell, _, _| json!(shell.views().plugins));
+    rows["tidy"]["about"]["package"] = json!(pending.bundle.package);
+    rows["tidy"]["about"]["state"] = json!("waiting_for_review");
+    rig.delta(2, json!({ "plugins": rows }));
+    assert!(rig.pane("tidy", "main").contains("approved"));
+    for which in ["waiting", "remote", "generation", "capabilities", "manifest", "panes"] {
+        if which != "waiting" {
+            pending = one.clone();
+        }
+        match which {
+            "remote" => pending.bundle.local = false,
+            "generation" => pending.bundle.generation = deckhand_protocol::number::Count::new(2).unwrap(),
+            "capabilities" => pending.bundle.capabilities.clear(),
+            "manifest" => pending.bundle.manifest.id = "other".parse().unwrap(),
+            "panes" => pending.bundle.manifest.panes.as_mut().unwrap()[0].title = deckhand_protocol::text::Line::cleaned("changed"),
+            _ => {}
+        }
+        rig.update(|shell, _, cx| shell.run_mods(vec![pending.clone()], cx));
+        assert_eq!(rig.pane("tidy", "main"), "none", "{which}");
+        rig.update(|shell, _, cx| shell.run_mods(vec![one.clone()], cx));
+        assert!(rig.pane("tidy", "main").contains("approved"));
+    }
+    rows["tidy"]["about"]["generation"] = json!(2);
+    rig.delta(3, json!({ "plugins": rows }));
+    assert_eq!(rig.pane("tidy", "main"), "none");
+}
+
+#[test]
+fn a_plugin_override_is_not_an_ordinary_pane() {
+    let mut rig = Rig::new(&[], &[]);
+    let script = main("", "text('not yet')");
+    let mut one = a_mod("tidy", "h", &[("main.js", &script)]);
+    one.bundle.capabilities.push(deckhand_protocol::plugin::PluginCapability::UiOverride);
+    one.bundle.manifest.capabilities.clone_from(&one.bundle.capabilities);
+    one.bundle.manifest.panel_overrides = Some(serde_json::from_value(json!([{"panel":"status_bar","pane":"main","title":"Status"}])).unwrap());
+    rig.mods(vec![one]);
+    assert_eq!(rig.pane("tidy", "main"), "none");
+    assert_eq!(rig.problems(), json!({}));
+}
+
+#[test]
+fn a_plugin_theme_is_registered_by_the_host_but_cannot_select_itself() {
+    use deckhand_kit::{KitThemeExt as _, ThemeRegistry};
+    use deckhand_protocol::{settings::PluginLook, text::Line};
+    let file = include_str!("../../../../defaults/themes/deckhand.json");
+    let personal = file.replace("\"Deckhand\"", "\"Personal\"");
+    let mut rig = Rig::new(&[], &[("themes/deckhand.json".into(), personal)]);
+    let package = |text| {
+        let mut one = a_mod("tidy", "h", &[("paint.json", text)]);
+        one.bundle.manifest.panes = None;
+        one.bundle.manifest.themes = Some(serde_json::from_value(json!([{"id":"sea","title":"Sea","file":"ui/paint.json"}])).unwrap());
+        one
+    };
+    let one = package(file);
+    let look = PluginLook { plugin: one.bundle.plugin.clone(), package: one.bundle.package, id: Line::cleaned("sea") };
+    let registered = |rig: &mut Rig| rig.update(|shell, _, _| shell.plugin_theme(&look).map(|t| t.name.to_string()));
+    rig.full(json!({ "settings": super::look("plugin:tidy/sea", "light") }));
+    let mut incomplete = one.clone();
+    incomplete.bundle.manifest.panes = a_mod("tidy", "h", &[]).bundle.manifest.panes;
+    rig.mods(vec![incomplete]);
+    assert!(registered(&mut rig).is_none(), "no theme from a package missing a pane's code");
+    rig.mods(vec![one.clone()]);
+    assert_eq!(registered(&mut rig).as_deref(), Some("plugin:tidy/sea"));
+    rig.update(|shell, _, cx| {
+        assert_eq!(cx.global::<ThemeRegistry>().get("deckhand").unwrap().label.as_ref(), "Personal");
+        assert!(Arc::ptr_eq(&cx.kit().theme, ThemeRegistry::shipped("deckhand").unwrap()));
+        let wrong = PluginLook { package: a_mod("tidy", "other", &[]).bundle.package, ..look.clone() };
+        assert!(shell.plugin_theme(&wrong).is_none());
+    });
+    for bad in [
+        package("{"),
+        {
+            let mut broken = one.clone();
+            broken.code[0].push(' ');
+            broken
+        },
+        {
+            let mut missing = one.clone();
+            missing.bundle.files.clear();
+            missing.code.clear();
+            missing
+        },
+    ] {
+        rig.mods(vec![bad]);
+        assert!(registered(&mut rig).is_none() && rig.problems()["mod:tidy"].is_string());
+        rig.mods(vec![one.clone()]);
+        assert!(registered(&mut rig).is_some());
+    }
+    rig.update(|shell, _, cx| shell.forget_mods(Some(look.plugin.clone()), cx));
+    assert!(registered(&mut rig).is_none());
+    rig.mods(vec![one]);
+    rig.delta(3, json!({"settings": {"plugins_paused": true}}));
+    assert!(registered(&mut rig).is_none());
 }

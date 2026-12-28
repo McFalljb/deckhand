@@ -62,7 +62,31 @@ mod session;
 #[cfg(unix)]
 mod terminals;
 
-use deckhand_protocol::{error::Refusal, json::Typed};
+use deckhand_protocol::{command::automation::PluginState, error::Refusal, json::Typed, plugin::PluginBundle, view::Views};
+
+/// All files of a local UI package, in the order announced by the core.
+#[derive(Clone, Debug)]
+pub struct ModCode {
+    pub bundle: PluginBundle,
+    pub code: Vec<String>,
+}
+
+/// The displayed package can be awaiting review while a different, approved version runs.
+/// Check the grant again wherever views and delivered files meet, including after batching.
+pub fn plugin_is_live(bundle: &PluginBundle, views: &Views) -> bool {
+    let Some(row) = views.plugins.as_ref().and_then(|all| all.0.get(&bundle.plugin)).map(|v| &v.about) else { return false };
+    bundle.local
+        && bundle.plugin.machine.is_none()
+        && bundle.plugin == bundle.manifest.id
+        && row.plugin == bundle.plugin
+        && row.approved == Some(bundle.package)
+        && row.generation == Some(bundle.generation)
+        && row.capabilities == bundle.capabilities
+        && bundle.manifest.capabilities == bundle.capabilities
+        && row.archived != Some(true)
+        && (row.state == PluginState::WaitingForReview || (row.state == PluginState::Running && row.package == bundle.package))
+        && views.settings.as_ref().is_none_or(|s| s.plugins_on && !s.plugins_paused)
+}
 
 pub use in_terminal::InTerminal;
 #[cfg(unix)]

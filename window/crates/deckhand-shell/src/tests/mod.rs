@@ -245,8 +245,34 @@ impl Rig {
     }
 
     fn mods(&mut self, mods: Vec<ModCode>) {
-        self.update(|shell, _, cx| shell.run_mods(mods, cx));
+        self.update(|shell, _, cx| approved(shell, mods, cx));
     }
+
+    // A test worker publishes a counter in its own store. Host panels follow jobs instead.
+    fn tick(&mut self, n: u64) {
+        let mut rows = self.update(|shell, _, _| json!(shell.views().plugins));
+        for row in rows.as_object_mut().unwrap().values_mut() {
+            row["data"]["tick"] = json!(n);
+        }
+        self.delta(n, json!({ "plugins": rows, "jobs": { "unread": n } }));
+    }
+}
+
+fn approved(shell: &mut Shell, mods: Vec<ModCode>, cx: &mut Context<Shell>) {
+    let mut rows = json!({});
+    for one in &mods {
+        let b = &one.bundle;
+        let spec = &b.manifest;
+        let panes = spec.panes.iter().flatten().filter(|p| !spec.panel_overrides.iter().flatten().any(|s| s.pane == p.id)).collect::<Vec<_>>();
+        rows[b.plugin.to_string()] = json!({
+            "about": { "plugin": b.plugin, "package": b.package, "approved": b.package, "generation": b.generation, "name": spec.name, "version": "1", "state": "running",
+                "capabilities": b.capabilities, "errors": 0, "adds": { "panes": panes, "themes": spec.themes, "layouts": spec.layouts, "panel_overrides": spec.panel_overrides,
+                "actions": [], "events": [], "link_handlers": [], "services": [] } },
+            "shown": { "bars": [], "styles": [], "actions": [] }, "data": { "tick": 0, "own": format!("store-{}", b.plugin) }
+        });
+    }
+    shows(shell, json!({ "plugins": rows }), cx);
+    shell.run_mods(mods, cx);
 }
 
 /// What the core shows now: `views`, each with what a test doesn't say of it.
@@ -316,10 +342,10 @@ fn shows(shell: &mut Shell, views: Value, cx: &mut Context<Shell>) {
 fn a_mod(id: &str, package: &str, files: &[(&str, &str)]) -> ModCode {
     use sha2::Digest as _;
     let hash = |text: &str| sha2::Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    let of = |(path, source): &(&str, &str)| json!({ "path": path, "code": { "channel": 9, "bytes": source.len(), "hash": hash(source) } });
+    let of = |(i, (path, source)): (usize, &(&str, &str))| json!({ "path": path, "code": { "channel": i + 1, "bytes": source.len(), "hash": hash(source) } });
     let bundle = json!({
-        "plugin": id, "package": hash(package), "generation": 1, "local": true, "capabilities": [], "files": files.iter().map(of).collect::<Vec<_>>(),
-        "manifest": { "id": id, "version": "1", "api": 1, "name": id, "capabilities": [], "panes": [{ "id": "main", "title": id, "kind": "panel", "entry": "ui/main.js" }] },
+        "plugin": id, "package": hash(package), "generation": 1, "local": true, "capabilities": ["display"], "files": files.iter().enumerate().map(of).collect::<Vec<_>>(),
+        "manifest": { "id": id, "version": "1", "api": 1, "name": id, "capabilities": ["display"], "panes": [{ "id": "main", "title": id, "kind": "panel", "entry": "ui/main.js" }] },
     });
     ModCode { bundle: serde_json::from_value(bundle).unwrap(), code: files.iter().map(|(_, source)| (*source).into()).collect() }
 }
@@ -642,7 +668,17 @@ fn a_mod_does_not_hear_how_long_the_window_takes() {
 fn panels_have_the_actions_by_their_words_and_a_mod_has_none() {
     let source = panel("this.said = JSON.stringify(deckhand.ACTIONS);", "text(`has ${this.said}`)");
     let user = in_slot("mine", "sidebar", &source);
-    let mut rig = Rig::new(&in_slot("own", "work", &panel("this.said = [deckhand.ACTIONS.length, JSON.stringify(deckhand.ACTIONS[0])].join();", "div().child(text(this.said)).child(deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' }))")), &user);
+    let mut rig = Rig::new(
+        &in_slot(
+            "own",
+            "work",
+            &panel(
+                "this.said = [deckhand.ACTIONS.length, JSON.stringify(deckhand.ACTIONS[0])].join();",
+                "div().child(text(this.said)).child(deckhand.ModSlot.new('slot', { mod: 'tidy', pane: 'main' }))",
+            ),
+        ),
+        &user,
+    );
     rig.mods(vec![a_mod("tidy", "h", &[("main.js", &source)])]);
     let (pane, own) = (rig.pane("tidy", "main"), rig.tree("own"));
     assert!(pane.contains("has []"), "{pane}");
@@ -905,23 +941,6 @@ fn a_layer_a_script_closes_is_not_closed_by_the_user() {
         }
         assert!(rig.tree("own").contains("said closed"), "{how}: {}", rig.tree("own"));
         assert_eq!(reviews(&rig), if end.is_empty() { vec!["over"] } else { vec![] }, "{how}");
-    }
-}
-
-#[test]
-fn what_mods_may_see_is_made_once_for_all_of_them() {
-    let mut rig = Rig::new(&[], &[]);
-    rig.full(json!({ "jobs": { "unread": 1 } }));
-    let source = panel("this.n = watch((s) => s.views.jobs?.unread);", "text(`mod ${this.n.value}`)");
-    rig.mods(["a", "b", "c", "d"].iter().map(|id| a_mod(id, "h", &[("main.js", &source)])).collect());
-    let before = views::REDACTED.get();
-    rig.delta(2, json!({ "jobs": { "unread": 2 } }));
-    assert_eq!(views::REDACTED.get() - before, 1);
-    let shell = rig.shell.clone();
-    for id in ["a", "b", "c", "d"] {
-        let Some(Pane::View(view)) = rig.cx.update(|cx| shell.read(cx).pane(id, "main")) else { panic!("{id}") };
-        rig.cx.update_window(rig.window, |_, window, cx| gpui_shell::ShellRuntime::trial_render(&view, window, cx)).unwrap().unwrap();
-        assert!(rig.pane(id, "main").contains("mod 2"), "{id}: {}", rig.pane(id, "main"));
     }
 }
 

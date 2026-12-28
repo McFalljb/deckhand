@@ -635,10 +635,12 @@ fn a_job_is_edited_in_the_place_of_its_details() {
         .collect::<Vec<_>>();
     let cx = HeadlessAppContext::with_platform(Arc::new(gpui_platform_apple::AppleTextSystem::new()), Arc::new(DeckhandAssets), gpui_kit::platform::current_headless_renderer);
     let mut rig = Rig::on(cx, &shipped, &[], Watch::Nothing);
-    let job = |id: &str, name: &str| json!({
-        "job": id, "name": name, "schedule": "manual", "schedule_words": "Manual", "enabled": true, "paused": false, "queued": false,
-        "unread": 0, "placement": "host", "path": format!("/n/{id}.md"), "note": { "steps": 1, "prompt": "One", "access": "read", "notify": "attention" }
-    });
+    let job = |id: &str, name: &str| {
+        json!({
+            "job": id, "name": name, "schedule": "manual", "schedule_words": "Manual", "enabled": true, "paused": false, "queued": false,
+            "unread": 0, "placement": "host", "path": format!("/n/{id}.md"), "note": { "steps": 1, "prompt": "One", "access": "read", "notify": "attention" }
+        })
+    };
     let rows = [job("a1", "Morning review"), job("a2", "Digest")];
     rig.full(json!({ "jobs": { "jobs": rows }, "desk": { "left_tab": "all_jobs" }, "navigation": {}, "settings": {} }));
     rig.settle();

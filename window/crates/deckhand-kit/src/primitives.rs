@@ -158,7 +158,7 @@ pub enum ButtonVariant {
 }
 
 enum ButtonMark {
-    Glyph(Icon),
+    Glyph(Box<Icon>),
     Pi,
 }
 
@@ -202,7 +202,7 @@ impl Button {
     }
 
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
-        self.icon = Some(ButtonMark::Glyph(icon.into()));
+        self.icon = Some(ButtonMark::Glyph(Box::new(icon.into())));
         self
     }
 
@@ -297,7 +297,7 @@ impl RenderOnce for Button {
                 Some(ButtonMark::Pi) if !self.loading => {
                     b.child(crate::pi_mark(self.size.into())).when_some(self.label, |b, label| b.accessibility_label(label.clone()).child(div().min_w_0().truncate().child(label)))
                 }
-                Some(ButtonMark::Glyph(icon)) => b.icon(icon).when_some(self.label, |b, label| b.label(label)),
+                Some(ButtonMark::Glyph(icon)) => b.icon(*icon).when_some(self.label, |b, label| b.label(label)),
                 _ => b.when_some(self.label, |b, label| b.label(label)),
             })
             .when_some(self.accessibility_label, |b, label| b.accessibility_label(label))

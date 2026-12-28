@@ -942,9 +942,7 @@ impl BrowserView {
         if let (Some(p), Some(PageAsks::Permission(_))) = (&b.permission, &asks) {
             let answer = |allow| BrowserAnswerPermission { tab, ask: p.ask, allow };
             let message = format!("{} wants to {}", text::spelled_out(&origin(&p.origin)), permission_phrase(p.bits));
-            let actions = div()
-                .child(self.does("browser-permission-block", "Block", answer(false), cx))
-                .child(self.does("browser-permission-allow", "Allow", answer(true), cx).primary());
+            let actions = div().child(self.does("browser-permission-block", "Block", answer(false), cx)).child(self.does("browser-permission-allow", "Allow", answer(true), cx).primary());
             bars.push(self.request("browser-permission", Tone::Warning, message, actions, cx));
         }
         let download = |id: u32, action| BrowserDownload { download: download_id(id), action };
@@ -964,9 +962,7 @@ impl BrowserView {
         if let Some((ask, url)) = &b.blocked {
             let answer = |open| BrowserAnswerPopup { tab, ask: *ask, open };
             let what = if b.popups > 1 { format!("{} popups blocked", b.popups) } else { "Popup blocked".into() };
-            let actions = div()
-                .child(self.does("browser-popup-close", "Dismiss", answer(false), cx))
-                .child(self.does("browser-popup-open", "Open", answer(true), cx).primary());
+            let actions = div().child(self.does("browser-popup-close", "Dismiss", answer(false), cx)).child(self.does("browser-popup-open", "Open", answer(true), cx).primary());
             bars.push(self.request("browser-popup", Tone::Neutral, format!("{what}: {}", one_line(&text::public(url))), actions, cx));
         }
         let newest = tabs.downloads().bar(self.key).map(|d| (d.id, d.state, d.open_refusal().is_none(), download_words(d, &d.path.parent().map(|p| tabs.places().shown(p)).unwrap_or_default())));

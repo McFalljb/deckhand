@@ -60,7 +60,7 @@ there for your macOS title bar action. Buttons, tabs and resize handles keep the
 behavior. Custom layouts and older header overrides keep a separate strip for the controls.
 
 On desktop, **⌘B** collapses the Bridge to a narrow strip of icons. Use **Show Bridge**
-or press **⌘B** again to expand it. New, Atlas, Quick switch, Projects, Fleet, Notifications
+or press **⌘B** again to expand it. New, Atlas, Search, Projects, Fleet, Notifications
 and Global settings stay within reach. Hover over an icon for its name or a shortened session
 title to read it in full. In two-line rows, the status appears below the title so more of the name fits.
 In the native window, the theme tint runs across the top bar and down both sidebars. Navigation
@@ -84,9 +84,8 @@ Drag a column divider to resize it; double-click to reset its width.
   opens [Notifications](#notifications), a history of events.
 - Click the magnifying glass for **Search**: open and saved sessions, projects and chats
   by name. Use **Show more** for a group with more than 30 matches. **Commands** opens
-  **Quick switch** (⌘K). Where available, the **…** opens **Bridge actions**: **Search**,
-  **Fleet**, **Notifications**, **Usage**, **Inspect UI** and **Deck**. Right-click **New…**
-  for the same menu.
+  **Quick switch** (⌘K). Use **New…** to start a session, chat or Dry Dock, add a project
+  or open a folder without adding it.
 
 Below the session list you'll find [Dry Docks](#dry-docks), **Projects**, **Chats**,
 [**Machines**](#work-on-another-machine), **Open in IDE**, **All jobs**, [Mods](#the-mods-page),
@@ -1289,8 +1288,7 @@ On a phone, open **Tabs → Action items**. If the question changes, review it a
 ### Usage
 
 Choose **Usage** below the Bridge session list to open the dashboard. The button
-becomes an icon in short windows. You can also choose
-**Usage** from **Bridge actions** or the command palette (⌘K).
+becomes an icon in short windows. You can also choose **Usage** from the command palette (⌘K).
 If an account says **Refresh failed**, select **Refresh** to try again. While it refreshes,
 previously reported figures stay visible. **Not reported** means no figure is available, not zero.
 
@@ -2247,7 +2245,7 @@ Use this to point out something **in Deckhand itself**. To see session activity,
 [Inspector](#monitor-crew). For a web page, use the browser tab's **Inspect** (DevTools).
 For objects drawn by an app tab, use **Inspect app boxes** instead.
 
-Click **Inspect UI** in the project title bar, choose **Inspect UI** in Bridge actions or
+Click **Inspect UI** in the project title bar, choose
 **View → Inspect UI**, search the palette, or press **⌥⌘U** (Ctrl+Alt+U on a non-Mac
 browser). On a phone, tap **Actions (⋯) → Inspect UI**. The floating toolbar follows
 you between sessions, menus and dialogs without resizing your terminal. Using it closes no open
@@ -3174,8 +3172,8 @@ Mode, theme and text size are also in the View menu and the palette ([Quick sett
 
 ### Notifications settings
 
-The **Notify me about** grid (a Bell switch and macOS and Sound menus for each kind: Needs you,
-Finished, Errors, Jobs), **Badge the Dock icon** and **Atlas's notifications**
+The **What you hear of** grid (a Bell switch and macOS and Sound menus for each kind: Finished,
+Waiting, Errors, Jobs), **Badge the Dock icon** and **Atlas's notifications**
 (Atlas's macOS notifications while Deckhand is in the background). See
 [Notifications](#notifications).
 
@@ -3861,9 +3859,9 @@ when the build session finishes").
 ### The Atlas tabs
 
 In a narrow work area, the tabs move below the toolbar. **Status and safety** opens the
-Inbox side panel. **Memory** and **Activity & Audit** show one pane at a time; use **Back** to return
-without losing your filters. Inbox asks before rejecting and turning off a mod. **Undo everything
-since…** covers eligible changes across projects, including those hidden by filters. It skips
+Inbox side panel. Use **Back to inbox**, **Back to memory** or **Back to activity** to return
+without losing your filters. Inbox asks before rejecting and turning off a mod. **Undo since then…**
+covers eligible changes across projects, including those hidden by filters. It skips
 project harness settings and changes that cannot be undone.
 
 Every Atlas section loads its sections from a separate core without blocking the window, showing **Loading…** while waiting for a reply and a short error (keeping any rows already loaded) with **Refresh** (or **Search** / clicking a hit in Memory Search) to retry if a load fails or times out. After you change a row (approve, dismiss, restore, turn on or off, undo), its buttons show **Updating…** and take no further clicks until the refreshed data arrives.
@@ -4572,7 +4570,7 @@ that summarizes a timeline, `deckhand memory timeline --pending` (`memory.timeli
 
 ## Notifications
 
-Click the **bell** in the Bridge header or choose **Bridge actions → Notifications** to see
+Click the **bell** in the Bridge header to see
 what happened while you were looking elsewhere. To see what still needs a response, use
 [Needs you](#what-needs-you-everywhere) instead.
 

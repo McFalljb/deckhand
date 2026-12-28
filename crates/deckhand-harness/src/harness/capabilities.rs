@@ -3,13 +3,14 @@
 use std::collections::BTreeMap;
 
 use deckhand_protocol::{
-    command::agents::{AgentCapabilities, AgentCapabilitiesReply, Applies, HarnessRow, LibrarySupport, Support},
+    command::agents::{AgentCapabilities, AgentCapabilitiesReply, HarnessRow, LibrarySupport, Support},
     text::{HarnessId, Line},
+    version::Release,
 };
 
 use super::{
     Can, Cans, Harnesses, Models,
-    adapter::{self, Harness, Way},
+    adapter::{self, Facts, Harness, LibraryCap, Way},
     find, rules, start,
 };
 use crate::{
@@ -36,7 +37,7 @@ pub(super) fn row_for(model: &Model, adapter: &dyn Harness) -> HarnessRow {
     let version = program.and_then(|it| it.version);
     let terminals = facts.ways.iter().any(|way| way.terminal);
 
-    let ways = matching_ways(facts.ways, version);
+    let ways = selected_ways(facts, version);
     let (can, mut notes) = capabilities(&ways, facts.accounts.is_some());
 
     if let Some(version) = version {
@@ -48,12 +49,17 @@ pub(super) fn row_for(model: &Model, adapter: &dyn Harness) -> HarnessRow {
         }
         for way in &ways {
             if let Some(plain) = adapter.plain_terminal(way) {
-                notes.push(Line::cleaned(plain));
+                let line = Line::cleaned(plain);
+                if !notes.contains(&line) {
+                    notes.push(line);
+                }
             }
         }
     }
 
-    let profile = profile_of(&harness, facts.accounts.is_some());
+    let caps = adapter.capabilities();
+    let instructions = (!caps.instructions.is_empty()).then(|| caps.instructions.iter().map(|name| Line::cleaned(name)).collect());
+    let library = (!caps.library.is_empty()).then(|| caps.library.iter().map(library_row).collect());
     let models = match adapter.has().models {
         Models::These(list) => Some(list.to_vec()),
         Models::Any | Models::Unread => None,
@@ -64,28 +70,37 @@ pub(super) fn row_for(model: &Model, adapter: &dyn Harness) -> HarnessRow {
         name: Line::cleaned(facts.name),
         installed,
         can,
-        isolation: profile.isolation,
+        isolation: caps.isolation,
         terminals,
         version: version.map(|release| Line::cleaned(&start::said(release))),
         notes: (!notes.is_empty()).then_some(notes),
-        isolation_note: profile.isolation_note.map(Line::cleaned),
-        instructions: profile.instructions.map(|items| items.into_iter().map(Line::cleaned).collect()),
-        library: profile.library,
+        isolation_note: caps.isolation_note.map(Line::cleaned),
+        instructions,
+        library,
         models,
     }
 }
 
-fn matching_ways(ways: &'static [Way], version: Option<deckhand_protocol::version::Release>) -> Vec<&'static Way> {
-    if let Some(version) = version {
-        let fit: Vec<_> = ways.iter().filter(|way| way.from <= version).collect();
-        if !fit.is_empty() {
-            return fit;
+/// Picks the exact runtime way per mode (`terminal = true/false`) that `start::way` selects for `version`.
+/// Falls back to the latest way per mode (`version = None`) only when `version` is older than every supported way.
+fn selected_ways(facts: &Facts, version: Option<Release>) -> Vec<&'static Way> {
+    let mut picked = Vec::with_capacity(2);
+    for terminal in [true, false] {
+        if let Some(way) = start::way(facts, terminal, version) {
+            picked.push(way);
         }
     }
-    ways.iter().collect()
+    if picked.is_empty() && version.is_some() {
+        for terminal in [true, false] {
+            if let Some(way) = start::way(facts, terminal, None) {
+                picked.push(way);
+            }
+        }
+    }
+    picked
 }
 
-fn effective_floor(model: &Model, harness: &HarnessId, ways: &[Way]) -> Option<deckhand_protocol::version::Release> {
+fn effective_floor(model: &Model, harness: &HarnessId, ways: &[Way]) -> Option<Release> {
     let builtin = ways.iter().map(|way| way.from).min();
     let overlay = rules::effective_min_version(model, harness, harness.as_str());
     match (builtin, overlay) {
@@ -156,71 +171,12 @@ fn capabilities(ways: &[&Way], has_accounts: bool) -> (BTreeMap<String, Support>
     (can, notes)
 }
 
-fn lib_row(kind: &str, can: &[&str], applies: Applies, managed_elsewhere: bool, note: Option<&str>) -> LibrarySupport {
-    LibrarySupport { kind: Line::cleaned(kind), can: can.iter().map(|word| Line::cleaned(word)).collect(), applies, managed_elsewhere, note: note.map(Line::cleaned) }
-}
-
-struct Profile {
-    isolation: Support,
-    isolation_note: Option<&'static str>,
-    instructions: Option<Vec<&'static str>>,
-    library: Option<Vec<LibrarySupport>>,
-}
-
-fn profile_of(harness: &HarnessId, has_accounts: bool) -> Profile {
-    match harness.as_str() {
-        "pi" => Profile {
-            isolation: Support::Yes,
-            isolation_note: Some("Hides user skills, prompts, and built-in MCP per run (--no-skills --no-prompt-templates --no-mcp) while keeping sign-in, sessions, and installed extensions intact."),
-            instructions: Some(vec!["AGENTS.md", "pi.md"]),
-            library: Some(vec![
-                lib_row("instructions", &["read", "deliver"], Applies::OnReload, false, None),
-                lib_row("skills", &["read", "deliver"], Applies::OnReload, false, None),
-                lib_row("prompts", &["read", "deliver"], Applies::OnReload, false, None),
-                lib_row("agents", &["read", "deliver"], Applies::OnReload, false, None),
-            ]),
-        },
-        "claude" => Profile {
-            isolation: Support::Yes,
-            isolation_note: Some("Uses --setting-sources project,local, disables claude.ai MCP connectors, and enables --strict-mcp-config unless enterprise managed-mcp.json exists."),
-            instructions: Some(vec!["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"]),
-            library: Some(vec![
-                lib_row("instructions", &["read", "deliver"], Applies::OnRestart, false, None),
-                lib_row("skills", &["read", "deliver"], Applies::OnRestart, false, None),
-                lib_row("prompts", &["read", "deliver"], Applies::OnRestart, false, None),
-                lib_row("agents", &["read", "deliver"], Applies::OnRestart, false, None),
-            ]),
-        },
-        "codex" => Profile {
-            isolation: Support::Partly,
-            isolation_note: Some("Retains Codex home and sign-in; stages Deckhand skills and instructions without hiding every user setting."),
-            instructions: Some(vec!["AGENTS.md", "AGENTS.override.md"]),
-            library: Some(vec![
-                lib_row("instructions", &["read", "deliver"], Applies::NextStart, false, None),
-                lib_row("skills", &["read", "deliver"], Applies::NextStart, false, None),
-                lib_row("agents", &["read", "deliver"], Applies::NextStart, false, None),
-            ]),
-        },
-        "antigravity" => Profile {
-            isolation: Support::No,
-            isolation_note: Some("Never modifies in-place Antigravity profiles; managed-only isolation is not available."),
-            instructions: Some(vec!["AGENTS.md", "GEMINI.md"]),
-            library: Some(vec![
-                lib_row("instructions", &["read"], Applies::NextStart, true, None),
-                lib_row("skills", &["read"], Applies::NextStart, true, None),
-                lib_row("agents", &["read"], Applies::NextStart, true, None),
-            ]),
-        },
-        "copilot" => Profile {
-            isolation: Support::Partly,
-            isolation_note: Some("Retains Copilot home and sign-in; Copilot CLI instructions and skills are read-only in Deckhand."),
-            instructions: Some(vec!["copilot-instructions.md"]),
-            library: Some(vec![
-                lib_row("instructions", &["read"], Applies::NextStart, true, None),
-                lib_row("skills", &["read"], Applies::NextStart, true, None),
-                lib_row("agents", &["read"], Applies::NextStart, true, None),
-            ]),
-        },
-        _ => Profile { isolation: if has_accounts { Support::Partly } else { Support::No }, isolation_note: None, instructions: None, library: None },
+fn library_row(cap: &LibraryCap) -> LibrarySupport {
+    LibrarySupport {
+        kind: Line::cleaned(cap.kind),
+        can: cap.can.iter().map(|word| Line::cleaned(word)).collect(),
+        applies: cap.applies,
+        managed_elsewhere: cap.managed_elsewhere,
+        note: cap.note.map(Line::cleaned),
     }
 }

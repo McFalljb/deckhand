@@ -74,10 +74,12 @@ fn stop_all(cx: &mut Cx<'_>, disable: bool) {
             cx.model[Plugins].records.change(&id).expect("known").hold = Some(Hold::User);
         }
     }
+    crate::harness::deactivate_all_plugins(cx);
     tokens::revoke(cx, |who| matches!(who, Caller::Plugin { .. }));
 }
 pub(super) fn hold(cx: &mut Cx<'_>, id: &PluginId, hold: Hold) {
     retire(cx, id);
+    crate::harness::deactivate_plugin(cx, id);
     let row = cx.model[Plugins].records.change(id).expect("known plugin");
     row.hold = Some(hold);
 }

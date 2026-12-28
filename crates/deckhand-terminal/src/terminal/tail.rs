@@ -95,6 +95,12 @@ impl Tail {
         let from = (place.offset - self.base) as usize;
         self.bytes.range(from..from + count).copied().collect()
     }
+    /// Up to the last `max_bytes` printed bytes still kept in the tail.
+    pub fn recent(&self, max_bytes: usize) -> Vec<u8> {
+        let take = self.bytes.len().min(max_bytes);
+        let from = self.bytes.len() - take;
+        self.bytes.range(from..).copied().collect()
+    }
     /// Lets go of what nobody needs: those who go on from here need everything from `first` on, and whoever comes back most
     /// often no more than the last of it.
     pub fn let_go(&mut self, first: Option<Place>) {

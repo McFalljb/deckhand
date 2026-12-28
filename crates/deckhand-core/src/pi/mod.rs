@@ -358,6 +358,24 @@ impl Harness for PiAdapter {
         &PI_FACTS
     }
 
+    fn capabilities(&self) -> harness::Capabilities {
+        use deckhand_protocol::command::agents::{Applies, Support};
+        use harness::LibraryCap;
+        const DELIVER: &[&str] = &["read", "deliver"];
+        const LIB: &[LibraryCap] = &[
+            LibraryCap { kind: "instructions", can: DELIVER, applies: Applies::OnReload, managed_elsewhere: false, note: None },
+            LibraryCap { kind: "skills", can: DELIVER, applies: Applies::OnReload, managed_elsewhere: false, note: None },
+            LibraryCap { kind: "prompts", can: DELIVER, applies: Applies::OnReload, managed_elsewhere: false, note: None },
+            LibraryCap { kind: "agents", can: DELIVER, applies: Applies::OnReload, managed_elsewhere: false, note: None },
+        ];
+        harness::Capabilities {
+            isolation: Support::Yes,
+            isolation_note: Some("Hides user skills, prompts, and built-in MCP per run (--no-skills --no-prompt-templates --no-mcp) while keeping sign-in, sessions, and installed extensions intact."),
+            instructions: &["AGENTS.md", "pi.md"],
+            library: LIB,
+        }
+    }
+
     fn has(&self) -> Has<'static> {
         Has { words: PI_WORDS, tools: None, models: Models::Any }
     }

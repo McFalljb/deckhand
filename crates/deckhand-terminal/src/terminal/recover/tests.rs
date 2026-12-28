@@ -154,10 +154,62 @@ fn holder_replace_handles_foreign_build_stop_and_continue_without_and_refuses_ot
     desk.does(|cx| holder_from_another_build(cx, 9001, 5));
     ask(&mut desk, &mut window, HolderReplace { stop: true }).unwrap();
     assert_eq!(holder_action(desk.model()), HolderAction::Replacing { pid: 9001 });
-    assert_eq!(ask(&mut desk, &mut window, HolderReplace { stop: true }).unwrap_err().code(), ErrorCode::NotNow);
+    assert_eq!(ask(&mut desk, &mut window, HolderReplace { stop: true }).unwrap_err().code(), ErrorCode::Busy);
     desk.attaches();
     assert_eq!(holder_status(desk.model()), (HolderState::Connected, None));
     assert_eq!(holder_action(desk.model()), HolderAction::None);
+}
+
+#[test]
+fn regression_holder_controls_require_consumer_dispatch_real_actions_and_never_strand_retries() {
+    use crate::engine::io::{Event, FromHolder, HolderControl};
+
+    // Without a runtime consumer, holder.recover and holder.replace refuse NotNow and preserve state (never fake Ok!).
+    let mut desk = Desk::new();
+    desk.there.0.borrow_mut().no_holder_control = true;
+    let mut window = desk.window();
+    desk.attaches();
+    desk.holder_dies();
+    assert_eq!(ask(&mut desk, &mut window, HolderRecover { stop: Some(false) }).unwrap_err().code(), ErrorCode::NotNow);
+    assert_eq!(holder_action(desk.model()), HolderAction::None);
+
+    let mut desk = Desk::new();
+    desk.there.0.borrow_mut().no_holder_control = true;
+    let mut window = desk.window();
+    desk.turn(Event::Holder(FromHolder::FromAnotherBuild { pid: 7777, sessions: 4 }));
+    assert_eq!(holder_status(desk.model()), (HolderState::FromAnotherBuild, Some(4)));
+    assert_eq!(ask(&mut desk, &mut window, HolderReplace { stop: true }).unwrap_err().code(), ErrorCode::NotNow);
+    assert_eq!(holder_status(desk.model()), (HolderState::FromAnotherBuild, Some(4)));
+
+    // With a runtime consumer: FromHolder events and HolderControl dispatches work end-to-end,
+    // and RecoverFailed restores FromAnotherBuild / clears recovering so retries are never stranded at Busy!
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.attaches();
+    desk.holder_dies();
+    ask(&mut desk, &mut window, HolderRecover { stop: Some(false) }).unwrap();
+    assert_eq!(desk.there.0.borrow().holder_controls, vec![HolderControl::Recover { pid: 2, stop: false }]);
+    // Escalating non-stop -> stop: true dispatches Recover { stop: true }, and a second stop: true is Busy.
+    ask(&mut desk, &mut window, HolderRecover { stop: Some(true) }).unwrap();
+    assert_eq!(desk.there.0.borrow().holder_controls, vec![HolderControl::Recover { pid: 2, stop: false }, HolderControl::Recover { pid: 2, stop: true }]);
+    assert_eq!(ask(&mut desk, &mut window, HolderRecover { stop: Some(true) }).unwrap_err().code(), ErrorCode::Busy);
+    // RecoverFailed via real engine FromHolder event clears recovering so a retry succeeds!
+    desk.turn(Event::Holder(FromHolder::RecoverFailed));
+    assert_eq!(holder_action(desk.model()), HolderAction::None);
+    ask(&mut desk, &mut window, HolderRecover { stop: Some(false) }).unwrap();
+
+    // Foreign holder replacement failure restores FromAnotherBuild (with session count!) so user can retry or choose stop: false.
+    let mut desk = Desk::new();
+    let mut window = desk.window();
+    desk.turn(Event::Holder(FromHolder::FromAnotherBuild { pid: 8080, sessions: 6 }));
+    ask(&mut desk, &mut window, HolderReplace { stop: true }).unwrap();
+    assert_eq!(desk.there.0.borrow().holder_controls, vec![HolderControl::Replace { pid: 8080, stop: true }]);
+    assert_eq!(ask(&mut desk, &mut window, HolderReplace { stop: true }).unwrap_err().code(), ErrorCode::Busy);
+    desk.turn(Event::Holder(FromHolder::RecoverFailed));
+    assert_eq!(holder_status(desk.model()), (HolderState::FromAnotherBuild, Some(6)));
+    ask(&mut desk, &mut window, HolderReplace { stop: false }).unwrap();
+    assert_eq!(desk.there.0.borrow().holder_controls, vec![HolderControl::Replace { pid: 8080, stop: true }, HolderControl::Replace { pid: 8080, stop: false }]);
+    assert_eq!(holder_action(desk.model()), HolderAction::ContinueWithout);
 }
 
 #[test]

@@ -11,13 +11,17 @@ use std::{
         mpsc::{self, Receiver, TryRecvError},
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use deckhand_core::engine::io::ProcessId;
 use deckhand_holder_wire::attach::{HolderStart, holder_start};
-use deckhand_os::{lock, places, wake::Waker};
-use rustix::process::Pid;
+use deckhand_os::{
+    lock, places,
+    process::{self, Life},
+    wake::Waker,
+};
+use rustix::process::{Pid, Signal};
 
 use crate::launch::{self, Found, system::System};
 
@@ -37,6 +41,8 @@ pub enum Not {
     IsAway(String),
     /// Nobody is there, and none can be started.
     IsNone(String),
+    /// A holder from another build is running and awaits `holder.replace`.
+    Foreign { who: ProcessId, sessions: u32, why: String },
 }
 /// Looks for the holder, and says on the way what a log should have. With `true` one is started if nobody is there.
 pub type Looks = Arc<dyn Fn(bool, &mut dyn FnMut(String)) -> Result<Option<There>, Not> + Send + Sync>;
@@ -78,6 +84,44 @@ pub(crate) fn beside<T: Send + 'static>(name: &str, waker: Waker, does: impl FnO
     })?;
     Ok(from)
 }
+/// Stop a previously identified holder process using verified `(pid, born)` identity (`SIGTERM`, then `SIGKILL`).
+/// Never signals a recycled PID (`born` mismatch).
+pub(super) fn stop_holder_process(who: ProcessId, say: &mut dyn FnMut(String)) -> Result<(), String> {
+    let pid = i32::try_from(who.pid).ok().and_then(Pid::from_raw).filter(|_| who.started != 0).ok_or_else(|| format!("cannot verify holder process {}", who.pid))?;
+    if process::life(pid, who.started) == Life::Ended {
+        return Ok(());
+    }
+    if let Err(e) = process::signal_verified(pid, who.started, Signal::TERM.as_raw(), false) {
+        if process::life(pid, who.started) == Life::Ended {
+            return Ok(());
+        }
+        return Err(format!("could not stop session holder (pid {}): {e}", who.pid));
+    }
+    say(format!("sent SIGTERM to session holder (pid {})", who.pid));
+    let term_until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < term_until {
+        if process::life(pid, who.started) == Life::Ended {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    if let Err(e) = process::signal_verified(pid, who.started, Signal::KILL.as_raw(), false) {
+        if process::life(pid, who.started) == Life::Ended {
+            return Ok(());
+        }
+        return Err(format!("could not force-stop session holder (pid {}): {e}", who.pid));
+    }
+    say(format!("sent SIGKILL to unresponsive session holder (pid {})", who.pid));
+    let kill_until = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < kill_until {
+        if process::life(pid, who.started) == Life::Ended {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    Err(format!("session holder (pid {}) did not exit after SIGKILL", who.pid))
+}
+
 /// A look that is under way.
 pub(super) struct Looking(Receiver<Looked>);
 impl Looking {
@@ -88,6 +132,17 @@ impl Looking {
             Looked { found, notes }
         };
         beside("the session holder", waker, looks).map(Self)
+    }
+    pub fn begin_after(before: impl FnOnce(&mut dyn FnMut(String)) -> Result<(), String> + Send + 'static, looks: Looks, starts: bool, waker: Waker) -> io::Result<Self> {
+        let task = move || {
+            let mut notes = vec![];
+            let found = match before(&mut |line| notes.push(line)) {
+                Ok(()) => looks(starts, &mut |line| notes.push(line)),
+                Err(why) => Err(Not::IsAway(why)),
+            };
+            Looked { found, notes }
+        };
+        beside("the session holder", waker, task).map(Self)
     }
     pub fn end(&self) -> Option<Looked> {
         match self.0.try_recv() {

@@ -87,6 +87,22 @@ impl Harness for Codex {
     fn facts(&self) -> &'static Facts {
         &FACTS
     }
+    fn capabilities(&self) -> harness::Capabilities {
+        use deckhand_protocol::command::agents::{Applies, Support};
+        use harness::LibraryCap;
+        const DELIVER: &[&str] = &["read", "deliver"];
+        const LIB: &[LibraryCap] = &[
+            LibraryCap { kind: "instructions", can: DELIVER, applies: Applies::NextStart, managed_elsewhere: false, note: None },
+            LibraryCap { kind: "skills", can: DELIVER, applies: Applies::NextStart, managed_elsewhere: false, note: None },
+            LibraryCap { kind: "agents", can: DELIVER, applies: Applies::NextStart, managed_elsewhere: false, note: None },
+        ];
+        harness::Capabilities {
+            isolation: Support::Partly,
+            isolation_note: Some("Retains Codex home and sign-in; stages Deckhand skills, agents, and instructions without hiding every user setting."),
+            instructions: &["AGENTS.md", "AGENTS.override.md"],
+            library: LIB,
+        }
+    }
     fn plain_terminal(&self, way: &Way) -> Option<&'static str> {
         (way.terminal && way.from < INTEGRATED).then_some(PLAIN)
     }

@@ -383,7 +383,10 @@ pub(super) fn row(model: &Model, adapter: &dyn Harness) -> StartRow {
         None => StartState::Looking,
         Some(None) => StartState::Missing,
         Some(Some(program)) => {
-            let oldest = facts.ways.iter().map(|way| way.from).min().expect("each can be run in some way");
+            let mut oldest = facts.ways.iter().map(|way| way.from).min().expect("each can be run in some way");
+            if let Some(floor) = super::rules::effective_min_version(model, &harness, harness.as_str()) {
+                oldest = oldest.max(floor);
+            }
             if program.version.is_some_and(|version| version < oldest) {
                 needs = Some(Line::cleaned(&format!("{} {} or later", facts.name, written(oldest))));
                 StartState::TooOld

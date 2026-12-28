@@ -1,21 +1,24 @@
 //! `deckhand diagnostics`: a bounded, redacted health report that works offline or against a live core.
 //!
-//! Never reads the real user's home directory when `--run`, `--data`, or `DECKHAND_SOCKET` point elsewhere,
-//! never echoes secret values, and strictly bounds file reads and output size.
+//! Respects explicit `--run`, `--data`, `DECKHAND_SOCKET`, and `$HOME` without leaking the real OS
+//! account home, validates socket ownership/permissions via `deckhand_client::Place::check_socket`,
+//! opens run/data/v2 directories and log files via descriptor-relative `O_DIRECTORY | O_NOFOLLOW` /
+//! `O_NOFOLLOW | O_NONBLOCK`, never echoes secret values, and strictly bounds file reads and output size.
 
 use std::{
     collections::BTreeMap,
     env,
-    ffi::OsString,
-    fs::{self, File},
-    io::Read,
-    os::unix::fs::{FileTypeExt, MetadataExt},
+    ffi::{OsStr, OsString},
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use deckhand_client::{Client, Place, Who};
-use deckhand_os::{places, sock};
+use deckhand_os::{
+    places::{self, SafeDir},
+    sock,
+};
 use deckhand_protocol::text::{Line, Secret};
 use serde::Serialize;
 
@@ -61,7 +64,7 @@ struct Report {
     holder: HolderReport,
     storage: StorageReport,
     #[serde(skip_serializing_if = "Option::is_none")]
-    window_log: Option<WindowLogReport>,
+    logs: Option<LogsReport>,
     env: BTreeMap<String, String>,
 }
 
@@ -104,13 +107,21 @@ struct StorageReport {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-struct WindowLogReport {
+struct LogsReport {
     files_read: usize,
-    perf_entries: usize,
-    error_entries: usize,
-    warning_entries: usize,
+    files: Vec<LogFileReport>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     issues: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct LogFileReport {
+    name: String,
+    bytes: u64,
+    lines_read: usize,
+    truncated: bool,
+    error_lines: usize,
+    warning_lines: usize,
 }
 
 /// Snapshot of known environment variables (only literal known names are read).
@@ -173,12 +184,42 @@ pub fn run(rest: &[String]) -> u8 {
     }
 
     let known = KnownEnv::read();
-    let report = collect(&args, &known, || places::account().map(|a| a.home));
-    let output = if args.json { serde_json::to_string_pretty(&report).map(|s| format!("{s}\n")).unwrap_or_else(|_| "{}\n".into()) } else { format_text(&report) };
-    let home = known.home.as_deref();
+    let account_home = places::account().map(|a| a.home);
+    let account_home_str = account_home.as_ref().map(|p| p.display().to_string());
+    let mut homes: Vec<&str> = Vec::new();
+    if let Some(h) = known.home.as_deref() {
+        homes.push(h);
+    }
+    if let Some(h) = account_home_str.as_deref() {
+        homes.push(h);
+    }
+
+    let mut report = collect_with_homes(&args, &known, &homes, || account_home.clone());
     let secrets = known.secrets();
-    let safe = bound_output(&redact_text(&output, home, &secrets), REPORT_BYTES_MAX, args.json);
-    print_out(&safe)
+    let output = if args.json {
+        render_bounded_json(&mut report, &homes, &secrets)
+    } else {
+        let raw = format_text(&report);
+        bound_output(&redact_text_with_homes(&raw, &homes, &secrets), REPORT_BYTES_MAX, false)
+    };
+    print_out(&output)
+}
+
+fn render_bounded_json(report: &mut Report, homes: &[&str], secrets: &[&str]) -> String {
+    loop {
+        let raw = serde_json::to_string_pretty(report).map(|s| format!("{s}\n")).unwrap_or_else(|_| "{}\n".into());
+        let clean = redact_text_with_homes(&raw, homes, secrets);
+        if clean.len() <= REPORT_BYTES_MAX {
+            return clean;
+        }
+        if let Some(logs) = &mut report.logs
+            && !logs.issues.is_empty()
+        {
+            logs.issues.pop();
+            continue;
+        }
+        return bound_output(&clean, REPORT_BYTES_MAX, true);
+    }
 }
 
 fn print_out(text: &str) -> u8 {
@@ -232,20 +273,23 @@ struct TargetPaths {
     core_socket: Option<PathBuf>,
 }
 
-/// Resolves target paths without touching the real user's home when `--run`, `--data`, or `DECKHAND_SOCKET` are set.
+/// Resolves target paths respecting `--run`, `--data`, `DECKHAND_SOCKET`, and `$HOME` before ever
+/// consulting the OS account home directory.
 fn resolve_paths(args: &Args, known: &KnownEnv, default_home: impl FnOnce() -> Option<PathBuf>) -> TargetPaths {
     let explicit_socket = known.socket.as_deref().map(PathBuf::from);
     if args.run.is_some() || args.data.is_some() || explicit_socket.is_some() {
         let run_dir = args.run.clone().or_else(|| explicit_socket.as_deref().and_then(Path::parent).map(Path::to_path_buf));
         let core_socket = if let Some(run) = &args.run {
-            let v2 = places::run_v2(run).join(places::CORE_SOCKET);
-            if v2.symlink_metadata().is_ok() { Some(v2) } else { Some(run.join(places::CORE_SOCKET)) }
+            let v2_has_sock = SafeDir::open(run).and_then(|dir| dir.open_dir(OsStr::new("v2"))).and_then(|v2| v2.stat_entry(OsStr::new(places::CORE_SOCKET))).is_ok();
+            let root_has_sock = SafeDir::open(run).and_then(|dir| dir.stat_entry(OsStr::new(places::CORE_SOCKET))).is_ok();
+            if v2_has_sock || !root_has_sock { Some(places::run_v2(run).join(places::CORE_SOCKET)) } else { Some(run.join(places::CORE_SOCKET)) }
         } else {
             explicit_socket
         };
         return TargetPaths { run_dir, data_dir: args.data.clone(), core_socket };
     }
-    let Some(home) = default_home() else {
+    let home = known.home.as_deref().map(PathBuf::from).filter(|p| p.is_absolute()).or_else(default_home);
+    let Some(home) = home else {
         return TargetPaths { run_dir: None, data_dir: None, core_socket: None };
     };
     match places::folders(&home) {
@@ -257,16 +301,21 @@ fn resolve_paths(args: &Args, known: &KnownEnv, default_home: impl FnOnce() -> O
     }
 }
 
+#[cfg(test)]
 fn collect(args: &Args, known: &KnownEnv, default_home: impl FnOnce() -> Option<PathBuf>) -> Report {
-    let targets = resolve_paths(args, known, default_home);
-    let home = known.home.as_deref();
-    let secrets = known.secrets();
-    let clean_path = |path: &Path| truncate_utf8(&redact_text(&path.display().to_string(), home, &secrets), VALUE_BYTES_MAX);
+    let homes: Vec<&str> = known.home.as_deref().into_iter().collect();
+    collect_with_homes(args, known, &homes, default_home)
+}
 
-    let core = probe_core(targets.core_socket.as_deref(), known.token.as_deref(), home, &secrets);
+fn collect_with_homes(args: &Args, known: &KnownEnv, homes: &[&str], default_home: impl FnOnce() -> Option<PathBuf>) -> Report {
+    let targets = resolve_paths(args, known, default_home);
+    let secrets = known.secrets();
+    let clean_path = |path: &Path| truncate_utf8(&redact_text_with_homes(&path.display().to_string(), homes, &secrets), VALUE_BYTES_MAX);
+
+    let core = probe_core(targets.core_socket.as_deref(), known.token.as_deref(), homes, &secrets);
     let holder = probe_holder(targets.run_dir.as_deref());
     let storage = probe_storage(targets.data_dir.as_deref());
-    let window_log = targets.run_dir.as_deref().and_then(|run| probe_window_logs(run, home, &secrets));
+    let logs = probe_logs(targets.run_dir.as_deref(), targets.data_dir.as_deref(), homes, &secrets);
 
     let mut env_summary = BTreeMap::new();
     for (name, present) in [
@@ -289,7 +338,7 @@ fn collect(args: &Args, known: &KnownEnv, default_home: impl FnOnce() -> Option<
         ("DECKHAND_GUI_LAUNCH", known.gui_launch.as_deref()),
         ("DECKHAND_CEF_SHARED_TEXTURE", known.cef_shared_texture.as_deref()),
     ] {
-        let shown = value.map_or_else(|| "unset".into(), |raw| truncate_utf8(&redact_text(raw, home, &secrets), VALUE_BYTES_MAX));
+        let shown = value.map_or_else(|| "unset".into(), |raw| truncate_utf8(&redact_text_with_homes(raw, homes, &secrets), VALUE_BYTES_MAX));
         env_summary.insert(name.into(), shown);
     }
 
@@ -301,18 +350,38 @@ fn collect(args: &Args, known: &KnownEnv, default_home: impl FnOnce() -> Option<
         core,
         holder,
         storage,
-        window_log,
+        logs,
         env: env_summary,
     }
 }
 
-fn probe_core(socket: Option<&Path>, token: Option<&str>, home: Option<&str>, secrets: &[&str]) -> CoreReport {
+fn probe_core(socket: Option<&Path>, token: Option<&str>, homes: &[&str], secrets: &[&str]) -> CoreReport {
     let Some(socket) = socket else {
         return CoreReport { socket_exists: false, reachable: false, status: "not configured".into(), caller: None, commands_available: None };
     };
-    let socket_exists = fs::symlink_metadata(socket).is_ok_and(|meta| meta.file_type().is_socket());
-    if !socket_exists {
-        return CoreReport { socket_exists: false, reachable: false, status: "not found".into(), caller: None, commands_available: None };
+    let (Some(parent), Some(name)) = (socket.parent(), socket.file_name()) else {
+        return CoreReport { socket_exists: false, reachable: false, status: "invalid socket path".into(), caller: None, commands_available: None };
+    };
+    let dir = match SafeDir::open(parent) {
+        Ok(dir) => dir,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return CoreReport { socket_exists: false, reachable: false, status: "not found".into(), caller: None, commands_available: None };
+        }
+        Err(err) => {
+            let clean = truncate_utf8(&redact_text_with_homes(&err.to_string(), homes, secrets), VALUE_BYTES_MAX);
+            return CoreReport { socket_exists: false, reachable: false, status: format!("untrusted socket directory ({clean})"), caller: None, commands_available: None };
+        }
+    };
+    let entry = match dir.stat_entry(name) {
+        Ok(stat) if stat.is_socket => stat,
+        Ok(_) => return CoreReport { socket_exists: false, reachable: false, status: "not a socket".into(), caller: None, commands_available: None },
+        Err(_) => return CoreReport { socket_exists: false, reachable: false, status: "not found".into(), caller: None, commands_available: None },
+    };
+    let _ = entry;
+    // Reuse deckhand-client's socket ownership and directory permission validation before dialing or sending any token.
+    if let Err(why) = Place::check_socket(socket) {
+        let clean = truncate_utf8(&redact_text_with_homes(&why.to_string(), homes, secrets), VALUE_BYTES_MAX);
+        return CoreReport { socket_exists: true, reachable: false, status: format!("untrusted socket ({clean})"), caller: None, commands_available: None };
     }
     let reachable = sock::is_answered(socket).unwrap_or(false);
     if !reachable {
@@ -321,7 +390,13 @@ fn probe_core(socket: Option<&Path>, token: Option<&str>, home: Option<&str>, se
     let Some(token) = token.filter(|t| !t.is_empty()) else {
         return CoreReport { socket_exists: true, reachable: true, status: "reachable (no token)".into(), caller: None, commands_available: None };
     };
-    let place = Place { socket: socket.to_path_buf(), who: Who::Program { token: Secret::new(token) }, version: Line::new(env!("CARGO_PKG_VERSION")).ok() };
+    let place = match Place::trusted(socket.to_path_buf(), Who::Program { token: Secret::new(token) }, Line::new(env!("CARGO_PKG_VERSION")).ok()) {
+        Ok(place) => place,
+        Err(why) => {
+            let clean = truncate_utf8(&redact_text_with_homes(&why.to_string(), homes, secrets), VALUE_BYTES_MAX);
+            return CoreReport { socket_exists: true, reachable: false, status: format!("untrusted socket ({clean})"), caller: None, commands_available: None };
+        }
+    };
     let until = Instant::now() + edge::patience(PROBE_WAIT);
     match Client::connect(place, until) {
         Ok(client) => {
@@ -331,7 +406,7 @@ fn probe_core(socket: Option<&Path>, token: Option<&str>, home: Option<&str>, se
             CoreReport { socket_exists: true, reachable: true, status: "connected".into(), caller, commands_available: Some(commands_available) }
         }
         Err(why) => {
-            let clean = truncate_utf8(&redact_text(&why.to_string(), home, secrets), VALUE_BYTES_MAX);
+            let clean = truncate_utf8(&redact_text_with_homes(&why.to_string(), homes, secrets), VALUE_BYTES_MAX);
             CoreReport { socket_exists: true, reachable: true, status: format!("reachable (handshake failed: {clean})"), caller: None, commands_available: None }
         }
     }
@@ -341,25 +416,36 @@ fn probe_holder(run_dir: Option<&Path>) -> HolderReport {
     let Some(run_dir) = run_dir else {
         return HolderReport { status: "unknown".into(), sockets_found: 0, sockets_answering: 0 };
     };
+    let Ok(root_dir) = SafeDir::open(run_dir) else {
+        return HolderReport { status: "not found".into(), sockets_found: 0, sockets_answering: 0 };
+    };
+    let mut dirs: Vec<(SafeDir, PathBuf)> = Vec::new();
+    if let Ok(v2_dir) = root_dir.open_dir(OsStr::new("v2")) {
+        dirs.push((v2_dir, places::run_v2(run_dir)));
+    }
+    dirs.push((root_dir, run_dir.to_path_buf()));
+
     let mut found = 0usize;
     let mut answering = 0usize;
-    let candidates = [places::run_v2(run_dir), run_dir.to_path_buf()];
     let mut scanned = 0usize;
-    for dir in candidates {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            if scanned >= DIR_ENTRIES_MAX {
-                break;
-            }
+    for (dir, base_path) in dirs {
+        if !dir.is_owned_unwritable_by_others() {
+            continue;
+        }
+        let remaining = DIR_ENTRIES_MAX.saturating_sub(scanned);
+        if remaining == 0 {
+            break;
+        }
+        let Ok(names) = dir.entry_names(remaining) else { continue };
+        for name in names {
             scanned += 1;
-            let name = entry.file_name();
             if !places::is_holder_socket(&name) {
                 continue;
             }
-            let path = entry.path();
-            if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_socket()) {
+            if dir.stat_entry(&name).is_ok_and(|stat| stat.is_socket && stat.uid == dir.uid()) {
                 found += 1;
-                if sock::is_answered(&path).unwrap_or(false) {
+                let path = base_path.join(&name);
+                if Place::check_socket(&path).is_ok() && sock::is_answered(&path).unwrap_or(false) {
                     answering += 1;
                 }
             }
@@ -379,58 +465,97 @@ fn probe_storage(data_dir: Option<&Path>) -> StorageReport {
     let Some(data_dir) = data_dir else {
         return StorageReport { data_dir_exists: false, v2_dir_private: None, store_exists: false, store_bytes: None };
     };
-    let data_dir_exists = fs::symlink_metadata(data_dir).is_ok_and(|meta| meta.is_dir());
-    let v2 = places::data_v2(data_dir);
-    let v2_dir_private = fs::symlink_metadata(&v2).ok().filter(|meta| meta.is_dir()).map(|meta| meta.mode() & 0o077 == 0);
-    let store = v2.join("store.sqlite");
-    let store_meta = fs::symlink_metadata(&store).ok().filter(|meta| meta.is_file());
-    StorageReport { data_dir_exists, v2_dir_private, store_exists: store_meta.is_some(), store_bytes: store_meta.map(|m| m.len()) }
+    let Ok(root_dir) = SafeDir::open(data_dir) else {
+        return StorageReport { data_dir_exists: false, v2_dir_private: None, store_exists: false, store_bytes: None };
+    };
+    let Ok(v2_dir) = root_dir.open_dir(OsStr::new("v2")) else {
+        return StorageReport { data_dir_exists: true, v2_dir_private: None, store_exists: false, store_bytes: None };
+    };
+    let v2_dir_private = Some(v2_dir.is_private());
+    let store_stat = v2_dir.stat_entry(OsStr::new(places::STORE_FILE)).ok().filter(|stat| stat.is_file);
+    StorageReport { data_dir_exists: true, v2_dir_private, store_exists: store_stat.is_some(), store_bytes: store_stat.map(|s| s.size) }
 }
 
-fn probe_window_logs(run_dir: &Path, home: Option<&str>, secrets: &[&str]) -> Option<WindowLogReport> {
-    let candidates = [places::run_v2(run_dir).join("diagnostics.log"), run_dir.join("diagnostics.log")];
-    let mut files_read = 0usize;
-    let mut perf_entries = 0usize;
-    let mut error_entries = 0usize;
-    let mut warning_entries = 0usize;
+fn probe_logs(run_dir: Option<&Path>, data_dir: Option<&Path>, homes: &[&str], secrets: &[&str]) -> Option<LogsReport> {
+    let mut files = Vec::new();
     let mut issue_counts: BTreeMap<String, usize> = BTreeMap::new();
 
-    for path in candidates {
-        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
-        if !meta.is_file() {
-            continue;
-        }
-        let Ok(file) = File::open(&path) else { continue };
-        let mut raw = Vec::new();
-        if file.take(LOG_READ_MAX).read_to_end(&mut raw).is_err() {
-            continue;
-        }
-        files_read += 1;
-        let text = String::from_utf8_lossy(&raw);
-        for line in text.lines() {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            if fields.len() < 5 || fields[0].len() != 20 {
-                continue;
-            }
-            if fields[1] == "perf" && fields.len() == 13 {
-                if fields[4..13].iter().all(|f| f.parse::<u64>().is_ok()) {
-                    perf_entries += 1;
-                }
-            } else if fields.len() == 5 && (fields[1] == "error" || fields[1] == "warning") {
-                if fields[1] == "error" {
-                    error_entries += 1;
-                } else {
-                    warning_entries += 1;
-                }
-                if issue_counts.len() < ISSUES_MAX {
-                    let clean = truncate_utf8(&redact_text(&fields[1..].join(" "), home, secrets), ISSUE_BYTES_MAX);
-                    *issue_counts.entry(clean).or_default() += 1;
-                }
+    if let Some(run_dir) = run_dir
+        && let Ok(run_root) = SafeDir::open(run_dir)
+        && run_root.is_owned_unwritable_by_others()
+        && let Ok(run_v2) = run_root.open_dir(OsStr::new("v2"))
+    {
+        for (file_name, label) in [("core.log", "run/v2/core.log"), ("holder.log", "run/v2/holder.log")] {
+            if let Some(entry) = read_v2_log(&run_v2, file_name, label, false, homes, secrets, &mut issue_counts) {
+                files.push(entry);
             }
         }
     }
 
-    (files_read > 0).then(|| WindowLogReport { files_read, perf_entries, error_entries, warning_entries, issues: issue_counts.into_iter().map(|(label, count)| format!("{count}x {label}")).collect() })
+    if let Some(data_dir) = data_dir
+        && let Ok(data_root) = SafeDir::open(data_dir)
+        && data_root.is_owned_unwritable_by_others()
+        && let Ok(data_v2) = data_root.open_dir(OsStr::new("v2"))
+        && let Some(entry) = read_v2_log(&data_v2, "commands.log", "v2/commands.log", true, homes, secrets, &mut issue_counts)
+    {
+        files.push(entry);
+    }
+
+    if files.is_empty() {
+        return None;
+    }
+    let issues = issue_counts.into_iter().map(|(label, count)| format!("{count}x {label}")).collect();
+    Some(LogsReport { files_read: files.len(), files, issues })
+}
+
+fn read_v2_log(dir: &SafeDir, file_name: &str, label: &str, is_jsonl: bool, homes: &[&str], secrets: &[&str], issue_counts: &mut BTreeMap<String, usize>) -> Option<LogFileReport> {
+    let (mut file, bytes) = dir.open_own_file(OsStr::new(file_name)).ok()?;
+    let truncated = bytes > LOG_READ_MAX;
+    if truncated {
+        let _ = file.seek(SeekFrom::Start(bytes - LOG_READ_MAX));
+    }
+    let mut raw = Vec::new();
+    file.take(LOG_READ_MAX).read_to_end(&mut raw).ok()?;
+    let text = String::from_utf8_lossy(&raw);
+    let mut lines_read = 0usize;
+    let mut error_lines = 0usize;
+    let mut warning_lines = 0usize;
+    let mut lines = text.lines();
+    if truncated {
+        // Skip partial first line when reading from the tail.
+        let _ = lines.next();
+    }
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        lines_read += 1;
+        let (is_err, is_warn) = classify_log_line(line, is_jsonl);
+        if is_err {
+            error_lines += 1;
+        } else if is_warn {
+            warning_lines += 1;
+        }
+        if (is_err || is_warn) && issue_counts.len() < ISSUES_MAX {
+            let clean = truncate_utf8(&redact_text_with_homes(&format!("{label}: {line}"), homes, secrets), ISSUE_BYTES_MAX);
+            *issue_counts.entry(clean).or_default() += 1;
+        }
+    }
+    Some(LogFileReport { name: label.into(), bytes, lines_read, truncated, error_lines, warning_lines })
+}
+
+fn classify_log_line(line: &str, is_jsonl: bool) -> (bool, bool) {
+    if is_jsonl {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            return (false, false);
+        };
+        let has_error = value.get("error").is_some_and(|v| !v.is_null()) || value.get("refusal").is_some_and(|v| !v.is_null());
+        return (has_error, false);
+    }
+    let lower = line.to_ascii_lowercase();
+    let is_err = lower.contains("error") || lower.contains("mistake at") || lower.contains("failed") || lower.contains("refuse");
+    let is_warn = !is_err && (lower.contains("warn") || lower.contains("no link to") || lower.contains("missing here"));
+    (is_err, is_warn)
 }
 
 fn format_text(report: &Report) -> String {
@@ -468,11 +593,12 @@ fn format_text(report: &Report) -> String {
             None => "missing".into(),
         }
     );
-    if let Some(log) = &report.window_log {
-        let _ = writeln!(out, "\nWindow log:");
-        let _ = writeln!(out, "  files:     {}", log.files_read);
-        let _ = writeln!(out, "  entries:   {} perf, {} warnings, {} errors", log.perf_entries, log.warning_entries, log.error_entries);
-        for issue in &log.issues {
+    if let Some(logs) = &report.logs {
+        let _ = writeln!(out, "\nLogs:");
+        for file in &logs.files {
+            let _ = writeln!(out, "  {}: {} bytes, {} lines ({} warnings, {} errors)", file.name, file.bytes, file.lines_read, file.warning_lines, file.error_lines);
+        }
+        for issue in &logs.issues {
             let _ = writeln!(out, "  issue:     {issue}");
         }
     }
@@ -484,7 +610,13 @@ fn format_text(report: &Report) -> String {
 }
 
 /// Strips escapes/control chars, redacts known secret formats, active tokens, URL credentials, and home prefixes.
+#[cfg(test)]
 pub(crate) fn redact_text(input: &str, home: Option<&str>, active_secrets: &[&str]) -> String {
+    let homes: Vec<&str> = home.into_iter().collect();
+    redact_text_with_homes(input, &homes, active_secrets)
+}
+
+fn redact_text_with_homes(input: &str, homes: &[&str], active_secrets: &[&str]) -> String {
     let mut text = strip_escapes_and_controls(input);
     for secret in active_secrets {
         if !secret.is_empty() && text.contains(secret) {
@@ -494,9 +626,11 @@ pub(crate) fn redact_text(input: &str, home: Option<&str>, active_secrets: &[&st
     text = redact_pem_blocks(&text);
     text = redact_url_credentials(&text);
     text = redact_tokens_and_kv(&text);
-    if let Some(home) = home.filter(|h| h.len() > 1 && h.starts_with('/')) {
-        let trimmed = home.trim_end_matches('/');
-        if !trimmed.is_empty() && text.contains(trimmed) {
+    let mut prefixes: Vec<&str> = homes.iter().copied().map(|h| h.trim_end_matches('/')).filter(|h| h.len() > 1 && h.starts_with('/')).collect();
+    prefixes.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    prefixes.dedup();
+    for trimmed in prefixes {
+        if text.contains(trimmed) {
             text = text.replace(trimmed, "~");
         }
     }
@@ -755,7 +889,7 @@ fn bound_output(text: &str, max_bytes: usize, is_json: bool) -> String {
         return text.to_string();
     }
     if is_json {
-        return text.to_string();
+        return "{\"truncated\":true,\"error\":\"diagnostics output exceeded byte limit\"}\n".into();
     }
     const MARKER: &str = "\n... (truncated)\n";
     let keep = max_bytes.saturating_sub(MARKER.len());
@@ -765,7 +899,18 @@ fn bound_output(text: &str, max_bytes: usize, is_json: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
+    use std::{
+        fs,
+        os::unix::{
+            fs::{PermissionsExt, symlink},
+            net::UnixListener,
+        },
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        thread,
+    };
 
     use super::*;
 
@@ -797,6 +942,11 @@ mod tests {
         assert_eq!(by_sock.core_socket, Some(PathBuf::from("/tmp/custom/core.sock")));
         assert_eq!(by_sock.run_dir, Some(PathBuf::from("/tmp/custom")));
         assert_eq!(by_sock.data_dir, None);
+
+        let env_home = KnownEnv { home: Some("/tmp/isolated-home".into()), ..KnownEnv::default() };
+        let by_home = resolve_paths(&Args::default(), &env_home, panic_home);
+        assert!(by_home.data_dir.as_ref().is_some_and(|p| p.starts_with("/tmp/isolated-home")));
+        assert!(by_home.run_dir.as_ref().is_some_and(|p| p.starts_with("/tmp/isolated-home")));
     }
 
     #[test]
@@ -822,21 +972,26 @@ mod tests {
     }
 
     #[test]
-    fn collect_reports_offline_storage_and_redacted_window_logs() {
+    fn collect_reports_offline_storage_and_redacted_v2_logs() {
         let dir = tempfile::tempdir().unwrap();
         let run = dir.path().join("run");
         let data = dir.path().join("data");
         fs::create_dir_all(places::run_v2(&run)).unwrap();
         fs::create_dir_all(places::data_v2(&data)).unwrap();
+        fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(places::run_v2(&run), fs::Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(places::data_v2(&data), fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(places::data_v2(&data).join("store.sqlite"), b"sqlite-bytes").unwrap();
+        fs::write(places::store(&data), b"sqlite-bytes").unwrap();
         fs::write(
-            places::run_v2(&run).join("diagnostics.log"),
-            "2026-12-28T01:00:00Z perf render panel 10 5000 4000 900 800 1024 16 128 4\n\
-             2026-12-28T01:00:01Z error ui window sk-ant-secret12345678\n\
-             malformed line with Bearer SuperSecretToken999\n",
+            places::run_v2(&run).join("core.log"),
+            "2026-12-28T01:00:00Z Deckhand: started\n\
+             2026-12-28T01:00:01Z Deckhand: error contacting sk-ant-secret12345678\n\
+             2026-12-28T01:00:02Z Deckhand: no link to the session holder Bearer SuperSecretToken999\n",
         )
         .unwrap();
+        fs::write(places::run_v2(&run).join("holder.log"), "2026-12-28T01:00:00Z deckhand-core[1]: listens on holder-12345678.sock\n").unwrap();
+        fs::write(places::data_v2(&data).join("commands.log"), "{\"command\":\"desk.status\"}\n{\"command\":\"agent.start\",\"error\":\"not_installed\"}\n").unwrap();
 
         let known = KnownEnv { home: Some(dir.path().display().to_string()), token: Some("my-secret-token".into()), ..KnownEnv::default() };
         let args = Args { run: Some(run), data: Some(data), json: false, help: false };
@@ -847,12 +1002,16 @@ mod tests {
         assert_eq!(report.holder.status, "not found");
         assert!(report.storage.data_dir_exists);
         assert_eq!(report.storage.v2_dir_private, Some(true));
+        assert!(report.storage.store_exists);
         assert_eq!(report.storage.store_bytes, Some(12));
         assert_eq!(report.env.get("DECKHAND_TOKEN").map(String::as_str), Some("set"));
 
-        let log = report.window_log.as_ref().unwrap();
-        assert_eq!(log.perf_entries, 1);
-        assert_eq!(log.error_entries, 1);
+        let logs = report.logs.as_ref().unwrap();
+        assert_eq!(logs.files_read, 3);
+        let core_log = logs.files.iter().find(|f| f.name == "run/v2/core.log").unwrap();
+        assert_eq!((core_log.lines_read, core_log.error_lines, core_log.warning_lines), (3, 1, 1));
+        let cmd_log = logs.files.iter().find(|f| f.name == "v2/commands.log").unwrap();
+        assert_eq!((cmd_log.lines_read, cmd_log.error_lines), (2, 1));
 
         let text = format_text(&report);
         assert!(!text.contains("my-secret-token"), "{text}");
@@ -866,5 +1025,104 @@ mod tests {
         let bounded = bound_output(&huge, REPORT_BYTES_MAX, false);
         assert!(bounded.len() <= REPORT_BYTES_MAX);
         assert!(bounded.ends_with("... (truncated)\n"));
+        let bounded_json = bound_output(&huge, REPORT_BYTES_MAX, true);
+        assert!(bounded_json.len() <= REPORT_BYTES_MAX);
+        assert!(serde_json::from_str::<serde_json::Value>(&bounded_json).is_ok());
+    }
+
+    #[test]
+    fn regression_untrusted_socket_never_receives_token() {
+        let dir = tempfile::Builder::new().prefix("dh-diag-").tempdir_in("/tmp").unwrap();
+        let run = dir.path().join("run");
+        let v2 = places::run_v2(&run);
+        fs::create_dir_all(&v2).unwrap();
+        let sock_path = v2.join(places::CORE_SOCKET);
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        // Make socket directory group/world writable (untrusted!).
+        fs::set_permissions(&v2, fs::Permissions::from_mode(0o777)).unwrap();
+
+        let got_bytes = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let got_clone = got_bytes.clone();
+        let stop_clone = stop.clone();
+        let handle = thread::spawn(move || {
+            let mut buf = [0u8; 256];
+            while !stop_clone.load(Ordering::Relaxed) {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                    if stream.read(&mut buf).is_ok_and(|n| n > 0) {
+                        got_clone.store(true, Ordering::SeqCst);
+                    }
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+
+        let known = KnownEnv { home: Some(dir.path().display().to_string()), token: Some("super-secret-bearer-token".into()), ..KnownEnv::default() };
+        let args = Args { run: Some(run), data: None, json: true, help: false };
+        let report = collect(&args, &known, || panic!("must not read real home"));
+
+        stop.store(true, Ordering::SeqCst);
+        handle.join().unwrap();
+
+        assert!(!got_bytes.load(Ordering::SeqCst), "token must NEVER be sent to a socket in a world-writable directory");
+        assert!(!report.core.reachable, "untrusted socket must not be treated as reachable: {:?}", report.core);
+        assert!(report.core.status.starts_with("untrusted socket"), "status={}", report.core.status);
+    }
+
+    #[test]
+    fn regression_symlink_parent_or_log_is_never_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret_dir = dir.path().join("outside");
+        fs::create_dir_all(&secret_dir).unwrap();
+        fs::set_permissions(&secret_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let secret_file = secret_dir.join("core.log");
+        fs::write(&secret_file, "2026-12-28T01:00:00Z Deckhand: error TOP_SECRET_CANARY\n").unwrap();
+
+        // Case 1: `run/v2` is a symlink to `outside`.
+        let run1 = dir.path().join("run1");
+        fs::create_dir_all(&run1).unwrap();
+        symlink(&secret_dir, places::run_v2(&run1)).unwrap();
+        let r1 = collect(&Args { run: Some(run1), data: None, json: false, help: false }, &KnownEnv::default(), || panic!("no home"));
+        assert!(r1.logs.is_none(), "must not follow symlinked v2 directory: {:?}", r1.logs);
+
+        // Case 2: `run/v2` is real, `core.log` is a symlink to `secret_file`.
+        let run2 = dir.path().join("run2");
+        fs::create_dir_all(places::run_v2(&run2)).unwrap();
+        fs::set_permissions(places::run_v2(&run2), fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&secret_file, places::run_v2(&run2).join("core.log")).unwrap();
+        let r2 = collect(&Args { run: Some(run2), data: None, json: false, help: false }, &KnownEnv::default(), || panic!("no home"));
+        assert!(r2.logs.is_none(), "must not follow symlinked log file: {:?}", r2.logs);
+
+        // Case 3: `run/v2` is world-writable (0o777): never read logs from untrusted parent.
+        let run3 = dir.path().join("run3");
+        fs::create_dir_all(places::run_v2(&run3)).unwrap();
+        fs::write(places::run_v2(&run3).join("core.log"), "2026-12-28T01:00:00Z Deckhand: error UNTRUSTED_DIR\n").unwrap();
+        fs::set_permissions(places::run_v2(&run3), fs::Permissions::from_mode(0o777)).unwrap();
+        let r3 = collect(&Args { run: Some(run3), data: None, json: false, help: false }, &KnownEnv::default(), || panic!("no home"));
+        assert!(r3.logs.is_none(), "must not read logs from group/world-writable directory: {:?}", r3.logs);
+    }
+
+    #[test]
+    fn regression_probes_real_v2_store_and_respects_env_home_without_leaking_account_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        fs::create_dir_all(places::data_v2(&data)).unwrap();
+        fs::set_permissions(places::data_v2(&data), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(places::store(&data), b"real-v2-core-db").unwrap();
+
+        let known = KnownEnv { home: Some(dir.path().display().to_string()), ..KnownEnv::default() };
+        let resolved = resolve_paths(&Args::default(), &known, || panic!("must respect $HOME instead of OS account home"));
+        assert!(resolved.data_dir.as_ref().is_some_and(|p| p.starts_with(dir.path())), "resolved={resolved:?}");
+
+        let report = collect(&Args { run: None, data: Some(data), json: false, help: false }, &known, || panic!("must not read real home"));
+        assert!(report.storage.store_exists, "must probe places::store() (v2/core.db), not store.sqlite");
+        assert_eq!(report.storage.store_bytes, Some(15));
+
+        // Even if OS account home appears in text while $HOME differs, redact_text_with_homes hides both!
+        let leaked = redact_text_with_homes("log from /Users/realaccount/project and /tmp/custom/work", &["/tmp/custom", "/Users/realaccount"], &[]);
+        assert!(!leaked.contains("realaccount"), "{leaked}");
+        assert!(!leaked.contains("/tmp/custom"), "{leaked}");
     }
 }

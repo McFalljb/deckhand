@@ -235,8 +235,23 @@ impl Offer {
     }
     pub(super) fn shown(&self, see: &See<'_>, harness: &HarnessId) -> InstallOffer {
         let copy = self.plan.checks.first().filter(|_| self.plan.update).and_then(|it| see.only_here(it.real.told()));
-        InstallOffer { item: Line::cleaned(harness.as_str()), target: self.target.clone(), command: self.plan.command.clone(), update: self.plan.update, runs_here: !self.plan.argv.is_empty(), copy }
+        let rule_cmd = if self.plan.update { super::rules::effective_update(see.model, harness, harness.as_str()) } else { super::rules::effective_install(see.model, harness, harness.as_str()) };
+        let (command, runs_here) = match rule_cmd {
+            Some(cmd) => (Line::cleaned(cmd), false),
+            None => (self.plan.command.clone(), !self.plan.argv.is_empty()),
+        };
+        InstallOffer { item: Line::cleaned(harness.as_str()), target: self.target.clone(), command, update: self.plan.update, runs_here, copy }
     }
+}
+/// Surfaces an active rule's literal install or update command in `StartView` when no built-in plan exists.
+pub(super) fn rule_offer(model: &Model, harness: &HarnessId, state: deckhand_protocol::view::StartState) -> Option<InstallOffer> {
+    use deckhand_protocol::view::StartState;
+    let (cmd, update) = match state {
+        StartState::Missing => (super::rules::effective_install(model, harness, harness.as_str())?, false),
+        StartState::TooOld | StartState::Ready => (super::rules::effective_update(model, harness, harness.as_str())?, true),
+        StartState::Looking => return None,
+    };
+    Some(InstallOffer { item: Line::cleaned(harness.as_str()), target: Line::cleaned("rule"), command: Line::cleaned(cmd), update, runs_here: false, copy: None })
 }
 fn stale() -> Refusal {
     Refusal::new(ErrorCode::Stale, "The checklist changed. Nothing ran. Check again.")

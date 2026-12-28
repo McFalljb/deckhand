@@ -657,7 +657,7 @@ pub(super) fn in_start(see: &See<'_>) -> Option<StartView> {
     let projects: Vec<_> = projects.map(|project| ProjectStart { project, rows: all.iter().map(|it| row(*it, Some(project))).filter(|row| !everywhere.contains(row)).collect() }).collect();
     if see.only_here(()).is_some() {
         for row in &mut everywhere {
-            row.install = find::offer(model, &row.harness).map(|offer| offer.shown(see, &row.harness));
+            row.install = find::offer(model, &row.harness).map(|offer| offer.shown(see, &row.harness)).or_else(|| super::install::rule_offer(model, &row.harness, row.state));
         }
     }
     let last = model[Harnesses].last.iter().filter(|((project, _), _)| project.is_none()).max_by_key(|(_, row)| row.at).map(|((_, harness), _)| harness.clone());

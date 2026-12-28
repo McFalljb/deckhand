@@ -72,6 +72,24 @@ impl Harness for Copilot {
     fn facts(&self) -> &'static Facts {
         &FACTS
     }
+    fn capabilities(&self) -> harness::Capabilities {
+        use deckhand_protocol::command::agents::{Applies, Support};
+        use harness::LibraryCap;
+        const DELIVER: &[&str] = &["read", "deliver"];
+        const LIB: &[LibraryCap] = &[
+            LibraryCap { kind: "instructions", can: DELIVER, applies: Applies::NextStart, managed_elsewhere: false, note: None },
+            LibraryCap { kind: "skills", can: DELIVER, applies: Applies::NextStart, managed_elsewhere: false, note: None },
+            LibraryCap { kind: "agents", can: DELIVER, applies: Applies::NextStart, managed_elsewhere: false, note: None },
+        ];
+        harness::Capabilities {
+            isolation: Support::Partly,
+            isolation_note: Some(
+                "Retains Copilot home and sign-in; disables built-in and user MCP servers (--disable-builtin-mcps, --disable-mcp-server) while staging Deckhand skills, agents, and instructions.",
+            ),
+            instructions: &["copilot-instructions.md"],
+            library: LIB,
+        }
+    }
     fn has(&self) -> Has<'static> {
         Has {
             words: &[("read", &["read", "ls"]), ("search", &["grep", "glob"]), ("edit", &["edit", "write"]), ("execute", &["bash"]), ("web", &["web_search", "web_fetch"])],

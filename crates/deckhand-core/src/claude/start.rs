@@ -72,6 +72,23 @@ impl Harness for Code {
     fn facts(&self) -> &'static Facts {
         &FACTS
     }
+    fn capabilities(&self) -> harness::Capabilities {
+        use deckhand_protocol::command::agents::{Applies, Support};
+        use harness::LibraryCap;
+        const DELIVER: &[&str] = &["read", "deliver"];
+        const LIB: &[LibraryCap] = &[
+            LibraryCap { kind: "instructions", can: DELIVER, applies: Applies::OnRestart, managed_elsewhere: false, note: None },
+            LibraryCap { kind: "skills", can: DELIVER, applies: Applies::OnRestart, managed_elsewhere: false, note: None },
+            LibraryCap { kind: "prompts", can: DELIVER, applies: Applies::OnRestart, managed_elsewhere: false, note: None },
+            LibraryCap { kind: "agents", can: DELIVER, applies: Applies::OnRestart, managed_elsewhere: false, note: None },
+        ];
+        harness::Capabilities {
+            isolation: Support::Yes,
+            isolation_note: Some("Uses --setting-sources project,local, disables claude.ai MCP connectors, and enables --strict-mcp-config unless enterprise managed-mcp.json exists."),
+            instructions: &["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"],
+            library: LIB,
+        }
+    }
     fn fresh_permissions(&self) -> bool {
         true
     }

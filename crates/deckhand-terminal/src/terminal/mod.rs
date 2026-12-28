@@ -183,6 +183,8 @@ pub enum News {
     Accepted(ChildKey),
     /// The program changed what it reports (OSC 7501) or whether it takes bracketed pastes.
     Status(ChildKey),
+    /// The program printed live bytes on its terminal.
+    Printed(ChildKey),
     /// This client has said how large its panes are: `size_for`.
     Panes(LinkId),
     /// Bytes printed on stdout by a non-terminal (`Kind::Stdio`) child.
@@ -240,6 +242,8 @@ pub const FOR_ENGINE: above::Terminals = above::Terminals {
     holder_said,
     holder_has_room,
     holder_gone,
+    holder_from_another_build,
+    holder_recover_failed,
     says_whether_to_keep,
     starts: |cx, child| starts_with(cx, child, None),
     work_at: |model| model[Terminals].work_at(),
@@ -251,6 +255,11 @@ pub const FOR_ENGINE: above::Terminals = above::Terminals {
     panes,
     keeps_screens: checkpoint::keeps_screens,
 };
+/// Up to the last `max_bytes` printed bytes of a terminal, decoded lossily for status-rule matching.
+pub fn recent_text(model: &Model, child: ChildKey, max_bytes: usize) -> Option<String> {
+    let bytes = model[Terminals].screen(child)?.tail.recent(max_bytes);
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
 /// Forward only what a viewer can read, and only on its own local channel.
 pub fn relay(cx: &mut Cx<'_>, link: LinkId, channel: Channel, frame: Frame<'_>) {
     let local = match frame {

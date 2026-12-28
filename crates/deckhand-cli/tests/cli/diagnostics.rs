@@ -14,14 +14,19 @@ fn diagnostics_offline_reports_storage_logs_and_redacts_secrets() {
     let data_dir = desk.work().join("custom-data");
     fs::create_dir_all(places::run_v2(&run_dir)).unwrap();
     fs::create_dir_all(places::data_v2(&data_dir)).unwrap();
+    fs::set_permissions(&run_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(places::run_v2(&run_dir), fs::Permissions::from_mode(0o700)).unwrap();
     fs::set_permissions(places::data_v2(&data_dir), fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(places::data_v2(&data_dir).join("store.sqlite"), b"stub-sqlite").unwrap();
+    fs::write(places::store(&data_dir), b"stub-core-db").unwrap();
     fs::write(
-        places::run_v2(&run_dir).join("diagnostics.log"),
-        "2026-12-28T01:00:00Z perf render panel 10 5000 4000 900 800 1024 16 128 4\n\
-         2026-12-28T01:00:01Z error ui window sk-ant-api03-supersecretvalue1234\n",
+        places::run_v2(&run_dir).join("core.log"),
+        "2026-12-28T01:00:00Z Deckhand: started\n\
+         2026-12-28T01:00:01Z Deckhand: error with sk-ant-api03-supersecretvalue1234\n",
     )
     .unwrap();
+    fs::write(places::run_v2(&run_dir).join("holder.log"), "2026-12-28T01:00:00Z deckhand-core[1]: listens\n").unwrap();
+    fs::write(places::data_v2(&data_dir).join("commands.log"), "{\"command\":\"desk.status\"}\n").unwrap();
 
     let mut cmd = desk.deckhand(&format!("diagnostics --run {} --data {} --json", run_dir.display(), data_dir.display()));
     cmd.env("DECKHAND_CONTROL_TOKEN", "ctrl-secret-never-print");
@@ -39,9 +44,8 @@ fn diagnostics_offline_reports_storage_logs_and_redacts_secrets() {
     assert_eq!(json["storage"]["data_dir_exists"], true);
     assert_eq!(json["storage"]["v2_dir_private"], true);
     assert_eq!(json["storage"]["store_exists"], true);
-    assert_eq!(json["storage"]["store_bytes"], 11);
-    assert_eq!(json["window_log"]["perf_entries"], 1);
-    assert_eq!(json["window_log"]["error_entries"], 1);
+    assert_eq!(json["storage"]["store_bytes"], 12);
+    assert_eq!(json["logs"]["files_read"], 3);
     assert_eq!(json["env"]["DECKHAND_TOKEN"], "set");
     assert_eq!(json["env"]["DECKHAND_CONTROL_TOKEN"], "set");
 }
@@ -55,9 +59,9 @@ fn diagnostics_live_core_reports_connected_and_redacts_token() {
     assert!(!ran.out.contains(TOKEN), "leaked token:\n{}", ran.out);
 
     let json: Value = serde_json::from_str(&ran.out).expect("valid diagnostics json");
-    assert_eq!(json["core"]["socket_exists"], true);
-    assert_eq!(json["core"]["reachable"], true);
-    assert_eq!(json["core"]["status"], "connected");
+    assert_eq!(json["core"]["socket_exists"], true, "{json}");
+    assert_eq!(json["core"]["reachable"], true, "{json}");
+    assert_eq!(json["core"]["status"], "connected", "{json}");
     assert_eq!(json["core"]["caller"], "script");
     assert!(json["core"]["commands_available"].as_u64().is_some_and(|n| n > 0), "{json}");
     assert_eq!(json["env"]["DECKHAND_TOKEN"], "set");

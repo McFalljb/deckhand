@@ -152,10 +152,12 @@ impl Step for Scanned {
             } else {
                 if old.is_some_and(|r| r.eligible() && !row.eligible()) {
                     holds::retire(cx, &id);
+                    crate::harness::deactivate_plugin(cx, &id);
                     row.generation += 1;
                 }
                 if row.archived {
                     super::look::uninstalled(cx, &id);
+                    crate::harness::deactivate_plugin(cx, &id);
                 }
                 cx.model[Plugins].records.insert(id, row);
             }

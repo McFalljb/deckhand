@@ -399,6 +399,8 @@ impl Core {
             FromHolder::Attached(it) => return self.news(None, |cx| (terminals.attached)(cx, it)),
             FromHolder::Room => return self.news(None, terminals.holder_has_room),
             FromHolder::Gone => return self.news(None, terminals.holder_gone),
+            FromHolder::FromAnotherBuild { pid, sessions } => return self.news(None, |cx| (terminals.holder_from_another_build)(cx, pid, sessions)),
+            FromHolder::RecoverFailed => return self.news(None, terminals.holder_recover_failed),
             FromHolder::Said(frame) => frame,
         };
         let read = Frame::parse(&frame, false).map_err(|Unframed| Fault(Code::Message, "not a frame")).and_then(|frame| ToCore::read(&frame));
@@ -990,6 +992,11 @@ impl Core {
         }
         self.ending = self.ending.or(turn.ends);
         turn.to_holder.into_iter().for_each(|word| self.tell_holder(word, of));
+        for action in turn.holder_controls {
+            if !self.io.control_holder(action) {
+                let _ = self.news(None, self.model.above().terminals.holder_recover_failed);
+            }
+        }
         if let Some(folders) = turn.watches {
             self.io.watches(&folders);
         }

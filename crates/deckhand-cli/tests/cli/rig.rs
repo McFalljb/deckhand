@@ -3,6 +3,7 @@
 use std::{
     env, fs,
     io::{BufRead, BufReader, ErrorKind, Read, Write},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc::{Receiver, channel},
@@ -36,6 +37,7 @@ pub struct Ran {
 impl Desk {
     pub fn new() -> Self {
         let folder = tempfile::Builder::new().prefix("dh").tempdir_in("/tmp").unwrap();
+        fs::set_permissions(folder.path(), fs::Permissions::from_mode(0o700)).unwrap();
         fs::create_dir(folder.path().join("work")).unwrap();
         // (so that a line of an answer can be typed as it stands)
         std::os::unix::fs::symlink(cli(), folder.path().join("deckhand")).unwrap();

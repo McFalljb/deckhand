@@ -109,6 +109,8 @@ above! {
         fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {}
         fn holder_has_room(cx: &mut Cx<'_>) {}
         fn holder_gone(cx: &mut Cx<'_>) {}
+        fn holder_from_another_build(cx: &mut Cx<'_>, pid: i32, sessions: u32) {}
+        fn holder_recover_failed(cx: &mut Cx<'_>) {}
         fn says_whether_to_keep(cx: &mut Cx<'_>) {}
         /// This child is a terminal, and the holder is asked to start it.
         fn starts(cx: &mut Cx<'_>, child: ChildKey) {}

@@ -259,3 +259,104 @@ pub(super) fn harness_rules_enforce_separate_user_plugin_owner_and_size_limits()
     }
     assert_eq!(does(&mut desk, &mut window, AgentRuleSet { install: Some(line("echo u-over")), ..rule_set("scripted", "user-pool") }).unwrap_err().code(), ErrorCode::Busy, "user pool limit");
 }
+
+#[test]
+fn regression_ledger_audit_preserves_complete_512_byte_command() {
+    use deckhand_protocol::command::library::LedgerList;
+
+    let (mut desk, mut window) = a_project();
+    let tail_i = "END_INSTALL_512";
+    let install_cmd = format!("{}{tail_i}", "a".repeat(RULE_CMD_BYTES_MAX - tail_i.len()));
+    let tail_u = "END_UPDATE_512";
+    let update_cmd = format!("{}{tail_u}", "b".repeat(RULE_CMD_BYTES_MAX - tail_u.len()));
+    assert_eq!(install_cmd.len(), RULE_CMD_BYTES_MAX);
+    assert_eq!(update_cmd.len(), RULE_CMD_BYTES_MAX);
+
+    does(&mut desk, &mut window, AgentRuleSet { install: Some(line(&install_cmd)), update: Some(line(&update_cmd)), ..rule_set("scripted", "scripted") }).unwrap();
+
+    let ledger = does(&mut desk, &mut window, LedgerList { kind: None, limit: None, after: None }).unwrap();
+    for (label, expected) in [("install", &install_cmd), ("update", &update_cmd)] {
+        assert!(
+            ledger.changes.iter().any(|row| row.path.as_str() == expected.as_str() || row.summary.as_ref().is_some_and(|s| s.as_str() == expected.as_str())),
+            "complete 512-byte {label} command must be preserved verbatim in ledger without truncation; got: {:?}",
+            ledger.changes.iter().map(|r| (&r.action, &r.path, &r.summary)).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn regression_approved_min_version_rule_enforced_by_launch_select() {
+    let (mut desk, mut window) = a_project();
+    let mut w = wish(1, Talk::New);
+    w.project = None;
+    w.folder = place("/w/site");
+    let mut s = saw(2, &w);
+    // Align `s.looked` with the desk's actual `looks`.
+    s.looked = desk.tries(|cx| looks(cx, &w)).unwrap();
+
+    // Baseline: version 2.0.0 launches fine.
+    assert!(desk.tries(|cx| effective_launch(cx, &w, &s)).is_ok());
+
+    // Pin min_version to 3.0.0 (> installed 2.0.0) and set a literal install command via an active rule.
+    does(&mut desk, &mut window, AgentRuleSet { min_version: Some(line("3.0.0")), install: Some(line("brew install {program}")), ..rule_set("scripted", "scripted") }).unwrap();
+
+    let err = desk.tries(|cx| effective_launch(cx, &w, &s)).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::NotInstalled, "approved min_version rule must block launching older binary");
+
+    // StartView must surface the active rule's literal install command for the missing harness.
+    desk.does(looks_anew);
+    super::login::goes_on(&mut desk);
+    let start = in_start(&See { model: desk.model(), who: &super::chosen::HERE, client: None }).expect("StartView");
+    let row = start.everywhere.iter().find(|r| r.harness.as_str() == "scripted").expect("scripted row");
+    assert_eq!(row.state, deckhand_protocol::view::StartState::Missing);
+    let offer = row.install.as_ref().expect("install offer from active rule");
+    assert!(!offer.update && !offer.runs_here);
+    assert_eq!(offer.command.as_str(), "brew install scripted");
+}
+
+#[test]
+fn regression_live_terminal_output_triggers_status_rules_and_guard3() {
+    use deckhand_protocol::{
+        activity::{ActivityState, Seen},
+        agent::{Fact, TurnBeganFact},
+    };
+
+    let (mut desk, mut window) = a_project();
+    does(
+        &mut desk,
+        &mut window,
+        AgentRuleSet {
+            status: Some(vec![StatusRule { pattern: line("APPROVE_ACTION?"), means: line("waiting") }, StatusRule { pattern: line("ALL_QUIET"), means: line("idle") }]),
+            ..rule_set("scripted", "scripted")
+        },
+    )
+    .unwrap();
+
+    // Start a real agent terminal on `scripted` and put it into Working.
+    let mut w = wish(1, Talk::New);
+    w.project = None;
+    w.folder = place("/w/site");
+    let child = runs(&mut desk, &w);
+    desk.holder(|holder| holder.reads_confirms());
+    desk.does(|cx| {
+        let _ = activity::saw(cx, agent(1), child, Seen { began: None, conversation: None, facts: vec![Fact::TurnBegan(TurnBeganFact::of("working"))] });
+    });
+    let working_state = activity::does(desk.model(), agent(1)).unwrap().0;
+    assert!(matches!(working_state, ActivityState::Working(_)), "precondition: working, got {working_state:?}");
+
+    // Live output matching the "idle" rule while Working -> Guard 3 refuses to silence Working!
+    desk.holder(|holder| {
+        holder.prints(child, b"ALL_QUIET\r\n");
+        holder.sends(child)
+    });
+    let after = activity::does(desk.model(), agent(1)).unwrap().0;
+    assert!(matches!(after, ActivityState::Working(_)), "Guard 3 must never downgrade Working to Idle; got {after:?}");
+
+    // Live output matching the "waiting" rule -> status rule transitions agent to NeedsUser!
+    desk.holder(|holder| {
+        holder.prints(child, b"Running step...\r\nAPPROVE_ACTION?\r\n");
+        holder.sends(child)
+    });
+    let (state, _) = activity::does(desk.model(), agent(1)).expect("agent activity");
+    assert!(matches!(state, ActivityState::NeedsUser(_)), "status rule should transition agent to NeedsUser; got {state:?}");
+}

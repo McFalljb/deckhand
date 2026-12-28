@@ -234,9 +234,121 @@ pub(crate) fn own_folder(path: &Path) -> Result<Option<File>, String> {
 pub fn data_v2(data: &Path) -> PathBuf {
     data.join(V2)
 }
+/// The store file name inside [`data_v2`].
+pub const STORE_FILE: &str = "core.db";
 /// Everything that the core has to know after a restart. Only the core that has the lock opens it.
 pub fn store(data: &Path) -> PathBuf {
-    data_v2(data).join("core.db")
+    data_v2(data).join(STORE_FILE)
+}
+
+/// Metadata of a direct entry obtained via `fstatat(dirfd, name, AT_SYMLINK_NOFOLLOW)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryStat {
+    pub uid: u32,
+    pub size: u64,
+    pub is_file: bool,
+    pub is_socket: bool,
+    pub is_dir: bool,
+}
+
+/// A real directory opened with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` so every child lookup and
+/// file read stays anchored to this directory descriptor without following symlinks or re-walking parents.
+#[derive(Debug)]
+pub struct SafeDir {
+    fd: std::os::fd::OwnedFd,
+    uid: u32,
+    mode: u32,
+}
+
+impl SafeDir {
+    /// Opens `path` as a real directory without following a symlink at its final component.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let fd = rustix::fs::openat(
+            rustix::fs::CWD,
+            path,
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )?;
+        Self::from_fd(fd)
+    }
+
+    /// Opens a direct child directory `name` relative to this directory descriptor (`O_DIRECTORY | O_NOFOLLOW`).
+    pub fn open_dir(&self, name: &OsStr) -> io::Result<Self> {
+        let fd =
+            rustix::fs::openat(&self.fd, name, rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC, rustix::fs::Mode::empty())?;
+        Self::from_fd(fd)
+    }
+
+    fn from_fd(fd: std::os::fd::OwnedFd) -> io::Result<Self> {
+        let stat = rustix::fs::fstat(&fd)?;
+        #[allow(clippy::useless_conversion, reason = "st_mode is u16 on macOS and u32 on Linux")]
+        let mode = u32::from(stat.st_mode);
+        Ok(Self { fd, uid: stat.st_uid, mode })
+    }
+
+    pub fn uid(&self) -> u32 {
+        self.uid
+    }
+
+    pub fn mode(&self) -> u32 {
+        self.mode
+    }
+
+    /// Owned by the effective user and not writable by group or others (`mode & 0o022 == 0`).
+    pub fn is_owned_unwritable_by_others(&self) -> bool {
+        self.uid == rustix::process::geteuid().as_raw() && self.mode & 0o022 == 0
+    }
+
+    /// Owned by the effective user and inaccessible to group or others (`mode & 0o077 == 0`).
+    pub fn is_private(&self) -> bool {
+        self.uid == rustix::process::geteuid().as_raw() && self.mode & 0o077 == 0
+    }
+
+    /// Inspects a direct child entry relative to this directory descriptor without following symlinks.
+    pub fn stat_entry(&self, name: &OsStr) -> io::Result<EntryStat> {
+        let stat = rustix::fs::statat(&self.fd, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)?;
+        let kind = rustix::fs::FileType::from_raw_mode(stat.st_mode);
+        Ok(EntryStat {
+            uid: stat.st_uid,
+            size: u64::try_from(stat.st_size).unwrap_or(0),
+            is_file: kind == rustix::fs::FileType::RegularFile,
+            is_socket: kind == rustix::fs::FileType::Socket,
+            is_dir: kind == rustix::fs::FileType::Directory,
+        })
+    }
+
+    /// Opens a direct regular file `name` owned by this user relative to this directory descriptor
+    /// with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`. Refuses if this directory is writable by others
+    /// or not owned by this user, or if the target is not a plain file owned by this user.
+    pub fn open_own_file(&self, name: &OsStr) -> io::Result<(File, u64)> {
+        if !self.is_owned_unwritable_by_others() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "directory is not privately owned by this user"));
+        }
+        let fd = rustix::fs::openat(&self.fd, name, rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::CLOEXEC, rustix::fs::Mode::empty())?;
+        let stat = rustix::fs::fstat(&fd)?;
+        let kind = rustix::fs::FileType::from_raw_mode(stat.st_mode);
+        if kind != rustix::fs::FileType::RegularFile || stat.st_uid != rustix::process::geteuid().as_raw() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "entry is not a regular file owned by this user"));
+        }
+        Ok((File::from(fd), u64::try_from(stat.st_size).unwrap_or(0)))
+    }
+
+    /// Lists up to `limit` direct entry names from this opened directory descriptor (excluding `.` and `..`).
+    pub fn entry_names(&self, limit: usize) -> io::Result<Vec<OsString>> {
+        let dup = rustix::fs::openat(&self.fd, ".", rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC, rustix::fs::Mode::empty())?;
+        let mut dir = rustix::fs::Dir::read_from(dup)?;
+        let mut names = Vec::new();
+        while names.len() < limit {
+            let Some(entry) = dir.next() else { break };
+            let entry = entry?;
+            let bytes = entry.file_name().to_bytes();
+            if bytes == b"." || bytes == b".." {
+                continue;
+            }
+            names.push(OsStr::from_bytes(bytes).to_os_string());
+        }
+        Ok(names)
+    }
 }
 
 /// `<data>/v2` is Deckhand's own, and there are texts of the user in it. If others can enter it, now they can't any more. Says whether that was

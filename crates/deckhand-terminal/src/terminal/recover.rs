@@ -23,7 +23,10 @@ use deckhand_protocol::{
 
 use super::{Sole, Terminals};
 use crate::{
-    engine::{Cx, Handle, Outcome, io::Effect},
+    engine::{
+        Cx, Handle, Outcome,
+        io::{Effect, HolderControl},
+    },
     model::Model,
 };
 
@@ -39,7 +42,7 @@ pub(super) enum HolderLife {
     Restarting { instance: Instance, pid: i32, revision: u32 },
     Lost { was: Instance, pid: i32, revision: u32, recover_failed: bool, recovering: bool, stop_requested: bool },
     FromAnotherBuild { pid: i32, sessions: u32 },
-    Replacing { pid: i32 },
+    Replacing { pid: i32, sessions: u32 },
     WithoutHolder,
 }
 
@@ -120,19 +123,24 @@ pub(super) fn on_gone(cx: &mut Cx<'_>) {
     cx.model[Terminals].life.insert((), next);
 }
 
-/// Seam for the runtime edge: a holder from another build answered and awaits `holder.replace`.
+/// Runtime-edge event: a holder from another build answered and awaits `holder.replace`.
 pub fn holder_from_another_build(cx: &mut Cx<'_>, pid: i32, sessions: u32) {
-    assert!(pid > 0, "foreign holder pid must be positive");
-    assert!(cx.model[Terminals].holder().is_none(), "cannot mark foreign build while attached");
+    if pid <= 0 || cx.model[Terminals].holder().is_some() {
+        return;
+    }
     cx.model[Terminals].life.insert((), HolderLife::FromAnotherBuild { pid, sessions });
 }
 
-/// Seam for the runtime edge: a non-stop recovery attempt could not reach the lost holder (so the UI may offer `stop: true`).
+/// Runtime-edge event: a recovery or replacement attempt did not succeed (clears in-flight state so retries are never stranded at `Busy`).
 pub fn holder_recover_failed(cx: &mut Cx<'_>) {
-    if let Some(HolderLife::Lost { recover_failed, recovering, stop_requested, .. }) = cx.model[Terminals].life.change(&()) {
-        *recover_failed = true;
-        *recovering = false;
-        *stop_requested = false;
+    match cx.model[Terminals].life.get(&()).cloned() {
+        Some(HolderLife::Lost { was, pid, revision, .. }) => {
+            cx.model[Terminals].life.insert((), HolderLife::Lost { was, pid, revision, recover_failed: true, recovering: false, stop_requested: false });
+        }
+        Some(HolderLife::Replacing { pid, sessions }) => {
+            cx.model[Terminals].life.insert((), HolderLife::FromAnotherBuild { pid, sessions });
+        }
+        _ => {}
     }
 }
 
@@ -160,7 +168,7 @@ pub fn holder_action(model: &Model) -> HolderAction {
     match life(model) {
         HolderLife::Restarting { .. } => HolderAction::Restarting,
         HolderLife::Lost { pid, recovering: true, stop_requested, .. } => HolderAction::Recovering { pid: *pid, stop: *stop_requested },
-        HolderLife::Replacing { pid } => HolderAction::Replacing { pid: *pid },
+        HolderLife::Replacing { pid, .. } => HolderAction::Replacing { pid: *pid },
         HolderLife::WithoutHolder => HolderAction::ContinueWithout,
         _ => HolderAction::None,
     }
@@ -187,14 +195,18 @@ impl Handle<Terminals> for HolderRecover {
         let stop = self.stop == Some(true);
         let current = cx.model[Terminals].life.get(&()).cloned().unwrap_or(HolderLife::Connecting);
         match current {
-            HolderLife::Lost { was, pid, revision, recover_failed, recovering, .. } => {
-                if recovering && !stop {
+            HolderLife::Lost { was, pid, revision, recover_failed, recovering, stop_requested } => {
+                if recovering && (!stop || stop_requested) {
                     return Err(Refusal::new(ErrorCode::Busy, "Session holder recovery is already in progress."));
                 }
                 if stop && pid <= 0 {
                     return Err(Refusal::new(ErrorCode::NotNow, "Cannot stop an unknown session holder process."));
                 }
+                if !cx.holder_can_control() {
+                    return Err(Refusal::new(ErrorCode::NotNow, "Session holder recovery is not available on this connection."));
+                }
                 cx.model[Terminals].life.insert((), HolderLife::Lost { was, pid, revision, recover_failed, recovering: true, stop_requested: stop });
+                cx.control_holder(Sole(()), HolderControl::Recover { pid, stop });
                 if stop {
                     cx.note(&format!("Stopping unresponsive session holder (pid {pid}) and starting a new one."));
                 } else {
@@ -215,19 +227,25 @@ impl Handle<Terminals> for HolderReplace {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let current = cx.model[Terminals].life.get(&()).cloned().unwrap_or(HolderLife::Connecting);
         match current {
-            HolderLife::FromAnotherBuild { pid, .. } => {
+            HolderLife::FromAnotherBuild { pid, sessions } => {
+                if self.stop && pid <= 0 {
+                    return Err(Refusal::new(ErrorCode::NotNow, "Cannot stop a session holder with an unknown process id."));
+                }
+                if !cx.holder_can_control() {
+                    return Err(Refusal::new(ErrorCode::NotNow, "Session holder replacement is not available on this connection."));
+                }
                 if self.stop {
-                    if pid <= 0 {
-                        return Err(Refusal::new(ErrorCode::NotNow, "Cannot stop a session holder with an unknown process id."));
-                    }
-                    cx.model[Terminals].life.insert((), HolderLife::Replacing { pid });
+                    cx.model[Terminals].life.insert((), HolderLife::Replacing { pid, sessions });
+                    cx.control_holder(Sole(()), HolderControl::Replace { pid, stop: true });
                     cx.note(&format!("Stopping the session holder from another build (pid {pid}) and starting a new one."));
                 } else {
                     cx.model[Terminals].life.insert((), HolderLife::WithoutHolder);
+                    cx.control_holder(Sole(()), HolderControl::Replace { pid, stop: false });
                     cx.note("Continuing without replacing the session holder from another build.");
                 }
                 Ok(Done {}.into())
             }
+            HolderLife::Replacing { .. } => Err(Refusal::new(ErrorCode::Busy, "Session holder replacement is already in progress.")),
             _ => Err(Refusal::new(ErrorCode::NotNow, "No session holder from another build is waiting for an answer.")),
         }
     }
@@ -246,7 +264,7 @@ pub(super) fn check(model: &Model) {
             assert_eq!(holder, None, "lost holder must have no attached link");
             assert!(!stop_requested || (*recovering && *pid > 0), "stop_requested requires active recovery with positive pid");
         }
-        HolderLife::FromAnotherBuild { pid, .. } | HolderLife::Replacing { pid } => {
+        HolderLife::FromAnotherBuild { pid, .. } | HolderLife::Replacing { pid, .. } => {
             assert_eq!(holder, None, "foreign/replacing holder must have no attached link");
             assert!(*pid > 0, "foreign/replacing holder pid must be positive");
         }

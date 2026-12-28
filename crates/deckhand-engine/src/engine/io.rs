@@ -188,6 +188,19 @@ pub enum FromHolder {
     Room,
     /// The link is gone, and the holder may live on. Of what was told it last, some may have arrived.
     Gone,
+    /// A session holder from another build answered and awaits `holder.replace`.
+    FromAnotherBuild { pid: i32, sessions: u32 },
+    /// A requested holder recovery or replacement attempt did not succeed.
+    RecoverFailed,
+}
+
+/// Lifecycle control action requested by `terminal` (`holder.recover` / `holder.replace`) for the runtime holder link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HolderControl {
+    /// Immediately attempt to reconnect to the lost holder, or stop `pid` and start a new one when `stop` is true.
+    Recover { pid: i32, stop: bool },
+    /// Answer a holder from another build: stop `pid` and start a new one (`stop: true`), or continue without one (`stop: false`).
+    Replace { pid: i32, stop: bool },
 }
 
 /// How long something has to last.
@@ -335,6 +348,14 @@ pub trait Holder {
     /// Whether there is a link, and little enough waits on it for something large: a start, or input. If not, it is told
     /// later: `FromHolder::Attached` or `Room` comes.
     fn has_room(&self) -> bool;
+    /// Whether this runtime edge can execute holder lifecycle control actions (`holder.recover`, `holder.replace`).
+    fn has_control(&self) -> bool {
+        false
+    }
+    /// Ask the runtime holder link to execute a lifecycle control action. Returns `true` when accepted.
+    fn control_holder(&mut self, _action: HolderControl) -> bool {
+        false
+    }
 }
 /// Eyes on the user's folders.
 pub trait Watch {

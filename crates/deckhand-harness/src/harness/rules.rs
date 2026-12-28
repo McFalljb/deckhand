@@ -12,7 +12,9 @@
 
 use std::collections::BTreeMap;
 
+use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
+    activity::{ActivityState, Screen},
     caller::Caller,
     command::{
         agents::{AgentRuleApprove, AgentRuleList, AgentRuleListReply, AgentRuleReject, AgentRuleRemove, AgentRuleReply, AgentRuleRow, AgentRuleSet, StatusRule},
@@ -29,15 +31,18 @@ use serde::{Deserialize, Serialize};
 
 use super::{Harnesses, adapter, find, install};
 use crate::{
+    activity,
     engine::{Cx, Handle, Outcome},
     ledger,
     limits::{PLUGIN_RULES_MAX, RULE_CMD_BYTES_MAX, RULE_PATTERN_BYTES_MAX, RULE_STATUS_MAX, RULES_PER_OWNER_MAX, USER_RULES_MAX},
     model::Model,
     policy::Policy,
+    terminal,
 };
 
 const ROW_BYTES_MAX: usize = 128;
 const SEMVER_PART_MAX: u32 = 999_999;
+const STATUS_SAMPLE_BYTES_MAX: usize = 4096;
 
 /// Active or attention-requiring statuses that a rule may never silence.
 const ACTIVE_STATUSES: &[&str] = &["working", "progress", "waiting", "permission", "question", "auth", "error"];
@@ -294,21 +299,31 @@ fn fresh_rule_id(cx: &mut Cx<'_>) -> RuleId {
     }
 }
 
-fn audit_summary(id: &RuleId, rule: &Rule) -> Line {
-    let mut out = format!("agent.rule {id} ({}/{})", rule.harness, rule.row);
-    if let Some(ver) = &rule.min_version {
-        out.push_str(&format!(" min_version={ver}"));
-    }
+/// Records the mandatory verbatim ledger audit for every rule change.
+/// Each literal `runs_install` / `runs_update` command (up to `RULE_CMD_BYTES_MAX` = 512 bytes) is written
+/// directly as `what` with zero truncation so no prefix can ever clip the trailing bytes of a valid command.
+fn audit_rule_change(cx: &mut Cx<'_>, kind: LedgerKind, verb: &str, id: &RuleId, rule: &Rule) {
+    let mut wrote = false;
     if let Some(cmd) = &rule.runs_install {
-        out.push_str(&format!(" install={cmd}"));
+        let action = Line::cleaned(&format!("{verb} harness rule install ({id} {}/{})", rule.harness, rule.row));
+        ledger::chosen_for_good(cx, kind, action, cmd.clone());
+        wrote = true;
     }
     if let Some(cmd) = &rule.runs_update {
-        out.push_str(&format!(" update={cmd}"));
+        let action = Line::cleaned(&format!("{verb} harness rule update ({id} {}/{})", rule.harness, rule.row));
+        ledger::chosen_for_good(cx, kind, action, cmd.clone());
+        wrote = true;
     }
-    if !rule.status.is_empty() {
-        out.push_str(&format!(" status_rules={}", rule.status.len()));
+    if !wrote || rule.min_version.is_some() || !rule.status.is_empty() {
+        let mut meta = format!("agent.rule {id} ({}/{})", rule.harness, rule.row);
+        if let Some(ver) = &rule.min_version {
+            meta.push_str(&format!(" min_version={ver}"));
+        }
+        if !rule.status.is_empty() {
+            meta.push_str(&format!(" status_rules={}", rule.status.len()));
+        }
+        ledger::chosen_for_good(cx, kind, Line::cleaned(&format!("{verb} harness rule")), Line::cleaned(&meta));
     }
-    Line::cleaned(&out)
 }
 
 fn ledger_kind_for(caller: &Caller) -> LedgerKind {
@@ -358,9 +373,8 @@ impl Handle<Harnesses> for AgentRuleSet {
             why: self.why,
             created: cx.now().wall,
         };
-        let summary = audit_summary(&id, &rule);
-        let action = if pending { "proposed harness rule" } else { "set harness rule" };
-        ledger::chosen_for_good(cx, ledger_kind_for(cx.caller), Line::cleaned(action), summary);
+        let verb = if pending { "proposed" } else { "set" };
+        audit_rule_change(cx, ledger_kind_for(cx.caller), verb, &id, &rule);
         cx.model[Harnesses].rules.insert(id.clone(), rule);
         Ok(AgentRuleReply { rule: id, pending }.into())
     }
@@ -376,11 +390,11 @@ impl Handle<Harnesses> for AgentRuleApprove {
         adapter::of(cx.model, &existing.harness)?;
         let canonical = check_version_pin(cx.model, &existing.harness, existing.row.as_str(), existing.min_version.as_ref())?;
 
-        let summary = audit_summary(&self.rule, &existing);
         let entry = cx.model[Harnesses].rules.change(&self.rule).expect("checked above");
         entry.pending = false;
         entry.min_version = canonical;
-        ledger::chosen_for_good(cx, LedgerKind::Settings, Line::cleaned("approved harness rule"), summary);
+        let approved = entry.clone();
+        audit_rule_change(cx, LedgerKind::Settings, "approved", &self.rule, &approved);
         Ok(Done {}.into())
     }
 }
@@ -391,9 +405,8 @@ impl Handle<Harnesses> for AgentRuleReject {
         if !existing.pending {
             return Err(Refusal::new(ErrorCode::NotNow, format!("Harness rule `{}` is not pending approval.", self.rule)));
         }
-        let summary = audit_summary(&self.rule, &existing);
         cx.model[Harnesses].rules.remove(&self.rule);
-        ledger::chosen_for_good(cx, LedgerKind::Settings, Line::cleaned("rejected harness rule"), summary);
+        audit_rule_change(cx, LedgerKind::Settings, "rejected", &self.rule, &existing);
         Ok(Done {}.into())
     }
 }
@@ -404,9 +417,8 @@ impl Handle<Harnesses> for AgentRuleRemove {
         if !is_user_owner(cx.caller) && owner_of(cx.caller) != owner_of(&existing.by) {
             return Err(Refusal::new(ErrorCode::UserOnly, "You may only remove harness rules that you added."));
         }
-        let summary = audit_summary(&self.rule, &existing);
         cx.model[Harnesses].rules.remove(&self.rule);
-        ledger::chosen_for_good(cx, ledger_kind_for(cx.caller), Line::cleaned("removed harness rule"), summary);
+        audit_rule_change(cx, ledger_kind_for(cx.caller), "removed", &self.rule, &existing);
         Ok(Done {}.into())
     }
 }
@@ -465,6 +477,52 @@ pub fn deactivate_plugin(cx: &mut Cx<'_>, plugin: &PluginId) -> usize {
         cx.model[Harnesses].rules.remove(&id);
     }
     count
+}
+
+/// Immediately removes every rule owned by any plugin (pending or active).
+pub fn deactivate_all_plugins(cx: &mut Cx<'_>) -> usize {
+    let ids: Vec<RuleId> = cx.model[Harnesses].rules.iter().filter(|&(_, rule)| matches!(owner_of(&rule.by), Owner::Plugin(_))).map(|(id, _)| id.clone()).collect();
+    let count = ids.len();
+    for id in ids {
+        cx.model[Harnesses].rules.remove(&id);
+    }
+    count
+}
+
+fn core_status_of(state: &ActivityState) -> &'static str {
+    match state {
+        ActivityState::Working(_) | ActivityState::WaitingOnBackground(_) => "working",
+        ActivityState::NeedsUser(_) => "waiting",
+        ActivityState::Idle(_) | ActivityState::Parked(_) => "idle",
+        ActivityState::Exited(_) => "exited",
+        ActivityState::NotStarted(_) | ActivityState::Unknown(_) => "none",
+    }
+}
+
+fn screen_for_status(target: &str) -> Option<Screen> {
+    match target {
+        "working" | "progress" => Some(Screen::Working),
+        "waiting" | "permission" | "question" | "auth" | "error" => Some(Screen::Waiting),
+        "idle" | "done" | "exited" => Some(Screen::Idle),
+        _ => None,
+    }
+}
+
+/// Evaluates active status rules against live terminal output for the agent running on `child`.
+pub(super) fn on_terminal_output(cx: &mut Cx<'_>, child: ChildKey) {
+    if !cx.model[Harnesses].rules.iter().any(|(_, r)| !r.pending && !r.status.is_empty()) {
+        return;
+    }
+    let Some(sample) = terminal::recent_text(cx.model, child, STATUS_SAMPLE_BYTES_MAX) else { return };
+    if sample.is_empty() {
+        return;
+    }
+    let _ = activity::screen(cx, child, |model, agent| {
+        let started = super::started(model, agent)?;
+        let core_status = activity::does(model, agent).map_or("none", |(state, _)| core_status_of(&state));
+        let target = eval_status(model, &started.harness, core_status, &sample)?;
+        screen_for_status(target)
+    });
 }
 
 pub(super) fn check(model: &Model) {

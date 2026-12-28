@@ -52,7 +52,7 @@ use deckhand_protocol::{
 };
 
 pub use accounts::{ANTIGRAVITY as ANTIGRAVITYS_ACCOUNTS, Accounts, CLAUDE as CLAUDES_ACCOUNTS, CODEX as CODEXS_ACCOUNTS, From, SharedAccount, shared_account};
-pub use adapter::{AllAbove, Can, Cans, Conversation, Do, Facts, Found, Harness, Lists, Opening, Own, Preparation, Prepared, Ready, Retained, Types, Way, Which, of};
+pub use adapter::{AllAbove, Can, Cans, Capabilities, Conversation, Do, Facts, Found, Harness, LibraryCap, Lists, Opening, Own, Preparation, Prepared, Ready, Retained, Types, Way, Which, of};
 pub use choices::{Applied, Choice, account_for, asks_for, brings_choice, default_harness, is_another_account, stored_choices};
 pub use composer::{Give, HeldId, How, What, drop_all, give, held_count, held_revision, in_tab, line_is_free, may as may_give, send_first, take_back, until_taken, words as words_for};
 pub use find::{Installed, installed};
@@ -62,7 +62,7 @@ pub use install::{InstallTabs, installer, installer_closed};
 pub use manifest::Installs;
 pub use node::{Folder, Keeps};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, on as with_its_profile, pick};
-pub use rules::{deactivate_plugin, effective_install, effective_min_version, effective_update, eval_status};
+pub use rules::{deactivate_all_plugins, deactivate_plugin, effective_install, effective_min_version, effective_update, eval_status};
 pub use start::{
     AtlasLaunch, Begun, Chosen, EffectiveLaunch, LaunchInputs, Looks, McpFacts, Program, Saw, Sought, Talk, Wish, agreed, another_account, effective_launch, hold_resume, looks, may_resume, restarts,
     restarts_prepared, resume_holds, start, start_prepared, warns, warns_of,
@@ -184,6 +184,9 @@ impl Domain for Harnesses {
         }
         if let Some(news) = news.of() {
             install::hear(cx, news);
+        }
+        if let Some(crate::terminal::News::Printed(child) | crate::terminal::News::Status(child)) = news.of() {
+            rules::on_terminal_output(cx, *child);
         }
         match news.of() {
             Some(activity::News::Saw { agent, seen }) => {

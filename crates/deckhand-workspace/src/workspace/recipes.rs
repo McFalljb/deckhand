@@ -60,15 +60,7 @@ pub fn validate(resources: &mut [DockResource]) -> Result<(), Refusal> {
 }
 impl Handle<Workspace> for DockRecipeSave {
     fn run(mut self, cx: &mut Cx<'_>) -> Outcome<RecipeReply> {
-        let name = name(&self.name)?;
-        validate(&mut self.resources)?;
-        if self.description.as_ref().is_some_and(|it| it.as_str().len() > 2000) {
-            return Err(bad("A recipe description may have 2,000 bytes."));
-        }
-        let mut tools = BTreeSet::new();
-        if self.tools.iter().flatten().any(|it| it.tool.as_str().trim().is_empty() || !tools.insert(&it.tool)) {
-            return Err(bad("Name each tool once."));
-        }
+        let name = checked_recipe(&mut self)?;
         let rows = &mut cx.model[Workspace].recipes;
         let recipe = match self.recipe {
             Some(id) if rows.get(&id).is_some() => id,
@@ -121,4 +113,29 @@ impl Handle<Workspace> for DockList {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<DockListReply> {
         Ok(list(&cx.see(), self.query.as_ref()).into())
     }
+}
+
+fn checked_recipe(save: &mut DockRecipeSave) -> Result<Line, Refusal> {
+    let name = name(&save.name)?;
+    validate(&mut save.resources)?;
+    if save.description.as_ref().is_some_and(|it| it.as_str().len() > 2000) {
+        return Err(bad("A recipe description may have 2,000 bytes."));
+    }
+    let mut tools = BTreeSet::new();
+    if save.tools.iter().flatten().any(|it| it.tool.as_str().trim().is_empty() || !tools.insert(&it.tool)) {
+        return Err(bad("Name each tool once."));
+    }
+
+    Ok(name)
+}
+pub fn brings_recipe(cx: &mut Cx<'_>, mut row: RecipeRow) -> Result<(), Refusal> {
+    let mut save = DockRecipeSave { recipe: None, name: row.name, resources: row.resources, description: row.description.clone(), tools: row.tools.clone() };
+    row.name = checked_recipe(&mut save)?;
+    row.resources = save.resources;
+    let table = &mut cx.model[Workspace].recipes;
+    if table.len() >= 256 || table.find(&row.recipe).is_some() {
+        return Err(place::taken());
+    }
+    table.insert(row.recipe.clone(), row);
+    Ok(())
 }

@@ -70,6 +70,8 @@ pub struct WorkspaceImportReport {
     pub projects_forgotten: usize,
     pub selected_project: Option<ProjectId>,
     pub recent_folders: usize,
+    pub docks: usize,
+    pub recipes: usize,
     pub tree_roots: usize,
     pub expanded_trees: usize,
     pub hides_ignored: Option<bool>,
@@ -85,7 +87,7 @@ pub struct WorkspaceImportReport {
     pub skipped: Vec<SkippedItem>,
     /// Unknown keys in `workspace.json` / `workspace-ids.json` (never dropped silently).
     pub unknown_keys: Vec<String>,
-    /// Fields/stores intentionally deferred to later slices (sessions, sidebar/layout, docks, workspace-ids).
+    /// Fields with no native persistence (e.g. transient window filters).
     pub deferred: Vec<String>,
 }
 
@@ -242,7 +244,7 @@ pub fn stage_in_unit(cx: &mut Cx<'_>, v1: &V1, aside_kept: Vec<String>, report: 
     stage_selected(cx, ws, report)?;
     stage_files_tab(cx, ws, report)?;
     account_workspace_ids(v1, report);
-    enumerate_deferred(ws, v1, report);
+    super::docks::stage(cx, v1, report);
 
     Ok(())
 }
@@ -536,41 +538,6 @@ fn account_workspace_ids(v1: &V1, report: &mut WorkspaceImportReport) {
                 push_unique(&mut report.deferred, "workspace-ids.json (docks/checkout numbering deferred)".into());
             }
         }
-    }
-}
-
-fn enumerate_deferred(ws: &V1Workspace, v1: &V1, report: &mut WorkspaceImportReport) {
-    if !ws.sidebar.pinned_projects.is_empty() {
-        push_unique(&mut report.deferred, "sidebar.pinned_projects (sessions slice)".into());
-    }
-    if !ws.sidebar.pinned_sessions.is_empty() {
-        push_unique(&mut report.deferred, "sidebar.pinned_sessions (sessions slice)".into());
-    }
-    if !ws.sidebar.hidden_sessions.is_empty() {
-        push_unique(&mut report.deferred, "sidebar.hidden_sessions (sessions slice)".into());
-    }
-    if !ws.sidebar.expanded.is_empty() || !ws.sidebar.sort.is_empty() || !ws.sidebar.folded.is_empty() || !ws.sidebar.view.is_empty() || ws.sidebar.show_hidden {
-        push_unique(&mut report.deferred, "sidebar arrangement (sessions slice)".into());
-    }
-    let l = &ws.layout;
-    if l.left_open.is_some()
-        || l.right_open.is_some()
-        || l.left_width.is_some()
-        || l.right_width.is_some()
-        || !l.left_tab.is_empty()
-        || !l.panels.is_empty()
-        || !l.collapsed.is_empty()
-        || l.drawer_open
-        || l.drawer_pinned.is_some()
-        || l.drawer_width.is_some()
-    {
-        push_unique(&mut report.deferred, "layout (sessions slice)".into());
-    }
-    if !ws.sessions.is_empty() || ws.current.is_some() || !ws.open_files.is_empty() || ws.atlas.is_some() || !ws.history.is_empty() {
-        push_unique(&mut report.deferred, "sessions, open_files, atlas, history (sessions slice)".into());
-    }
-    if !matches!(v1.stores.docks, Err(Not::Missing)) {
-        push_unique(&mut report.deferred, "dry_docks.json (docks slice)".into());
     }
 }
 

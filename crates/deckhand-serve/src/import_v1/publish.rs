@@ -61,6 +61,7 @@ fn verify_installed_db(dir: &Path, expected_dir_id: Id, expected: &InstalledDb) 
     if !dir_meta.is_dir() || (dir_meta.dev(), dir_meta.ino()) != expected_dir_id {
         return Err(changed(dir));
     }
+    super::into::recovery::verify(&dir_file, &expected.recovery)?;
     for sidecar in ["core.db-wal", "core.db-shm", "core.db-journal", "core.db.log"] {
         match rustix::fs::statat(&dir_file, sidecar, AtFlags::SYMLINK_NOFOLLOW) {
             Err(Errno::NOENT) => {}

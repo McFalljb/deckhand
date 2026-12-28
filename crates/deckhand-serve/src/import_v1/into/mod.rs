@@ -1,8 +1,13 @@
 //! Converts v1's plain read values into v2's SQLite rows inside a staging store before publication.
 
+mod docks;
+mod jobs;
+mod library;
 pub mod notes;
 #[cfg(test)]
 mod notes_tests;
+pub(super) mod recovery;
+mod sessions;
 pub mod settings;
 #[cfg(test)]
 mod settings_tests;
@@ -41,13 +46,17 @@ pub enum WorkspaceSettingsOutcome {
 pub struct WorkspaceSettingsReport {
     pub workspace: WorkspaceImportReport,
     pub settings: SettingsImportReport,
+    pub jobs: jobs::Report,
+    pub library: library::Report,
+    pub sessions: sessions::Report,
+    pub recovery: recovery::Report,
 }
 
 impl WorkspaceSettingsReport {
     /// All filenames that the user-facing report must name across workspace and settings.
     pub fn all_names(&self) -> Vec<String> {
         let mut out = self.workspace.names.clone();
-        for name in &self.settings.names {
+        for name in self.settings.names.iter().chain(&self.jobs.names).chain(&self.library.names).chain(&self.recovery.names) {
             if !out.contains(name) {
                 out.push(name.clone());
             }
@@ -93,6 +102,9 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
     let mut ws_report = WorkspaceImportReport::default();
     let mut st_report = SettingsImportReport::default();
 
+    let mut jobs = jobs::Report::default();
+    let mut sessions = sessions::Report::default();
+    let mut library = library::Report::default();
     let unit = core
         .try_unit(|cx| {
             cx.lasts();
@@ -104,6 +116,9 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
             stage_in_unit(cx, v1, aside_kept, &mut ws_report)?;
             // 3. Settings, policy (zero approvals), memory prefs/links, update checks.
             stage_settings_in_unit(cx, v1, &mut st_report)?;
+            jobs::stage(cx, v1, &mut st_report, &mut jobs)?;
+            library::stage(cx, v1, &ws_report, &mut library)?;
+            sessions::stage(cx, stage, &mut ws_report, &mut st_report, &mut sessions)?;
             #[cfg(test)]
             maybe_inject_late_refusal(&ws_report)?;
             Ok(())
@@ -129,23 +144,39 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
     //    (keeping `image` byte-for-byte immutable).
     let reload_budget = budget.saturating_sub(image.len());
     let reload_store = Arc::new(Mutex::new(DraftStore::from_image(&image, &expected_file, reload_budget).map_err(io::Error::other)?));
-    let reopened = notes::open_offline_draft(places, Arc::clone(&reload_store))?;
+    let mut reopened = notes::open_offline_draft(places, Arc::clone(&reload_store))?;
     if reload_store.lock().map_err(|_| io::Error::other("reload store lock poisoned"))?.may_lack() {
         return Err(io::Error::other("serialized staging store failed file-identity verification"));
     }
+    reopened
+        .try_unit(|cx| {
+            deckhand_core::sessions::offline_marks(cx);
+            Ok(())
+        })
+        .map_err(|_| io::Error::other("offline marks failed"))?
+        .map_err(|_| io::Error::other("offline marks refused"))?;
     reopened.check();
     let actual = Snapshot::capture(&reopened);
     verify_snapshot(&expected, &actual, &ws_report, &st_report)?;
-    let staged_endpoints = actual.staged_endpoints();
+    jobs.verify(&actual.jobs)?;
+    library.verify(&actual)?;
+    let desk = &actual.desk;
+    if (desk.sessions.len(), desk.tabs.len(), desk.dormant.len(), desk.chats(), desk.current(), desk.pinned(), desk.held.len())
+        != (sessions.sessions, sessions.tabs, sessions.tabs, sessions.chats, sessions.current, sessions.pinned, sessions.writer_holds)
+    {
+        return Err(io::Error::other("session count or writer fence mismatch"));
+    }
+    let mut staged_endpoints = actual.staged_endpoints();
+    let (recovery, copies) = recovery::prepare(reopened.model(), v1, &mut staged_endpoints)?;
     verify_staged_endpoints(places, v1, &staged_endpoints)?;
     let final_ownership = ownership_digest(places, v1, &staged_endpoints)?;
     drop(reopened);
     drop(reload_store);
 
     // 4. Write, fsync, hash-verify, recheck all invariants and staged endpoints, and install via strict native NOREPLACE rename.
-    temp.install(&image, staged_endpoints, final_ownership)?;
+    temp.install(&image, staged_endpoints, final_ownership, &copies)?;
 
-    Ok(WorkspaceSettingsOutcome::Imported(Box::new(WorkspaceSettingsReport { workspace: ws_report, settings: st_report })))
+    Ok(WorkspaceSettingsOutcome::Imported(Box::new(WorkspaceSettingsReport { workspace: ws_report, settings: st_report, jobs, recovery, library, sessions })))
 }
 
 #[cfg(test)]
@@ -165,6 +196,8 @@ fn maybe_inject_late_refusal(ws_report: &WorkspaceImportReport) -> Result<(), de
 #[derive(Debug, Clone, PartialEq)]
 struct Snapshot {
     projects: Vec<ProjectInfo>,
+    desk: deckhand_core::sessions::StoredDesk,
+    docks: (Vec<(deckhand_protocol::id::DockId, core_workspace::Dock)>, Vec<deckhand_protocol::command::files::RecipeRow>),
     selected: Option<ProjectId>,
     recent_folders: Vec<String>,
     tree_roots: BTreeMap<Place, (Place, u64)>,
@@ -179,6 +212,10 @@ struct Snapshot {
     memory_days: u32,
     memory_links: Vec<(Place, Place)>,
     update_checks: bool,
+    jobs: deckhand_core::jobs::History,
+    ledger: deckhand_core::ledger::Past,
+    usage: deckhand_core::library::UsageHistory,
+    choices: BTreeMap<(Option<ProjectId>, deckhand_protocol::text::HarnessId), harness::Choice>,
 }
 
 impl Snapshot {
@@ -196,6 +233,8 @@ impl Snapshot {
         let _ = (&model[Settings], &model[Policy]);
         Self {
             projects: core_workspace::stored_projects(model),
+            desk: deckhand_core::sessions::stored_desk(model),
+            docks: core_workspace::stored_docks(model),
             selected: core_workspace::selected(model, &who),
             recent_folders,
             tree_roots: core_workspace::stored_tree_roots(model, &who),
@@ -210,6 +249,10 @@ impl Snapshot {
             memory_days: settings_view.memory_days,
             memory_links: memory::linked_pairs(model),
             update_checks: updates::checks_enabled(model),
+            jobs: deckhand_core::jobs::stored_history(model),
+            ledger: deckhand_core::ledger::stored_past(model),
+            usage: deckhand_core::library::stored_usage(model),
+            choices: harness::stored_choices(model),
         }
     }
 
@@ -218,6 +261,38 @@ impl Snapshot {
         let mut out = BTreeSet::new();
         for place in self.folders.values().flatten() {
             out.insert(place.told().into_string());
+        }
+        for session in self.desk.sessions.values() {
+            if let Some(at) = session.works_in() {
+                out.insert(at.folder.told().into_string());
+            }
+        }
+        out.extend(self.desk.history_and_expanded_paths().map(|place| place.told().into_string()));
+        for tab in self.desk.dormant.values() {
+            use deckhand_core::sessions::Dormant;
+            match tab {
+                Dormant::Agent { folder, directory, fork_from, .. } => {
+                    out.extend(std::iter::once(folder).chain(directory).chain(fork_from).map(|place| place.told().into_string()));
+                }
+                Dormant::Shell { folder } => {
+                    out.insert(folder.told().into_string());
+                }
+                Dormant::Document { path, .. } => {
+                    out.insert(path.told().into_string());
+                }
+                _ => {}
+            }
+        }
+        for (_, dock) in &self.docks.0 {
+            out.insert(dock.folder.told().into_string());
+            for item in &dock.resources {
+                out.insert(item.source.as_str().to_owned());
+            }
+        }
+        for recipe in &self.docks.1 {
+            for item in &recipe.resources {
+                out.insert(item.source.as_str().to_owned());
+            }
         }
         for info in &self.projects {
             out.insert(info.folder.told().into_string());
@@ -260,6 +335,9 @@ fn verify_snapshot(expected: &Snapshot, actual: &Snapshot, ws: &WorkspaceImportR
         if ws.project_ids.get(&info.folder) != Some(&info.id) {
             return Err(io::Error::other(format!("project id map mismatch for {}", info.folder.told())));
         }
+    }
+    if (actual.docks.0.len(), actual.docks.1.len()) != (ws.docks, ws.recipes) {
+        return Err(io::Error::other("staged dock count mismatch"));
     }
     if actual.recent_folders.len() != ws.recent_folders {
         return Err(io::Error::other(format!("recent folder count mismatch: stored {}, report {}", actual.recent_folders.len(), ws.recent_folders)));

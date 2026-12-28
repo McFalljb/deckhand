@@ -67,13 +67,26 @@ pub fn read(data: &Path, skills: Result<PathBuf, Not>, stores: &Stores) -> Libra
 
 pub(super) fn read_with_evidence(data: &Path, skills: Result<PathBuf, Not>, stores: &Stores) -> (Library, FileEvidence, DirEvidence) {
     let (antigravity, accounts_ev, profiles_ev) = accounts_with_evidence(&data.join("antigravity"));
+    let (skill_uses, skill_uses_seen) = activity(data);
     let library = Library {
         skills: skills.and_then(|folder| self::skills(&folder, stores)),
         plugins: defined(&data.join("mods"), "mod.toml"),
         services: defined(&data.join("services"), "service.toml"),
-        adoptions: each_folder(&data.join("adoption-backups"), adoption),
-        skill_uses: here(|at| lines(&data.join("metrics/skill-usage.jsonl"), 64 * MIB, at, |_, line, at| SkillUse::stored(parse(line.as_bytes()).map_err(|why| at.lose(why)).ok()?, at))),
-        skill_uses_seen: here(|at| {
+        adoptions: adoptions(data),
+        skill_uses,
+        skill_uses_seen,
+        done_once: markers(data),
+        antigravity,
+        others: here(|at| others(data, "", at)),
+    };
+    (library, accounts_ev, profiles_ev)
+}
+
+type SkillActivity = (Found<Vec<SkillUse>>, Found<Vec<(String, String)>>);
+pub(super) fn activity(data: &Path) -> SkillActivity {
+    (
+        here(|at| lines(&data.join("metrics/skill-usage.jsonl"), 64 * MIB, at, |_, line, at| SkillUse::stored(parse(line.as_bytes()).map_err(|why| at.lose(why)).ok()?, at))),
+        here(|at| {
             lines(&data.join("metrics/codex-skill-seen.txt"), 64 * MIB, at, |_, line, at| {
                 // (two lines that have grown together aren't one of either)
                 let is_id = |of: &str| !of.is_empty() && of.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte));
@@ -81,18 +94,18 @@ pub(super) fn read_with_evidence(data: &Path, skills: Result<PathBuf, Not>, stor
                 seen.map(|(of, skill)| (of.into(), skill.into())).or_else(|| (at.lose("it isn't a conversation and a skill"), None).1)
             })
         }),
-        done_once: here(|at| {
-            let mut is_done = |name: &&str| match bytes(&data.join("metrics").join(name), Links::Refuse, MIB) {
-                Err(Not::Missing) => false,
-                Err(_) => (at.within(name, |at| at.lose("nobody can tell whether v1 wrote it")), false).1,
-                Ok(_) => true,
-            };
-            Ok(DONE_ONCE.into_iter().filter(|name| is_done(name)).map(Into::into).collect())
-        }),
-        antigravity,
-        others: here(|at| others(data, "", at)),
-    };
-    (library, accounts_ev, profiles_ev)
+    )
+}
+
+pub(super) fn markers(data: &Path) -> Found<Vec<String>> {
+    here(|at| {
+        let mut is_done = |name: &&str| match bytes(&data.join("metrics").join(name), Links::Refuse, MIB) {
+            Err(Not::Missing) => false,
+            Err(_) => (at.within(name, |at| at.lose("nobody can tell whether v1 wrote it")), false).1,
+            Ok(_) => true,
+        };
+        Ok(DONE_ONCE.into_iter().filter(|name| is_done(name)).map(Into::into).collect())
+    })
 }
 
 impl Library {
@@ -127,7 +140,7 @@ fn is_skill(name: &str) -> bool {
     !name.is_empty() && !name.starts_with(['-', '_']) && name.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
 }
 
-fn skills(folder: &Path, stores: &Stores) -> Found<Folder<Skill>> {
+pub(super) fn skills(folder: &Path, stores: &Stores) -> Found<Folder<Skill>> {
     let uses = |folder: &Path| stores.skill_uses.as_ref().ok()?.it.get(folder.file_name()?.to_str()?);
     in_folder(folder, each_own(folder, is_skill, |folder, at| skill(folder, uses(folder), at)))
 }
@@ -201,6 +214,9 @@ stored! {
     }
 }
 
+pub(super) fn adoptions(data: &Path) -> Found<Vec<Entry<Adoption>>> {
+    each_folder(&data.join("adoption-backups"), adoption)
+}
 fn adoption(folder: &Path, at: &mut At) -> Result<Adoption, Not> {
     let mut it: Adoption = json_at(&folder.join("manifest.json"), KIND, at)?;
     if it.id.is_empty() {

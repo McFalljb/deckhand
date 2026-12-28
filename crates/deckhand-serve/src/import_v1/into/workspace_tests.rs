@@ -173,6 +173,23 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
     assert_tree_untouched(&before_data, &snapshot_tree(&root.join("data"), Some("v2.partial-1")), "data");
     assert_tree_untouched(&before_home, &snapshot_tree(&root.join("home"), None), "home");
 
+    let journals = expected["recovery"].as_object().unwrap();
+    assert_eq!(report.recovery.copies, journals.len());
+    let mut copies = BTreeMap::new();
+    for entry in fs::read_dir(stage.path().join("recovery")).unwrap() {
+        let path = entry.unwrap().path();
+        assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+        let raw = fs::read_to_string(path).unwrap();
+        let (head, text) = raw.split_once('\n').unwrap();
+        let header: Value = serde_json::from_str(head).unwrap();
+        assert_eq!(header["hash"], look::digest(text.as_bytes()));
+        copies.insert(text.to_owned(), header["path"].clone());
+    }
+    assert_eq!(copies.len(), journals.len());
+    for expected in journals.values() {
+        assert_eq!(copies[expected["text"].as_str().unwrap()], expected["path"]);
+    }
+
     // Verify exact project preservation counts & deterministic IDs.
     let expected_projects: Vec<&str> = expected["projects"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
     let expected_names = expected["names"].as_object().unwrap();
@@ -189,10 +206,12 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
     assert_eq!(report.settings.memory_links, 1);
 
     // Deferred items are explicitly enumerated rather than silently dropped.
-    assert!(report.workspace.deferred.iter().any(|d| d.contains("sidebar.pinned_projects")));
-    assert!(report.workspace.deferred.iter().any(|d| d.contains("dry_docks.json")));
+    assert_eq!(report.sessions.pinned, 3);
+    assert!(report.sessions.current.is_some());
+    assert_eq!((report.sessions.sessions, report.sessions.tabs, report.sessions.chats), (10, 25, 5));
+    assert_eq!((report.workspace.docks, report.workspace.recipes), (1, 1));
     assert!(report.settings.deferred.iter().any(|d| d.contains("agent_name")));
-    assert!(report.settings.deferred.iter().any(|d| d.contains("job_limits")));
+    assert_eq!((report.jobs.jobs, report.jobs.runs, report.jobs.retired), (5, 6, 2));
 
     // Verify ordinary `Store::at` accepts the sealed image with `may_lack == false` (copied-store detection intact).
     let stage_db = stage.path().join("core.db");
@@ -203,6 +222,31 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
 
     // Reopen committed SQLite store and verify every staged value directly from disk.
     let reopened = open_offline(&places[0], stage_db).unwrap();
+    assert_eq!(report.library.choices, expected["project_harnesses"].as_array().unwrap().len());
+    assert_eq!(report.library.held["agent profile rewrite awaiting cutover"], "instructions/agents");
+    for (key, prefix) in [("tool_choices", "choice["), ("overlays", "overlay:"), ("instruction_plans", "instruction["), ("adoptions", "adoption:"), ("pending", "pending:"), ("rejected", "rejected:")]
+    {
+        assert_eq!(report.library.held.keys().filter(|item| item.starts_with(prefix)).count(), expected[key].as_array().unwrap().len(), "{key}");
+    }
+    assert_eq!(report.library.seen as u64, expected["skill_uses_seen"].as_u64().unwrap());
+    assert_eq!(report.library.changes as u64, expected["ledger_changes"].as_u64().unwrap());
+    use deckhand_core::sessions::{Dormant, stored_desk};
+    let desk = stored_desk(reopened.model());
+    assert!(desk.tabs.values().all(|tab| tab.agent.is_none() && tab.child.is_none()));
+    assert!(desk.dormant.values().any(|tab| matches!(tab, Dormant::Browser { address } if address.told() == "https://example.com/docs")));
+    assert!(desk.dormant.values().any(|tab| matches!(tab, Dormant::Agent { fork_from: Some(_), .. })));
+    let docks = workspace::stored_docks(reopened.model());
+    assert_eq!(docks.0[0].1.resources.len(), 4);
+    assert_eq!(docks.0[0].1.identity(), None);
+    let jobs = deckhand_core::jobs::stored_history(reopened.model());
+    assert!(!jobs.rules.paused);
+    assert_eq!(jobs.rules.offered.len(), 2);
+    assert_eq!(jobs.rules.limits.day_usd, 10.0);
+    assert_eq!(jobs.spending.values().map(|c| c.usd.unwrap()).sum::<f64>(), expected["spent"].as_f64().unwrap());
+    let harbor = &jobs.jobs[&deckhand_protocol::id::JobId::named("harbor-report").unwrap()];
+    assert!(harbor.handoff_open.contains_key("example-web"));
+    assert!(harbor.script_baselines.contains_key("tides"));
+    assert!(jobs.runs.values().all(|r| !r.runs() && !r.waits() && r.owes.is_empty()));
     let stored = workspace::stored_projects(reopened.model());
     assert_eq!(stored.len(), expected_projects.len());
     for (idx, path) in expected_projects.iter().enumerate() {
@@ -1472,4 +1516,351 @@ fn project_at_main_folder_is_preserved_while_chats_itself_is_refused() {
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].folder, main_place);
     assert_eq!(stored[0].name.as_ref().map(|n| n.as_str()), Some("MainDesk"));
+}
+
+#[test]
+fn ambiguous_jobs_are_named_and_unknown_spending_holds_every_job() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let main = root.join("home/main");
+    let places = write_workspace_pair(&root, json!({"v":1,"settings":{"home_dir":main,"job_limits":{"day":3}}}), None);
+    let notes = main.join("jobs");
+    fs::create_dir_all(&notes).unwrap();
+    for (name, id) in [("a", "first"), ("b", "first"), ("c", "../outside")] {
+        fs::write(notes.join(format!("{name}.md")), format!("---\nid: {id}\nenabled: true\nschedule: manual\nfolder: ~\n---\n## Prompt\n{name}\n")).unwrap();
+    }
+    let run = "jobs/gone/runs/one/meta.json";
+    fs::create_dir_all(root.join("data").join(run).parent().unwrap()).unwrap();
+    fs::write(root.join("data").join(run), r#"{"job":"gone","started":1,"ended":2,"status":"ok"}"#).unwrap();
+    let v1 = read::read(&places[0]);
+    let stage = make_stage(&places, &v1, 1).unwrap();
+    let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else { panic!() };
+    for name in ["b.md", "c.md", run] {
+        assert!(report.all_names().iter().any(|n| n.ends_with(name)), "missing {name}");
+    }
+    assert_eq!(report.settings.held.get("jobs").map(String::as_str), Some(run));
+}
+
+#[test]
+fn a_spent_skip_survives_reload_and_the_second_note_does_not_choose_the_schedule() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let main = root.join("home/main");
+    let places = write_workspace_pair(&root, json!({"v":1,"settings":{"home_dir":main}}), None);
+    let notes = main.join("jobs");
+    fs::create_dir_all(&notes).unwrap();
+    for (name, when) in [("a", "at 2027-01-15 08:00"), ("b", "manual")] {
+        fs::write(notes.join(format!("{name}.md")), format!("---\nid: once\nenabled: true\nschedule: \"{when}\"\nfolder: ~\n---\n## Prompt\n{name}\n")).unwrap();
+    }
+    let dir = root.join("data/jobs/once");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("state.json"), r#"{"last_at":1800000000,"skip_count":3,"skip_reason":"paused","recent":["skipped"]}"#).unwrap();
+    let v1 = read::read(&places[0]);
+    let stage = make_stage(&places, &v1, 1).unwrap();
+    let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else { panic!() };
+    let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
+    let snap = Snapshot::capture(&reopened);
+    assert_eq!(snap.jobs.jobs.len(), 1);
+    let job = snap.jobs.jobs.values().next().unwrap();
+    assert!(job.used.is_some() && job.next.is_none());
+    assert_eq!(job.recent[0].times, 3);
+    let mut corrupt = snap.clone();
+    corrupt.jobs.jobs.values_mut().next().unwrap().used = None;
+    assert!(verify_snapshot(&snap, &corrupt, &report.workspace, &report.settings).is_err());
+}
+
+#[test]
+fn edited_templates_are_kept_and_an_unfinished_dispatch_stays_paused_even_without_limits() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    make_fixture(&root, Some("own-jobs-edited"));
+    let places = places_pair(&root);
+    let file = root.join("data/workspace.json");
+    let mut ws: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    ws["settings"]["job_limits"] = json!({});
+    fs::write(file, ws.to_string()).unwrap();
+    let run = root.join("data/jobs/skipped/runs/unfinished");
+    fs::create_dir_all(&run).unwrap();
+    let v1 = read::read(&places[0]);
+    let stage = make_stage(&places, &v1, 1).unwrap();
+    let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else { panic!() };
+    for id in ["atlas-weekly-curator", "memory-nap-drainer", "skipped"] {
+        assert!(report.jobs.held.contains_key(id), "{id}");
+    }
+    assert_eq!((report.jobs.retired, report.jobs.unknown, report.jobs.paused), (0, 1, false));
+    let stage = make_stage(&places, &v1, 2).unwrap();
+    fs::write(run.join("meta.json"), "{}").unwrap();
+    assert!(import_workspace_and_settings(&stage).is_err());
+    assert!(fs::read_dir(stage.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn a_changed_staged_journal_prevents_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    make_fixture(&root, None);
+    let places = places_pair(&root);
+    let mut world = QuietWorld;
+    let report = look::check(&places, &mut world).unwrap();
+    let sw = stop::stop(&places, &report, 16 << 20, &mut world).unwrap();
+    let stage = sw.verified_stage().unwrap();
+    assert!(matches!(import_workspace_and_settings(&stage).unwrap(), WorkspaceSettingsOutcome::Imported(_)));
+    let journal = fs::read_dir(stage.path().join("recovery")).unwrap().next().unwrap().unwrap().path();
+    fs::write(journal, "not the same").unwrap();
+    drop(stage);
+    assert!(publish::publish(sw).is_err());
+    assert!(!root.join("data/v2/core.db").exists());
+}
+
+#[test]
+fn an_unfinished_undo_names_every_protected_member() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let expected = make_fixture(&root, Some("undo-restoring"));
+    let places = places_pair(&root);
+    let v1 = read::read(&places[0]);
+    let stage = make_stage(&places, &v1, 1).unwrap();
+    let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else { panic!() };
+    let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
+    let ledger = deckhand_core::ledger::stored_past(reopened.model());
+    assert!(!ledger.review.all);
+    assert_eq!(ledger.review.files.len(), 3);
+    for path in &ledger.review.files {
+        assert!(deckhand_core::ledger::is_open(reopened.model(), path));
+    }
+    for item in expected["expected"]["held"].as_object().unwrap().keys() {
+        assert!(report.all_names().contains(item), "missing {item}");
+    }
+}
+
+#[test]
+fn a_recorded_writer_keeps_the_conversation_closed_even_after_reopening() {
+    for writer in [Some("busy"), None] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let project = root.join("home/work");
+        let places = write_workspace_pair(&root, json!({"v":1,"projects":[{"cwd":project}],"open_sessions":[{"pi_session_id":"busy","cwd":project,"tabs":[{"kind":"pi"}]}]}), None);
+        let mut world = QuietWorld;
+        let report = look::check(&places, &mut world).unwrap();
+        let mut sw = stop::stop(&places, &report, 16 << 20, &mut world).unwrap();
+        sw.record.writers.push(Process {
+            who: look::Identity { pid: 100, birth: 1, program: "stand-in".into(), user: 42 },
+            role: look::Role::KeeperChild,
+            group: 100,
+            conversation: writer.map(str::to_owned),
+        });
+        let stage = sw.verified_stage().unwrap();
+        let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else { panic!() };
+        assert!(report.settings.held.contains_key(&format!("conversation:{}", writer.unwrap_or("*"))));
+        let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
+        let allowed = |name| harness::may_resume(reopened.model(), &deckhand_protocol::id::ConversationId::named(name).unwrap());
+        assert!(!allowed("busy"));
+        assert_eq!(allowed("other"), writer.is_some());
+    }
+}
+
+fn staged_chats(stage: &VerifiedStage<'_>) -> Vec<Value> {
+    Store::at(stage.path().join("core.db")).load().unwrap().rows.into_iter().filter(|r| r.table == "sessions_history").map(|r| serde_json::from_str(&r.row).unwrap()).collect()
+}
+
+#[test]
+fn restored_history_and_tabs_keep_only_harmless_launch_options() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let project = root.join("home/work");
+    let args = ["--no-alt-screen", "--dangerously-bypass-approvals-and-sandbox"];
+    let places = write_workspace_pair(
+        &root,
+        json!({"v":1,
+        "claude_sessions":[{"id":"c","codex":true,"project":project,"args":args},{"id":"d","project":project,"args":["--session-id","not-ours"]}],
+        "copilot_sessions":[{"id":"e","project":project,"args":["--allow-all","--yolo"]}],
+        "open_sessions":[{"pi_session_id":"c","cwd":project,"tabs":[{"kind":"codex","args":args}]}]}),
+        None,
+    );
+    let v1 = read::read(&places[0]);
+    let stage = make_stage(&places, &v1, 1).unwrap();
+    let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else { panic!() };
+    let chats = staged_chats(&stage);
+    assert_eq!(chats.len(), 3);
+    for chat in chats {
+        let expected = if chat["harness"] == "codex" { json!(["--no-alt-screen"]) } else { Value::Null };
+        assert_eq!(chat["chosen"]["flags"], expected);
+        assert_ne!(chat["chosen"]["by_user"], true);
+    }
+    let core = open_offline(&places[0], stage.path().join("core.db")).unwrap();
+    let desk = deckhand_core::sessions::stored_desk(core.model());
+    let deckhand_core::sessions::Dormant::Agent { chosen, .. } = desk.dormant.values().next().unwrap() else { panic!() };
+    assert_eq!(chosen.flags, ["--no-alt-screen"]);
+    assert!(!chosen.by_user);
+    assert_eq!(report.workspace.skipped.iter().filter(|s| s.what.ends_with(".args")).count(), 4);
+}
+
+#[test]
+fn restored_legacy_claude_history_has_the_discoverable_account_folder() {
+    for configured in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let account = root.join(if configured { "home/.claude-work" } else { "home/.claude" });
+        let settings = if configured { json!({"claude_account_default":account,"claude_accounts":[{"dir":account,"label":"Work"}]}) } else { json!({}) };
+        let places = write_workspace_pair(&root, json!({"v":1,"settings":settings,"claude_sessions":[{"id":"legacy","project":root.join("home/work")}]}), None);
+        let v1 = read::read(&places[0]);
+        let stage = make_stage(&places, &v1, 1).unwrap();
+        assert!(matches!(import_workspace_and_settings(&stage).unwrap(), WorkspaceSettingsOutcome::Imported(_)));
+        let chats = staged_chats(&stage);
+        assert_eq!(chats[0]["account"]["folder"], json!(account));
+        assert_eq!(chats[0]["gone"], true);
+    }
+}
+
+#[test]
+fn restored_skill_metrics_exclude_builtins_and_bound_the_deduplication_window() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let places = write_workspace_pair(&root, json!({"v":1}), None);
+    let dir = root.join("data/metrics");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("skill-stats.json"), r#"{"deckhand":{"usage_count":1},"today":{"usage_count":2,"last_used_ts":123}}"#).unwrap();
+    fs::write(dir.join("skill-usage.jsonl"), "{\"skill\":\"deckhand-atlas\",\"ts\":\"2020-01-01T00:00:00Z\"}\n").unwrap();
+    let mut seen = String::from("a\ttoday\nb\tpeer\n");
+    for i in 0..4097 {
+        seen.push_str(&format!("old-{i}\told\n"));
+    }
+    fs::write(dir.join("codex-skill-seen.txt"), seen).unwrap();
+    let v1 = read::read(&places[0]);
+    let stage = make_stage(&places, &v1, 1).unwrap();
+    let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else { panic!() };
+    let core = open_offline(&places[0], stage.path().join("core.db")).unwrap();
+    let usage = deckhand_core::library::stored_usage(core.model());
+    assert_eq!((usage.counts.len(), usage.seen.len()), (1, 4096));
+    assert!(usage.seen.keys().any(|(chat, id)| chat == "a" && id.local.as_str() == "today"));
+    assert!(usage.seen.keys().all(|(_, id)| id.local.as_str() != "peer"));
+    assert!(report.library.names.iter().any(|name| name == "metrics/codex-skill-seen.txt"));
+}
+
+#[test]
+fn restored_session_metadata_refuses_account_aliases_and_fences_unknown_accounts() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let alias = root.join("home/alias");
+    let project = root.join("home/project");
+    let unknown = root.join("home/unlisted");
+    fs::create_dir_all(root.join("home/.claude")).unwrap();
+    symlink(root.join("home/.claude"), &alias).unwrap();
+    let places = write_workspace_pair(
+        &root,
+        json!({"v":1,"home":{"pi_session_id":"atlas","fork_from":alias},
+        "open_sessions":[{"pi_session_id":"main","cwd":project,"session_dir":alias,"tabs":[{"kind":"pi"},{"kind":"claude","account":unknown}]}],
+        "claude_sessions":[{"id":"unknown","project":project,"account":unknown,"transcript":alias}]}),
+        None,
+    );
+    let v1 = read::read(&places[0]);
+    let stage = make_stage(&places, &v1, 1).unwrap();
+    let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else { panic!() };
+    let chats = staged_chats(&stage);
+    assert!(chats[0]["file"].is_null() && chats[0]["account"].is_null());
+    let core = open_offline(&places[0], stage.path().join("core.db")).unwrap();
+    let desk = deckhand_core::sessions::stored_desk(core.model());
+    assert_eq!(desk.dormant.len(), 2);
+    assert!(desk.dormant.values().all(|t| matches!(t, deckhand_core::sessions::Dormant::Agent { directory: None, fork_from: None, .. })));
+    assert!(!harness::may_resume(core.model(), &deckhand_protocol::id::ConversationId::named("unknown").unwrap()));
+    for name in ["history.account", "history.transcript", "session_dir", "home.fork_from"] {
+        assert!(report.workspace.skipped.iter().any(|s| s.what == name), "{name}");
+    }
+}
+
+#[test]
+fn restored_session_paths_are_bound_until_publication() {
+    for path in ["fork", "dir", "file", "past", "expanded"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let home = root.join("home");
+        fs::create_dir_all(home.join("safe")).unwrap();
+        fs::create_dir_all(home.join(".ssh")).unwrap();
+        let link = home.join(path);
+        symlink(home.join("safe"), &link).unwrap();
+        let places = write_workspace_pair(
+            &root,
+            json!({"v":1,"home":{"pi_session_id":"atlas","fork_from":home.join("fork")},
+            "open_sessions":[{"pi_session_id":"main","cwd":home.join("project"),"session_dir":home.join("dir"),"tabs":[{"kind":"pi"}]}],
+            "claude_sessions":[{"id":"old","project":home.join("past"),"transcript":home.join("file")}],"sidebar":{"expanded":[home.join("expanded")]}}),
+            None,
+        );
+        let mut world = QuietWorld;
+        let report = look::check(&places, &mut world).unwrap();
+        let sw = stop::stop(&places, &report, 16 << 20, &mut world).unwrap();
+        let stage = sw.verified_stage().unwrap();
+        assert!(matches!(import_workspace_and_settings(&stage).unwrap(), WorkspaceSettingsOutcome::Imported(_)));
+        drop(stage);
+        fs::remove_file(&link).unwrap();
+        symlink(home.join(".ssh"), &link).unwrap();
+        assert!(publish::publish(sw).is_err(), "{path} escaped ownership verification");
+    }
+}
+
+#[test]
+fn restored_recovery_holds_only_the_oversized_journal_before_install() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    make_fixture(&root, None);
+    let places = places_pair(&root);
+    let mut v1 = read::read(&places[0]);
+    let files = &mut v1.recovery.as_mut().unwrap().it;
+    let mut large = files[0].clone();
+    large.name = "large.djr".into();
+    large.holds.as_mut().unwrap().it.text = "x".repeat((8 << 20) + 1);
+    files.push(large);
+    let count = files.len() - 1;
+    let core = open_offline(&places[0], root.join("synthetic.db")).unwrap();
+    let mut paths = vec![];
+    let (report, copies) = super::recovery::prepare(core.model(), &v1, &mut paths).unwrap();
+    assert_eq!((report.copies, copies.len(), paths.len()), (count, count, count));
+    assert!(report.names.contains(&"recovery/large.djr".to_owned()));
+}
+
+#[test]
+fn restored_domain_rows_never_take_launch_authority() {
+    use deckhand_core::{
+        model::place::Words,
+        sessions::{self, Arrangement, Dormant, PastChat, RestoredSession, RestoredTab, Side},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let places = write_workspace_pair(&root, json!({"v":1}), None);
+    let mut core = open_offline(&places[0], root.join("synthetic.db")).unwrap();
+    let folder = Place::new(root.join("home/project").to_str().unwrap()).unwrap();
+    let harness = HarnessId::new("codex").unwrap();
+    for (arg, by_user) in [("--no-alt-screen", true), ("--dangerously-bypass-approvals-and-sandbox", false), ("--no-daemon", false)] {
+        let chosen = harness::Chosen { by_user, flags: vec![arg.into()], ..harness::Chosen::default() };
+        let before = sessions::stored_desk(core.model());
+        let result = core
+            .try_unit(|cx| {
+                let past = PastChat {
+                    conversation: deckhand_protocol::id::ConversationId::named("old").unwrap(),
+                    harness: harness.clone(),
+                    account: None,
+                    file: None,
+                    folder: folder.clone(),
+                    project: None,
+                    changed: cx.now().wall,
+                    chosen: chosen.clone(),
+                    name: Words::new(""),
+                    named: false,
+                };
+                let tab = RestoredTab {
+                    title: Words::new(""),
+                    content: Dormant::Agent { harness: harness.clone(), conversation: None, folder: folder.clone(), account: None, chosen: Box::new(chosen), directory: None, fork_from: None },
+                    pane: 0,
+                    side: Side::Main,
+                    shown: true,
+                    focused: true,
+                    stays: true,
+                };
+                let session = RestoredSession { atlas: false, files_only: false, at: None, main: Arrangement::Pane(0), files: None, tabs: vec![tab] };
+                Ok((sessions::brings_chat(cx, past).is_err(), sessions::brings_session(cx, session).is_err()))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(result, (true, true));
+        assert_eq!(sessions::stored_desk(core.model()), before);
+    }
 }

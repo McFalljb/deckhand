@@ -58,7 +58,7 @@ use crate::{
 };
 use change::{Author, HISTORY_BYTES_MAX, HISTORY_MAX};
 use disk::Look;
-pub use journal::{Kept, are_kept, hurry, takes_over};
+pub use journal::{END as RECOVERY_END, Kept, are_kept, hurry, recovery_header, takes_over};
 pub use open::discard_for_update;
 pub use recover::recoverable;
 pub use save::{ExpectedFolders, SAVE_WAIT, discard, save};

@@ -618,7 +618,20 @@ struct Asked {
     warnings: Vec<Line>,
 }
 /// `began`: when the conversation did, as the disk says it.
+pub fn hold_resume(cx: &mut Cx<'_>, conversation: Option<ConversationId>) {
+    cx.model[Harnesses].resume_holds.insert(conversation, ());
+}
+pub fn resume_holds(model: &Model) -> std::collections::BTreeSet<Option<ConversationId>> {
+    model[Harnesses].resume_holds.iter().map(|(key, _)| key.clone()).collect()
+}
+pub fn may_resume(model: &Model, conversation: &ConversationId) -> bool {
+    let holds = &model[Harnesses].resume_holds;
+    !holds.has_unread() && holds.get(&None).is_none() && holds.get(&Some(conversation.clone())).is_none()
+}
 fn asks(see: &See<'_>, wish: &Wish, began: Option<Wall>) -> Result<Asked, Refusal> {
+    if wish.goes_on().is_some_and(|(id, _)| !may_resume(see.model, id)) || matches!(&wish.talk,Talk::CopyOf(id) if !may_resume(see.model,id)) {
+        return Err(Refusal::new(ErrorCode::StillRunning, "Another program may still be writing this conversation."));
+    }
     let adapter = adapter::of(see.model, &wish.harness)?;
     if let Placement::Sandbox(_) = wish.placement {
         return Err(Refusal::new(ErrorCode::NoSandbox, "Deckhand can't start anything in a sandbox yet."));

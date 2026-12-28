@@ -224,7 +224,7 @@ impl Start {
             let saved = cx.model[Sessions].chats.get(conversation);
             let matches = |chat: &super::history::Chat| {
                 chat.harness == wish.harness
-                    && (self.new.is_none() && !chat.verified() || chat.file == *file)
+                    && (self.new.is_none() && !chat.verified() || chat.file.as_ref() == Some(file))
                     && chat.folder == wish.folder
                     && chat.account.as_ref().is_some_and(|it| it.folder == *saw.looked.home())
                     && (self.new.is_none() || chat.verified() && !chat.gone)

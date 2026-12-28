@@ -52,7 +52,7 @@ use crate::{
 /// For one harness in one place. What isn't there nobody chose there.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Choice {
+pub struct Choice {
     /// By its folder. The name is what it was called then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     account: Option<Account>,
@@ -667,4 +667,27 @@ pub(super) fn in_start(see: &See<'_>) -> Option<StartView> {
         last,
         installer: super::installer(model).and_then(|it| see.only_here(it)),
     })
+}
+
+/// A checked offline choice has no authority to skip permissions or select another account.
+pub fn brings_choice(cx: &mut Cx<'_>, project: ProjectId, harness: HarnessId, account: Option<Account>, model: Option<Line>, thinking: Option<Line>, saved_flags: &str) -> Result<(), Refusal> {
+    workspace::is_listed(cx.model, project)?;
+    let facts = adapter::of(cx.model, &harness)?.facts();
+    if account.as_ref().is_some_and(|a| facts.accounts.is_none() || !workspace::account_roots(cx.model).any(|p| p == &a.folder)) {
+        return Err(Refusal::new(ErrorCode::NoAccess, "Unknown account folder."));
+    }
+    let said = flags::said(facts, model.as_ref(), thinking.as_ref(), &[])?;
+    let flags = flags::split(saved_flags)?;
+    flags::to_save(facts, &flags)?;
+    flags::in_a_line(&flags)?;
+    let key = (Some(project), harness);
+    let rows = &mut cx.model[Harnesses].choices;
+    if rows.find(&key).is_some() {
+        return Err(Refusal::new(ErrorCode::AlreadyExists, "A project choice is already stored."));
+    }
+    rows.insert(key, Choice { account, model: said.model, thinking: said.thinking, flags: Some(flags), ..Choice::default() });
+    Ok(())
+}
+pub fn stored_choices(model: &Model) -> std::collections::BTreeMap<(Option<ProjectId>, HarnessId), Choice> {
+    model[Harnesses].choices.iter().map(|(key, value)| (key.clone(), value.clone())).collect()
 }

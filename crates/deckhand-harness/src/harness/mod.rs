@@ -42,7 +42,7 @@ use deckhand_protocol::{
         agents::{AgentExtension, AgentReloadLater, OfferKind},
         desk::Done,
     },
-    id::{AgentId, ChangeId, ProjectId},
+    id::{AgentId, ChangeId, ConversationId, ProjectId},
     number::Count,
     text::HarnessId,
     version::Release,
@@ -51,7 +51,7 @@ use deckhand_protocol::{
 
 pub use accounts::{ANTIGRAVITY as ANTIGRAVITYS_ACCOUNTS, Accounts, CLAUDE as CLAUDES_ACCOUNTS, CODEX as CODEXS_ACCOUNTS, From, SharedAccount, shared_account};
 pub use adapter::{AllAbove, Can, Cans, Conversation, Do, Facts, Found, Harness, Lists, Opening, Own, Preparation, Prepared, Ready, Retained, Types, Way, Which, of};
-pub use choices::{Applied, account_for, asks_for, default_harness, is_another_account};
+pub use choices::{Applied, Choice, account_for, asks_for, brings_choice, default_harness, is_another_account, stored_choices};
 pub use composer::{Give, HeldId, How, What, drop_all, give, held_count, held_revision, in_tab, line_is_free, may as may_give, send_first, take_back, until_taken, words as words_for};
 pub use find::{Installed, installed};
 pub use flags::{ANTIGRAVITY as ANTIGRAVITYS_FLAGS, CLAUDE as CLAUDES_FLAGS, CODEX as CODEXS_FLAGS, COPILOT as COPILOTS_FLAGS, Flag, Flags, Means, PI as PIS_FLAGS, Value};
@@ -61,8 +61,8 @@ pub use manifest::Installs;
 pub use node::{Folder, Keeps};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, on as with_its_profile, pick};
 pub use start::{
-    AtlasLaunch, Begun, Chosen, EffectiveLaunch, LaunchInputs, Looks, McpFacts, Program, Saw, Sought, Talk, Wish, agreed, another_account, effective_launch, looks, restarts, restarts_prepared, start,
-    start_prepared, warns, warns_of,
+    AtlasLaunch, Begun, Chosen, EffectiveLaunch, LaunchInputs, Looks, McpFacts, Program, Saw, Sought, Talk, Wish, agreed, another_account, effective_launch, hold_resume, looks, may_resume, restarts,
+    restarts_prepared, resume_holds, start, start_prepared, warns, warns_of,
 };
 pub use started::{Started, begins, can, first_pending, has_run, last_delivery, next_delivery, set_first_pending, started, tell, tell_first, writers, writes};
 
@@ -80,6 +80,8 @@ use crate::{
 
 state! {
     pub struct Harnesses {
+        /// A potential external writer. None means its conversation is unknown.
+        resume_holds: Kept<Option<ConversationId>, ()> = "resume_holds",
         /// Last GivePrompt number issued to each agent, across all producers.
         deliveries: Kept<AgentId, Count> = "pi_deliveries",
         /// What each agent runs with, and what it is about to run with.
@@ -264,6 +266,15 @@ pub fn account_roots(model: &Model) -> Vec<(HarnessId, Option<activity::Account>
         }
     }
     roots
+}
+
+/// An offline description cannot carry a prior grant or a profile. Interpret the words with the
+/// same adapter as a resume; if the list is malformed, none of its words may be replayed.
+pub fn for_history(model: &Model, id: &HarnessId, chosen: &Chosen) -> Option<Chosen> {
+    let facts = of(model, id).ok()?.facts();
+    let mut said = flags::said(facts, chosen.model.as_ref(), chosen.thinking.as_ref(), &chosen.flags).ok()?;
+    said.others.retain(|it| !it.weakens());
+    Some(Chosen { flags: flags::words(&said.others), model: said.model, thinking: said.thinking, ..Chosen::default() })
 }
 
 /// A new tab of a known conversation keeps the explicit model and harmless flags, never its old permissions.

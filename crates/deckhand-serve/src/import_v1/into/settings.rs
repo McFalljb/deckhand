@@ -948,18 +948,6 @@ fn record_deferred_and_holds(st: &V1Settings, lost: &[Lost], report: &mut Settin
     defer(st.claude_usage_statusline.is_some() || st.claude_usage_background.is_some(), "settings.claude_usage_* (usage slice)");
     defer(st.remote_machines.is_some() || st.machines_reachable.is_some(), "settings.remote_machines / machines_reachable (machines slice)");
     defer(st.web_access.is_some() || !st.web_listen.is_empty(), "settings.web_access / web_listen (web slice)");
-    let jl = &st.job_limits;
-    let has_job_limits = jl.max_cost.is_some()
-        || jl.day.is_some()
-        || jl.week.is_some()
-        || jl.month.is_some()
-        || jl.timeout.is_some()
-        || jl.stall.is_some()
-        || jl.max_turns.is_some()
-        || jl.concurrency.is_some()
-        || jl.loop_calls.is_some()
-        || jl.fail_pause.is_some();
-    defer(!st.jobs_path.is_empty() || st.jobs_paused.is_some() || has_job_limits, "settings.jobs_* / job_limits (jobs slice)");
     defer(st.mods_enabled.is_some() || st.mods_paused.is_some() || st.mods_resumed_ts.is_some() || st.mod_allow_hide_rows.is_some(), "settings.mods_* / mod_allow_hide_rows (plugins slice)");
     defer(st.prompt_recall_enabled.is_some(), "settings.prompt_recall_enabled (retired in v2)");
 }

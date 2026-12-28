@@ -44,6 +44,8 @@ mod notice;
 mod open;
 mod panes;
 mod repair;
+mod restore;
+pub use restore::{Arrangement, Dormant, Navigation, PastChat, RestoredSession, RestoredTab, StoredDesk, brings_chat, brings_navigation, brings_session, offline_marks, stored_desk};
 mod shell;
 mod shown;
 mod sidebar;
@@ -77,8 +79,6 @@ pub use start::{atlas_tab_began, opens_again};
 use std::borrow::Cow;
 
 use deckhand_holder_wire::{ChildKey, Moment};
-#[cfg(test)]
-use deckhand_protocol::view::ShellState;
 use deckhand_protocol::{
     activity::Exit,
     caller::{AgentRole, Caller, Placement},
@@ -86,7 +86,7 @@ use deckhand_protocol::{
     id::{AgentId, ClientId, ConversationId, PaneId, ProjectId, RequestId, SessionId, TabId},
     table::Table,
     text::{HarnessId, Line, Text, Wall},
-    view::{Mark, SessionRow, TabRow, TabShows},
+    view::{Mark, SessionRow, ShellState, ShellTab, TabRow, TabShows},
 };
 use serde::{Deserialize, Serialize};
 
@@ -114,6 +114,7 @@ state! {
     pub struct Sessions {
         sessions: Kept<SessionId, Session> = "sessions",
         tabs: Kept<TabId, Tab> = "tabs",
+        dormant: Kept<TabId, Dormant> = "dormant_tabs",
         /// Without an `Exit` nobody knows how.
         exits: Live<TabId, Option<Exit>>,
         /// What the window here has in front of it stands in the session's row, but for this.
@@ -607,7 +608,23 @@ pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
     let sessions = &see.model[Sessions];
     let row = |id: TabId, tab: &Tab, session: &Session| {
         let shell = || TabShows::Shell(shell::shown(see, id));
-        let shows = tab.agent.as_ref().map_or_else(shell, |its| TabShows::Agent(agents::shown(see, id, its)));
+        let shows = match sessions.dormant.get(&id) {
+            Some(Dormant::Document { path, view }) if let Some(path) = see.file_of(path) => TabShows::Doc(deckhand_protocol::view::DocTab { view: *view, path, doc: None, compared_with: None }),
+            Some(Dormant::Atlas { page }) => TabShows::Atlas(deckhand_protocol::view::AtlasTab { page: *page }),
+            Some(item) => TabShows::Shell(ShellTab {
+                state: ShellState::NotStarted,
+                folder: match item {
+                    Dormant::Shell { folder } | Dormant::Agent { folder, .. } => see.file_of(folder),
+                    _ => None,
+                },
+                program: match item {
+                    Dormant::Agent { harness, .. } => Some(Line::cleaned(harness.as_str())),
+                    _ => None,
+                },
+                exit: None,
+            }),
+            None => tab.agent.as_ref().map_or_else(shell, |its| TabShows::Agent(agents::shown(see, id, its))),
+        };
         TabRow {
             tab: id,
             session: tab.session,

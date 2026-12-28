@@ -525,3 +525,15 @@ pub fn desk(see: &See<'_>) -> Option<DeskView> {
         back_to: at.back.map(|back| back.session).filter(is_told),
     })
 }
+
+/// Set only the stored window position, never announce a visit or start an agent.
+pub(super) fn restore(cx: &mut Cx<'_>, session: Option<SessionId>, page: Option<LeftTab>) {
+    let mut at = At { session, page: page.unwrap_or_else(sessions_page), ..At::default() };
+    if let Some(id) = session {
+        at.visits(id, cx.now().wall);
+    }
+    is_at(cx, Viewer::Window, at);
+    if let Some(id) = session {
+        has_keyboard(cx, Viewer::Window, id);
+    }
+}

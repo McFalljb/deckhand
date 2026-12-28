@@ -141,15 +141,15 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &crate::model::News) {
         if old.is_some() {
             let chat = cx.model[Sessions].chats.change(id).expect("just seen");
             chat.gone = false;
-            if chat.file != file {
-                chat.file = file;
+            if chat.file.as_ref() != Some(&file) {
+                chat.file = Some(file);
                 chat.cursor = None;
             }
         } else {
             let chat = Chat {
                 harness: its.harness.clone(),
                 account: its.account.clone(),
-                file,
+                file: Some(file),
                 folder: its.folder.clone(),
                 project: workspace::project_at(cx.model, &its.folder),
                 chosen: harness::remembered(cx.model, its),
@@ -179,7 +179,7 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &crate::model::News) {
 pub(super) struct Chat {
     pub harness: HarnessId,
     pub account: Option<Account>,
-    pub file: Place,
+    pub file: Option<Place>,
     pub folder: Place,
     pub project: Option<ProjectId>,
     pub created: Option<Wall>,
@@ -191,7 +191,7 @@ pub(super) struct Chat {
     #[serde(default)]
     pub gone: bool,
     #[serde(default)]
-    cursor: Option<Box<Cursor>>,
+    pub(super) cursor: Option<Box<Cursor>>,
 }
 impl Chat {
     pub fn verified(&self) -> bool {
@@ -201,7 +201,11 @@ impl Chat {
     pub fn needs_account(&self, model: &Model) -> bool {
         self.harness.as_str() == "claude"
             && transcripts(model).is_some_and(|files| {
-                files.iter().any(|it| it.of.harness == self.harness && it.file.name() == self.file.name() && it.of.account.as_ref().map(|it| &it.folder) != self.account.as_ref().map(|it| &it.folder))
+                files.iter().any(|it| {
+                    it.of.harness == self.harness
+                        && self.file.as_ref().is_some_and(|file| it.file.name() == file.name())
+                        && it.of.account.as_ref().map(|it| &it.folder) != self.account.as_ref().map(|it| &it.folder)
+                })
             })
     }
     pub fn pi_named(&self) -> bool {
@@ -351,7 +355,7 @@ impl Step for Found {
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Listing, Refusal>) -> Outcome<Done> {
         if self.still(cx) {
             let Listing { files, whole } = came?;
-            let prior: BTreeMap<_, _> = cx.model[Sessions].chats.iter().filter(|(_, it)| it.cursor.is_some()).map(|(id, it)| (it.file.clone(), id.clone())).collect();
+            let prior: BTreeMap<_, _> = cx.model[Sessions].chats.iter().filter(|(_, it)| it.cursor.is_some()).filter_map(|(id, it)| Some((it.file.clone()?, id.clone()))).collect();
             let next = Next { reading: self.0, files: Arc::new(files), prior: Arc::new(prior), at: 0, whole };
             next.begin(cx)?;
         }
@@ -430,7 +434,7 @@ impl Transcript {
         let row = |folder: Place, title: Title, ns: i64| Chat {
             harness: harness.clone(),
             account: account.clone(),
-            file: file.clone(),
+            file: Some(file.clone()),
             folder,
             project: None,
             chosen: None,
@@ -597,7 +601,7 @@ fn info(see: &See<'_>, id: &ConversationId) -> Result<ConversationInfoReply, Ref
         return Err(missing());
     }
     let row = chat.row(see, id);
-    let file = see.host(&chat.file).filter(|_| chat.harness.as_str() != "claude" || see.who.is_user());
+    let file = chat.file.as_ref().and_then(|file| see.host(file)).filter(|_| chat.harness.as_str() != "claude" || see.who.is_user());
     let folder = see.file(chat.folder(see.model));
     let used = live(see.model, id).and_then(|(tab, _)| shown::at(see.model, Viewer::of(see)).used(see.model[Sessions].tab(tab).ok()?.session));
     let mut block = String::new();

@@ -60,7 +60,14 @@ pub(super) enum PinnedOf {
 }
 
 fn conversation_of(model: &Model, session: SessionId) -> Option<ConversationId> {
-    harness::started(model, shown::main_agent(model, session)?)?.conversation.clone()
+    if let Some(agent) = shown::main_agent(model, session) {
+        return harness::started(model, agent)?.conversation.clone();
+    }
+    let rows = &model[Sessions];
+    rows.layout(session).ok()?.tabs.iter().find_map(|it| match rows.dormant.get(&it.tab)? {
+        super::Dormant::Agent { conversation, .. } if rows.tabs.get(&it.tab)?.stays => conversation.clone(),
+        _ => None,
+    })
 }
 fn as_listed(model: &Model, session: SessionId) -> Listed {
     conversation_of(model, session).map_or(Listed::Session(session), Listed::Conversation)

@@ -230,13 +230,20 @@ fn leave_the_queue(cx: &mut Cx<'_>, zone: &TimeZone, rules: &Rules) {
 
 impl Run {
     pub(super) fn new(job: &JobId, seen: &Seen) -> Self {
+        Self::initial(job, seen.hash(), shape(&seen.note), Phase::Waits)
+    }
+    /// A closed historical run. It owes no delivery, work or notification.
+    pub fn finished(job: &JobId, text: &str, note: &super::Note, end: End) -> Self {
+        Self { notified: true, note_updated: true, ..Self::initial(job, super::hash_of(text), shape(note), Phase::Ended(end)) }
+    }
+    fn initial(job: &JobId, note: deckhand_protocol::text::Sha256, shape: deckhand_protocol::text::Sha256, phase: Phase) -> Self {
         Self {
             job: job.clone(),
             due: None,
             despite: Despite::default(),
-            note: seen.hash(),
-            shape: shape(&seen.note),
-            phase: Phase::Waits,
+            note,
+            shape,
+            phase,
             active: None,
             directory: None,
             child: None,

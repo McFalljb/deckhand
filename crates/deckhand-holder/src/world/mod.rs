@@ -21,6 +21,7 @@ mod links;
 mod log;
 #[cfg(target_os = "macos")]
 mod responsible;
+mod service_log;
 mod start;
 mod upgrade;
 
@@ -76,11 +77,13 @@ pub(crate) struct World {
     log: Log,
     /// Has news when the system wants this process to end.
     stop: wake::Wakes,
+    child: wake::Wakes,
 }
 
 impl World {
     fn new(run_dir: &str, data_dir: &str, socket: &Path, [listener, own_lock]: [OwnedFd; 2], log: Log, given: Given) -> io::Result<Self> {
-        Ok(Self { run_dir: run_dir.into(), data_dir: data_dir.into(), links: Links::new(listener, socket, own_lock)?, kids: Kids::new()?, given, log, stop: hold::told_to_stop()? })
+        let (stop, child) = hold::signals()?;
+        Ok(Self { run_dir: run_dir.into(), data_dir: data_dir.into(), links: Links::new(listener, socket, own_lock)?, kids: Kids::new()?, given, log, stop, child })
     }
 
     /// With all that another holder had. `ours`: in this very process, so it is the children's parent.
@@ -113,6 +116,7 @@ impl World {
     fn wait(&mut self, wants: &[Readiness], until: Option<Moment>) -> Option<Vec<Readiness>> {
         let mut ready = vec![];
         let mut by = vec![poll::Want { name: None, fd: self.stop.as_fd(), read: true, write: false }];
+        by.push(poll::Want { name: Some(Source::Ends), fd: self.child.as_fd(), read: true, write: false });
         let mut by_end = vec![];
         for want in wants {
             let fd = match want.source {
@@ -155,7 +159,8 @@ impl World {
                 std::thread::sleep(Duration::from_millis(100)); // nothing would be gained by trying it all the time
             }
         }
-        self.kids.reap_strays();
+        self.child.clear();
+        self.kids.reap_strays(&mut self.log);
         match self.kids.look() {
             Ok(true) => ready.push(Readiness { source: Source::Ends, read: true, write: false }),
             Ok(false) => {}
@@ -238,7 +243,7 @@ impl LinksIo for World {
 
 impl Children for World {
     fn start(&mut self, key: ChildKey, launch: &Launch) {
-        if let Err(e) = self.kids.start(key, launch, self.given) {
+        if let Err(e) = self.kids.start(key, launch, self.given, &self.run_dir) {
             self.log.say(format_args!("child {}: {e}", key.get()));
         }
     }

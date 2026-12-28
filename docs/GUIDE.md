@@ -726,13 +726,16 @@ its record. When something that holds the run lock can't be stopped by Deckhand 
 another user's process), the card says so ("its run lock can't be freed: held by sleep (pid
 4120)"), and Delete refuses and keeps everything until that process ends.
 
-**Logs.** Everything the program prints goes to `logs/current.log` in the service's folder, with
-Deckhand's own lines: "— started pid N, spec 3f2a…" and "— exited code 1 after 4 m". The log turns
-over at 10 MiB, keeping two older ones (`current.log.1`, `.2`). **Logs** shows the end of it and
-follows it (`service_logs`). Only you and local interactive Atlas at the Mac read it there: a browser, a phone, a script,
-a job run or another machine is told "Logs are available on your Mac" (a log can hold anything the
-program prints, secrets too). The program's output is not a terminal: as under launchd, it is a
-file.
+**Logs.** Standard output and standard error share one pipe, not a terminal or a file. A separate
+writer puts the output and Deckhand's start line in `logs/current.log` in the service's folder.
+At 10 MiB it starts a new file, keeping two older files (`current.log.1` and `current.log.2`), newest first.
+A line can span two files. The writer keeps reading through updates and after the program exits,
+until the last process that inherited the pipe closes it.
+
+A full disk can stall the program when the pipe fills. The writer reports the problem in `holder.log`
+and retries for up to 30 seconds without progress. If it can't continue, the program may get a broken
+pipe and buffered output can be lost. If the writer can't open the log safely, the service won't start.
+Logs can contain secrets. **Logs** shows the end and follows it on your Mac.
 
 **Who can do what.** You, a paired browser, scripts and Atlas see services (`service_list`) and
 Start, Stop and Restart them. You and local interactive Atlas at the Mac can read logs

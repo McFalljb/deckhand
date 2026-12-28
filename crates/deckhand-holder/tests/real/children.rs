@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{OpenOptionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::time::{Duration, Instant};
 
 use deckhand_holder_wire::launch::{Launch, Role, Size};
@@ -69,7 +69,12 @@ fn a_child_is_given_what_was_asked_for_and_nothing_else() {
             let is_a_service = matches!(role, Role::Service(_));
             core.start(&mut rig, n, Launch { cwd: "/usr".into(), ..agent(role, &["about"]) });
             assert_eq!(core.until_exit(n), (Some(0), None), "{kind}: {}", core.kids[&n].text());
-            let text = if is_a_service { rig.read("data/services/a/current.log") } else { core.kids[&n].text().replace('\r', "") };
+            let text = if is_a_service {
+                rig.wait_until("the writer drained the service", |rig| rig.read("data/services/a/current.log").contains("signals="));
+                rig.read("data/services/a/current.log")
+            } else {
+                core.kids[&n].text().replace('\r', "")
+            };
             let said = said(&text);
             assert_eq!(said["open"], if is_a_service { "[0, 1, 2, 100]" } else { "[0, 1, 2]" }, "{kind}");
             assert!(!said["waits"].contains("false"), "{kind}: {}", said["waits"]);
@@ -150,33 +155,39 @@ fn a_start_that_fails_says_where_and_leaves_nothing() {
     symlink(rig.path("data/text"), place.join("current.log")).unwrap();
     fails(5, touch(its.clone()), Step::Log, libc::ELOOP);
     std::fs::remove_file(place.join("current.log")).unwrap();
+    rustix::fs::mknodat(rustix::fs::CWD, place.join("current.log"), rustix::fs::FileType::Fifo, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR, 0).unwrap();
+    fails(8, touch(its.clone()), Step::Log, libc::EINVAL);
+    std::fs::remove_file(place.join("current.log")).unwrap();
     symlink(rig.path("data/text"), place.join("run.lock")).unwrap();
     fails(6, touch(its.clone()), Step::Lock, libc::ELOOP);
+    rig.wait_until("the lock failure", |rig| rig.read("data/services/x/current.log").ends_with('\n'));
     assert_eq!(std::fs::read_to_string(place.join("current.log")).unwrap(), format!("— could not take its run lock: error {}\n", libc::ELOOP));
     std::fs::remove_file(place.join("run.lock")).unwrap();
     fails(7, Launch { argv: vec!["/no/such/program".into()], ..touch(its) }, Step::Program, libc::ENOENT);
+    rig.wait_until("the program failure", |rig| rig.read("data/services/x/current.log").contains("could not start its program"));
     let log = std::fs::read_to_string(place.join("current.log")).unwrap();
     assert!(log.ends_with(&format!("— could not start its program: error {}\n", libc::ENOENT)), "{log}");
     // the last one can still be on its way out when its end is told
     assert_eq!(rig.read("data/text"), "#!/bin/sh\n");
     assert!(!rig.path("data/ran").exists());
-    assert_eq!((rig.children(), rig.open_files()), (vec![], files));
+    rig.wait_until("the last writer ended", |rig| rig.children().is_empty());
+    assert_eq!(rig.open_files(), files);
 }
 
-/// A service's log that is a named pipe: opening it waits for somebody who reads, as a dead network makes any file wait.
+/// Waiting for another writer costs only that child, as a slow disk must too.
 fn a_start_that_hangs_costs_only_that_child() {
     let mut rig = Rig::waiting(&[("start", 1200)]);
     let mut core = Core::new(&mut rig);
     for n in [8, 9] {
         core.start(&mut rig, n, agent(Role::Stdio, &["echo"]));
     }
-    let pipe = |name: &str| {
+    let busy = |name: &str| {
         let role = service(&rig, name);
-        let path = rig.path("data/services").join(name).join("current.log");
-        rustix::fs::mknodat(rustix::fs::CWD, &path, rustix::fs::FileType::Fifo, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR, 0).unwrap();
-        (role, path)
+        let dir = std::fs::File::open(rig.path("data/services").join(name)).unwrap();
+        rustix::fs::flock(&dir, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+        (role, dir)
     };
-    let ((late, late_log), (never, _)) = (pipe("late"), pipe("never"));
+    let ((late, late_log), (never, _busy)) = (busy("late"), busy("never"));
     let start = Instant::now();
     core.spawn(1, shell(late, "echo it runs; exec sleep 60"));
     core.spawn(2, shell(never, "echo it runs"));
@@ -194,13 +205,15 @@ fn a_start_that_hangs_costs_only_that_child() {
     let (code, _) = core.upgrade(&rig.programs.holder).expect("refused");
     assert_eq!(code, deckhand_holder_wire::message::Code::Busy);
 
-    let _reads = std::fs::File::options().read(true).custom_flags(libc::O_NONBLOCK).open(late_log).unwrap();
+    drop(late_log);
     core.until("the one runs", |core| core.kids[&1].process() == Process::Running);
     rig.guard(core.kids[&1].pid());
     core.until("the other is given up", |core| core.kids[&2].process() != Process::Starting);
     assert!(matches!(core.kids[&2].process(), Process::Failed { step: Step::Time, .. }), "{:?}", core.kids[&2].process());
     assert!((1200..6000).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
-    let left = [core.kids[&9].pid(), core.kids[&1].pid()];
+    core.signal(1, libc::SIGKILL, Whom::Group);
+    assert_eq!(core.until_exit(1), (None, Some(libc::SIGKILL)));
+    let left = [core.kids[&9].pid()];
     rig.wait_until("nothing is left of it", |rig| rig.children().iter().all(|c| left.contains(c)));
 }
 

@@ -14,6 +14,9 @@ use crate::core::Core;
 use crate::rig::{Rig, agent, service, shell};
 
 pub const TESTS: &[(&str, fn())] = &[
+    ("service_log_writer_death_is_reported_while_the_service_lives", service_log_writer_death_is_reported_while_the_service_lives),
+    ("service_log_is_one_pipe_until_the_last_descendant", service_log_is_one_pipe_until_the_last_descendant),
+    ("service_log_refuses_aliases_before_exec", service_log_refuses_aliases_before_exec),
     ("receipt_fences_exec", receipt_fences_exec),
     ("receipt_survives_holder_loss_without_either_descriptor", receipt_survives_holder_loss_without_either_descriptor),
     ("receipt_distinguishes_a_detached_inheritor_from_a_later_occupant", receipt_distinguishes_a_detached_inheritor_from_a_later_occupant),
@@ -30,6 +33,7 @@ fn a_service_is_started_once_and_says_so_in_its_log() {
     // what it starts goes on after it, and has the lock too
     let pid = core.start(&mut rig, 1, shell(role.clone(), "echo out; echo err >&2; cat; sleep 60 & echo \"left $!\"; exit 3"));
     assert_eq!(core.until_exit(1), (Some(3), None));
+    rig.wait_until("the descendant was named", |rig| rig.read(log).contains("left "));
     let text = rig.read(log);
     let left = text.lines().last().unwrap().strip_prefix("left ").unwrap().parse().unwrap();
     rig.guard(left);
@@ -41,6 +45,7 @@ fn a_service_is_started_once_and_says_so_in_its_log() {
     core.spawn(2, shell(role.clone(), "echo again"));
     core.until("it is told", |core| core.kids[&2].process() != Process::Starting);
     assert_eq!(core.kids[&2].process(), Process::Failed { step: Step::Lock, errno: libc::EWOULDBLOCK });
+    rig.wait_until("the refusal was logged", |rig| rig.read(log).contains("already running"));
     assert_eq!(rig.read(log), format!("{text}— already running: another one of this service has its run lock\n"));
 
     // SAFETY: a system call with numbers only; the process is one of this test's.
@@ -98,7 +103,7 @@ fn receipted(rig: &Rig, id: u64, action: &[&str]) -> (Attempt, Launch) {
 fn receipt_fences_exec() {
     let mut rig = isolated();
     let mut core = Core::new(&mut rig);
-    assert!(core.attached.as_ref().unwrap().holder.revision >= launch::SERVICE_RECEIPT_REVISION);
+    assert!(core.attached.as_ref().unwrap().holder.revision >= launch::SERVICE_LOG_WRITER_REVISION);
     let log = "data/services/proof/current.log";
     for n in 1..=5 {
         let (attempt, mut launch) = receipted(&rig, n, &["about"]);
@@ -131,7 +136,7 @@ fn receipt_fences_exec() {
             assert_eq!(step, Step::Prepare);
         } else if n == 4 {
             assert_eq!(step, Step::Lock);
-            assert!(rig.read(log).contains("already running"));
+            rig.wait_until("the refusal was logged", |rig| rig.read(log).contains("already running"));
             assert!(matches!(attempt.read(n), Ok(Some(Decision::Prepared(_)))));
         } else {
             assert_eq!(step, Step::Program);
@@ -156,7 +161,7 @@ fn receipt_survives_holder_loss_without_either_descriptor() {
     assert_eq!(ready.pid, Pid::from_raw(pid).unwrap());
     assert_ne!(ready.born, 0);
     assert_eq!(process::life(ready.pid, ready.born), Life::Runs);
-    assert!(rig.read("data/services/proof/current.log").contains("open=[0, 1, 2, 100, 101]"));
+    rig.wait_until("the writer drained the descriptor list", |rig| rig.read("data/services/proof/current.log").contains("open=[0, 1, 2, 100, 101]"));
     let run = rig.path("data/services/proof/run.lock");
     assert!(!ready.inherited_by(ready.pid, ready.born, &run, &dir));
     for path in [run, dir.join(WITNESS)] {
@@ -170,6 +175,7 @@ fn receipt_distinguishes_a_detached_inheritor_from_a_later_occupant() {
     let (first, launch) = receipted(&rig, 1, &["leaves", "30", "in a group of its own"]);
     let leader = core.start(&mut rig, 11, launch);
     assert_eq!(core.until_exit(11), (Some(0), None));
+    rig.wait_until("the inheritor was named", |rig| rig.read("data/services/proof/current.log").lines().any(|line| line.parse::<i32>().is_ok()));
     let left = rig.read("data/services/proof/current.log").lines().find_map(|line| line.parse().ok()).unwrap();
     rig.guard(left);
     let left = Pid::from_raw(left).unwrap();
@@ -193,4 +199,82 @@ fn receipt_distinguishes_a_detached_inheritor_from_a_later_occupant() {
     assert!(other.inherited_by(later, other.born, &run, &rig.path("data/attempt-2")));
     assert!(!ready.inherited_by(later, other.born, &run, &dir));
     assert_eq!(process::life(later, other.born), Life::Runs);
+}
+
+fn service_log_is_one_pipe_until_the_last_descendant() {
+    let mut rig = isolated();
+    let mut core = Core::new(&mut rig);
+    let gate = rig.text("data/after");
+    let (_, launch) = receipted(&rig, 1, &["log-after", &gate]);
+    let log = "data/services/proof/current.log";
+    // A sparse fixture leaves only four bytes before the real boundary. Even our first line must split.
+    let old = std::fs::File::create(rig.path(log)).unwrap();
+    let limit = 10 << 20;
+    old.set_len(limit - 4).unwrap();
+    let pid = core.start(&mut rig, 1, launch);
+    assert_eq!(core.until_exit(1), (Some(0), None));
+    rig.wait_until("a descendant", |rig| rig.path("data/after-ready").exists() && old.metadata().unwrap().len() == limit && std::fs::read_to_string(rig.path(log)).is_ok_and(|s| s.contains("child=")));
+    let child = rig.read(log).split_once("child=").unwrap().1.trim().parse().unwrap();
+    rig.guard(child);
+    core.release(1);
+    assert_eq!(core.upgrade(&rig.programs.holder), None);
+    core.attach(&mut rig);
+    let (_, mut launch) = receipted(&rig, 2, &["about"]);
+    launch.argv = vec!["/bin/sh".into(), "-c".into(), "echo next".into()];
+    let next = core.start(&mut rig, 2, launch);
+    assert_eq!(core.until_exit(2), (Some(0), None));
+    rig.wait_until("both writers shared the directory", |rig| rig.read(log).ends_with("next\n"));
+    std::fs::write(gate, "").unwrap();
+    rig.wait_until("the final byte after the leader was reaped", |rig| rig.read(log).ends_with("tail\n"));
+    assert_eq!(old.metadata().unwrap().len(), limit);
+    let mut prefix = [0; 4];
+    let sealed = std::fs::File::open(rig.path(&format!("{log}.1"))).unwrap();
+    std::os::unix::fs::FileExt::read_exact_at(&sealed, &mut prefix, limit - 4).unwrap();
+    assert_eq!(prefix, "— ".as_bytes());
+    assert_eq!(rig.read(log), format!("started pid {pid}, spec abc123…\nchild={child}\n— started pid {next}, spec abc123…\nnext\ntail\n"));
+    rig.wait_until("writer reaped on EOF", |rig| {
+        core.ping();
+        rig.children().is_empty()
+    });
+}
+
+fn service_log_refuses_aliases_before_exec() {
+    let mut rig = isolated();
+    let mut core = Core::new(&mut rig);
+    let role = service(&rig, "a");
+    let outside = rig.path("data/outside");
+    std::fs::write(&outside, "untouched").unwrap();
+    for (key, name) in [(1, "current.log"), (2, "current.log.1"), (3, "current.log.2")] {
+        let alias = rig.path("data/services/a").join(name);
+        std::fs::hard_link(&outside, &alias).unwrap();
+        core.spawn(key, shell(role.clone(), "echo must-not-run"));
+        core.until("refused", |core| core.kids[&key].process() != Process::Starting);
+        assert!(matches!(core.kids[&key].process(), Process::Failed { step: Step::Log, .. }));
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "untouched");
+        std::fs::remove_file(alias).unwrap();
+        core.release(key);
+    }
+}
+
+fn service_log_writer_death_is_reported_while_the_service_lives() {
+    let mut rig = isolated();
+    let mut core = Core::new(&mut rig);
+    let (attempt, launch) = receipted(&rig, 1, &["close-locks", &rig.text("data")]);
+    let pid = core.start(&mut rig, 5, launch);
+    rig.wait_until("service closed both locks", |rig| rig.path("data/executed").exists());
+    let Some(Decision::Prepared(proof)) = attempt.read(5).unwrap() else { unreachable!() };
+    for lock in ["data/services/proof/run.lock", "data/attempt-1/witness"] {
+        flock(std::fs::File::open(rig.path(lock)).unwrap(), FlockOperation::NonBlockingLockExclusive).unwrap();
+    }
+    let writers: Vec<_> = rig.children().into_iter().filter(|child| *child != pid).collect();
+    assert_eq!(writers.len(), 1);
+    let writer = Pid::from_raw(writers[0]).unwrap();
+    process::signal(writer, libc::SIGKILL).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while !rig.log().contains("buffered output may be lost") {
+        assert!(std::time::Instant::now() < until, "writer death went unreported");
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+    assert_eq!(process::life(proof.pid, proof.born), Life::Runs);
+    assert!(!rig.log().contains("open=["));
 }

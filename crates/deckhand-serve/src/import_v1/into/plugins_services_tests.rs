@@ -13,7 +13,7 @@ use deckhand_protocol::{command::library::Inherited, id::ProjectId, which::Templ
 use serde_json::json;
 
 use super::notes::open_offline;
-use super::plugins_services::{MOD_STATE_FILE, PluginPackageStatus, SERVICES_FILE, SETUP_TEMPLATES_FILE, StagedSetupTemplates, import_plugins_services_and_templates};
+use super::plugins_services::{MOD_STATE_FILE, PluginPackageStatus, SERVICES_FILE, SETUP_TEMPLATES_FILE, StagedSetupTemplates, import_plugins_services_and_templates, stage_setup_templates};
 use crate::import_v1::{Places, read, switch::VerifiedStage};
 
 struct Fixture {
@@ -268,4 +268,117 @@ fn unreadable_mod_state_services_and_setup_templates_fail_closed_and_are_named()
     assert_eq!(unapproved[0].hold, UnapprovedHold::User);
     assert_eq!(plugins::approved_count(reopened.model()), 0);
     assert_eq!(services::total_count(reopened.model()), 0);
+}
+
+#[test]
+fn malformed_mod_with_plugin_toml_directory_is_held_without_aborting_healthy_mods() {
+    let fx = Fixture::new();
+
+    // Malformed mod: valid mod.toml PLUS a directory named `plugin.toml/` containing a file.
+    let bad_dir = fx.data.join("mods/bad-dir");
+    fs::create_dir_all(bad_dir.join("plugin.toml")).unwrap();
+    fs::write(bad_dir.join("mod.toml"), sample_mod_toml("bad-dir")).unwrap();
+    fs::write(bad_dir.join("plugin.toml/nested.txt"), "conflict\n").unwrap();
+
+    // Healthy sibling mod must still import cleanly.
+    let good_dir = fx.data.join("mods/good-one");
+    fs::create_dir_all(&good_dir).unwrap();
+    fs::write(good_dir.join("mod.toml"), sample_mod_toml("good-one")).unwrap();
+
+    let v1 = read::read(&fx.places[0]);
+    let stage = fx.make_stage(&v1, 1);
+    let report = import_plugins_services_and_templates(&stage, &BTreeMap::new()).unwrap();
+
+    assert_eq!(report.held.get("plugin:bad-dir").map(String::as_str), Some("mods/bad-dir"));
+    assert!(report.names.iter().any(|n| n == "mods/bad-dir"));
+    assert!(!stage.path().join("plugins/bad-dir").exists());
+
+    assert_eq!(report.plugins_imported.len(), 1);
+    assert_eq!(report.plugins_imported[0].id, "good-one");
+    assert!(stage.path().join("plugins/good-one/plugin.toml").is_file());
+}
+
+#[test]
+fn template_name_with_only_zero_width_chars_is_rejected_after_line_cleaned() {
+    let fx = Fixture::new();
+    fs::write(
+        fx.data.join(SETUP_TEMPLATES_FILE),
+        json!({
+            "v": 1,
+            "templates": [
+                {
+                    "id": "zw-only",
+                    "rev": 1,
+                    "name": "\u{200b}\u{feff}",
+                    "harness": "pi",
+                    "model": "",
+                    "selections": []
+                },
+                {
+                    "id": "healthy",
+                    "rev": 1,
+                    "name": "Clean Name",
+                    "harness": "pi",
+                    "model": "\u{200b}",
+                    "selections": []
+                }
+            ],
+            "links": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let v1 = read::read(&fx.places[0]);
+    let stage = fx.make_stage(&v1, 1);
+    let report = import_plugins_services_and_templates(&stage, &BTreeMap::new()).unwrap();
+
+    assert!(report.skipped_templates.iter().any(|s| s.what == "zw-only" && s.why.contains("invalid template name")));
+    assert!(report.names.iter().any(|n| n == SETUP_TEMPLATES_FILE));
+    assert_eq!(report.templates_staged, 1);
+
+    let staged: StagedSetupTemplates = serde_json::from_slice(&fs::read(stage.path().join(SETUP_TEMPLATES_FILE)).unwrap()).unwrap();
+    assert_eq!(staged.rows.len(), 1);
+    assert_eq!(staged.rows[0].name.as_str(), "Clean Name");
+    assert!(!staged.rows[0].name.as_str().trim().is_empty());
+    assert!(staged.rows[0].model.is_none(), "zero-width-only model must normalize to None");
+}
+
+#[test]
+fn stage_pathname_swap_refuses_plugin_and_template_writes_outside_pinned_stage_fd() {
+    let fx = Fixture::new();
+    let mod_dir = fx.data.join("mods/alpha");
+    fs::create_dir_all(&mod_dir).unwrap();
+    fs::write(mod_dir.join("mod.toml"), sample_mod_toml("alpha")).unwrap();
+    fs::write(
+        fx.data.join(SETUP_TEMPLATES_FILE),
+        json!({
+            "v": 1,
+            "templates": [{"id": "writer", "rev": 1, "name": "Writer", "harness": "pi", "model": "", "selections": []}],
+            "links": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let v1 = read::read(&fx.places[0]);
+    let stage = fx.make_stage(&v1, 1);
+
+    // Swap the stage pathname to a symlink pointing outside the verified stage dir AFTER stage verification!
+    let stage_path = stage.path().to_path_buf();
+    let moved_aside = fx.data.join("v2.moved-aside");
+    let outside = fx._temp.path().join("outside-target");
+    fs::create_dir_all(&outside).unwrap();
+    fs::rename(&stage_path, &moved_aside).unwrap();
+    std::os::unix::fs::symlink(&outside, &stage_path).unwrap();
+
+    // Direct template staging refuses and writes ZERO bytes outside.
+    let mut rep = super::plugins_services::PluginsServicesReport::default();
+    assert!(stage_setup_templates(&stage, &BTreeMap::new(), &mut rep).is_err());
+    assert!(!outside.join(SETUP_TEMPLATES_FILE).exists());
+
+    // Full import also refuses and writes ZERO bytes outside.
+    assert!(import_plugins_services_and_templates(&stage, &BTreeMap::new()).is_err());
+    assert!(!outside.join("plugins").exists());
+    assert!(!outside.join(SETUP_TEMPLATES_FILE).exists());
 }

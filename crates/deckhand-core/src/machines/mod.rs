@@ -688,7 +688,7 @@ pub fn begin_pair_with_identity(cx: &mut Cx<'_>, peer: MachineId, peer_key: Publ
     let key = PairKey { local: self_id, peer };
     {
         let state = &cx.model[Machines];
-        pairing::check_capacity(&state.records, peer)?;
+        pairing::check_capacity(&state.records, &state.pending, peer)?;
         pairing::check_peer_reservation(&state.records, &state.pending, peer, peer_key, Some(&key))?;
         if pairing::name_taken(&state.records, &state.pending, clean.as_str(), Some(peer)) {
             return Err(Refusal::new(ErrorCode::AlreadyExists, format!("A machine is already called {clean}.")));
@@ -749,7 +749,7 @@ fn preflight_offer(model: &Model, offer: &PairOffer, responder_key: PublicKey) -
     if state.pending.has_unread() || state.records.has_unread() || state.pending.get(&key).is_some_and(|p| p.side != PairSide::Responder || p.peer_key != Some(offer.initiator_key)) {
         return Err(Refusal::new(ErrorCode::AlreadyExists, "Another pairing owns this identity, or its record cannot be read."));
     }
-    pairing::check_capacity(&state.records, key.peer)?;
+    pairing::check_capacity(&state.records, &state.pending, key.peer)?;
     pairing::check_peer_reservation(&state.records, &state.pending, key.peer, offer.initiator_key, Some(&key))?;
     pairing::check_pending_capacity(&state.pending, &key)?;
     if matches!(state.removed.find(&key.peer), Some(Err(_))) {
@@ -852,7 +852,7 @@ pub fn commit_pair_local(cx: &mut Cx<'_>, handle: &PairHandle, commit: PairCommi
 
     {
         let state = &cx.model[Machines];
-        pairing::check_capacity(&state.records, commit.responder_machine)?;
+        pairing::check_capacity(&state.records, &state.pending, commit.responder_machine)?;
         pairing::check_peer_reservation(&state.records, &state.pending, commit.responder_machine, commit.responder_key, Some(&handle.key))?;
         if pairing::name_taken(&state.records, &state.pending, pending.name.as_str(), Some(handle.key.peer)) {
             return Err(Refusal::new(ErrorCode::AlreadyExists, format!("A machine is already called {}.", pending.name)));
@@ -914,7 +914,7 @@ pub fn commit_pair_remote(cx: &mut Cx<'_>, handle: &PairHandle, expected_removal
 
     let final_name = {
         let state = &cx.model[Machines];
-        pairing::check_capacity(&state.records, peer)?;
+        pairing::check_capacity(&state.records, &state.pending, peer)?;
         pairing::check_peer_reservation(&state.records, &state.pending, peer, peer_key, Some(&handle.key))?;
         if pairing::name_taken(&state.records, &state.pending, pending.name.as_str(), Some(peer)) {
             pairing::pick_responder_name(&state.records, &state.pending, &pending.name, peer)

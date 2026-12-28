@@ -201,10 +201,11 @@ pub fn target_taken(records: &Kept<MachineId, Record>, pending: &Kept<PairKey, P
     None
 }
 
-/// Validates capacity before adding a new paired machine record.
-pub fn check_capacity(records: &Kept<MachineId, Record>, machine: MachineId) -> Result<(), Refusal> {
-    if records.get(&machine).is_none() && records.len() >= MACHINES_MAX {
-        return Err(Refusal::new(ErrorCode::TooLarge, format!("There are {MACHINES_MAX} paired machines already, and no more.")));
+/// Validates combined capacity (`paired + awaiting`) before admitting or committing a new paired machine record.
+pub fn check_capacity(records: &Kept<MachineId, Record>, pending: &Kept<PairKey, PendingPair>, machine: MachineId) -> Result<(), Refusal> {
+    let awaiting = pending.iter().filter(|(_, p)| p.stage == PairStage::NeedsPairing).count();
+    if records.get(&machine).is_none() && records.len() + awaiting >= MACHINES_MAX {
+        return Err(Refusal::new(ErrorCode::TooLarge, format!("There are {MACHINES_MAX} machines already, and no more.")));
     }
     Ok(())
 }

@@ -1302,3 +1302,46 @@ fn awaiting_pairing_refuses_connect_auth_and_sync_until_genuinely_paired() {
     assert_eq!(paired.how.target().map(Line::as_str), Some("alice@lab.local"));
     assert!(outbound_peer(t.a.model(), t.id_b).is_some());
 }
+
+#[test]
+fn responder_pairing_respects_combined_paired_and_awaiting_capacity() {
+    use crate::machines::{AwaitingPairing, MACHINES_MAX, PairOffer, add_awaiting_pairing};
+
+    let mut t = TwoCores::new();
+    enable_reachable(&mut t.b, &mut t.win_b);
+
+    // Fill 63 awaiting-pairing slots on responder `b`.
+    t.b.commits(|cx| {
+        for i in 0..(MACHINES_MAX - 1) {
+            add_awaiting_pairing(cx, AwaitingPairing { name: format!("Box {i}"), target: format!("u@box-{i}.local"), os: Some(line("linux")), arch: Some(line("x86_64")) })?;
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    // Accept an incoming offer at 63 awaiting (allowed), then fill the 64th awaiting slot before remote commit.
+    let offer = PairOffer {
+        initiator_attempt: 1,
+        initiator_machine: t.id_a,
+        initiator_key: t.key_a,
+        initiator_name: line("Peer A"),
+        initiator_addresses: vec![],
+        initiator_os: line("linux"),
+        initiator_arch: line("x86_64"),
+        initiator_version: Some(line("0.33.0")),
+        initiator_managed: false,
+        initiator_runs_without_login: None,
+    };
+    let (remote, commit) = t.b.commits(|cx| accept_pair_offer(cx, offer.clone(), t.key_b, &[line("100.64.0.9:7434")])).unwrap();
+    t.b.commits(|cx| add_awaiting_pairing(cx, AwaitingPairing { name: "Box 63".into(), target: "u@box-63.local".into(), os: Some(line("linux")), arch: Some(line("x86_64")) })).unwrap();
+
+    // Committing the responder pairing at 64 awaiting must refuse cleanly with TooLarge (never panic with 65 > 64!).
+    let err = t.b.tries(|cx| commit_pair_remote(cx, &remote, commit.responder_removal_rev)).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::TooLarge);
+    assert!(record_of(t.b.model(), t.id_a).is_none());
+
+    // A brand-new incoming offer at 64 awaiting is also refused immediately by accept_pair_offer with TooLarge.
+    let other_offer = PairOffer { initiator_machine: MachineId([0xEE; 8]), initiator_key: PublicKey([0x77; 32]), ..offer };
+    let err2 = t.b.tries(|cx| accept_pair_offer(cx, other_offer, t.key_b, &[line("100.64.0.9:7434")])).unwrap_err();
+    assert_eq!(err2.code(), ErrorCode::TooLarge);
+}

@@ -140,7 +140,7 @@ pub fn stage_in_unit(cx: &mut Cx<'_>, v1: &V1, report: &mut MachinesImportReport
         }
         let os = map_v1_os(&entry.os, &mut report.warnings);
         let arch = map_v1_arch(&entry.arch, &mut report.warnings);
-        match machines::add_awaiting_pairing(cx, AwaitingPairing { name: entry.name.clone(), target: entry.target.clone(), os, arch }) {
+        match machines::add_awaiting_pairing(cx, AwaitingPairing { name: safe_name.clone(), target: entry.target.clone(), os, arch }) {
             Ok(row) => {
                 report.imported.push(ImportedMachine { v1_no: entry.no, machine: row.machine, name: row.name, target: sanitize_for_report(row.target.as_str()), os: row.os, arch: row.arch });
             }
@@ -176,6 +176,9 @@ pub fn verify_snapshot(expected: &MachinesSnapshot, actual: &MachinesSnapshot, r
         let Some(row) = actual.awaiting.iter().find(|r| r.machine == item.machine) else {
             return Err(io::Error::other(format!("missing awaiting-pairing machine {}", item.name)));
         };
+        if row.name.as_str().contains(['?', '#']) {
+            return Err(io::Error::other(format!("unsanitized machine display name in staged store: {}", row.machine)));
+        }
         if row.name != item.name || row.target.as_str() != item.target || row.os != item.os || row.arch != item.arch {
             return Err(io::Error::other(format!("awaiting-pairing machine {} drifted after reload", item.name)));
         }

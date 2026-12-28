@@ -150,12 +150,22 @@ fn go_back_restores_rewritten_profiles_preserves_v1_and_is_idempotent_across_cra
     assert!(go_back(&h.places, gen1, &mut sys).is_err(), "go_back must refuse while a process runs");
     sys.live.clear();
 
-    // Inject a crash during go_back (after profile write, before record save) and retry idempotently!
-    switch::FAULT.set(Some((1, libc::ENOSPC)));
+    // 1. Crash BEFORE durable rollback intent (checkpoint 0): phase stays Active and ZERO profiles are touched!
+    switch::FAULT.set(Some((0, libc::ENOSPC)));
+    let pre_err = go_back(&h.places, gen1, &mut sys).unwrap_err();
+    assert_eq!(pre_err.raw_os_error(), Some(libc::ENOSPC));
+    switch::FAULT.set(None);
+    assert_eq!(fs::read(&h.profile_path).unwrap(), rewritten_bytes, "no profile may be modified before durable RolledBack");
+
+    // 2. Crash AFTER durable rollback intent is saved, mid-profile-restore (checkpoint 2):
+    //    `may_start_core` MUST refuse so v2 can NEVER start with partially restored profiles!
+    switch::FAULT.set(Some((2, libc::ENOSPC)));
     let fault_err = go_back(&h.places, gen1, &mut sys).unwrap_err();
     assert_eq!(fault_err.raw_os_error(), Some(libc::ENOSPC));
     switch::FAULT.set(None);
+    assert!(may_start_core(&h.places, &mut sys).is_err(), "v2 must refuse startup after crash mid-profile-restore");
 
+    // 3. Retry go_back completes the interrupted restore cleanly!
     let rep = go_back(&h.places, gen1, &mut sys).unwrap();
     assert_eq!(rep.generation, gen1);
     assert!(!rep.already_rolled_back);
@@ -339,4 +349,149 @@ fn take_over_refuses_unchanged_active_v2_and_real_home_guard_panics() {
     let outside = Path::new("/home/not-a-fixture");
     let ok = h._temp.path();
     assert!(std::panic::catch_unwind(|| Places::new(outside, Folders { data: ok.into(), run: ok.into() }, vec![], &ok.join("scratch"))).is_err());
+}
+
+#[test]
+fn profile_backup_and_restore_confine_targets_and_refuse_symlinked_parents() {
+    let h = BackHome::new();
+    let mut sys = DummySystem::default();
+    let gen1 = initial_switch_to_v2(&h, &mut sys);
+
+    // 1. Unconfined path outside approved harness profile roots is refused at backup time.
+    let outside_profile = h.main_dir.join("notes/secret.md");
+    fs::create_dir_all(outside_profile.parent().unwrap()).unwrap();
+    let orig = b"original secret\n";
+    let rewritten = b"rewritten secret\n";
+    fs::write(&outside_profile, rewritten).unwrap();
+    assert!(record_profile_backup(&h.places[0], gen1, &outside_profile, orig, rewritten).is_err());
+
+    // 2. Tampering a backup manifest to point at an unconfined user file with matching rewritten hash is refused by go_back.
+    let legit_orig = fs::read(&h.profile_path).unwrap();
+    let legit_rewritten = b"rewritten worker\n";
+    let mut entry = record_profile_backup(&h.places[0], gen1, &h.profile_path, &legit_orig, legit_rewritten).unwrap();
+    fs::write(&h.profile_path, legit_rewritten).unwrap();
+    fs::write(&outside_profile, legit_rewritten).unwrap();
+    let manifest_path = h.data.join(format!("backups/profiles-{gen1}/manifest.json"));
+    let orig_manifest = fs::read(&manifest_path).unwrap();
+    entry.target = outside_profile.clone();
+    fs::write(&manifest_path, serde_json::to_vec(&json!({"entries": [entry]})).unwrap()).unwrap();
+    assert!(go_back(&h.places, gen1, &mut sys).is_err(), "tampered unconfined target must be refused");
+    assert_eq!(fs::read(&outside_profile).unwrap(), legit_rewritten, "unconfined target must remain untouched");
+    fs::write(&manifest_path, orig_manifest).unwrap();
+
+    // 3. Replacing parent directory `instructions/agents` with a symlink after backup is refused by go_back!
+    let agents_dir = h.main_dir.join("instructions/agents");
+    let redirected = h._temp.path().join("redirected-agents");
+    fs::create_dir_all(&redirected).unwrap();
+    fs::write(redirected.join("worker.md"), legit_rewritten).unwrap();
+    fs::rename(&agents_dir, h.main_dir.join("instructions/agents.real")).unwrap();
+    std::os::unix::fs::symlink(&redirected, &agents_dir).unwrap();
+    assert!(go_back(&h.places, gen1, &mut sys).is_err(), "symlinked parent directory must be refused");
+    assert_eq!(fs::read(redirected.join("worker.md")).unwrap(), legit_rewritten, "redirected file must never be overwritten");
+}
+
+#[test]
+fn missing_v2_core_db_fails_closed_for_both_keep_v2_and_take_over() {
+    let h = BackHome::new();
+    let mut sys = DummySystem::default();
+    let gen1 = initial_switch_to_v2(&h, &mut sys);
+    go_back(&h.places, gen1, &mut sys).unwrap();
+
+    // Add a v1 FORGOTTEN.md entry and delete `v2/core.db` while leaving the `v2/` directory inode intact.
+    fs::write(h.main_dir.join("memory/FORGOTTEN.md"), "- never drop this forgotten note\n").unwrap();
+    fs::remove_file(h.data.join("v2/core.db")).unwrap();
+
+    let state = inspect_return(&h.places, &mut sys).unwrap();
+    assert!(matches!(state.status, ReturnStatus::NeedsChoice { phase: Phase::RolledBack, has_v2_store: true, .. }));
+
+    // keep_v2 must FAIL CLOSED (never silently skip carry_forgotten or mark Active on missing core.db!).
+    let keep_err = keep_v2(&h.places, &state.report, &mut sys).unwrap_err();
+    assert!(keep_err.to_string().contains("core.db"), "unexpected keep_v2 error: {keep_err}");
+    assert!(may_start_core(&h.places, &mut sys).is_err(), "v2 must stay paused after missing core.db refusal");
+
+    // take_over_from_v1 must ALSO FAIL CLOSED (never treat missing prior core.db as zero forgotten prints!).
+    let take_err = take_over_from_v1(&h.places, &state.report, 16 << 20, &mut sys, |_, _| Ok(())).unwrap_err();
+    assert!(take_err.to_string().contains("core.db"), "unexpected take_over error: {take_err}");
+}
+
+#[test]
+fn failed_takeover_in_started_phase_remains_recoverable_via_retry_keep_v2_or_go_back() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Sub-scenario A: failed takeover (unreadable FORGOTTEN.md leaves Phase::Started) -> repair -> retry take_over_from_v1.
+    {
+        let h = BackHome::new();
+        let mut sys = DummySystem::default();
+        let gen1 = initial_switch_to_v2(&h, &mut sys);
+        {
+            let mut core = open_offline(&h.places[0], h.data.join("v2/core.db")).unwrap();
+            core.try_unit(|cx| {
+                cx.lasts();
+                memory::brings_forgotten(cx, "prior v2 forgotten before failed takeover", None);
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+        }
+        go_back(&h.places, gen1, &mut sys).unwrap();
+        let forgotten_path = h.main_dir.join("memory/FORGOTTEN.md");
+        fs::write(&forgotten_path, "- v1 forgotten after repair\n").unwrap();
+        fs::set_permissions(&forgotten_path, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let state = inspect_return(&h.places, &mut sys).unwrap();
+        assert!(take_over_from_v1(&h.places, &state.report, 16 << 20, &mut sys, |_, _| Ok(())).is_err());
+
+        // Repair FORGOTTEN.md: phase is Started with prior v2/ intact -> inspect_return offers NeedsChoice (not stranded!).
+        fs::set_permissions(&forgotten_path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(may_start_core(&h.places, &mut sys).is_err(), "jobs/services stay paused while Started");
+        let after_fail = inspect_return(&h.places, &mut sys).unwrap();
+        assert!(matches!(after_fail.status, ReturnStatus::NeedsChoice { phase: Phase::Started, default_choice: ReturnChoice::TakeOverFromV1, has_v2_store: true, jobs_and_services_paused: true, .. }));
+
+        let retried = take_over_from_v1(&h.places, &after_fail.report, 16 << 20, &mut sys, |_, _| Ok(())).unwrap();
+        assert_eq!(retried.forgotten_from_v2, 1);
+        assert_eq!(retried.forgotten_from_v1, 1);
+        assert!(retried.kept_v2.is_some());
+        let permit = may_start_core(&h.places, &mut sys).unwrap().expect("retried takeover activates");
+        drop(permit);
+    }
+
+    // Sub-scenario B: failed takeover (Phase::Started) -> repair -> user chooses keep_v2 instead!
+    {
+        let h = BackHome::new();
+        let mut sys = DummySystem::default();
+        let gen1 = initial_switch_to_v2(&h, &mut sys);
+        go_back(&h.places, gen1, &mut sys).unwrap();
+        let forgotten_path = h.main_dir.join("memory/FORGOTTEN.md");
+        fs::write(&forgotten_path, "- carried by keep_v2 after failed takeover\n").unwrap();
+
+        let state = inspect_return(&h.places, &mut sys).unwrap();
+        // Simulate populate failing AFTER stop::stop durably wrote Phase::Started.
+        let err =
+            take_over_from_v1(&h.places, &state.report, 16 << 20, &mut sys, |_, _| Err(deckhand_protocol::error::Refusal::new(ErrorCode::BadArguments, "injected populate failure"))).unwrap_err();
+        assert!(err.to_string().contains("injected populate failure"));
+
+        let after_fail = inspect_return(&h.places, &mut sys).unwrap();
+        assert!(matches!(after_fail.status, ReturnStatus::NeedsChoice { phase: Phase::Started, has_v2_store: true, .. }));
+        let kept = keep_v2(&h.places, &after_fail.report, &mut sys).unwrap();
+        assert!(!kept.already_active);
+        let permit = may_start_core(&h.places, &mut sys).unwrap().expect("keep_v2 after Started activates cleanly");
+        drop(permit);
+        let live = open_offline(&h.places[0], h.data.join("v2/core.db")).unwrap();
+        assert_eq!(memory::may_be_saved(live.model(), &Whose::Of(Owner::Everyone), "carried by keep_v2 after failed takeover").unwrap_err().code(), ErrorCode::Forgotten);
+    }
+
+    // Sub-scenario C: failed takeover (Phase::Started) -> user chooses go_back cleanly.
+    {
+        let h = BackHome::new();
+        let mut sys = DummySystem::default();
+        let gen1 = initial_switch_to_v2(&h, &mut sys);
+        go_back(&h.places, gen1, &mut sys).unwrap();
+        let state = inspect_return(&h.places, &mut sys).unwrap();
+        assert!(take_over_from_v1(&h.places, &state.report, 16 << 20, &mut sys, |_, _| { Err(deckhand_protocol::error::Refusal::new(ErrorCode::BadArguments, "injected failure")) }).is_err());
+        let after_fail = inspect_return(&h.places, &mut sys).unwrap();
+        let rep = go_back(&h.places, after_fail.report.generation, &mut sys).unwrap();
+        assert!(rep.v2_preserved);
+        let rolled = inspect_return(&h.places, &mut sys).unwrap();
+        assert!(matches!(rolled.status, ReturnStatus::NeedsChoice { phase: Phase::RolledBack, has_v2_store: true, .. }));
+    }
 }

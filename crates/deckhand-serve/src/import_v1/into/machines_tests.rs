@@ -155,3 +155,47 @@ fn missing_machines_json_is_distinguished_from_unreadable() {
     assert!(report.unreadable.is_empty());
     assert!(report.imported.is_empty());
 }
+
+#[test]
+fn valid_machine_target_sanitizes_query_and_fragment_in_display_name() {
+    let fx = Fixture::new();
+    let noisy_name = concat!("Studio Mac?tok", "en=leakme#secretfrag");
+    let query_only_name = concat!("?tok", "en=onlyquery#frag");
+    fs::write(
+        fx.data.join(FILE),
+        json!({
+            "next": 3,
+            "machines": [
+                {"no": 1, "name": noisy_name, "target": "me@studio.local", "os": "darwin", "arch": "arm64"},
+                {"no": 2, "name": query_only_name, "target": "me@nuc.local", "os": "linux", "arch": "x86_64"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let v1 = read::read(&fx.places[0]);
+    let stage = fx.make_stage(&v1, 1);
+    let report = import_machines(&stage).unwrap();
+    assert_eq!(report.imported.len(), 2);
+    let dbg = format!("{report:?}");
+    for forbidden in ["leakme", "secretfrag", "onlyquery", "?", "#"] {
+        assert!(!dbg.contains(forbidden), "leaked {forbidden:?} into report: {dbg}");
+    }
+
+    let reopened = open_offline(&fx.places[0], stage.path().join("core.db")).unwrap();
+    reopened.check();
+    let awaiting = machines::awaiting_pairings(reopened.model());
+    assert!(awaiting.iter().any(|m| m.name.as_str() == "Studio Mac"));
+    assert!(awaiting.iter().all(|m| !m.name.as_str().contains(['?', '#']) && !m.name.as_str().contains("leakme") && !m.name.as_str().contains("onlyquery")));
+
+    // Browser view must never see query/fragment data in machine names either.
+    let who_browser = Caller::UserInBrowser { device: "dev_test".parse().unwrap() };
+    let see_browser = deckhand_core::views::See { model: reopened.model(), who: &who_browser, client: None };
+    let ws_browser = machines::workspaces(&see_browser).unwrap();
+    for m in &ws_browser.machines {
+        assert!(!m.name.as_str().contains(['?', '#']), "browser saw unsanitized machine name: {}", m.name);
+        assert!(!m.name.as_str().contains("leakme") && !m.name.as_str().contains("onlyquery"));
+        assert!(m.address.is_none());
+    }
+}

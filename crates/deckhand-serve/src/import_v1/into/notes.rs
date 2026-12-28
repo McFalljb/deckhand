@@ -282,11 +282,21 @@ pub fn carry_forgotten(places: &Places, v1: &V1, v2_store: &Path) -> io::Result<
 }
 
 /// Reads only the forgotten fingerprints from an earlier v2 store via a private read-only scratch copy,
-/// never mutating `prev_dir`.
+/// never mutating `prev_dir`. Fails closed if `prev_dir/core.db` is missing or not a regular file so
+/// prior forgotten fingerprints can never be silently dropped.
 pub(in crate::import_v1) fn read_previous_forgotten(places: &Places, prev_dir: &Path) -> io::Result<Vec<Forgotten>> {
     safe(prev_dir);
-    if !present(&prev_dir.join("core.db"))? {
-        return Ok(Vec::new());
+    let db = prev_dir.join("core.db");
+    safe(&db);
+    let meta = match db.symlink_metadata() {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(io::Error::other(format!("previous v2 store is missing core.db at {}; refusing to drop prior forgotten prints", prev_dir.display())));
+        }
+        Err(e) => return Err(e),
+    };
+    if meta.is_symlink() || !meta.is_file() {
+        return Err(io::Error::other(format!("previous v2 store core.db is not a regular file at {}", prev_dir.display())));
     }
     Ok(read_previous_v2(places, prev_dir)?.forgotten)
 }

@@ -12,10 +12,11 @@
 //!   `service.toml`) are named and held fail-closed — NEVER treated as empty.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::Path;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path};
 use std::sync::{Arc, Mutex};
 
 use deckhand_core::engine::Cx;
@@ -25,7 +26,7 @@ use deckhand_core::services;
 use deckhand_files::package::{FileInfo, FileList, Package};
 use deckhand_files::read::Of;
 use deckhand_files::tree::TreeLimits;
-use deckhand_files::write::{Lasts, write_atomic};
+use deckhand_files::write::{self, Sync as WriteSync};
 use deckhand_protocol::{
     command::library::{Inherited, TemplateRow, ToolChoice},
     error::Refusal,
@@ -33,7 +34,10 @@ use deckhand_protocol::{
     text::{HarnessId, Line, Sha256, Wall},
     which::{TemplatePlace, Yes},
 };
+use rustix::fs::{Mode, OFlags};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256 as Sha256Hasher};
 
 use super::machines::sanitize_for_report;
 use super::notes;
@@ -306,8 +310,9 @@ fn prepare_mods(data_root: &Path, v1: &V1, report: &mut PluginsServicesReport) -
         }
 
         let mod_toml_rel = format!("mods/{id}/mod.toml");
-        if pkg.contents("mod.toml").is_some() && pkg.contents("plugin.toml").is_some() {
-            report.unreadable.push(Lost { what: source_rel.clone(), why: "mod folder contains both mod.toml and plugin.toml".into() });
+        let has_plugin_toml_conflict = pkg.files().iter().any(|(rel, _)| rel == "plugin.toml" || rel.starts_with("plugin.toml/"));
+        if pkg.contents("mod.toml").is_some() && has_plugin_toml_conflict {
+            report.unreadable.push(Lost { what: source_rel.clone(), why: "mod folder contains both mod.toml and a conflicting plugin.toml entry".into() });
             push_unique(&mut report.names, source_rel.clone());
             report.held.insert(format!("plugin:{id}"), source_rel);
             continue;
@@ -347,7 +352,15 @@ fn prepare_mods(data_root: &Path, v1: &V1, report: &mut PluginsServicesReport) -
             list_entries.push((dest_rel.clone(), *info));
             transformed_files.insert(dest_rel, (bytes, mode));
         }
-        let transformed_list = FileList::new(list_entries).map_err(|e| io::Error::other(e.to_string()))?;
+        let transformed_list = match FileList::new(list_entries) {
+            Ok(list) => list,
+            Err(why) => {
+                report.unreadable.push(Lost { what: source_rel.clone(), why: sanitize_for_report(&why.to_string()) });
+                push_unique(&mut report.names, source_rel.clone());
+                report.held.insert(format!("plugin:{id}"), source_rel);
+                continue;
+            }
+        };
         let transformed_hash = transformed_list.hash();
 
         // Check existing `<data dir>/plugins/<id>/` BEFORE staging: matching hash untouched, mismatch NEVER overwritten!
@@ -418,36 +431,112 @@ fn prepare_mods(data_root: &Path, v1: &V1, report: &mut PluginsServicesReport) -
     Ok(prepared)
 }
 
-/// Writes one validated plugin package into `<stage>/plugins/<id>/` and verifies its Package hash
-/// and `plugin.toml` byte identity. Never writes outside `stage_root`.
-fn write_staged_plugin(stage_root: &Path, item: &PreparedMod) -> io::Result<()> {
-    let plugins_dir = stage_root.join("plugins");
-    safe(&plugins_dir);
-    if !plugins_dir.try_exists()? {
-        fs::DirBuilder::new().mode(0o700).create(&plugins_dir)?;
+fn ensure_private_subdir(parent: BorrowedFd<'_>, name: &str, expected_dev: u64, euid: u32, must_be_new: bool) -> io::Result<File> {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid relative directory component"));
     }
-    let dest = plugins_dir.join(&item.id);
-    safe(&dest);
-    if dest.symlink_metadata().is_ok() {
-        return Err(io::Error::other(format!("stage plugin directory already exists: {}", dest.display())));
+    match rustix::fs::mkdirat(parent, name, Mode::RWXU) {
+        Ok(()) => {}
+        Err(Errno::EXIST) if !must_be_new => {}
+        Err(e) => return Err(e.into()),
     }
-    fs::DirBuilder::new().mode(0o700).create(&dest)?;
-    for (rel, (bytes, mode)) in &item.files {
-        let target = dest.join(rel);
-        safe(&target);
-        if let Some(parent) = target.parent()
-            && parent != dest
-            && !parent.try_exists()?
-        {
-            fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
+    let fd = rustix::fs::openat(parent, name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
+    let dir = File::from(fd);
+    let meta = dir.metadata()?;
+    if !meta.is_dir() || meta.uid() != euid || (meta.mode() & 0o077) != 0 || meta.dev() != expected_dev {
+        return Err(io::Error::other(format!("staged directory failed ownership/mode/device verification: {name}")));
+    }
+    Ok(dir)
+}
+
+fn normal_rel_components(rel: &str) -> io::Result<Vec<&str>> {
+    let mut parts = Vec::new();
+    for comp in Path::new(rel).components() {
+        match comp {
+            Component::Normal(c) => {
+                let s = c.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 plugin path"))?;
+                if s.is_empty() || s == "." || s == ".." {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid plugin path component"));
+                }
+                parts.push(s);
+            }
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "plugin path must be relative with normal components")),
         }
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(*mode).custom_flags(libc::O_NOFOLLOW).open(&target)?;
-        io::Write::write_all(&mut file, bytes)?;
     }
-    let verified = Package::read(&dest, PACKAGE_LIMITS, Of::Copy).map_err(|e| io::Error::other(format!("staged plugin verification failed for {}: {e}", item.id)))?;
-    if verified.hash().0 != item.package_hash {
+    if parts.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty plugin file path"));
+    }
+    Ok(parts)
+}
+
+/// Writes one validated plugin package into `<stage>/plugins/<id>/` exclusively through the pinned
+/// stage directory descriptor (`openat` / `mkdirat` / `O_NOFOLLOW`), and verifies its `Package` hash
+/// via fd-relative readback without ever re-resolving the stage pathname.
+fn write_staged_plugin(stage: &VerifiedStage<'_>, item: &PreparedMod) -> io::Result<()> {
+    let stage_fd = stage.verify_stage_dir()?;
+    let stage_dev = stage.stage_dev();
+    let euid = rustix::process::geteuid().as_raw();
+
+    let plugins_dir = ensure_private_subdir(stage_fd, "plugins", stage_dev, euid, false)?;
+    let dest_dir = ensure_private_subdir(plugins_dir.as_fd(), &item.id, stage_dev, euid, true)?;
+
+    for (rel, (bytes, mode)) in &item.files {
+        let parts = normal_rel_components(rel)?;
+        let (file_name, parents) = parts.split_last().expect("non-empty");
+        let mut cur_owned: Option<File> = None;
+        for &parent in parents {
+            let base = cur_owned.as_ref().map_or_else(|| dest_dir.as_fd(), AsFd::as_fd);
+            cur_owned = Some(ensure_private_subdir(base, parent, stage_dev, euid, false)?);
+        }
+        let parent_fd = cur_owned.as_ref().map_or_else(|| dest_dir.as_fd(), AsFd::as_fd);
+        let file_mode = if (*mode & 0o111) != 0 { Mode::RWXU } else { Mode::RUSR | Mode::WUSR };
+        let fd = rustix::fs::openat(parent_fd, *file_name, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC, file_mode)?;
+        let mut file = File::from(fd);
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.nlink() != 1 || meta.uid() != euid || meta.dev() != stage_dev {
+            return Err(io::Error::other(format!("staged plugin file failed identity check: {rel}")));
+        }
+        file.write_all(bytes)?;
+        write::sync(&file, WriteSync::InOrder)?;
+    }
+
+    // Re-read every staged file exclusively through the pinned `dest_dir` fd and verify the exact Package hash.
+    let mut verified_entries: Vec<(String, FileInfo)> = Vec::with_capacity(item.files.len());
+    for (rel, (expected_bytes, _)) in &item.files {
+        let parts = normal_rel_components(rel)?;
+        let (file_name, parents) = parts.split_last().expect("non-empty");
+        let mut cur_owned: Option<File> = None;
+        for &parent in parents {
+            let base = cur_owned.as_ref().map_or_else(|| dest_dir.as_fd(), AsFd::as_fd);
+            let fd = rustix::fs::openat(base, parent, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
+            let dir = File::from(fd);
+            let meta = dir.metadata()?;
+            if !meta.is_dir() || meta.uid() != euid || meta.dev() != stage_dev {
+                return Err(io::Error::other(format!("staged plugin parent drifted on readback: {parent}")));
+            }
+            cur_owned = Some(dir);
+        }
+        let parent_fd = cur_owned.as_ref().map_or_else(|| dest_dir.as_fd(), AsFd::as_fd);
+        let fd = rustix::fs::openat(parent_fd, *file_name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
+        let file = File::from(fd);
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.nlink() != 1 || meta.uid() != euid || meta.dev() != stage_dev {
+            return Err(io::Error::other(format!("staged plugin file drifted on readback: {rel}")));
+        }
+        let mut readback = Vec::with_capacity(expected_bytes.len());
+        file.take((expected_bytes.len() as u64).saturating_add(1)).read_to_end(&mut readback)?;
+        if readback != *expected_bytes {
+            return Err(io::Error::other(format!("staged plugin file contents diverged on readback: {rel}")));
+        }
+        let hash: [u8; 32] = Sha256Hasher::digest(&readback).into();
+        let is_executable = (meta.mode() & 0o111) != 0;
+        verified_entries.push((rel.clone(), FileInfo { is_executable, size: readback.len() as u64, hash }));
+    }
+    let verified_list = FileList::new(verified_entries).map_err(|e| io::Error::other(format!("staged plugin verification failed for {}: {e}", item.id)))?;
+    if verified_list.hash().0 != item.package_hash {
         return Err(io::Error::other(format!("staged plugin hash mismatch for {}", item.id)));
     }
+    let _ = stage.verify_stage_dir()?;
     Ok(())
 }
 
@@ -801,8 +890,8 @@ pub fn stage_setup_templates(stage: &VerifiedStage<'_>, project_ids: &BTreeMap<P
             push_unique(&mut report.names, SETUP_TEMPLATES_FILE.into());
             continue;
         };
-        let clean_name = sanitize_for_report(tpl.name.trim());
-        if clean_name.is_empty() || clean_name.len() > TEMPLATE_NAME_MAX {
+        let cleaned_name = Line::cleaned(&sanitize_for_report(tpl.name.trim()));
+        if cleaned_name.as_str().trim().is_empty() || cleaned_name.as_str().len() > TEMPLATE_NAME_MAX {
             report.skipped_templates.push(SkippedTemplate { what: sanitize_for_report(&tpl.id), why: "invalid template name".into() });
             push_unique(&mut report.names, SETUP_TEMPLATES_FILE.into());
             continue;
@@ -820,8 +909,8 @@ pub fn stage_setup_templates(stage: &VerifiedStage<'_>, project_ids: &BTreeMap<P
             }
         }
         history_choices.insert((template_id.clone(), rev), choices.clone());
-        let model = (!tpl.model.trim().is_empty()).then(|| Line::cleaned(&sanitize_for_report(tpl.model.trim())));
-        staged.rows.push(TemplateRow { template: template_id.clone(), rev, name: Line::cleaned(&clean_name), harness, model, choices });
+        let model = Some(Line::cleaned(&sanitize_for_report(tpl.model.trim()))).filter(|m| !m.as_str().trim().is_empty());
+        staged.rows.push(TemplateRow { template: template_id.clone(), rev, name: cleaned_name, harness, model, choices });
         rev_by_v1_id.insert(tpl.id.clone(), (template_id, rev));
     }
 
@@ -886,14 +975,12 @@ pub fn stage_setup_templates(stage: &VerifiedStage<'_>, project_ids: &BTreeMap<P
     report.templates_staged = staged.rows.len();
     report.template_links_staged = staged.links.len();
     if !staged.rows.is_empty() {
-        let dest = stage.path().join(SETUP_TEMPLATES_FILE);
-        safe(&dest);
         let bytes = serde_json::to_vec_pretty(&staged).map_err(io::Error::other)?;
         if bytes.len() > 1024 * 1024 {
             return Err(io::Error::other("staged setup-templates.json exceeds 1 MiB limit"));
         }
-        write_atomic(&dest, &bytes, 0o600, Lasts::PowerCut).map_err(io::Error::other)?;
-        let readback: StagedSetupTemplates = serde_json::from_slice(&fs::read(&dest)?).map_err(io::Error::other)?;
+        let readback_bytes = stage.write_file_noreplace(SETUP_TEMPLATES_FILE, &bytes)?;
+        let readback: StagedSetupTemplates = serde_json::from_slice(&readback_bytes).map_err(io::Error::other)?;
         if readback != staged {
             return Err(io::Error::other("staged setup-templates.json failed readback verification"));
         }
@@ -971,7 +1058,7 @@ pub fn import_plugins_services_and_templates(stage: &VerifiedStage<'_>, project_
     for idx in accepted_mods {
         let item = &prepared[idx];
         if item.status == PluginPackageStatus::Staged {
-            write_staged_plugin(stage.path(), item)?;
+            write_staged_plugin(stage, item)?;
         }
     }
     // Stage native `setup-templates.json` into `<stage>/setup-templates.json`.

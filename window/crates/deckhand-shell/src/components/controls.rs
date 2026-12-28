@@ -285,7 +285,7 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             vec![],
             spacing_methods()
                 .into_iter()
-                .chain([method("frame", "Round a sidebar or work pane against its divider, without taking space from its contents.", vec![one_of("surface", &["sidebar", "work"])])])
+                .chain([method("frame", "Round a sidebar or the work area without taking space from its contents. Only work has an outline.", vec![one_of("surface", &["sidebar", "work"])])])
                 .collect(),
             |mut built| {
                 let mut panel = built.themed(|said, cx| {
@@ -294,8 +294,9 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                     let frame = said.text("frame");
                     let ground = if frame.as_deref() == Some("work") { p.bg.base } else { p.bg.panel };
                     spaced(said, v_flex().size_full().min_h_0().bg(ground.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)), cx)
+                        .when(frame.as_deref() == Some("sidebar"), |panel| panel.rounded(kit.radius_md()).overflow_hidden())
                 })?;
-                if built.text("frame").is_some() {
+                if built.text("frame").as_deref() == Some("work") {
                     panel = panel.children(built.request.take_children()?);
                     panel = built.themed(|_, cx| deckhand_kit::pane_frame(panel, cx))?;
                 }

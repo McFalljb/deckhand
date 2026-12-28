@@ -1,7 +1,7 @@
 // The agent sidebar while it is shut: a slim column at the right edge of the session, with what waits in
 // it for this session alone. It is the work's own, so a page over the work (Jobs, Mods, Atlas) covers it.
 
-import { Icon, Panel, Row, Stack, Text, Tooltip } from "deckhand-ui";
+import { Icon, IconButton, Panel, Row, Stack, Text, Tooltip } from "deckhand-ui";
 import { run } from "deckhand";
 import { sidebarGround } from "../sidebar/ground.js";
 import { agentsOf, clock, crewOf, crewState, currentSession, inFront, kindOf, panelKind, shellFacts, shellsOf, todosOf } from "../inspector/model.js";
@@ -55,8 +55,10 @@ export function railNotices(s) {
   return [...(items.length > 0 ? items : [none]), { id: "all", label: "All notifications…", section: "Deckhand", on: () => run("notifications") }];
 }
 
+export const railToggle = () => IconButton.new("rail-open", "panel-right", "Show the agent sidebar, ⌥⌘B").variant("ghost").on_click(() => run("toggle_right"));
+
 /** @param {NonNullable<ReturnType<typeof railOf>>} at @param {() => void} bell */
-export function rail(at, colors, bell, integrated = false) {
+export function rail(at, colors, bell, integrated = false, home = false) {
   const open = () => run("toggle_right");
   /** @type {(id: string, icon: string, label: string, count: string | number, ink: any, go: () => void) => any} */
   const item = (id, icon, label, count, ink, go) =>
@@ -69,17 +71,17 @@ export function rail(at, colors, bell, integrated = false) {
         .child(Stack.new().spacing("xxs").align("center").child(Icon.new(icon).ink(ink)).when(Boolean(count), (el) => el.child(Text.new(String(count)).size("xs").ink(ink)))),
     );
   const crew = [at.working > 0 && `${at.working} working`, at.waiting > 0 && `${at.waiting} waiting`].filter(Boolean).join(", ") || (at.crew > 0 ? `${at.crew} finished` : "none");
-  const toggle = item("rail-open", "panel-right", "Show the agent sidebar, ⌥⌘B", "", "secondary", open);
   const icons = sidebarGround(colors, true)
     .spacing("xs")
     .inset("xs", "sm")
-    .when(!integrated, (el) => el.child(toggle))
+    .when(!integrated, (el) => el.child(railToggle()))
     .child(item("rail-bell", "bell", at.unread > 0 ? `Notifications of this session, ${at.unread} unread` : "Notifications of this session", at.unread, at.unread > 0 ? "accent" : "secondary", bell))
     .child(item("rail-asks", "inbox", at.asks > 0 ? `Action items, ${at.asks} open` : "Action items, none open", at.asks, at.asks > 0 ? "warning" : "secondary", open))
     .child(item("rail-todos", "list-checks", at.todos > 0 ? `Todos, ${at.done} of ${at.todos} done` : "Todos, none", at.todos > 0 ? `${at.done}/${at.todos}` : "", "secondary", open))
     .child(item("rail-crew", "users", `Subagents, ${crew}`, at.working + at.waiting, at.waiting > 0 ? "warning" : at.working > 0 ? "info" : "secondary", open))
     .child(item("rail-shells", "terminal", at.running > 0 ? `Background shells, ${at.running} running` : "Background shells, none running", at.running, at.running > 0 ? "info" : "secondary", open));
   return Stack.new().spacing("none").flex_none().w(WIDTH).h_full()
-    .when(integrated, (el) => el.child(Row.new().flex_none().h(45).justify("center").child(toggle)))
+    // Atlas spans the rail, so it already draws the toggle in its own title row.
+    .when(integrated && !home, (el) => el.child(Row.new().flex_none().h(45).justify("center").child(railToggle())))
     .child(Panel.new().frame("sidebar").flex_1().min_h_0().child(icons));
 }

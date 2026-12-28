@@ -18,7 +18,7 @@ import {
 } from "./model.js";
 import { NewTab } from "./new_tab.js";
 import { Notices } from "./notices.js";
-import { rail, railNotices, railOf } from "./rail.js";
+import { rail, railNotices, railOf, railToggle } from "./rail.js";
 import { follow, reopen, send } from "./send.js";
 
 const HEADER = 45; // The shared window row ends where the pane outlines begin.
@@ -109,17 +109,18 @@ export default class Work extends View {
     this.colors = colors;
     this.tabRadius = radius.md;
     const session = this.session.value;
-    // on the window's own ground: the panes have theirs
-    const work = Stack.new().spacing("none").flex_1().min_w_0().h_full();
+    // One outline encloses the notices and the entire pane tree, below the shared title.
+    const column = Stack.new().spacing("none").flex_1().min_w_0().h_full();
+    const work = Panel.new().frame("work").spacing("none").flex_1().min_h_0();
     const notices = this.notices.render(session, session && this.focusedTab());
-    if (session && !session.home) work.child(this.header(session));
-    if (!session && this.integrated.value) work.child(Stack.new().h(HEADER).flex_none());
-    if (notices) work.child(notices).child(Divider.new());
+    if (session && !session.home) column.child(this.header(session));
+    if (!session && this.integrated.value) column.child(Stack.new().h(HEADER).flex_none());
+    if (notices) work.child(notices);
     const [note, commit] = [this.ideNote.value, this.ideCommit.value];
     if (commit) work.child(this.commitDiff(commit));
     else if (note) work.child(EmptyState.new(note.title).icon("replace").description(note.text).action(Button.new("note-explorer").label("Show the explorer").on_click(() => setUi({ ide_tab: "tree" }))));
     else work.child(session ? this.panes(session) : deck(this.sessions.value, (what) => void this.close(what)));
-    work.child(this.renameForm()).child(this.handoff.render()).child(this.unsentComments()).child(this.adding.appDialog()).child(this.adding.fileDialog()).child(this.menus.render());
+    column.child(work).child(this.renameForm()).child(this.handoff.render()).child(this.unsentComments()).child(this.adding.appDialog()).child(this.adding.fileDialog()).child(this.menus.render());
     const shut = session && this.rail.value;
     const row = div()
       .flex_1()
@@ -127,8 +128,8 @@ export default class Work extends View {
       .w_full()
       .flex()
       .flex_row()
-      .child(work)
-      .children(shut ? [div().flex_none().w(1).h_full(), rail(shut, this.colors, () => this.menus.show("notices", () => railNotices(store.getState())), !session.home && this.integrated.value)] : []);
+      .child(column)
+      .children(shut ? [div().flex_none().w(1).h_full(), rail(shut, this.colors, () => this.menus.show("notices", () => railNotices(store.getState())), this.integrated.value, session.home)] : []);
     return Area.new(session?.home ? "atlas" : this.place.value.dock ? "dock" : "none")
       .size_full()
       .when(session?.home === true, (it) => it.child(this.atlasBar(session)))
@@ -154,6 +155,7 @@ export default class Work extends View {
       IconButton.new("atlas-new-tab", "plus", "New tab").variant("ghost").on_click(() => this.menus.show("newTab", () => this.newTabs(session, pane, true))),
       IconButton.new("session-menu", "ellipsis", "Session actions").variant("ghost").on_click(() => this.menus.show("session", () => this.sessionActions(this.session.value))),
       IconButton.new("inspect-ui", "inspector", "Inspect UI").variant("ghost").on_click(() => run("inspect_ui")),
+      ...(this.integrated.value && this.rail.value ? [railToggle()] : []),
     );
   }
 
@@ -387,7 +389,7 @@ export default class Work extends View {
     const zoomed = tree?.zoomed ? panes.find((pane) => pane.id === tree.zoomed) : null;
     const shown = (pane) => this.pane(session, pane, panes.length > 1);
     let content;
-    if (panes.length === 0) content = Panel.new().frame("work").child(this.takesDrops(session, null, this.emptySet(session)));
+    if (panes.length === 0) content = this.takesDrops(session, null, this.emptySet(session));
     else if (zoomed || panes.length === 1 || !tree?.layout) content = shown(zoomed ?? this.focusedPane());
     else content = this.split(tree.layout, (id) => shown(panes.find((pane) => pane.id === id)));
     return Stack.new().spacing("none").flex_1().min_h_0().w_full().child(content);
@@ -410,7 +412,8 @@ export default class Work extends View {
         this.drag = twice ? null : { split: node.split, share };
         if (twice) void send({ type: "set_split", split: node.split, ratio: 0.5 });
         cx.notify();
-      });
+      })
+      .child(Divider.new().vertical(right));
     return div()
       .id(`split-${node.split}`)
       .size_full()
@@ -460,17 +463,16 @@ export default class Work extends View {
       .flex()
       .flex_col()
       .when(!focused, (box) => box.on_mouse_down("left", () => void send({ type: "focus_pane", pane: pane.id })))
-      .child(Panel.new().frame("work")
-        .children(this.strip(session, pane, focused, front))
-        .child(
-          div()
-            .id(`body-${pane.id}`)
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .overflow_hidden()
-            .child(front ? content : this.takesDrops(session, pane, content)),
-        ));
+      .children(this.strip(session, pane, focused, front))
+      .child(
+        div()
+          .id(`body-${pane.id}`)
+          .flex_1()
+          .min_h_0()
+          .w_full()
+          .overflow_hidden()
+          .child(front ? content : this.takesDrops(session, pane, content)),
+      );
   }
 
   /**
@@ -537,7 +539,7 @@ export default class Work extends View {
     if (session.home && tabs.length + mods.length === 0) return [];
     const small = (id, icon, label) => IconButton.new(`${id}-${pane.id}`, icon, label).variant("ghost").size("sm");
     const strip = Row.new()
-      .h(STRIP)
+      .h(STRIP + 1) // keep the former divider's point in the strip, not the terminal
       .flex_none()
       .inset("xs", "none")
       .spacing("xxs")
@@ -560,7 +562,7 @@ export default class Work extends View {
         this.menus.show("newTab", () => this.newTabs(session, pane, focused));
       })))
       .child(small("tab-menu", "ellipsis", "Tab actions").on_click(() => this.menus.show("pane", () => this.paneActions(pane.id))));
-    return [strip, Divider.new()];
+    return [strip];
   }
 
   /** The `⋯` of a strip, by what is so when it is asked: what its tab in front has, and the pane. @returns {import("./menu.js").Item[]} */

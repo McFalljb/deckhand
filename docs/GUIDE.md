@@ -64,8 +64,9 @@ On desktop, **⌘B** collapses the Bridge to a narrow strip of icons. Use **Show
 or press **⌘B** again to expand it. Atlas, Search, Projects, Fleet, Notifications
 and Settings stay within reach. Hover over an icon for its name or a shortened session title
 to read it in full. In two-line rows, the status appears below the title so more of the name fits.
-The Bridge, IDE drawer, work panes and Inspector start below the title bar, each with a rounded
-outline. The gaps between them keep their full drag area. Navigation icons keep their individual colors. In Ghostty, Atlas has a teal mark and casts a soft glow onto the header and
+Below the title bar, the Bridge, IDE drawer and Inspector have softly shaded backgrounds and
+rounded corners. One outline surrounds Work, including notices and split panes. The gaps between
+panes keep their full drag area. Navigation icons keep their individual colors. In Ghostty, Atlas has a teal mark and casts a soft glow onto the header and
 sidebars, outside the work area. Dialog headers pick up the theme accent, while Dry Docks keeps its own color.
 Drag a column divider to resize it; double-click to reset its width.
 

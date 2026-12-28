@@ -1394,6 +1394,39 @@ mod window {
         assert!(rows[0].bounds().bottom() <= rows[1].bounds().top() && rows[1].bounds().bottom() <= rows[2].bounds().top(), "each on its own");
     }
 
+    #[test]
+    fn a_narrow_browser_shows_what_the_user_is_answering_above_the_buttons() {
+        let site = "https://documentation.development-preview.services.example.org:8443";
+        let file = "project-archive-and-release-checklist.zip";
+        for (report, message, answer) in [
+            (Report::Permission(1 << 2 | 1 << 12, site.into()), format!("{site} wants to use your camera and microphone"), json!({"type":"browser_permission", "tab_id":9, "allow":true})),
+            (Report::DownloadAsks { id: 4, suggested: file.into() }, format!("https://a.b wants to download {file}"), json!({"type":"browser_download", "tab_id":9, "download_id":4, "op":"allow"})),
+            (
+                Report::Dialog { kind: 2, message: "Name this project".into(), default_text: "Harbor".into(), origin: "https://a.b".into() },
+                "https://a.b says: Name this project".into(),
+                json!({"type":"browser_dialog", "tab_id":9, "ok":true, "text":"Harbor"}),
+            ),
+        ] {
+            let mut s = Shown::new(false);
+            let pane = s.pane.clone();
+            let width = 260.0;
+            s.d.cx.update(|cx| {
+                pane.update(cx, |pane, cx| {
+                    pane.width = Some(width);
+                    cx.notify();
+                })
+            });
+            s.d.say(9, report);
+            let texts = s.texts();
+            let request = texts.iter().find(|t| t.text() == message.as_str()).unwrap_or_else(|| panic!("missing {message}"));
+            let at = request.bounds();
+            assert!(request.visible() && at.left() >= px(0.0) && at.right() <= px(width) && at.size.height > px(24.0), "{message}: {at:?}");
+            s.wait(1000); // past the bar's click guard, on the virtual clock
+            s.click(point(px(width - 30.0), at.bottom() + px(18.0)));
+            assert_eq!(s.commands(), [answer], "{message}");
+        }
+    }
+
     // However narrow the pane and long the names, the whole origin is over the button that allows it.
     #[test]
     fn an_upload_shows_all_of_where_it_goes() {

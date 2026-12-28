@@ -27,8 +27,8 @@ use crate::text::{self, one_line, origin};
 const PAGE_CONTEXT: &str = "BrowserPage";
 /// A wheel's step, in the px Chromium scrolls by.
 const WHEEL_STEP: f32 = 40.0;
-/// The upload bar's list of files scrolls beyond this height.
-const FILES_HEIGHT: f32 = 160.0;
+/// Long requests and upload lists scroll rather than covering the whole page.
+const BAR_CONTENT_HEIGHT: f32 = 160.0;
 const PROMPT: usize = 2;
 const ALERT: usize = 0;
 
@@ -672,13 +672,6 @@ fn cursor(kind: i32) -> CursorStyle {
     }
 }
 
-/// An address's origin. A long one loses its start: its end names the site.
-fn tail(address: &str) -> String {
-    let from = one_line(&origin(address));
-    let at = from.ceil_char_boundary(from.len().saturating_sub(48));
-    if at > 0 { format!("…{}", &from[at..]) } else { from }
-}
-
 fn size_text(bytes: i64) -> String {
     match bytes {
         n if n >= 1 << 20 => format!("{:.1} MB", n as f64 / f64::from(1 << 20)),
@@ -729,9 +722,27 @@ impl BrowserView {
         self.row(id, cx).child(Self::dot(tone, cx)).child(div().flex_1().min_w_0().truncate().child(read(text)))
     }
 
-    /// "<origin> wants to …"
-    fn wants(&self, id: &'static str, from: &str, asks: String, cx: &App) -> gpui_kit::Stateful<Div> {
-        self.row(id, cx).child(Self::dot(Tone::Warning, cx)).child(div().flex_none().child(read(tail(from)))).child(div().flex_1().min_w_0().truncate().child(read(asks)))
+    /// The whole request precedes the decision. Neither an input nor a long origin can push the buttons off the right edge.
+    fn request(&self, id: &'static str, message: String, actions: Div, cx: &App) -> gpui_kit::Stateful<Div> {
+        let spacing = cx.kit().spacing();
+        self.row(id, cx)
+            .h_auto()
+            .max_h(px(BAR_CONTENT_HEIGHT))
+            .overflow_y_scroll()
+            .flex_col()
+            .py(px(spacing.xs))
+            .gap(px(spacing.xs))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .w_full()
+                    .items_start()
+                    .gap(px(spacing.sm))
+                    .child(div().pt(px(spacing.sm)).child(Self::dot(Tone::Warning, cx)))
+                    .child(div().flex_1().min_w_0().whitespace_normal().child(message.clone()).test_text(message)),
+            )
+            .child(actions.flex().flex_none().w_full().items_center().justify_end().gap(px(spacing.sm)))
     }
 
     /// Who wants to send files, and where to: the whole origin, on as many lines as it takes, over the
@@ -778,7 +789,7 @@ impl BrowserView {
             .flex_none()
             .flex_col()
             .w_full()
-            .max_h(px(FILES_HEIGHT))
+            .max_h(px(BAR_CONTENT_HEIGHT))
             .overflow_y_scroll()
             .px(px(spacing.md))
             .py(px(spacing.xs))
@@ -869,7 +880,7 @@ impl BrowserView {
         }
         if let Some(d) = &b.dialog {
             let leave = d.kind > PROMPT;
-            let field = self.fields.as_ref().filter(|_| d.kind == PROMPT).map(|f| div().flex_none().w(px(240.0)).child(Input::new(&f.prompt).accessibility_label("Answer")));
+            let field = self.fields.as_ref().filter(|_| d.kind == PROMPT).map(|f| div().flex_1().min_w_0().child(Input::new(&f.prompt).accessibility_label("Answer")));
             let (no, yes) = match d.kind {
                 3 => ("Stay", "Leave"),
                 4 => ("Stay", "Reload"),
@@ -877,26 +888,22 @@ impl BrowserView {
             };
             let answer = |id: &'static str, label, ok, cx: &Context<Self>| Button::new(id).label(label).on_click(cx.listener(move |view, _, _, cx| view.answer_dialog(ok, cx)));
             debug_assert!(leave == (yes != "OK"));
-            bars.push(
-                self.bar("browser-dialog", Tone::Warning, dialog_text(d.kind, &d.message, &d.origin, &page.url), cx)
-                    .children(field)
-                    .when(d.kind != ALERT, |bar| bar.child(answer("browser-dialog-cancel", no, false, cx)))
-                    .child(answer("browser-dialog-ok", yes, true, cx).primary()),
-            );
+            let actions = div().children(field).when(d.kind != ALERT, |bar| bar.child(answer("browser-dialog-cancel", no, false, cx))).child(answer("browser-dialog-ok", yes, true, cx).primary());
+            bars.push(self.request("browser-dialog", dialog_text(d.kind, &d.message, &d.origin, &page.url), actions, cx));
         }
         if let Some((bits, from)) = &b.permission {
-            bars.push(
-                self.wants("browser-permission", from, format!("wants to {}", permission_phrase(*bits)), cx)
-                    .child(self.does("browser-permission-block", "Block", "browser_permission", json!({ "allow": false }), cx))
-                    .child(self.does("browser-permission-allow", "Allow", "browser_permission", json!({ "allow": true }), cx).primary()),
-            );
+            let message = format!("{} wants to {}", text::spelled_out(&origin(from)), permission_phrase(*bits));
+            let actions = div()
+                .child(self.does("browser-permission-block", "Block", "browser_permission", json!({ "allow": false }), cx))
+                .child(self.does("browser-permission-allow", "Allow", "browser_permission", json!({ "allow": true }), cx).primary());
+            bars.push(self.request("browser-permission", message, actions, cx));
         }
         if let Some((id, name)) = &b.ask {
-            bars.push(
-                self.wants("browser-download-ask", &page.url, format!("wants to download {}", one_line(name)), cx)
-                    .child(self.does("browser-download-block", "Block", "browser_download", json!({ "download_id": id, "op": "block" }), cx))
-                    .child(self.does("browser-download-allow", "Allow", "browser_download", json!({ "download_id": id, "op": "allow" }), cx).primary()),
-            );
+            let message = format!("{} wants to download {}", text::spelled_out(&origin(&page.url)), text::spelled_out(name));
+            let actions = div()
+                .child(self.does("browser-download-block", "Block", "browser_download", json!({ "download_id": id, "op": "block" }), cx))
+                .child(self.does("browser-download-allow", "Allow", "browser_download", json!({ "download_id": id, "op": "allow" }), cx).primary());
+            bars.push(self.request("browser-download-ask", message, actions, cx));
         }
         let tabs = self.tabs.read(cx);
         if let Some((who, files, to)) = page.upload_words() {

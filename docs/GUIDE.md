@@ -1700,6 +1700,8 @@ A browser tab shows a web page (Chromium, inside Deckhand). The bar above the pa
   it. A `file:` address opens this way (or with **Open link in new tab**) only from a `file:` page.
 - **A page asking for notifications, your location, the camera or the microphone** gets a bar:
   **Allow** or **Block**, for this time only (nothing is remembered per site yet).
+  In a narrow pane, the site and its request wrap above the buttons. This also applies to
+  download requests and questions from the page.
 - **When the page crashes** a bar says so; **Reload** brings it back.
 - **DevTools** (⋯, **View ▸ Developer tools**, or Inspect in the right-click menu) opens
   Chromium's DevTools for the page in a window of its own.

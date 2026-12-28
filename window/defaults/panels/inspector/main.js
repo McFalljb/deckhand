@@ -157,9 +157,8 @@ export default class Inspector extends View {
     return Stack.new()
       .flex_none()
       .child(
-        Row.new().h(44).inset("sm", "none").spacing("sm")
-          .child(IconButton.new("inspector-close", "panel-right", "Hide the agent sidebar, ⌥⌘B").variant("ghost").on_click(() => run("toggle_right")))
-          .child(Text.new("Inspector").weight("semibold").flex_1().min_w_0()),
+        Row.new().h(44).inset("sm", "none")
+          .child(IconButton.new("inspector-close", "panel-right", "Hide the agent sidebar, ⌥⌘B").variant("ghost").on_click(() => run("toggle_right"))),
       )
       .child(Divider.new());
   }

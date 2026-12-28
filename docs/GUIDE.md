@@ -121,8 +121,8 @@ Where there isn't a project override, **Edit** opens the shared setting or confi
 
 ### Monitor Crew
 
-Open the **Inspector** on the right with **⌥⌘B** or **Show Inspector** at the right of the
-project title bar. Close it with **Hide Inspector** or ⌥⌘B. In a narrow window it opens
+Use the sidebar icon at the top right or press **⌥⌘B** to show or hide the agent sidebar
+(the **Inspector**). In a narrow window it opens
 as a sheet; press Esc to close it.
 **Inspect UI** in the title bar is different: it [annotates Deckhand's interface](#inspect-ui).
 

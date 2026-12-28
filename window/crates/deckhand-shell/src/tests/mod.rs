@@ -619,7 +619,9 @@ fn the_window_writes_down_how_long_it_takes() {
     });
     let commands = now(&mut rig)["commands"].take();
     assert_eq!(commands.as_array().unwrap().len(), 2, "{commands}");
-    assert_eq!((&commands[0]["type"], &commands[0]["count"], &commands[0]["slow_count"]), (&json!("setup.open"), &json!(1), &json!(0)));
+    // Unlike the injected window sample, this one includes real scheduling time.
+    let slow = u64::from(commands[0]["last_ms"].as_f64().unwrap() > 50.);
+    assert_eq!((&commands[0]["type"], &commands[0]["count"], &commands[0]["slow_count"]), (&json!("setup.open"), &json!(1), &json!(slow)));
     assert_eq!((&commands[1]["type"], &commands[1]["last_ms"], &commands[1]["slow_count"]), (&json!("window"), &json!(57.), &json!(1)));
     // a script gets the same
     let tree = rig.tree("own");

@@ -3119,6 +3119,8 @@ until the connection returns. If the host terminal is wider than the phone, swip
 to read the rest of a line. Vertical swipes still scroll the terminal history.
 
 New installations start with the **Deckhand Signature** look and **Dark** appearance.
+Signature uses brass for selections and primary actions, and teal for links. In Light mode,
+white cards sit on a pale slate canvas.
 
 - **Mode**: System (follows macOS), Light or Dark.
 - **Theme**: Deckhand Signature, Standard, Warm or Ghostty. The window, the terminals and the editor follow

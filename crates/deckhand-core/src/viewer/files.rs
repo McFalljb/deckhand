@@ -23,7 +23,7 @@ use super::{
 use crate::{
     docs::{self, Docs},
     engine::{
-        Cx, Handle, Outcome, Step,
+        Cx, GivenUp, Handle, Outcome, Step,
         io::{
             Effect, Outside, Pool, Work,
             files::{Kind as FileKindOnDisk, SignIn},
@@ -102,6 +102,12 @@ impl Where {
             Self::Files(_) => None,
         }
     }
+    fn existing(&self, cx: &Cx<'_>) -> Option<SessionId> {
+        match self {
+            Self::Session(id) => Some(*id),
+            Self::Files(of) => sessions::existing_files(cx.model, of),
+        }
+    }
     fn ensure(self, cx: &mut Cx<'_>) -> Result<SessionId, Refusal> {
         match self {
             Self::Session(id) => cx.model[Sessions].session(id).map(|_| id),
@@ -142,6 +148,7 @@ fn destination(cx: &Cx<'_>, session: Option<SessionId>, file: &Place) -> Result<
 
 #[derive(Debug, Clone, PartialEq)]
 struct Opening {
+    ticket: Option<(SessionId, u64)>,
     to: Where,
     root: Place,
     named: Place,
@@ -172,15 +179,33 @@ impl Opening {
         let view = if as_page { DocView::Page } else { DocView::Editor };
         let behind = !(cx.caller.is_user() || matches!(cx.caller, Caller::Script {}));
         let in_ide = cx.caller.is_user() && sessions::desk(&cx.see()).is_some_and(|desk| desk.left_tab == LeftTab::Files);
-        let was = to.session().and_then(|id| {
+        let was = to.existing(cx).and_then(|id| {
             cx.model[Viewer].pages.iter().find_map(|(tab, page)| (page.file == named && page.view == view && cx.model[Sessions].tab(*tab).is_ok_and(|row| row.session == id)).then_some(*tab))
         });
-        Self { to, root, named, was, view, position: Position::default(), preview: None, behind, in_ide }
+        Self { ticket: None, to, root, named, was, view, position: Position::default(), preview: None, behind, in_ide }
+    }
+    fn reserve(&mut self, cx: &mut Cx<'_>) -> Result<(), Refusal> {
+        if let Some(id) = self.to.existing(cx) {
+            self.ticket = Some((id, sessions::begin_open(cx, id)?));
+        }
+        Ok(())
+    }
+    fn release(&self, cx: &mut Cx<'_>) -> Result<(), Refusal> {
+        if let Some((id, ticket)) = self.ticket {
+            sessions::finish_open(cx, id, ticket)?;
+        }
+        Ok(())
     }
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
         target(cx, self.to.session(), &self.named)
     }
     fn ready(&self, cx: &mut Cx<'_>, real: Place) -> Result<(SessionId, Side, Page), Refusal> {
+        if let Some((id, ticket)) = self.ticket {
+            sessions::check_open(cx, id, ticket)?;
+            if self.to.existing(cx) != Some(id) {
+                return Err(stale());
+            }
+        }
         if self.was.is_some_and(|tab| cx.model[Viewer].pages.get(&tab).is_none_or(|page| page.file != real)) {
             return Err(stale());
         }
@@ -198,6 +223,7 @@ impl Opening {
     }
     fn place(self, cx: &mut Cx<'_>, session: SessionId, side: Side, page: Page) -> Result<(TabReply, bool), Refusal> {
         let (tab, already) = show(cx, session, side, page, self.preview.is_some(), self.behind)?;
+        self.release(cx)?;
         if (!self.behind || !already) && self.position != Position::default() {
             self.position.go(cx, tab);
         }
@@ -205,6 +231,9 @@ impl Opening {
     }
 }
 impl Step for Opening {
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
+        let _ = self.release(cx);
+    }
     type Came = (Place, bool);
     type Reply = TabReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<TabReply> {
@@ -226,7 +255,12 @@ impl Step for Opening {
                     UnsavedFate::Discard => docs::discard(cx, doc),
                 };
                 if waits {
-                    return cx.wait(on::word(docs::SAVE_WAIT), Saved { opening: self, doc, then });
+                    // Another open may have created a Files session and preview during our first lookup.
+                    let mut opening = self;
+                    if opening.ticket.is_none() {
+                        opening.reserve(cx)?;
+                    }
+                    return cx.wait(on::word(docs::SAVE_WAIT), Saved { opening, doc, then });
                 }
             }
             replace = Some(if keep { Change::Keep(tab) } else { Change::Close(closes) });
@@ -248,12 +282,18 @@ pub(super) struct Saved {
     then: UnsavedFate,
 }
 impl Step for Saved {
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
+        let _ = self.opening.release(cx);
+    }
     type Came = Result<(), Refusal>;
     type Reply = TabReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<TabReply> {
         let result = came?;
         if self.then == UnsavedFate::Save {
             result?;
+        }
+        if let Some((id, ticket)) = self.opening.ticket {
+            sessions::check_open(cx, id, ticket)?;
         }
         cx.wait(on::work(Look::at(cx, &self.opening.named, false)?), self.opening)
     }
@@ -323,6 +363,7 @@ impl Handle<Viewer> for FileOpen {
         if self.preview == Some(true) && !it.behind && cx.caller.is_user() {
             it.preview = Some(self.unsaved.unwrap_or_default());
         }
+        it.reserve(cx)?;
         cx.wait(on::work(Look::at(cx, &it.named, false)?), it)
     }
 }
@@ -336,12 +377,16 @@ impl Handle<Viewer> for FileShow {
             return Err(bad("A heading goes with a Markdown file."));
         }
         it.position = Position { line: self.line, column: None, anchor: self.anchor };
+        it.reserve(cx)?;
         cx.wait(on::work(Look::at(cx, &it.named, false)?), Shows(it, self.press))
     }
 }
 #[derive(Debug, Clone, PartialEq)]
 struct Shows(Opening, Option<deckhand_protocol::number::Count>);
 impl Step for Shows {
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
+        let _ = self.0.release(cx);
+    }
     type Came = (Place, bool);
     type Reply = FileShowReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<FileShowReply> {
@@ -371,6 +416,7 @@ impl Handle<Viewer> for DocOpenMarkdown {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<TabReply> {
         let mut it = markdown_open(cx, &self)?;
         it.position.anchor = self.anchor;
+        it.reserve(cx)?;
         cx.wait(on::work(Look::at(cx, &it.named, false)?), it)
     }
 }
@@ -440,13 +486,17 @@ impl Handle<Viewer> for DocFollowLink {
         link(cx, self)?.about(cx)
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<OpenedReply> {
-        let open = link(cx, &self)?;
+        let mut open = link(cx, &self)?;
+        open.reserve(cx)?;
         cx.wait(on::work(Look::at(cx, &open.named, false)?), Follows(open))
     }
 }
 #[derive(Debug, Clone, PartialEq)]
 struct Follows(Opening);
 impl Step for Follows {
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
+        let _ = self.0.release(cx);
+    }
     type Came = (Place, bool);
     type Reply = OpenedReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<OpenedReply> {

@@ -129,6 +129,27 @@ fn both<'a>(model: &'a Model, project: Option<ProjectId>, harness: &HarnessId) -
 pub(super) fn default_account<'a>(model: &'a Model, harness: &HarnessId) -> Option<&'a Account> {
     both(model, None, harness)[1].account.as_ref()
 }
+/// Which harness a new session in this project starts with when none is named:
+/// the last one used there (unless turned off for it), else one chosen for it, else the last used anywhere, else the first installed.
+pub fn default_harness(model: &Model, project: Option<ProjectId>) -> Option<HarnessId> {
+    let it = &model[Harnesses];
+    let known = |id: &HarnessId| adapter::of(model, id).is_ok();
+    let allowed = |id: &HarnessId| known(id) && project.is_none_or(|p| it.choices.get(&(Some(p), id.clone())).and_then(|c| c.used) != Some(false));
+    let last_for = |place: Option<ProjectId>| it.last.iter().filter(|((p, id), _)| *p == place && allowed(id)).max_by_key(|(_, row)| row.at).map(|((_, id), _)| id.clone());
+    if let Some(id) = project.and_then(|p| last_for(Some(p))) {
+        return Some(id);
+    }
+    if let Some(p) = project
+        && let Some(id) = it.choices.iter().find_map(|((place, id), row)| (*place == Some(p) && row.used == Some(true) && known(id)).then(|| id.clone()))
+    {
+        return Some(id);
+    }
+    if let Some(id) = last_for(None) {
+        return Some(id);
+    }
+    let all = adapter::all(model);
+    all.iter().map(|h| adapter::id(*h)).find(|id| allowed(id) && find::installed(model, id).is_some()).or_else(|| all.iter().map(|h| adapter::id(*h)).find(|id| allowed(id)))
+}
 fn never_asks([project, everywhere]: [&Choice; 2]) -> bool {
     project.never_asks.or(everywhere.never_asks) == Some(true)
 }

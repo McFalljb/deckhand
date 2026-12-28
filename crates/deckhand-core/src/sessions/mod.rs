@@ -41,8 +41,10 @@ mod history;
 mod mark;
 mod membership;
 mod notice;
+mod open;
 mod panes;
 mod repair;
+mod shell;
 mod shown;
 mod sidebar;
 mod sight;
@@ -62,6 +64,8 @@ pub use close::{Closes, InTabs};
 pub use history::{Conversations, ConversationsIn, Transcript, conversations_in, history, transcripts};
 pub use mark::{Tabs, asks, sees_all};
 pub use membership::{Change, Front, Layout, Side, To, begin, change};
+pub(crate) use open::check_open;
+pub use open::{begin_open, finish_open};
 pub(crate) use panes::meant;
 pub use panes::panes;
 pub use shown::{atlas as atlas_session, atlas_agent, desk, is_seen, shows_atlas};
@@ -73,6 +77,8 @@ pub use start::{atlas_tab_began, opens_again};
 use std::borrow::Cow;
 
 use deckhand_holder_wire::{ChildKey, Moment};
+#[cfg(test)]
+use deckhand_protocol::view::ShellState;
 use deckhand_protocol::{
     activity::Exit,
     caller::{AgentRole, Caller, Placement},
@@ -80,7 +86,7 @@ use deckhand_protocol::{
     id::{AgentId, ClientId, ConversationId, PaneId, ProjectId, RequestId, SessionId, TabId},
     table::Table,
     text::{HarnessId, Line, Text, Wall},
-    view::{Mark, SessionRow, ShellState, ShellTab, TabRow, TabShows},
+    view::{Mark, SessionRow, TabRow, TabShows},
 };
 use serde::{Deserialize, Serialize};
 
@@ -116,6 +122,16 @@ state! {
         sights: Live<(SessionId, ClientId), Sight>,
         /// Which start is at it for an agent, from its first moment until the holder is told. No two are for the same.
         going: Live<AgentId, UnitNo>,
+        /// Shell tabs whose start is in flight, from tab creation until the holder reports the process ran.
+        shell_going: Live<TabId, UnitNo>,
+        /// Provisional shell tabs committed before spawning a child (cleaned up if the core crashes before spawn).
+        shell_starting: Kept<TabId, ()> = "shell_starting",
+        /// Deadline until which a newly started shell stays in `ShellState::Starting` (plan §3.2).
+        shell_startup: Live<TabId, Moment>,
+        /// In-flight opens into a session, keeping an empty file-only session alive until they finish or time out.
+        pending_opens: Live<SessionId, Vec<(u64, Moment)>>,
+        /// Monotonic ticket generator for `pending_opens` so two opens in one unit never collide.
+        next_open_ticket: Live<(), u64>,
         /// Those that ran until this core began, and don't any more: whether the user has looked at them since. Then they go on.
         resting: Live<TabId, bool>,
         /// Why it couldn't go on.
@@ -252,6 +268,9 @@ impl workspace::Above for InFolders {
         model[Sessions].tabs.iter().any(|(_, tab)| {
             tab.child().is_some_and(|child| launch::may_run(model, child) != launch::MayRun::No) && workspace::worked_in(model, tab.session).is_some_and(|at| folder.way_to(at).is_some())
         })
+    }
+    fn open_dock_session(&self, cx: &mut Cx<'_>, project: ProjectId, folder: &model::place::Place) -> Option<SessionId> {
+        Some(open::open_dock_session(cx, project, folder.clone()))
     }
 }
 
@@ -463,19 +482,22 @@ impl Domain for Sessions {
         shown::begins(cx);
         mark::begins(cx);
         start::begins(cx);
+        shell::begins(cx);
         children::begins(cx);
         again::begins(cx);
         shown::settle(cx);
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
         let rested = start::rested(model).next().map(|_| now.mono);
-        [rested, again::next(model, now), children::next(model)].into_iter().flatten().min()
+        [rested, again::next(model, now), children::next(model), open::next(model), shell::next(model)].into_iter().flatten().min()
     }
     fn due(cx: &mut Cx<'_>) {
         let rested = start::rested(cx.model).collect();
         start::has_go_on(cx, rested);
         again::due(cx);
         children::due(cx);
+        open::due(cx);
+        shell::due(cx);
     }
     fn check(model: &Model) {
         Self::check_layouts(model);
@@ -497,6 +519,7 @@ impl Domain for Sessions {
         notice::hear(cx, news);
         history::hear(cx, news);
         start::hear(cx, news);
+        shell::hear(cx, news);
         children::hear(cx, news);
         again::hear(cx, news);
         // A new holder has no terminal left to report Exited for a shell from the previous one.
@@ -506,6 +529,7 @@ impl Domain for Sessions {
             _ => None,
         };
         if let Some((tab, child, exit)) = ended
+            && cx.model[Sessions].shell_going.get(&tab).is_none()
             && cx.model[Sessions].tab(tab).is_ok_and(|row| row.kind == Kind::Shell && row.child() == Some(child))
         {
             cx.model[Sessions].exits.insert(tab, exit);
@@ -550,10 +574,13 @@ pub fn asks_by(cx: &mut Cx<'_>, agent: AgentId, open: bool) {
 pub fn project_of(model: &Model, session: SessionId) -> Option<ProjectId> {
     model[Sessions].sessions.get(&session)?.works_in.as_ref()?.project
 }
+pub(crate) fn existing_files(model: &Model, folder: &OpenIn) -> Option<SessionId> {
+    model[Sessions].sessions.iter().find_map(|(id, row)| (row.files_only && row.works_in() == Some(folder)).then_some(*id))
+}
 /// Only after the folder or file was found: two opening at once share one session and no failure leaves an empty one.
 pub(crate) fn files_session(cx: &mut Cx<'_>, folder: OpenIn) -> SessionId {
-    if let Some((id, _)) = cx.model[Sessions].sessions.iter().find(|(_, row)| row.files_only && row.works_in() == Some(&folder)) {
-        return *id;
+    if let Some(id) = existing_files(cx.model, &folder) {
+        return id;
     }
     let id = begin(cx, false);
     let row = cx.model[Sessions].sessions.change(&id).expect("just made");
@@ -579,9 +606,7 @@ pub fn rename_tab(cx: &mut Cx<'_>, tab: TabId, title: Words) {
 pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
     let sessions = &see.model[Sessions];
     let row = |id: TabId, tab: &Tab, session: &Session| {
-        let exit = sessions.exits.get(&id).copied();
-        let state = if exit.is_some() { ShellState::Exited } else { ShellState::Running };
-        let shell = || TabShows::Shell(ShellTab { state, folder: None, program: None, exit: exit.flatten() });
+        let shell = || TabShows::Shell(shell::shown(see, id));
         let shows = tab.agent.as_ref().map_or_else(shell, |its| TabShows::Agent(agents::shown(see, id, its)));
         TabRow {
             tab: id,
@@ -660,7 +685,5 @@ pub fn sessions(see: &See<'_>) -> Option<Table<SessionId, SessionRow>> {
 
 stubs! {
     Sessions;
-    desk: SessionOpen SessionClose ConversationReceiveCopy ShellOpen ProjectForgetMissing WorktreeRemove WorktreeSession
-        TerminalSendText TerminalCopySelection;
-    files: DockCreate;
+    desk: ConversationReceiveCopy;
 }

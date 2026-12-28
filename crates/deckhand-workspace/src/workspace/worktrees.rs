@@ -84,6 +84,19 @@ fn clean(git: &dyn Git, repo: &Repository) -> Result<(), Refusal> {
 }
 /// `made` is only for undoing the creation of a branch. A different tip belongs to the user.
 pub fn remove(files: &mut dyn Files, git: &dyn Git, at: &Place, id: Id, cleanup: bool, made: Option<(&str, &str, &str)>, agreed: Option<&WorktreeGit>) -> Result<(), Refusal> {
+    let (base, row) = removable(files, git, at, id, cleanup, made, agreed)?;
+    let branch = row.branch.as_ref().map(Line::as_str).filter(|_| cleanup || made.is_some());
+    change(git, &base, Change::WorktreeRemove, ["--", at.told().as_str()])?;
+    if let Some(branch) = branch {
+        let tip = revision(git, &base, &format!("refs/heads/{branch}"));
+        if !matches!(tip, Ok(Some(ref tip)) if Some(tip.as_str()) == row.commit.as_ref().map(Line::as_str)) || change(git, &base, Change::Branch, ["-d", "--", branch]).is_err() {
+            return Err(Refusal::new(ErrorCode::Interrupted, format!("The checkout is gone. Git could not confirm removal of branch {branch}.")));
+        }
+    }
+    Ok(())
+}
+/// The read-only part of removal. Inspect the same identities and losses again just before Git acts.
+fn removable(files: &mut dyn Files, git: &dyn Git, at: &Place, id: Id, cleanup: bool, made: Option<(&str, &str, &str)>, agreed: Option<&WorktreeGit>) -> Result<(Repository, WorktreeGit), Refusal> {
     let repo = repository(files, git, at)?;
     if repo.git_dir() == repo.common_dir() {
         return Err(refuse("The main checkout is never removed."));
@@ -110,7 +123,7 @@ pub fn remove(files: &mut dyn Files, git: &dyn Git, at: &Place, id: Id, cleanup:
         return Err(refuse("This checkout is locked or missing."));
     }
     clean(git, &repo)?;
-    let branch = if cleanup || made.is_some() {
+    if cleanup || made.is_some() {
         let branch = row.branch.as_ref().ok_or_else(|| refuse("There is no branch to clean up."))?.as_str();
         if !branch_ok(branch) {
             return Err(place::stale());
@@ -128,19 +141,9 @@ pub fn remove(files: &mut dyn Files, git: &dyn Git, at: &Place, id: Id, cleanup:
                 return Err(refuse("The branch is not merged into the default branch."));
             }
         }
-        Some(branch)
-    } else {
-        None
-    };
-    verify(files, at, id)?;
-    change(git, &base, Change::WorktreeRemove, ["--", at.told().as_str()])?;
-    if let Some(branch) = branch {
-        let tip = revision(git, &base, &format!("refs/heads/{branch}"));
-        if !matches!(tip, Ok(Some(ref tip)) if Some(tip.as_str()) == row.commit.as_ref().map(Line::as_str)) || change(git, &base, Change::Branch, ["-d", "--", branch]).is_err() {
-            return Err(Refusal::new(ErrorCode::Interrupted, format!("The checkout is gone. Git could not confirm removal of branch {branch}.")));
-        }
     }
-    Ok(())
+    verify(files, at, id)?;
+    Ok((base, row.clone()))
 }
 pub fn verify(files: &mut dyn Files, at: &Place, id: Id) -> Result<(), Refusal> {
     let found = files.at(at, Last::Itself)?;
@@ -157,6 +160,17 @@ struct Checkout {
     agreed: Option<WorktreeGit>,
     within: Duration,
     git: UsersGit,
+    done_before: Option<String>,
+}
+impl Checkout {
+    fn verify(&self, files: &mut dyn Files) -> Result<(), Refusal> {
+        verify(files, &self.at, self.id)?;
+        verify(files, &self.common, self.repo)?;
+        if git::checkout_of(files, &self.at)?.as_ref() != Some(&self.common) {
+            return Err(place::stale());
+        }
+        Ok(())
+    }
 }
 impl Work for Checkout {
     type Made = ();
@@ -166,11 +180,7 @@ impl Work for Checkout {
     fn work(self, outside: &mut dyn Outside) -> Result<(), Refusal> {
         let git = &*outside.git(&self.git, self.within);
         let files = outside.files();
-        verify(files, &self.at, self.id)?;
-        verify(files, &self.common, self.repo)?;
-        if git::checkout_of(files, &self.at)?.as_ref() != Some(&self.common) {
-            return Err(place::stale());
-        }
+        self.verify(files)?;
         if let Some((to, branch)) = self.add {
             let repo = repository(files, git, &self.at)?;
             add(files, git, &repo, &to, branch.as_ref().map(Line::as_str)).map(drop)
@@ -183,7 +193,12 @@ impl Step for Checkout {
     type Came = ();
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
-        came?;
+        if let Err(why) = came {
+            return Err(match self.done_before {
+                Some(done) => Refusal::new(ErrorCode::Interrupted, format!("{done} {}", why.message())),
+                None => why,
+            });
+        }
         checkouts::changed(cx, &self.at);
         folders::look_at_all(cx);
         Ok(Done {}.into())
@@ -199,7 +214,7 @@ fn act(cx: &mut Cx<'_>, at: &Place, add: Option<(Place, Option<Line>)>, cleanup:
     if changes::is_acting(cx, at) {
         return Err(Refusal::new(ErrorCode::Busy, "Git is working in this checkout."));
     }
-    let job = Checkout { at: at.clone(), id: one.are.1, common: one.common, repo: one.are.0, add, cleanup, git: launch::git(cx)?, agreed: None, within: BUDGET };
+    let job = Checkout { at: at.clone(), id: one.are.1, common: one.common, repo: one.are.0, add, cleanup, git: launch::git(cx)?, agreed: None, within: BUDGET, done_before: None };
     if job.add.is_some() {
         return cx.wait(on::work(job.clone()), job);
     }
@@ -216,7 +231,7 @@ pub(super) fn unused(cx: &Cx<'_>, at: &Place) -> Result<(), Refusal> {
 }
 /// A user agrees to a checkout at a commit and, for cleanup, the branch that will be lost, not a folder name.
 #[derive(Debug, Clone, PartialEq)]
-struct InspectCheckout(Checkout, deckhand_holder_wire::Moment);
+pub struct InspectCheckout(Checkout, deckhand_holder_wire::Moment);
 impl Work for InspectCheckout {
     type Made = WorktreeGit;
     const POOL: Pool = Pool::Git;
@@ -224,10 +239,10 @@ impl Work for InspectCheckout {
     const AT_MOST: Duration = BUDGET.saturating_add(AFTER);
     fn work(self, outside: &mut dyn Outside) -> Result<WorktreeGit, Refusal> {
         let one = self.0;
-        let git = &*outside.git(&one.git, BUDGET);
-        verify(outside.files(), &one.at, one.id)?;
-        let of = repository(outside.files(), git, &one.at)?;
-        says::records(git, &of)?.into_iter().skip(1).find(|row| row.folder.as_ref() == Some(&one.at)).map(|it| it.git).ok_or_else(place::stale)
+        let git = &*outside.git(&one.git, one.within);
+        let files = outside.files();
+        one.verify(files)?;
+        removable(files, git, &one.at, one.id, one.cleanup, None, one.agreed.as_ref()).map(|(_, row)| row)
     }
 }
 impl Step for InspectCheckout {
@@ -240,9 +255,7 @@ impl Step for InspectCheckout {
         if changes::is_acting(cx, &job.at) {
             return Err(refuse("Git is working in this checkout."));
         }
-        let branch = seen.branch.as_ref().map_or("detached HEAD", Line::as_str);
-        let what = if job.cleanup { format!("and its merged branch {branch}") } else { format!("({branch}), keeping its branches") };
-        let warning = Warning::new(&(&job.at, job.id, job.repo, &seen, job.cleanup), format!("Remove {} {what}?", cx.see().named(&job.at)));
+        let warning = warning_for(cx, &job, &seen);
         if let Some(ask) = cx.confirm(warning)? {
             return Ok(ask);
         }
@@ -250,6 +263,63 @@ impl Step for InspectCheckout {
         job.within = BUDGET.saturating_sub(cx.now().mono.since(self.1));
         cx.wait(on::work(job.clone()), job)
     }
+}
+fn warning_for(cx: &Cx<'_>, job: &Checkout, seen: &WorktreeGit) -> Warning {
+    let branch = seen.branch.as_ref().map_or("detached HEAD", Line::as_str);
+    let what = if job.cleanup { format!("and its merged branch {branch}") } else { format!("({branch}), keeping its branches") };
+    Warning::new(&(&job.at, job.id, job.repo, seen, job.cleanup), format!("Remove {} {what}?", cx.see().named(&job.at)))
+}
+/// Prepared checkout cleanup awaiting combined confirmation (with open sessions) before execution.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckedWorktree {
+    job: Checkout,
+    started: deckhand_holder_wire::Moment,
+}
+impl CheckedWorktree {
+    pub fn folder(&self) -> &Place {
+        &self.job.at
+    }
+    pub fn inspect_again(&self, cx: &Cx<'_>, seen: &WorktreeGit) -> InspectCheckout {
+        let mut job = self.job.clone();
+        job.within = BUDGET.saturating_sub(cx.now().mono.since(self.started));
+        job.agreed = Some(seen.clone());
+        InspectCheckout(job, self.started)
+    }
+}
+/// Begins read-only git inspection of a checkout to clean up, before closing any open sessions.
+pub fn inspect_clean_up(cx: &Cx<'_>, at: &Place) -> Result<(InspectCheckout, CheckedWorktree), Refusal> {
+    super::reach(cx.model, cx.caller, at, super::For::List)?;
+    let one = super::one_checkout(cx.model, at).ok_or_else(place::missing)?;
+    if changes::is_acting(cx, at) {
+        return Err(Refusal::new(ErrorCode::Busy, "Git is working in this checkout."));
+    }
+    place::free(cx, at)?;
+    let job = Checkout { at: at.clone(), id: one.are.1, common: one.common, repo: one.are.0, add: None, cleanup: true, git: launch::git(cx)?, agreed: None, within: BUDGET, done_before: None };
+    let started = cx.now().mono;
+    Ok((InspectCheckout(job.clone(), started), CheckedWorktree { job, started }))
+}
+/// Confirmation warning for removing this inspected checkout and its merged branch.
+pub fn checkout_warning(cx: &Cx<'_>, checked: &CheckedWorktree, seen: &WorktreeGit) -> Warning {
+    warning_for(cx, &checked.job, seen)
+}
+/// Checks whether git or file operations are busy in this checkout (ignoring open sessions).
+pub fn may_remove_after_sessions(cx: &Cx<'_>, at: &Place) -> Result<(), Refusal> {
+    place::free(cx, at)?;
+    if changes::is_acting(cx, at) {
+        return Err(refuse("Git is working in this checkout."));
+    }
+    Ok(())
+}
+/// Executes a checkout cleanup that has already been confirmed with the user and whose sessions are closed.
+pub fn finish_clean_up(cx: &mut Cx<'_>, mut checked: CheckedWorktree, seen: WorktreeGit, done_before: Option<String>) -> Outcome<Done> {
+    unused(cx, &checked.job.at)?;
+    if changes::is_acting(cx, &checked.job.at) {
+        return Err(refuse("Git is working in this checkout."));
+    }
+    checked.job.agreed = Some(seen);
+    checked.job.within = BUDGET.saturating_sub(cx.now().mono.since(checked.started));
+    checked.job.done_before = done_before;
+    cx.wait(on::work(checked.job.clone()), checked.job)
 }
 /// Make a linked checkout of a known repository. A missing branch means detached HEAD.
 pub fn make_checkout(cx: &mut Cx<'_>, source: &Place, to: Place, branch: Option<Line>) -> Outcome<Done> {

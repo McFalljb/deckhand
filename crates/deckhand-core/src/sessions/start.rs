@@ -22,12 +22,13 @@ use deckhand_protocol::{
     authority::{Verdict, decide},
     caller::{Caller, Placement},
     command::{
-        CommandName,
+        CommandName, Wire,
         agents::AgentStarted,
-        desk::{Done, StartSize},
+        desk::{Done, SessionReply, StartSize},
     },
     error::{ErrorCode, Refusal},
     id::{AgentId, PaneId, ProjectId, SessionId, TabId},
+    message::{Happened, SessionOpened},
     text::{HarnessId, Line, Text},
 };
 
@@ -178,14 +179,21 @@ impl Start {
     }
     /// The request waits until it runs. Its program is looked for, if nothing speaks against it already.
     pub fn for_them(self, cx: &mut Cx<'_>) -> Outcome<AgentStarted> {
+        self.for_reply(cx)
+    }
+    /// The same, answering with `SessionReply` and emitting `Happened::SessionOpened`.
+    pub fn for_session(self, cx: &mut Cx<'_>) -> Outcome<SessionReply> {
+        self.for_reply(cx)
+    }
+    fn for_reply<R: StartedReply>(self, cx: &mut Cx<'_>) -> Outcome<R> {
         children::has_room(cx, self.agent)?;
         let looks = harness::looks(cx, &self.agreed(cx)?)?;
         cx.model[Sessions].going.insert(self.agent, self.no);
         match cx.link().zip(self.tab).filter(|_| self.size == Some(StartSize::NotLaidOut)) {
-            Some((link, tab)) if !shows(cx.model, link, tab) => cx.wait(on::end_of(&the_pane_of(tab), LAID_OUT_WAIT), LaidOut(self, tab, link, Box::new(looks))),
+            Some((link, tab)) if !shows(cx.model, link, tab) => cx.wait(on::end_of(&the_pane_of(tab), LAID_OUT_WAIT), LaidOut::<R>(self, tab, link, Box::new(looks), std::marker::PhantomData)),
             _ => match looks.before_start(cx)? {
-                Some(on) => cx.wait(on, ReadyFor(self, Box::new(looks))),
-                None => cx.wait(on::work(looks), Theirs(self)),
+                Some(on) => cx.wait(on, ReadyFor::<R>(self, Box::new(looks), std::marker::PhantomData)),
+                None => cx.wait(on::work(looks), Theirs::<R>(self, std::marker::PhantomData)),
             },
         }
     }
@@ -229,7 +237,8 @@ impl Start {
             && let Talk::GoesOn { conversation, .. } = &wish.talk
         {
             let chat = super::history::find(&cx.see(), conversation)?;
-            let changed = chat.folder(cx.model) != &wish.folder || chat.harness != wish.harness || chat.project(cx.model) != wish.project;
+            let project_changed = super::agents::history_project(cx.model, chat, wish.project).ok() != Some(wish.project);
+            let changed = chat.folder(cx.model) != &wish.folder || chat.harness != wish.harness || project_changed;
             let different =
                 saw.conversation.as_ref().is_some_and(|found| found.them.iter().any(|it| it.conversation != *conversation || it.folder.as_ref().is_some_and(|folder| *folder != wish.folder)));
             let another_account = chat.account.as_ref().is_some_and(|account| account.folder != *saw.looked.home()) || chat.account.is_none() && wish.chosen.account.is_some();
@@ -274,11 +283,15 @@ pub(super) fn cancelled() -> Refusal {
 }
 /// Nobody has it start any more, now or later, and whoever waits for that hears why at once.
 pub(super) fn drops(cx: &mut Cx<'_>, agent: AgentId, why: &Refusal) {
-    cx.end_with(why, |step: &LaidOut| step.0.agent == agent);
-    cx.end_with(why, |step: &ReadyFor| step.0.agent == agent);
+    cx.end_with(why, |step: &ReadyFor<AgentStarted>| step.0.agent == agent);
+    cx.end_with(why, |step: &ReadyFor<SessionReply>| step.0.agent == agent);
     cx.end_with(why, |step: &ReadyAlone| step.0.agent == agent);
-    cx.end_with(why, |step: &Theirs| step.0.agent == agent);
-    cx.end(&Err(why.clone()), |step: &Began| step.start.agent == agent);
+    cx.end_with(why, |step: &LaidOut<AgentStarted>| step.0.agent == agent);
+    cx.end_with(why, |step: &LaidOut<SessionReply>| step.0.agent == agent);
+    cx.end_with(why, |step: &Theirs<AgentStarted>| step.0.agent == agent);
+    cx.end_with(why, |step: &Theirs<SessionReply>| step.0.agent == agent);
+    cx.end(&Err(why.clone()), |step: &Began<AgentStarted>| step.start.agent == agent);
+    cx.end(&Err(why.clone()), |step: &Began<SessionReply>| step.start.agent == agent);
     cx.model[Sessions].going.remove(&agent);
     cx.model[Sessions].later.remove(&agent);
 }
@@ -328,18 +341,41 @@ fn shows(model: &Model, link: LinkId, tab: TabId) -> bool {
 fn the_pane_of(tab: TabId) -> String {
     format!("the pane of {tab}")
 }
+pub(super) trait StartedReply: Wire + Sized + Clone + PartialEq + fmt::Debug + Send + Sync + 'static {
+    fn from_started(cx: &mut Cx<'_>, started: AgentStarted) -> Result<Self, Refusal>;
+}
+impl StartedReply for AgentStarted {
+    fn from_started(_: &mut Cx<'_>, started: AgentStarted) -> Result<Self, Refusal> {
+        Ok(started)
+    }
+}
+impl StartedReply for SessionReply {
+    fn from_started(cx: &mut Cx<'_>, started: AgentStarted) -> Result<Self, Refusal> {
+        let session = started.session.ok_or_else(|| Refusal::new(ErrorCode::Internal, "The started agent has no session."))?;
+        let project = super::project_of(cx.model, session);
+        let its = harness::started(cx.model, started.agent);
+        cx.happened(Happened::SessionOpened(SessionOpened {
+            session,
+            project,
+            harness: its.map(|it| it.harness.clone()),
+            conversation: started.conversation.or_else(|| its.and_then(|it| it.conversation.clone())),
+        }));
+        Ok(SessionReply { session, tab: started.tab })
+    }
+}
+
 /// The pane is laid out, or doesn't come. (That isn't a word that somebody gives, so a command line that is gone has it go on.)
 #[derive(Debug, Clone, PartialEq)]
-struct LaidOut(Start, TabId, LinkId, Box<Looks>);
-impl Step for LaidOut {
+struct LaidOut<R>(Start, TabId, LinkId, Box<Looks>, std::marker::PhantomData<fn() -> R>);
+impl<R: StartedReply> Step for LaidOut<R> {
     type Came = ();
-    type Reply = AgentStarted;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<AgentStarted> {
+    type Reply = R;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<R> {
         came.or_else(|why| if why.code() == ErrorCode::Timeout { Ok(()) } else { Err(why) })?;
         self.0.is_on(cx.model)?;
         let start = Start { size: None, ..self.0 };
         harness::looks(cx, &start.agreed(cx)?)?.same_account(&self.3)?;
-        start.for_them(cx)
+        start.for_reply(cx)
     }
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
         self.0.fails(cx, said);
@@ -347,15 +383,15 @@ impl Step for LaidOut {
 }
 /// Recheck the wish, account and caller after the adapter becomes ready.
 #[derive(Debug, Clone, PartialEq)]
-struct ReadyFor(Start, Box<Looks>);
-impl Step for ReadyFor {
+struct ReadyFor<R>(Start, Box<Looks>, std::marker::PhantomData<fn() -> R>);
+impl<R: StartedReply> Step for ReadyFor<R> {
     type Came = ();
-    type Reply = AgentStarted;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<AgentStarted> {
+    type Reply = R;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<R> {
         came?;
         self.0.is_on(cx.model)?;
         harness::looks(cx, &self.0.agreed(cx)?)?.same_account(&self.1)?;
-        self.0.for_them(cx)
+        self.0.for_reply(cx)
     }
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
         self.0.fails(cx, said);
@@ -384,18 +420,18 @@ impl Unasked for ReadyAlone {
 }
 /// A worker has looked for the program and the conversation, for whoever asked.
 #[derive(Debug, Clone, PartialEq)]
-struct Theirs(Start);
-impl Step for Theirs {
+struct Theirs<R>(Start, std::marker::PhantomData<fn() -> R>);
+impl<R: StartedReply> Step for Theirs<R> {
     type Came = Saw;
-    type Reply = AgentStarted;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<Saw, Refusal>) -> Outcome<AgentStarted> {
-        let (Self(start), saw) = (self, came?);
+    type Reply = R;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Saw, Refusal>) -> Outcome<R> {
+        let (Self(start, _), saw) = (self, came?);
         start.is_on(cx.model)?;
         let wish = start.agreed(cx)?;
         let shares = checkout::shares(cx.model, &wish, &saw.works_in);
         let begun = match start.may(cx, &wish, &saw).and_then(|()| harness::start(cx, &wish, &saw)) {
             Ok(begun) => begun,
-            Err(why) => return start.once_more(why)?.for_them(cx),
+            Err(why) => return start.once_more(why)?.for_reply(cx),
         };
         start.began(cx, &wish, &begun);
         if start.new.is_some()
@@ -405,7 +441,7 @@ impl Step for Theirs {
             cx.model[Sessions].opening.insert(start.agent, request);
         }
         let warnings = begun.warnings.into_iter().chain(shares).collect();
-        cx.wait(on::word(launch::WAIT), Began { start: Start { new: None, prompt: None, ..start }, child: begun.child, warnings })
+        cx.wait(on::word(launch::WAIT), Began::<R> { start: Start { new: None, prompt: None, ..start }, child: begun.child, warnings, _reply: std::marker::PhantomData })
     }
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
         self.0.fails(cx, said);
@@ -456,19 +492,21 @@ impl Unasked for ByItself {
 
 /// The holder was told, and it runs, or surely doesn't. If nobody can tell yet, it is starting, and that is the answer.
 #[derive(Debug, Clone, PartialEq)]
-struct Began {
+struct Began<R> {
     start: Start,
     child: ChildKey,
     warnings: Vec<Line>,
+    _reply: std::marker::PhantomData<fn() -> R>,
 }
-impl Step for Began {
+impl<R: StartedReply> Step for Began<R> {
     type Came = Result<(), Refusal>;
-    type Reply = AgentStarted;
-    fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<AgentStarted> {
+    type Reply = R;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<R> {
         came.unwrap_or(Ok(()))?;
         cx.model[Sessions].opening.remove(&self.start.agent);
         let warnings = Some(self.warnings).filter(|all| !all.is_empty());
-        Ok(AgentStarted { warnings, already_running: None, ..is_there(cx, self.start.agent, true) }.into())
+        let started = AgentStarted { warnings, already_running: None, ..is_there(cx, self.start.agent, true) };
+        Ok(R::from_started(cx, started)?.into())
     }
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
         cx.model[Sessions].opening.remove(&self.start.agent);
@@ -476,7 +514,10 @@ impl Step for Began {
 }
 /// Who waits to hear whether this program runs.
 pub(super) fn asks_for(cx: &Cx<'_>, child: ChildKey) -> Option<Caller> {
-    cx.waiting::<Began>().find(|step| step.child == child).map(|step| step.start.by.clone())
+    cx.waiting::<Began<AgentStarted>>()
+        .find(|step| step.child == child)
+        .map(|step| step.start.by.clone())
+        .or_else(|| cx.waiting::<Began<SessionReply>>().find(|step| step.child == child).map(|step| step.start.by.clone()))
 }
 pub(super) fn is_there(cx: &Cx<'_>, agent: AgentId, runs: bool) -> AgentStarted {
     let (tab, session) = (tab_of(cx.model, agent), children::session_of(cx.model, agent));
@@ -489,15 +530,22 @@ pub(super) fn is_there(cx: &Cx<'_>, agent: AgentId, runs: bool) -> AgentStarted 
 pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
     match news.of() {
         Some(launch::News::Runs { child, owner, .. }) => {
-            cx.end(&Ok(()), |step: &Began| step.child == *child);
+            cx.end(&Ok(()), |step: &Began<AgentStarted>| step.child == *child);
+            cx.end(&Ok(()), |step: &Began<SessionReply>| step.child == *child);
             if let Owner::Tab(tab) = owner {
                 runs(cx, *tab, *child);
             }
         }
         // (it may have run, or run still. Whoever started it hears that as an end: `children`)
-        Some(launch::News::Over { child, owner: Owner::Agent(_), .. }) => cx.end(&Ok(()), |step: &Began| step.child == *child),
+        Some(launch::News::Over { child, owner: Owner::Agent(_), .. }) => {
+            cx.end(&Ok(()), |step: &Began<AgentStarted>| step.child == *child);
+            cx.end(&Ok(()), |step: &Began<SessionReply>| step.child == *child);
+        }
         // (in this very unit: nobody else says it, so a core that ends now has to have said it)
-        Some(launch::News::Failed { child, owner: Owner::Agent(_), why }) => cx.answers(&Err(why.clone()), |step: &Began| step.child == *child),
+        Some(launch::News::Failed { child, owner: Owner::Agent(_), why }) => {
+            cx.answers(&Err(why.clone()), |step: &Began<AgentStarted>| step.child == *child);
+            cx.answers(&Err(why.clone()), |step: &Began<SessionReply>| step.child == *child);
+        }
         Some(launch::News::Failed { child, owner: Owner::Tab(tab), why }) => never_ran(cx, *tab, *child, why),
         Some(launch::News::Over { child, owner: Owner::Tab(tab), exit }) => {
             if its(cx.model, *tab).is_some_and(|its| !harness::has_run(cx.model, its.agent, *child)) {
@@ -513,7 +561,12 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
     match news.of() {
         Some(terminal::News::Typed { child, by, .. }) if by.is_user() => typed(cx, *child),
         Some(terminal::News::Panes(_)) => {
-            let laid_out: Vec<_> = cx.waiting::<LaidOut>().filter(|LaidOut(_, tab, link, _)| shows(cx.model, *link, *tab)).map(|step| step.1).collect();
+            let laid_out: Vec<_> = cx
+                .waiting::<LaidOut<AgentStarted>>()
+                .filter(|LaidOut(_, tab, link, _, _)| shows(cx.model, *link, *tab))
+                .map(|step| step.1)
+                .chain(cx.waiting::<LaidOut<SessionReply>>().filter(|LaidOut(_, tab, link, _, _)| shows(cx.model, *link, *tab)).map(|step| step.1))
+                .collect();
             laid_out.into_iter().for_each(|tab| cx.end_of(&the_pane_of(tab), &Ok(())));
         }
         _ => {}

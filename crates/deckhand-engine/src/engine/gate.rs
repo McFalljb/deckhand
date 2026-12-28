@@ -30,7 +30,7 @@ pub(super) struct Seen {
 impl Seen {
     /// Whether somebody who agreed to this agreed to that. Less may be lost by now, and nothing else.
     pub fn covers(&self, now: &Self) -> bool {
-        self.about == now.about && self.words == now.words && now.lost.iter().all(|it| self.lost.contains(it))
+        self.about == now.about && self.words == now.words && Warning::covers_keys(&self.lost, &now.lost)
     }
 }
 

@@ -55,6 +55,8 @@ pub struct Heard {
     pub answers: Vec<u8>,
     /// What `marks` says has changed.
     pub marks: bool,
+    /// Even two identical prompt marks are two events.
+    pub prompt: bool,
 }
 
 pub struct Vt {
@@ -324,6 +326,7 @@ unsafe extern "C" fn on_prompt(_: GhosttyTerminal, userdata: *mut c_void, event:
         // a new prompt: whatever ran before has ended
         (GHOSTTY_SEMANTIC_PROMPT_PROMPT_START, GHOSTTY_SEMANTIC_PROMPT_PROMPT_PRIMARY) => {
             ear.heard.marks |= ear.marks.ended();
+            ear.heard.prompt = true;
             Prompt::Shown
         }
         (GHOSTTY_SEMANTIC_PROMPT_INPUT_START, _) => Prompt::Shown,

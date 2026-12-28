@@ -113,6 +113,30 @@ fn what_waits_is_read_before_the_line_that_stands_behind_it() {
     assert_eq!(rows(&stage.screen(1).vt)[13..], ["waits", "[Deckhand: 24 B of the output are missin", "g here]", "1234567890"]);
     assert_eq!(stage.got(1), b"\x1b[?3001;0$y");
 }
+#[test]
+fn an_unread_prompt_and_old_foreground_reply_do_not_cover_enter() {
+    let mut stage = Stage::new();
+    let key = stage.key(1);
+    takes(&stage, 4);
+    let mut text = vec![b'.'; SLICE * 2];
+    text.extend_from_slice(b"\x1b]133;A\x07");
+    stage.prints(1, &text);
+    assert!(waits(&stage, 1) > 0);
+    stage.desk.does(|cx| {
+        super::super::ask_front(cx, key).unwrap();
+        super::super::submitted(cx, key);
+    });
+    takes(&stage, 0);
+    stage.desk.later(Duration::ZERO);
+    stage.desk.holder(|h| h.reads_all());
+    let terminal = &stage.desk.model()[Terminals];
+    assert_eq!(terminal.front(key), None);
+    assert_eq!(terminal.prompt(key), Some(super::super::Prompt::Shown));
+    assert!(terminal.submitted(key));
+    stage.prints(1, b"\x1b]133;A\x07");
+    assert!(!stage.desk.model()[Terminals].submitted(key));
+}
+
 /// Exactly at the limit nothing is missing.
 #[test]
 pub(crate) fn of_what_a_slow_terminal_hasnt_read_the_oldest_goes_and_it_says_so() {

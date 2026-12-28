@@ -39,7 +39,9 @@ impl Domain for Owners {
         }
         if let Some(news) = news.of() {
             let has_owner = |model: &Model, whose: &Owner| match whose {
-                Owner::Tab(tab) => model[Sessions].tab(*tab).is_ok_and(|tab| tab.agent.is_some()) || crate::harness::installer(model).is_some_and(|it| it.tab == *tab),
+                Owner::Tab(tab) => {
+                    model[Sessions].tab(*tab).is_ok_and(|tab| tab.agent.is_some() || tab.kind == crate::sessions::Kind::Shell) || crate::harness::installer(model).is_some_and(|it| it.tab == *tab)
+                }
                 Owner::Agent(agent) => {
                     // The holder proofs start native channels through Harnesses without a session.
                     // Only the exact running child belongs to that standalone launch.

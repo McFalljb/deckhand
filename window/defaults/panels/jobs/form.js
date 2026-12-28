@@ -14,7 +14,7 @@ const ACCESS = [["read", "Read only"], ["full", "Full"]];
 const NOTIFY = [["always", "Always"], ["attention", "Needs attention"], ["never", "Never"]];
 const STALE = "the note changed on disk";
 /** What each step's empty editor asks for. @type {Record<import("./steps.js").Kind, string>} */
-const ASKS = { script: "gh pr list --json number,title", prompt: "What should pi do, and what should it report?", "follow-up": "What should pi do next?", handoff: "What should each session do with its item?" };
+const ASKS = { script: "gh pr list", prompt: "Write a prompt…", "follow-up": "Write a follow-up…", handoff: "Write instructions…" };
 /** The settings that are typed, and what an empty one shows. */
 const TYPED = {
   schedule: "every 30m, 0 7 * * 1-5 or manual", hours: "07-22", folder: "Its owner’s folder", touches: "src/, docs/", worktree: "", model: "pi default", timeout: "Default", max_turns: "Default", max_cost: "No limit",
@@ -39,6 +39,7 @@ export class JobForm {
    * @param {() => void} stopped  the edit in place
    */
   constructor(cx, saved, closed, stopped) {
+    this.cx = cx;
     this.keys = cx.focus_handle();
     this.saved = saved;
     this.closed = closed;
@@ -62,6 +63,7 @@ export class JobForm {
     this.steps = [];
     this.made = 0; // how many there were: each has its own key
     this.at = ""; // the step that is shown, by its key; "" for the settings
+    this.showSteps = false; // narrow edit: choose a step or work on it
     this.adding = false; // whether the kinds of steps are offered
     /** @type {{ step: Slot, at: number } | null} */
     this.removed = null; // the last one that was, while it can come back
@@ -149,7 +151,7 @@ export class JobForm {
   }
   clear() {
     this.release(...this.steps, ...(this.removed ? [this.removed.step] : []));
-    Object.assign(this, { steps: [], removed: null, adding: false, at: "" });
+    Object.assign(this, { steps: [], removed: null, adding: false, showSteps: false, at: "" });
   }
 
   chosen() {
@@ -159,6 +161,7 @@ export class JobForm {
   /** Shows a step, or the settings for "", with the keyboard in it. */
   choose(cx, key, part = "text") {
     this.at = key;
+    this.showSteps = false;
     this.adding = false;
     const step = this.steps.find((one) => one.key === key);
     if (step) step[part === "name" ? "name" : "text"].focus();
@@ -418,8 +421,8 @@ export class JobForm {
   }
 
   /** The job that is edited, in the room of its page. */
-  inline(cancel, asNote) {
-    return inline(this, cancel, asNote);
+  inline(cancel, asNote, compact) {
+    return inline(this, cancel, asNote, compact);
   }
 
   /** The note as it is now, in place of what was typed: the only way on when it changed. */

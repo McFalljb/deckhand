@@ -4253,24 +4253,25 @@ choose an owner under them. **Attention** includes broken notes, failed runs and
 you. Select a job of this Mac to see it beside the list: its name, status, schedule in plain words
 (*Daily at 09:00*), owner and folder, with **Run now** or **Stop run**, **Edit**, and buttons to pause
 or resume it, edit it as a note, change its owner and delete it (hover over one to see what it does).
-A schedule the words can't describe exactly stays as written.
+A schedule the words can't describe exactly stays as written. In a narrow work area, select a job
+to open it in place of the list. **Back to jobs** returns to the same filters.
 
-When a run finishes with **Needs you**, a **Needs you** callout appears at the top with the flagged items
+When a run finishes with **Needs you**, a callout on **Overview** shows the flagged items
 and three actions: **Ask Atlas** (opens Atlas with the run's context prefilled so you can discuss
 or act on it), **View output** (shows the run's report on the Jobs page) and **Mark
 handled** (clears the waiting status while keeping the run history).
 
-**Overview** shows when it runs next (with a switch for its schedule), how the last run went (with
+**Overview** shows when it runs next (with the **Enabled** switch for its schedule), how the last run went (with
 **View output**), the steps from the first to the last, and the main settings. Click a step to edit
 it. **Runs** lists each run's time, result, duration, turns, tokens, cost and headline; click one to
-read its output under the list, with how each of its steps ended when it had several.
+read its output above **Run history**, including the result of each step in a multi-step job.
 
 **Edit** opens the job in the room of the whole page, and **New job** opens the same form in a
 dialog: see [the job sheet](#the-job-sheet). **Cancel**, **Esc** or **Jobs** at the top goes back,
 and asks before it discards changes. What you typed is still there when something else covers the page
 and you come back to it. Editing loads the complete saved definition, never the shortened preview.
 
-**Reassign owner** moves a job to another group: a project, Atlas, Chats or none. Only its
+**Change owner** shows the current owner and lets you choose a project, Atlas, Chats or Standalone. Only its
 note's `for_project:` line changes (`job_owner_reassign`), so a note with more steps than the job
 sheet lists is reassigned too, and Atlas needs no main folder here; where it runs (`folder:`), its
 id and its run history (each run's folder) stay as they were. **Jobs** in a workspace starts
@@ -4307,7 +4308,9 @@ complete note. On a phone, manage existing jobs.
 
 - The **name** is at the top, with **Cancel** and **Save** (or **Create job**; **⌘Return** does the
   same). On the left are **Settings** and, under them, the job's [steps](#steps) in the order they run.
-  What you choose there is beside it.
+  The schedule appears below **Settings**. Choose it to change when the job runs, its folder,
+  access, notifications or limits. Choose a step to edit it beside the list. When editing in a
+  narrow work area, use **Steps and settings** to switch between them.
 - **Steps**: each has its number, its kind and its name, or its first line. Its text has the rest of
   the window, as code: line numbers, **Wrap** (⌥Z), **Find** (⌘F) and several cursors (⌘D). Write a
   **Script**'s command alone, without ```` ``` ```` lines: Deckhand writes the fence. Under a prompt is

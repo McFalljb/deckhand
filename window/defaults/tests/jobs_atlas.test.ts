@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
+import { Background, all, load } from "./load";
 
 const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -114,6 +114,7 @@ async function command(request: Command) {
 }
 
 const cx: any = {
+  theme: () => ({ colors: { primary: "primary", surface: "surface", background: "background" } }),
   notify() {},
   stop_propagation() {},
   spawn: (body: (cx: any) => any) => void running.push(Promise.resolve(body(cx))),
@@ -152,7 +153,7 @@ const setUi = (partial: any) => {
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 const [{ default: Jobs }, { default: Atlas }, { IDS, TABS }, Note, { addable }, { default: Services, offers }] = await load(
   {
-    "gpui-kit": { View: class {}, div: () => element("div", []) },
+    "gpui-kit": { Background, View: class {}, div: () => element("div", []) },
     "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) },
     deckhand: { store: { getState: () => store.getState() }, setUi, command, pickFolder: async () => null, toast: (text: string) => void toasts.push(text), run() {}, watch },
   },
@@ -225,7 +226,8 @@ async function submit() {
 /** What the steps of a note say, one after the other. */
 const steps = (text: string) => Note.readNote(text).form.steps.map((step: any) => step.text).join(" / ");
 /** What the settings that are shown say is wrong with them. */
-const faults = () => draw().map((one) => last(one, "error")).filter(Boolean);
+const faults = () => named("ScrollArea", "job-form-all").flatMap((drawn) => all({ drawn }))
+  .filter((one) => one.component === "Text" && last(one, "ink") === "danger").map((one) => one.args[0]);
 /** The ways out of a job that is edited, besides Cancel. */
 const crumb = async () => (last(named("WorkspacePage")[0], "on_crumb")(0, cx), settle());
 async function newFromCore() {
@@ -523,6 +525,22 @@ describe("Jobs", () => {
     expect(names()).toEqual(["Morning review, Needs you", "Benchmark, Running"]);
   });
 
+  const resize = (width: number) => last(draw().find((one) => last(one, "on_size_change"))!, "on_size_change")({ width }, cx);
+
+  test("a narrow Jobs page switches between the filtered list and the chosen job without losing either", async () => {
+    await jobs();
+    resize(414);
+    expect(control("job-run")).toBeUndefined();
+    await choose("jobs-activity", 1);
+    await row("Benchmark, Running");
+    expect(control("job-stop")).toBeDefined();
+    await press("jobs-back");
+    expect(rows()).toEqual(["Benchmark, Running"]);
+    resize(900);
+    expect(control("job-stop")).toBeDefined();
+    expect(last(control("jobs-activity"), "index")).toBe(1);
+  });
+
   test("a job of another machine is only shown: its id is another job's here", async () => {
     await jobs();
     await row("Digest, Failed");
@@ -578,6 +596,8 @@ describe("Jobs", () => {
     const select = async (run: string) => (last(named("DataTable")[0], "on_select")(run, cx), settle());
     await select("r1");
     expect(texts()).toContain("Said by r1");
+    expect(texts().indexOf("Said by r1")).toBeLessThan(texts().indexOf("Run history"));
+    expect(control("job-handled")).toBeUndefined(); // don't act on the latest run while reading another one
     await press("run-session-0"); // it is closed: its project opens it again
     expect(take()).toEqual([{ type: "job_runs", job: "a1", limit: 20 }, { type: "job_run_report", job: "a1", run: "r1" }, { type: "job_mark_read", job: "a1", run: "r1" }, { type: "open_session", project_id: 1, pi_session_id: "abc" }]);
     expect(isClosed()).toBe(true);
@@ -683,6 +703,22 @@ describe("Jobs", () => {
     return { disk, path, form: panel.form };
   };
 
+  test("a narrow edit keeps the draft when switching between steps, settings and the wide editor", async () => {
+    const { form } = await editable();
+    await press("job-edit");
+    const prompt = form.steps[0].text;
+    prompt.set_value("Keep this draft");
+    resize(414);
+    await press("job-form-choose");
+    await row("Settings");
+    expect(control("job-form-enabled")).toBeDefined();
+    await press("job-form-choose");
+    await row("Step 1: Keep this draft");
+    expect(named("CodeEditor", prompt)).toHaveLength(1);
+    resize(900);
+    expect([control("job-form-choose"), named("CodeEditor", prompt).length, prompt.value()]).toEqual([undefined, 1, "Keep this draft"]);
+  });
+
   test("a job is edited in the place of its details, as code", async () => {
     const { disk, path, form } = await editable();
     await press("job-edit");
@@ -785,7 +821,7 @@ describe("Jobs", () => {
     form.steps[1].text.set_value("");
     expect(rows()).toContain("Step 2: Prompt"); // it is still being written
     await submit();
-    expect([form.chosen(), rows().filter((label) => label.endsWith("not right yet")), texts().includes("Write what it says, or remove the step.")]).toEqual([1, ["Step 2: Prompt, not right yet"], true]);
+    expect([form.chosen(), rows().filter((label) => label.endsWith("not right yet")), texts().includes("Enter instructions or remove this step.")]).toEqual([1, ["Step 2: Prompt, not right yet"], true]);
     form.steps[1].text.set_value("Read {list}.");
     form.typed.model.set_value("opus");
     await submit();
@@ -801,6 +837,14 @@ describe("Jobs", () => {
     await submit();
     expect([form.chosen(), texts().includes("step 3 (Follow-up): it is too long")]).toEqual([2, true]);
     expect(everything.filter((one) => one.type === "job_save")).toHaveLength(1);
+  });
+
+  test("a new job shows its schedule and explains the selected step before the first save", async () => {
+    await jobs();
+    await press("jobs-new");
+    expect(texts()).toEqual(expect.arrayContaining(["Only when I run it", "Step 1 of 1", "Tell pi what to do and what to include in the report."]));
+    await row("Settings");
+    expect(texts()).toEqual(expect.arrayContaining(["Schedule", "Where it runs", "Access and notifications"]));
   });
 
   test("the keys of the form: the next step, this one elsewhere, and save", async () => {
@@ -985,7 +1029,7 @@ describe("Jobs", () => {
     const { form } = panel;
     expect([form.overlay.shown, form.overlay.dirty, form.owner.value()]).toEqual([true, false, "~/work/deckhand"]);
     await modal("FormModal", "on_submit");
-    expect(texts()).toEqual(expect.arrayContaining(["A job needs a name.", "Write what it says, or remove the step."]));
+    expect(texts()).toEqual(expect.arrayContaining(["A job needs a name.", "Enter instructions or remove this step."]));
 
     form.name.set_value("Tidy: up");
     expect(form.overlay.dirty).toBe(true);
@@ -1094,7 +1138,7 @@ describe("Jobs", () => {
     expect([form.steps[0].text.value(), form.typed.touches.value(), form.dirty()]).toEqual(["Read the secret list.", "src", false]);
     form.typed.schedule.set_value("61 7 * * *");
     await submit();
-    expect(faults()).toEqual(["Its minute is not right."]);
+    expect(faults()).toEqual(["Check the minute field. Use values from 0 to 59."]);
     form.typed.schedule.set_value("0 8 * * *");
     await submit();
     const saved = text.replace('"0 7 * * *"', '"0 8 * * *"');
@@ -1677,6 +1721,8 @@ describe("Jobs", () => {
   test("a job changes its owner", async () => {
     await jobs();
     await press("job-owner");
+    const dialog = all({ drawn: named("FormModal")[0] });
+    expect(dialog.filter((one) => one.component === "Text").map((one) => one.args[0])).toEqual(expect.arrayContaining(["Morning review", "deckhand", "New owner"]));
     expect([panel.newOwner.value(), panel.newOwner.options.map((one: any) => one.label)]).toEqual(["1", ["Standalone", "Atlas", "Chats", "deckhand"]]);
     await modal("FormModal", "on_submit");
     await press("job-owner");

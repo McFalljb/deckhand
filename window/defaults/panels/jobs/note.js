@@ -185,7 +185,7 @@ export function scheduleError(schedule) {
       return first < low || Number(to ?? first) > high || first > Number(to ?? high) || step === "0";
     }),
   );
-  return wrong ? `Its ${wrong[0]} is not right.` : "";
+  return wrong ? `Check the ${wrong[0]} field. Use values from ${wrong[1]} to ${wrong[2]}.` : "";
 }
 
 const MODEL = /^[^\s/]+\/\S+$/;

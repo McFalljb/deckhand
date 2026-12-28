@@ -1,11 +1,11 @@
 // Inbox: everything that waits for the user's word, and how Atlas is set.
 
 import { div } from "gpui-kit";
-import { Badge, Card, Divider, EmptyState, Kbd, Row, ScrollArea, Section, SegmentedControl, Stack, StatusPill, Text } from "deckhand-ui";
+import { Badge, Card, ConfirmModal, Divider, EmptyState, Kbd, OverlayState, Row, ScrollArea, Section, SegmentedControl, Stack, StatusPill, Text } from "deckhand-ui";
 import { setUi, store, toast } from "deckhand";
-import { harnessName } from "../modals/parts.js";
+import { harnessName, machineIn, machineOf, online } from "../modals/parts.js";
 import { waitsOf } from "./bar.js";
-import { clash, facts, line, note, plural, press, sentence } from "./words.js";
+import { clash, facts, line, note, plural, press, sentence, withBack } from "./words.js";
 
 /** @typedef {import("../../lib/protocol.gen.js").ProposalRow} Proposal */
 /** @typedef {import("../../lib/protocol.gen.js").SkillRow} Skill */
@@ -32,6 +32,10 @@ export class Inbox {
   constructor(atlas, cx) {
     this.atlas = atlas;
     this.keys = cx.focus_handle();
+    this.showDetail = false;
+    this.confirm = OverlayState.new("modal");
+    /** @type {{ mod: import("../../lib/protocol.gen.js").PluginRow, core?: string } | null} */
+    this.reject = null;
     this.open = ""; // the proposal that is read
     /** Where that can count, as it was when it was opened: `[label, scope]`, without a scope as it was proposed. @type {[string, Proposal["scope"]?][]} */
     this.scopes = [];
@@ -43,6 +47,7 @@ export class Inbox {
   }
 
   hidden() {
+    this.showDetail = false;
     this.open = "";
     this.select(0);
     this.inspected = "";
@@ -107,12 +112,41 @@ export class Inbox {
 
   // ---- drawing ----
 
+  busy() {
+    return this.confirm.is_open();
+  }
+
+  overlays() {
+    const { reject } = this;
+    if (!reject) return [];
+    const { plugin: id, name } = reject.mod;
+    const target = name && name !== id ? `${name} (${id})` : id;
+    return [
+      ConfirmModal.new(this.confirm, "Reject and turn off this mod?", `${target} will be disabled, including its panes, actions and commands. Its files stay in place. Turning it on again requires your approval in Deckhand.`)
+        .confirm_label("Reject and turn off")
+        .danger()
+        .on_confirm((cx) => {
+          if (this.reject !== reject) return;
+          const { views } = store.getState();
+          const current = this.waiting().mods.find((one) => one.plugin === id);
+          if (!current || current.package !== reject.mod.package || current.approved !== reject.mod.approved || current.state !== reject.mod.state) return toast("The mod changed. Review it again.", "warning");
+          if (machineOf(id) && (!views.settings?.machines_on || !online(views, id) || machineIn(views, id)?.core !== reject.core)) return;
+          this.atlas.send(cx, { type: "plugin.disable", which: { plugin: id } }, `mod-off-${id}`, ({ warnings }) => warnings.length > 0 && toast(warnings.join(" "), "warning"));
+        })
+        .on_close((_, cx) => {
+          this.reject = null;
+          this.atlas.settled(cx);
+        }),
+    ];
+  }
+
   render() {
+    if (this.atlas.compact && this.showDetail) return withBack("inbox", "Back to inbox", this, this.rail());
     const { atlas, library, plugins } = this.atlas.views;
     const { rules } = this.atlas.got;
     const found = this.waiting();
     const undo = atlas?.last_change === this.undo && this.undo;
-    const problems = [atlas?.proposals_problem && `The proposals could not be read: ${atlas.proposals_problem}`, rules?.problem && `The setup rules could not be read: ${rules.problem}`].filter(Boolean);
+    const problems = [atlas?.proposals_problem && `Couldn’t load proposals: ${atlas.proposals_problem}`, rules?.problem && `The setup rules could not be read: ${rules.problem}`].filter(Boolean);
     const unread = [!atlas && "proposals", (!library || library.refreshing) && "skills", !plugins && "plugins", !rules?.reply && !rules?.problem && "setup rules"].filter(Boolean);
     const groups = this.groups(found);
     const page = div().size_full().track_focus(this.keys);
@@ -120,22 +154,20 @@ export class Inbox {
     return page.child(
       ScrollArea.new("atlas-inbox").child(
         Stack.new()
-          .inset("lg")
-          .spacing("lg")
+          .inset("lg", this.atlas.compact ? "xs" : "lg")
+          .spacing(this.atlas.compact ? "sm" : "lg")
           .max_w(860)
-          .when(undo, (el) =>
-            el.child(
-              Card.new().child(
-                Row.new()
-                  .justify("between")
-                  .child(Text.new("Your last approval can be taken back."))
-                  .child(this.atlas.act("inbox-undo", "Undo last approval", { type: "ledger.undo", what: { kind: "change", change: /** @type {import("../../lib/protocol.gen.js").ChangeId} */ (undo) } }, clash).icon("undo-2")),
-              ),
-            ),
-          )
+          .when(this.atlas.compact || undo, (el) => {
+            const actions = Row.new().spacing("sm").flex_wrap().justify("between")
+              .child(this.atlas.compact
+                ? press("inbox-status", "Status and safety", (cx) => ((this.showDetail = true), cx.notify())).icon("chevron-right").variant("ghost")
+                : line("Your last approval can be taken back."))
+              .when(undo, (row) => row.child(this.atlas.act("inbox-undo", "Undo last approval", { type: "ledger.undo", what: { kind: "change", change: /** @type {import("../../lib/protocol.gen.js").ChangeId} */ (undo) } }, clash).icon("undo-2")));
+            return el.child(this.atlas.compact ? actions : Card.new().child(actions));
+          })
           .children(problems.map((text) => line(text, "danger")))
           .when(unread.length > 0, (el) => el.child(note(`Not read yet: ${unread.join(", ")}.`)))
-          .when(groups.length + problems.length + unread.length === 0, (el) => el.child(EmptyState.new("Nothing waits for you").icon("circle-check").description("What Atlas and your agents want to change comes here first.")))
+          .when(groups.length + problems.length + unread.length === 0, (el) => el.child(EmptyState.new("No pending reviews").icon("circle-check").description("Changes that need your approval appear here.")))
           .children(groups),
       ),
     );
@@ -155,14 +187,21 @@ export class Inbox {
         ]),
       ),
       ...group("Skill files", files.filter((one) => !this.ignored.has(filesOf(one))), (one) => this.files(one)),
-      ...group("Mods", mods, ({ plugin: id, name, asks_for: caps = [] }) =>
-        this.card(name || id, `${id} · Asks for: ${caps.map(sentence).join(", ") || "nothing"}${caps.includes("exec") ? " · Can run any command on this Mac" : ""}`, [
-          atlas.act(`mod-off-${id}`, "Reject and turn off", { type: "plugin.disable", which: { plugin: id } }, ({ warnings }) => warnings.length > 0 && toast(warnings.join(" "), "warning")),
-          this.link(`mod-link-${id}`, "Open in Mods", "settings_mods"),
+      ...group("Mods", mods, (mod) => {
+        const { plugin: id, name, asks_for: caps = [] } = mod;
+        const { views } = store.getState();
+        const core = machineIn(views, id)?.core;
+        return this.card(name || id, `${id} · Asks for: ${caps.map(sentence).join(", ") || "nothing"}${caps.includes("exec") ? " · Can run any command on this Mac" : ""}`, [
+          press(`mod-off-${id}`, "Reject and turn off…", (cx) => {
+            this.reject = { mod, core };
+            this.confirm.open();
+            cx.notify();
+          }).disabled(atlas.sending.has(`mod-off-${id}`) || !atlas.can("plugin.disable") || !online(views, id) || (!!machineOf(id) && !views.settings?.machines_on)),
+          this.link(`mod-link-${id}`, "Mods in Settings", "settings_mods"),
           // only the window's own prompt may approve one
           note("Approve it in the prompt Deckhand shows for it."),
-        ]),
-      ),
+        ]);
+      }),
       ...group("Harness install rules", rules, ({ rule: id, harness, row, min_version: least, runs_install, runs_update, install = runs_install, update = runs_update, status, why }) =>
         this.card(
           `${harnessName(store.getState().views, harness)} · ${row}`,
@@ -206,13 +245,14 @@ export class Inbox {
   proposal(one) {
     const { proposal: id, sessions, similar_to: like } = one;
     const open = this.open === id;
+    const keyed = (button, key) => open ? Row.new().spacing("xs").child(button).child(Kbd.new(key)) : button;
     const off = this.atlas.sending.has(id) || !this.atlas.can("proposal.dismiss");
     return Card.new()
       .child(
         Row.new()
           .spacing("sm")
           .child(Badge.new(this.from(one)))
-          .child(Text.new([this.where(one.scope), one.target || sentence(one.kind)].join(" · ")).size("sm").ink("muted").flex_1().min_w_0()),
+          .child(Text.new([this.where(one.scope), one.target || sentence(one.kind)].join(" · ")).size("sm").ink("muted").wrap().flex_1().min_w_0()),
       )
       .child(Text.new(one.summary || id).weight("medium").wrap())
       .when(open, (el) =>
@@ -231,9 +271,9 @@ export class Inbox {
           .spacing("sm")
           .flex_wrap()
           .child(press(`proposal-read-${id}`, open ? "Hide change" : "Review change", (cx) => this.review(cx, one)).icon(open ? "chevron-down" : "chevron-right").variant("ghost"))
-          .when(open, (el) => el.child(press(`proposal-approve-${id}`, "Approve", (cx) => this.answer(cx, one, "approve")).variant("primary").disabled(this.atlas.sending.has(id) || !this.atlas.can("proposal.approve"))).child(Kbd.new("a")))
-          .child(press(`proposal-dismiss-${id}`, "Dismiss", (cx) => this.answer(cx, one, "dismiss")).tooltip("Atlas will not ask for this again").disabled(off))
-          .when(open, (el) => el.child(Kbd.new("d")).child(press(`proposal-later-${id}`, "Not now", (cx) => this.answer(cx, one, "later")).disabled(off)).child(Kbd.new("x")))
+          .when(open, (el) => el.child(keyed(press(`proposal-approve-${id}`, "Approve", (cx) => this.answer(cx, one, "approve")).variant("primary").disabled(this.atlas.sending.has(id) || !this.atlas.can("proposal.approve")), "a")))
+          .child(keyed(press(`proposal-dismiss-${id}`, "Dismiss", (cx) => this.answer(cx, one, "dismiss")).tooltip("Atlas will not ask for this again").disabled(off), "d"))
+          .when(open, (el) => el.child(keyed(press(`proposal-later-${id}`, "Not now", (cx) => this.answer(cx, one, "later")).disabled(off), "x")))
           .child(this.link(`proposal-link-${id}`, "Safety", "settings:safety")),
       );
   }

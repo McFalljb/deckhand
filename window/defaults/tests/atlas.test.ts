@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { last, STATES } from "./load";
 import {
-  change, CHANGES, choose, control, controls, core, decide, draw, focused, front, go, goes, HASH, isClosed, isOff, key, LATER, named, NOW, open, page, panel, press, proposal, put, ran, READS, redrawn, refuse, row, rows, says, SEEN, sent, settle, setUi, show, skill, start, store, take, TABS, texts, toasts,
+  change, CHANGES, choose, control, controls, core, cx, decide, draw, focused, front, go, goes, HASH, isClosed, isOff, key, LATER, mod, named, NOW, open, page, panel, press, proposal, put, ran, READS, redrawn, refuse, row, rows, says, SEEN, sent, settle, setUi, show, skill, start, store, take, TABS, texts, toasts,
 } from "./atlas_core";
 
 const asked = () => store.getState().ui.atlas_open;
@@ -213,7 +213,7 @@ describe("Atlas opens and closes", () => {
   test("whatever is pressed on any page is a command the core has", async () => {
     const [all, pressed] = [new Set<string>(), new Set<string>()];
     for (const [tab, prepare] of [["inbox", null], ["inbox", "proposal-read-prop_1"], ["inbox", "files-trust-bench"], ["log", null], ["log", "log-dismissed"]] as const) {
-      const again = async () => (await open(tab), prepare && (await press(prepare)));
+      const again = async () => (await open(tab, { desk: { left_tab: "jobs" } }), prepare && (await press(prepare)));
       await again();
       for (const [id, label] of controls().filter((one) => /Button$/.test(one.component)).map((one) => [one.args[0], last(one, "label")]).filter((one) => !pressed.has(one.join()))) {
         pressed.add([id, label].join());
@@ -287,7 +287,10 @@ describe("Inbox", () => {
     expect(texts()).toEqual(expect.arrayContaining(["Its chat is open", "opus", "Balanced", "Run the linter", "notes", "bench", "Tidy", "Claude Code · install", "Minimum version: 1.2", "Fix the sidebar", "website, Claude Code · AGENTS.md", "It says to use spaces now."]));
     expect([says("Claude Code · plugin"), texts().includes("old"), texts().includes("off")]).toEqual([false, false, false]);
     expect(control("atlas-tabs").args[2]).toEqual([0, 6, 0, 0]);
-    for (const id of ["atlas-restart", "draft-use-notes", "draft-archive-notes", "mod-off-tidy", "rule-use-rule_1", "rule-remove-rule_1"]) await press(id);
+    for (const id of ["atlas-restart", "draft-use-notes", "draft-archive-notes", "mod-off-tidy", "rule-use-rule_1", "rule-remove-rule_1"]) {
+      await press(id);
+      if (id === "mod-off-tidy") await decide(true);
+    }
     expect(take()).toEqual([
       { type: "agent.restart", which: { kind: "one", agent: "agt_9" } }, { type: "skill.graduate", skill: "notes", version: 2 }, { type: "skill.write", op: "archive", skill: "notes", version: 2 },
       { type: "plugin.disable", which: { plugin: "tidy" } }, { type: "agent.rule.approve", rule: "rule_1" }, { type: "agent.rule.reject", rule: "rule_1" },
@@ -297,19 +300,46 @@ describe("Inbox", () => {
     expect([take(), texts().includes("Not started")]).toEqual([[{ type: "atlas.start" }], true]);
   });
 
+  test("rejecting a mod requires confirmation for the version reviewed", async () => {
+    await open("inbox");
+    await press("mod-off-tidy");
+    expect(take()).toEqual([]);
+    await decide(false);
+    expect(take()).toEqual([]);
+    await press("mod-off-tidy");
+    await show({ plugins: mod("tidy", "waiting_for_review", { package: HASH }) });
+    await decide(true);
+    expect([take(), toasts]).toEqual([[], ["The mod changed. Review it again."]]);
+  });
+
+  test("narrow Inbox keeps status reachable and Compare tools opens Settings", async () => {
+    await open("inbox");
+    last(named("div").find((one) => last(one, "id") === "atlas-bar"), "on_size_change")({ width: 366 }, cx);
+    expect(control("atlas-restart")).toBeUndefined();
+    await press("inbox-status");
+    expect(control("atlas-restart")).toBeDefined();
+    await press("inbox-back");
+    await go("log");
+    await row("Small commits");
+    expect(says("cannot be undone by itself")).toBe(true);
+    await press("log-back");
+    await press("log-tools");
+    expect(sent.at(-1)).toEqual({ type: "view.focus", widget: "settings_tools" });
+  });
+
   test("not read, not readable, and nothing there are three things", async () => {
     core.on("agent.rule.list", () => refuse("internal"));
     await open("inbox", { atlas: undefined, library: { refreshing: true }, plugins: undefined, attention: undefined, settings: undefined });
-    expect([says("Not read yet: proposals, skills, plugins."), texts().includes("Nothing waits for you"), control("atlas-restart"), texts().filter((text) => text === "Not read yet").length]).toEqual([true, false, undefined, 2]);
+    expect([says("Not read yet: proposals, skills, plugins."), texts().includes("No pending reviews"), control("atlas-restart"), texts().filter((text) => text === "Not read yet").length]).toEqual([true, false, undefined, 2]);
     const none = { atlas: { proposals: [] }, library: { skills: [], refreshing: false }, plugins: undefined, attention: { proposals: 0 } };
     await open("inbox", { ...none, atlas: { proposals: [], proposals_problem: "proposals.json is cut off." } });
-    expect([texts().includes("The proposals could not be read: proposals.json is cut off."), texts().includes("Nothing waits for you")]).toEqual([true, false]);
+    expect([texts().includes("Couldn’t load proposals: proposals.json is cut off."), texts().includes("No pending reviews")]).toEqual([true, false]);
     core.on("agent.rule.list", () => refuse("internal", "It broke."));
     await show({ atlas: { proposals_problem: undefined }, plugins: {}, attention: { proposals: 1 } });
     expect([texts().includes("The setup rules could not be read: It broke."), texts().includes("Claude Code · install")]).toEqual([true, true]); // the last ones stay
     core.on("agent.rule.list", () => ({ rules: [] }));
     await show({ attention: { proposals: 0 } });
-    expect([texts().includes("Nothing waits for you"), says("could not be read")]).toEqual([true, false]);
+    expect([texts().includes("No pending reviews"), says("could not be read")]).toEqual([true, false]);
   });
 
   test("a, d and x answer the proposal that is read, and only that one", async () => {
@@ -440,6 +470,7 @@ describe("Activity & Audit", () => {
     core.on("ledger.check", () => ({ checked: 4, changed_outside: [{ path: "tidy", kind: "plugin", expected: HASH }], unreadable: ["notes"] }));
     await press("log-undo");
     await press("log-since");
+    expect(says("Changes that can’t be undone are skipped")).toBe(true);
     expect(take()).toEqual([{ type: "ledger.undo", what: { kind: "change", change: "chg_12" } }]);
     await decide(false);
     expect(take()).toEqual([]);

@@ -187,6 +187,7 @@ describe("Memory", () => {
     expect(asked("memory.search")).toEqual([]); // these words nobody has searched for yet
     await press("memory-find");
     expect(rows()).toContain("Of skills");
+    expect(says("1 result in skills")).toBe(true);
     await press("memory-clear");
     words("clang");
     expect([memory().within.value(), rows().includes("Of skills"), !!control("memory-find")]).toEqual(["", false, true]);
@@ -244,7 +245,7 @@ describe("Memory", () => {
     expect([rows(), asked("memory.search")]).toEqual([[ABOUT, "Wants clang"], []]);
     core.on("memory.search", ({ after }) => ({ hits: [after ? chat("2", "More of it") : chat("1", "Fixing clang")], ...(!after && { after: "p2" }) }));
     await enter();
-    expect([rows(), says("1+ results in conversations and notes"), says("Chat · Claude Code · deckhand · 12 turns · 1 failed call")]).toEqual([[ABOUT, "Fixing clang"], true, true]);
+    expect([rows(), says("1+ results in all sources"), says("Chat · Claude Code · deckhand · 12 turns · 1 failed call")]).toEqual([[ABOUT, "Fixing clang"], true, true]);
     await press("memory-more");
     expect([asked("memory.search"), rows()]).toEqual([[{ words: "clang", limit: 30 }, { words: "clang", limit: 30, after: "p2" }], [ABOUT, "Fixing clang", "More of it"]]);
     // around the place, on from there, all of it, and one of its turns

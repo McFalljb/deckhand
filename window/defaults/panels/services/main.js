@@ -2,12 +2,13 @@
 // defines them. A page over the work area, while the core has it in the left column or gives it the focus.
 
 import { View, div } from "gpui-kit";
-import { Badge, Card, CodeEditor, CodeEditorState, ConfirmModal, Divider, EmptyState, FormModal, IconButton, InputState, ListDetailShell, OverlayState, Row, ScrollArea, Stack, StatusPill, Text, WorkspacePage } from "deckhand-ui";
+import { Badge, Card, CodeEditor, CodeEditorState, ConfirmModal, Divider, EmptyState, FormModal, IconButton, InputState, ListDetailShell, OverlayState, Row, ScrollArea, SearchInput, Stack, StatusPill, Text } from "deckhand-ui";
 import { command, store, toast, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { entry, facts, line, matches, note, plural, press } from "../atlas/words.js";
 import { about, isOffline, machineIn, machineOf, may, online, send, shows, since } from "../modals/parts.js";
 import { went, whyNot } from "../settings/model.js";
+import { pageWithTitle, watchTitle } from "../sidebar/title.js";
 import { follow } from "../sidebar/act.js";
 
 /** @typedef {import("../../lib/store.js").DeckhandState} State */
@@ -118,12 +119,13 @@ export const isOpen = ({ views: { desk, navigation }, ui }) => (desk?.left_tab =
 
 export default class Services extends View {
   init(_, cx) {
+    this.titleHere = watchTitle();
     this.cx = cx; // good across an `await`, which a handler's is not
     this.search = InputState.new("Search services");
     this.search.on("change", (_, cx) => cx.notify());
     /** The rows as they were at the first press. @type {string[]} */
     this.order = [];
-    this.chosen = "";
+    this.areaWidth = Infinity;
     /** The one that is followed. @type {Log | null} */
     this.log = null;
     /** Those with a command under way. @type {Set<string>} */
@@ -152,7 +154,13 @@ export default class Services extends View {
     // while it is closed no change draws it
     this.state = watch((s) => (isOpen(s) || this.isForm() ? read(s) : null), shallow);
     // the core's own word for which one is shown
-    this.chosen = follow((s) => (isOpen(s) && s.views.navigation?.page === "services" ? s.views.navigation.service : undefined), (id) => void (this.chosen = id ?? this.chosen)).value ?? "";
+    this.chosen = follow((s) => (isOpen(s) && s.views.navigation?.page === "services" ? s.views.navigation.service : undefined), (id) => {
+      if (id) {
+        this.chosen = id;
+        this.showDetail = true;
+      }
+    }).value ?? "";
+    this.showDetail = !!this.chosen;
     this.stale = follow((s) => isOpen(s) && !isOffline(s), (now) => void (this.stale = now)).value;
   }
 
@@ -283,6 +291,8 @@ export default class Services extends View {
       }
       const { service, note, hash: saved } = ended.reply;
       this.chosen = service;
+      this.showDetail = true;
+      if (this.log && this.log.id !== service) this.log = null;
       const more = this.text.value() !== toml;
       this.editor.set_dirty(more);
       // it was typed on meanwhile: what was saved is what the rest is a change of
@@ -296,6 +306,10 @@ export default class Services extends View {
 
   // ---- drawing ----
 
+  get compact() {
+    return this.areaWidth < 640;
+  }
+
   render() {
     // a form that is open holds a draft: it is finished first
     if (!this.asked.value && !this.isForm()) return div().hidden();
@@ -307,7 +321,7 @@ export default class Services extends View {
     if (this.log?.id !== chosen?.service) this.log = null; // it is read only while it is seen
     const add = (id) => press(id, "New service", (cx) => this.edit(cx)).icon("plus").variant("primary").disabled(!may(v, "service.save")).tooltip("Keep a program running");
     const [none, how] = v.services
-      ? ["No services", "A service keeps a program running, such as a local web server: Deckhand starts it, starts it again when it fails, and keeps its log."]
+      ? ["No services", "Keep a program running on this Mac. Deckhand restarts it after a failure and saves its log."]
       : this.problem ? ["Services couldn't be read", this.problem] : ["Not read yet", about(v.offline, "They are listed here as soon as Deckhand has them.")];
     const page =
       all.length === 0
@@ -316,14 +330,7 @@ export default class Services extends View {
             .description(how)
             .when(!!v.services, (el) => el.action(add("services-first")))
             .when(!v.services && this.problem !== "", (el) => el.action(press("services-retry", "Try again", () => void this.look()).disabled(v.offline)))
-        : items.reduce(
-            (shell, one) => shell.row(this.row(one, one === chosen, v)),
-            ListDetailShell.new("services-list", "", this.search)
-              .list_width(320, 260, 480)
-              .empty_list("No services match")
-              .empty_detail("No service selected")
-              .when(chosen, (el) => el.detail(this.detail(chosen, v))),
-          );
+        : this.list(items, chosen, v);
     const keep = (_, cx) => cx.stop_propagation(); // what is under the page hears nothing of the mouse
     const content = Stack.new()
       .size_full()
@@ -334,23 +341,57 @@ export default class Services extends View {
           Row.new()
             .inset("lg", "sm")
             .justify("between")
-            .child(line("Keep sessions running is off: services end with Deckhand, and start with it again.", "warning"))
+            .child(line("Keep sessions running is off: services end with Deckhand, and start with it again.", "warning").flex_1().min_w_0())
             .child(press("services-keep", "Turn on", () => void send({ type: "setting.set", setting: { name: "keep_sessions", value: true } })).size("sm").disabled(!may(v, "setting.set"))),
         ),
       )
       .child(Stack.new().flex_1().min_h_0().child(page));
     return div()
+      .id("services-area")
+      .on_size_change(({ width }, cx) => {
+        if (this.areaWidth === width) return;
+        this.areaWidth = width;
+        cx.notify();
+      })
       .size_full()
       .on_mouse_down("left", keep)
       .on_mouse_down("right", keep)
       .on_scroll_wheel(keep)
       .child(
-        WorkspacePage.new("services-page", ["Services"])
-          .when(all.length > 0, (el) => el.status(Badge.new(String(all.length))).action(add("services-new")))
+        pageWithTitle("services-page", "Services", this.titleHere.value, all.length ? Badge.new(String(all.length)) : null)
+          .when(all.length > 0, (el) => el.action(add("services-new")))
           .action(IconButton.new("services-close", "close", "Close Services").on_click(() => this.close()))
           .child(content),
       )
       .children(this.overlays(v));
+  }
+
+  list(items, chosen, state) {
+    if (this.compact && this.showDetail && chosen?.service === this.chosen) {
+      return Stack.new().size_full().spacing("none")
+        .child(Row.new().flex_none().inset("md", "xs").child(press("services-back", "Back to services", (cx) => {
+          this.showDetail = false;
+          this.log = null;
+          cx.notify();
+        }).icon("arrow-left").variant("ghost")))
+        .child(Divider.new())
+        .child(Stack.new().flex_1().min_h_0().child(this.detail(chosen, state)));
+    }
+    const rows = items.map((one) => this.row(one, one === chosen, state));
+    const empty = "Clear the search to see all services.";
+    if (this.compact) {
+      return Stack.new().size_full().spacing("none")
+        .child(Stack.new().flex_none().inset("md").child(SearchInput.new(this.search).label("Search services").clearable()))
+        .child(Divider.new())
+        .child(rows.length ? ScrollArea.new("services-list").child(Stack.new().inset("xs").spacing("xxs").children(rows)) : EmptyState.new("No services match").description(empty));
+    }
+    const shell = ListDetailShell.new("services-list", "", this.search)
+      .list_width(320, 260, Math.min(480, this.areaWidth - 320))
+      .empty_list("No services match", empty)
+      .empty_detail("No service selected")
+      .when(chosen, (el) => el.detail(this.detail(chosen, state)));
+    for (const row of rows) shell.row(row);
+    return shell;
   }
 
   /** @param {Service} one @param {Read} v @returns {[import("../atlas/words.js").Tone, string]} */
@@ -365,6 +406,7 @@ export default class Services extends View {
     const choose = (cx) => {
       this.hold();
       this.chosen = one.service;
+      this.showDetail = true;
       cx.notify();
     };
     const small = (text) => Text.new(text).size("sm").ink("muted");
@@ -403,6 +445,8 @@ export default class Services extends View {
     const starts = (type, label, icon) => does(type, label, icon).disabled(busy || can.why !== "").tooltip(can.why || `${label} ${nameOf(one)}`);
     const following = this.log?.id === id;
     const logs = (cx) => {
+      this.chosen = id;
+      this.showDetail = true;
       this.log = following ? null : { id, text: null, part: false, gap: false, error: "" };
       if (this.log) void this.read(this.log);
       cx.notify();
@@ -411,7 +455,7 @@ export default class Services extends View {
       Stack.new()
         .inset("lg")
         .spacing("lg")
-        .child(Row.new().spacing("sm").child(Text.new(nameOf(one)).size("lg").weight("semibold")).child(StatusPill.new(...this.status(one, v))))
+        .child(Row.new().spacing("sm").flex_wrap().child(Text.new(nameOf(one)).size("lg").weight("semibold").wrap()).child(StatusPill.new(...this.status(one, v))))
         .child(
           Row.new()
             .spacing("sm")
@@ -447,24 +491,34 @@ export default class Services extends View {
         .when(one.note, (el) => el.child(line(one.note, statusOf(one)[0] === "danger" ? "danger" : "secondary")))
         .when(can.why !== "", (el) => el.child(line(can.why, "warning")))
         .when(one.every_interface, (el) => el.child(line("Your network can reach it: it listens on every address.", "warning")))
-        .child(Card.new().children(known))
-        .when(following, (el) => el.child(this.tail())),
+        .when(following, (el) => el.child(this.tail(can.logs)))
+        .child(Card.new().children(known)),
     );
   }
 
-  tail() {
-    const { text, part, gap, error } = this.log;
+  tail(canRead) {
+    const log = this.log;
+    const { text, part, gap, error } = log;
+    const retry = (cx) => {
+      const v = read(store.getState());
+      const service = v.services?.[log.id];
+      if (!log.error || this.log !== log || !service || !offers(service, v).logs) return;
+      log.error = "";
+      void this.read(log);
+      cx.notify();
+    };
     return Card.new()
       .child(
         Row.new()
           .justify("between")
-          .child(Row.new().spacing("sm").child(Text.new("Log").weight("medium")).child(note(part ? "Its end, followed while this is open" : "Followed while this is open")))
+          .child(Row.new().flex_1().min_w_0().flex_wrap().spacing("sm").child(Text.new("Log").weight("medium")).when(!error, (el) => el.child(note(part ? "Following the latest lines" : "Following this log"))))
+          .when(error, (el) => el.child(press("service-retry", "Retry", retry).size("sm").disabled(!canRead)))
           .child(IconButton.new("service-copy", "copy", "Copy the log").disabled(!text).on_click((_, cx) => (cx.write_to_clipboard(text), toast("Copied")))),
       )
       .child(Divider.new())
       .when(gap, (el) => el.child(line("Some of the log is gone: it was put aside before it was read. The place is marked.", "warning")))
       .when(error !== "", (el) => el.child(line(error, "danger")))
-      .when(!!text || error === "", (el) => el.child(text ? Text.new(text.trimEnd()).size("sm").mono().wrap() : note(text === null ? "Reading its log…" : "Nothing in its log yet.")));
+      .when(!!text || error === "", (el) => el.child(text ? Text.new(text.trimEnd()).size("sm").mono().wrap() : note(text === null ? "Loading service log…" : "No log output yet.")));
   }
 
   isForm() {
@@ -490,10 +544,10 @@ export default class Services extends View {
           Object.assign(this, { edited: null, sending: false });
           this.settled(cx);
         })
-        .when(changed, (el) => el.child(line("Its file changed outside Deckhand, and this is the new text. What you approved before runs until you save.", "warning")))
+        .when(changed, (el) => el.child(line("The file changed outside Deckhand. Review the new text below. Only the previous text is approved until you save.", "warning")))
         .child(CodeEditor.new(this.text).label("service.toml").height(360))
         .when(offline, (el) => el.child(line("Not connected: your text stays here.", "warning")))
-        .when(this.refusal !== "", (el) => el.child(line(this.refusal, "danger"))),
+        .when(this.refusal !== "", (el) => el.footer_action(line(this.refusal, "danger").size("sm").flex_1().min_w_0())),
       ConfirmModal.new(this.confirm, `Delete ${doomed ? nameOf(doomed) : ""}?`, "It stops, and its text, its logs and its record are removed.")
         .confirm_label("Delete service")
         .cancel_label("Keep it")

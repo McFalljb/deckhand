@@ -8,7 +8,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import type { Views } from "../../../schema/v2/protocol.gen.js";
 import { standIn } from "./core";
-import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
+import { all, Background, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
 import { cx as plainCx, element, failed, fresh, put, state as plain, timers } from "./settings_ui";
 export { LATER, refuse } from "./core";
 export { copied, timers } from "./settings_ui";
@@ -53,7 +53,7 @@ const deckhand = {
 };
 // (loaded once: which core it is on is looked up at each use)
 export const [{ default: Services, ...services }, { default: DryDocks, ...docks }] = await load(
-  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand, "../../lib/store.js": { shallow: rig.lib.shallow } },
+  { "gpui-kit": { Background, View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand, "../../lib/store.js": { shallow: rig.lib.shallow } },
   "panels/services/main.js", "panels/dry_dock/main.js",
 );
 

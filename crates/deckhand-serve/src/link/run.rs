@@ -55,6 +55,7 @@ fn wait(links: &Links, holder: Option<&holder::Link>, most: Option<Duration>) ->
 pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<Ending, String> {
     let broken = |Broken| "a part of Deckhand broke off, and the next core goes on from what is stored".to_string();
     let turn = |core: &mut Core, event| core.turn(event).map_err(broken);
+    let mut web = crate::edge::web::Runner::default();
     let holder = around.holder.as_ref();
     let mut has_more = false;
     loop {
@@ -65,6 +66,7 @@ pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<Endin
         if let Some(how) = core.ending().or((around.is_told_to_end)().then_some(Ending::Signal)) {
             return Ok(how);
         }
+        has_more |= web.poll(core, links).map_err(broken)?;
         if let Some(machines) = &mut around.machines {
             machines.poll(core).map_err(|Broken| "The machine pairing writer stopped.".to_string())?;
         }
@@ -85,7 +87,12 @@ pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<Endin
         }
         links.hear(was_due);
         while let Some(event) = links.next() {
+            let from_window = matches!(&event, Event::Said { link, .. } if core.model().engine.window() == Some(*link));
             links.dispatch(core, event).map_err(broken)?;
+            if from_window {
+                // A change of listen address fences even a browser command already in this round.
+                web.sync(core, links).map_err(broken)?;
+            }
         }
         if let Some(holder) = holder {
             holder.hear(was_due);

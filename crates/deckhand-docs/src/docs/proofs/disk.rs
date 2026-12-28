@@ -1491,3 +1491,44 @@ fn it_is_there_on_this_machines_own_disk_too() {
     });
     all_happened(reached);
 }
+
+#[test]
+fn doc_image_streams_only_a_picture_named_by_the_current_open_text() {
+    use deckhand_protocol::{command::files::DocImage, image::ImageKind, limits::IMAGE_BYTES_MAX};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join(&path("shots")[1..])).unwrap();
+    let mut desk = Desk::on_this_machine(&root);
+    let who = begins(&mut desk);
+    let picture = "shots/a b&雪#1.bin";
+    put(&desk, &format!("![one](<{picture}> \"title\") ![](../escape) ![](link) ![](.env) ![](big) ![](bad) ![](shots)\n`![](hidden)`\n```\n![](hidden)\n```"));
+    let gif = "GIF89adata";
+    for name in [picture, "../escape", ".env", "hidden"] {
+        puts(&desk, name, gif);
+    }
+    puts(&desk, "bad", "<svg/>");
+    links(&desk, "link", "../escape");
+    puts(&desk, "big", gif);
+    std::fs::OpenOptions::new().write(true).open(site(&desk, "big").path()).unwrap().set_len(IMAGE_BYTES_MAX + 1).unwrap();
+    let target = by_path(&desk, &who, &site(&desk, "a.md"));
+    let mut page = Page::of(&mut desk, who, target);
+    let doc = page.doc;
+    let mut get = |doc, source: &str| {
+        desk.asks(&mut page.who, DocImage { doc, source: source.into() });
+        if desk.is_at_work("ImageRead") {
+            desk.works("ImageRead");
+        }
+        last_answer(&mut desk, &mut page.who).map(|answer| {
+            let reply = answer.read::<DocImage>().unwrap();
+            (reply.kind, desk.bytes(page.who.link, &reply.image))
+        })
+    };
+    assert_eq!(get(doc, picture), Ok((ImageKind::Gif, gif.as_bytes().to_vec())));
+    assert_eq!(get(DocId::here(999), picture), Err(ErrorCode::NotFound));
+    assert_eq!(get(doc, "hidden"), Err(ErrorCode::NotInDocument));
+    assert_eq!(get(doc, "bad"), Err(ErrorCode::NotAnImage));
+    assert_eq!(get(doc, "big"), Err(ErrorCode::TooLarge));
+    for denied in ["../escape", "link", ".env", "shots"] {
+        assert!(get(doc, denied).is_err(), "{denied}");
+    }
+}

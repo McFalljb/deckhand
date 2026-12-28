@@ -588,6 +588,7 @@ dependencies = [
  "deckhand-terminal",
  "deckhand-workspace",
  "proptest",
+ "regex",
  "serde",
  "serde_json",
  "sha2",
@@ -823,6 +824,7 @@ name = "deckhand-serve"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "cc",
  "deckhand-core",
  "deckhand-engine",
@@ -834,6 +836,7 @@ dependencies = [
  "deckhand-trust",
  "futures-io",
  "ghostty-sys",
+ "httparse",
  "hyper",
  "hyper-util",
  "jiff 1.1.1",

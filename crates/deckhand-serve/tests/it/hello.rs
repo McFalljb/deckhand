@@ -171,9 +171,9 @@ impl Process for World {
             self.refused.send(slot).unwrap();
             return self.links.waker().wake();
         }
-        // (at its start a core looks for copies of unsaved text and harness conversations. Here nobody answers it, which holds nobody up)
+        // Startup scans for unsaved text, conversations and the Pi integration must not hold up a hello.
         let job = format!("{job:?}");
-        assert!(job.starts_with("Scans(") || job.starts_with("Discover("), "nothing here has work to do: {job}");
+        assert!(job.starts_with("Scans(") || job.starts_with("Discover(") || job.starts_with("LoadPi {"), "nothing here has work to do: {job}");
     }
     fn cancel(&mut self, _: Slot) {}
     fn guards(&mut self, _: Vec<Guarded>) {}

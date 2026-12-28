@@ -380,14 +380,14 @@ fn a_command_for_another_machine_passes_this_sides_gate_first() {
     let on = |tabs: &str| -> Command { serde_json::from_str(&format!(r#"{{"type":"terminal.send_text","text":"set a 1",{tabs}}}"#)).unwrap() };
     let there = on(r#""tab":"tab_1@0707070707070707""#);
     desk.asks(&mut window, there.clone());
-    assert_eq!(desk.answer(&mut window), Refused(ErrorCode::NotAccepting), "it was to be passed on");
+    assert_eq!(desk.answer(&mut window), Refused(ErrorCode::MachineOffline), "it was to be passed on");
     desk.asks(&mut agent, there.clone());
     assert_eq!(desk.answer(&mut agent), Refused(ErrorCode::OutOfReach));
     desk.asks(&mut script, there);
-    assert_eq!((desk.answer(&mut script), row(&desk, "a")), (Refused(ErrorCode::NotAccepting), None));
+    assert_eq!((desk.answer(&mut script), row(&desk, "a")), (Refused(ErrorCode::MachineOffline), None));
     // What it shows here is copied here.
     desk.asks(&mut window, serde_json::from_str::<Command>(r#"{"type":"terminal.copy_selection","tab":"tab_1@0707070707070707"}"#).unwrap());
-    assert_ne!(desk.answer(&mut window), Refused(ErrorCode::NotAccepting));
+    assert_ne!(desk.answer(&mut window), Refused(ErrorCode::MachineOffline));
     // And a conversation of this machine goes to a project of the other. All others name things of one.
     let copy = r#"{"type":"conversation.resume_copy","conversation":"conv_1","to":"0707070707070707","project":"prj_2@0707070707070707","core":"1"}"#;
     let mixed = r#"{"type":"tab.move","tab":"tab_1","pane":"pane_1@0707070707070707"}"#;

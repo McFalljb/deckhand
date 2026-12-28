@@ -84,8 +84,8 @@ export default function core(pi: sdk.ExtensionAPI, opts: Options = {}) {
 		refused(refusal) { ctx.ui.notify(refusal.message, "warning"); },
 		steers: true, takesImages: true,
 		notice(way) {
-			if (!current() || compacting) return loaded.fails(way.way);
-			news.send(way, turn || !ctx.isIdle());
+			if (!current()) return loaded.fails(way.way);
+			news.send(way, turn || !ctx.isIdle(), compacting);
 		},
 		prompt(it) {
 			const why = promptRefusal({ dialogs: dialogs.size, compacting });
@@ -285,9 +285,13 @@ export default function core(pi: sdk.ExtensionAPI, opts: Options = {}) {
 		if (dialog && dialogs.delete(dialog)) report({ fact: "dialog_closed", dialog });
 	});
 	pi.on("session_tree", () => { news.abandon(); attach.clear(); report(todos()); });
-	pi.on("session_before_compact", () => { compacting = true; news.abandon(); });
-	pi.on("session_compact_failed", () => { compacting = false; });
-	pi.on("session_compact", () => { compacting = false; report({ fact: "compacted" }, todos()); });
+	// A queued notice can stall without an error. Replace its copy only once Pi's queue is empty.
+	function retryNotices() {
+		if (current() && !compacting && !turn && ctx.isIdle() && !ctx.hasPendingMessages()) news.retryNotices();
+	}
+	pi.on("session_before_compact", () => { compacting = true; news.abandon({ keepNotices: true }); });
+	pi.on("session_compact_failed", () => { compacting = false; retryNotices(); });
+	pi.on("session_compact", () => { compacting = false; report({ fact: "compacted" }, todos()); retryNotices(); });
 	pi.on("turn_end", (_e, c) => {
 		const usage = c.getContextUsage?.();
 		if (usage?.tokens != null && usage.contextWindow) report({ fact: "context", used: usage.tokens, window: usage.contextWindow });
@@ -299,7 +303,7 @@ export default function core(pi: sdk.ExtensionAPI, opts: Options = {}) {
 		if (interrupted) news.abandon();
 		report({ fact: "turn_ended", how: interrupted ? "interrupted" : error ? "failed" : question ? "question" : "finished", result: last?.content.filter((c) => c.type === "text").map((c) => c.text).join("\n") }, todos());
 	});
-	pi.on("agent_settled", (e) => { if (e.aborted) news.abandon(); });
+	pi.on("agent_settled", (e) => { if (e.aborted) news.abandon(); else retryNotices(); });
 	if (opts.shell === false) pi.on("tool_call", (e) => {
 		if (e.toolName === "bash" || e.toolName === "bash_bg") return { block: true, reason: "Shell tools are disabled for this session." };
 	});

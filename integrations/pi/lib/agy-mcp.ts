@@ -1365,7 +1365,10 @@ export async function createPiToolBridge(
 		}
 		if (method === "tools/call") {
 			const name = String(msg?.params?.name ?? "");
-			const args = isRecord(msg?.params?.arguments) ? msg.params.arguments : {};
+			const args = msg?.params?.arguments;
+			if (args !== undefined && !isRecord(args)) {
+				return send(sock, { jsonrpc: "2.0", id, error: { code: -32602, message: "Tool arguments must be an object" } });
+			}
 			if (!directByName.has(name)) {
 				const text = omittedByName.has(name)
 					? `Tool "${name}" was omitted from ${serverName} because it did not fit within the MCP schema budget.`
@@ -1376,7 +1379,7 @@ export async function createPiToolBridge(
 					result: { content: [{ type: "text", text }], isError: true },
 				});
 			}
-			const res = await invokeTool(name, args);
+			const res = await invokeTool(name, args ?? {});
 			send(sock, { jsonrpc: "2.0", id, result: res });
 			return;
 		}

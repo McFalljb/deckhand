@@ -1280,7 +1280,8 @@ On a phone, open **Tabs → Action items**. If the question changes, review it a
   scroll it back into view, keeping the line with the caret on screen.
 - **Delivery and editing:** answers submitted while the agent is working queue as **queued** and
   arrive together as one follow-up message when the turn finishes normally (or start a turn
-  immediately if the agent is idle). If you stop the agent with **Esc** or navigate with `/tree`,
+  immediately if the agent is idle). If `/compact` interrupts delivery, pi retries when it is idle.
+  If you stop the agent with **Esc** or navigate with `/tree`,
   queued answers are held (including across `/reload` or restart) instead of restarting the agent:
   they go with the agent's next run (normally your next prompt, or any run another extension
   starts), and answering or editing an item while the agent is idle sends all held answers

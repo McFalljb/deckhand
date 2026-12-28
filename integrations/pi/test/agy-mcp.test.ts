@@ -684,12 +684,16 @@ test("planner direct-only invariants (no gateway): small all-direct, 88-tool & 3
 	assert.deepEqual(pFixShuf.wireTools.map((t) => t.name), pFix.wireTools.map((t) => t.name));
 	W.hit("fixture_88");
 
-	// 3c. All v2 priority tools fit direct while huge third-party tools land in omitted
+	// 3c. Even the smallest active extra must not displace the twentieth priority tool.
 	const byName = new Map(fixture.map((t) => [t.name, t]));
-	const v2Priority = BRIDGE_PRIORITY_TOOLS.slice(0, 13).map((n) => byName.get(n) ?? syntheticTool(n, 700));
-	const withOverflow = [...v2Priority, syntheticTool("overflow_a", 25_000), syntheticTool("overflow_b", 25_000)];
-	const pV2 = planBridgeTools(withOverflow);
-	assertBridgePlanInvariants(pV2, withOverflow, { expectOmitted: true });
+	const priority = BRIDGE_PRIORITY_TOOLS.slice(0, 20);
+	assert.equal(new Set(priority).size, 20);
+	const v2Priority = priority.map((n) => byName.get(n) ?? syntheticTool(n, 700));
+	const budgetBytes = planBridgeTools(v2Priority).totalInputBytes;
+	assert.ok(budgetBytes <= BRIDGE_EAGER_BUDGET_BYTES);
+	const withOverflow = [...v2Priority, syntheticTool("overflow_a", 200), syntheticTool("overflow_b", 25_000)];
+	const pV2 = planBridgeTools(withOverflow, { budgetBytes, deferredTools: new Set(priority) });
+	assertBridgePlanInvariants(pV2, withOverflow, { expectOmitted: true, budgetBytes });
 	for (const t of v2Priority) assert.ok(pV2.direct.some((d) => d.name === t.name), `v2 priority ${t.name} must fit direct`);
 	assert.deepEqual(pV2.omitted.map((t) => t.name), ["overflow_a", "overflow_b"]);
 	W.hit("v2_priority_guard");
@@ -755,12 +759,17 @@ test("direct MCP bridge protocol: initialize names omitted tools, no deckhand_to
 			}
 			W.hit("handshake_names_omitted");
 
-			// Direct call + image result
-			const directRes = await client.send("tools/call", { name: "todo", arguments: { action: "list" } });
+			// Replies share one TCP stream. A malformed call must get its own error, not run the tool with defaults.
+			const [directRes, imgRes, ...bad] = await Promise.all([
+				client.send("tools/call", { name: "todo", arguments: { action: "list" } }),
+				client.send("tools/call", { name: "browser_screenshot" }),
+				...[null, [], "not an object"].map((args) => client.send("tools/call", { name: "todo", arguments: args })),
+			]);
 			assert.equal(directRes.result.isError, undefined);
 			assert.equal(directRes.result.content[0].text, 'ran:todo:{"action":"list"}');
-			const imgRes = await client.send("tools/call", { name: "browser_screenshot", arguments: {} });
 			assert.equal(imgRes.result.content.some((b: any) => b.type === "image" && b.data === "AAAA"), true);
+			for (const answer of bad) assert.equal(answer.error?.code, -32602);
+			assert.deepEqual(calls, [{ name: "todo", args: { action: "list" } }, { name: "browser_screenshot", args: {} }]);
 			W.hit("direct_calls_and_images");
 
 			// Calling omitted tool or deckhand_tool returns clear error without invoking callback

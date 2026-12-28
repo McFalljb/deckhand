@@ -134,6 +134,9 @@ fn serve_core(system: &System, run: &Path, data: &Path, goes_on: bool, mode: Edg
         let (limits, waker) = (system.trial, links.waker());
         let gives_way = Some(GivesWay { limits, run: run.into(), data: data.into(), this, holder: holder.clone(), workers: workers.clone(), waker, files, trial, at, answers: None });
         let machines = Some(service);
+        if let Some(runner) = &runner {
+            runner.set_waker(links.waker());
+        }
         let ended = move || workers.take().or_else(|| eyes.take());
         Ok(Parts {
             io: Box::new(world),
@@ -333,5 +336,151 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let known = temporary(link.clone());
         assert_eq!(known, [link, real].map(|path| Place::new(path.to_str().unwrap()).unwrap()));
+    }
+
+    #[test]
+    fn production_serve_registers_edge_after_lock_serves_r2_and_reuses_identity() {
+        use crate::{
+            edge::quic::{Dialer, Identity as QuicIdentity, Transport},
+            io::tests::core as make_test_core,
+            launch::system::Waits,
+            machines::Identity,
+        };
+        use deckhand_core::{
+            engine::Handle,
+            machines::{self as records, PairOffer, PublicKey},
+        };
+        use deckhand_os::places;
+        use deckhand_protocol::{command::desk::MachineSetReachable, id::MachineId};
+        use std::{
+            fs,
+            net::{TcpListener, TcpStream},
+            os::unix::{fs::PermissionsExt, net::UnixStream},
+            thread,
+            time::Duration,
+        };
+
+        let loopback_zero = || SocketAddr::from(([127, 0, 0, 1], 0));
+        let wait_core_sock = |run: &Path| {
+            let sock = places::run_v2(run).join(places::CORE_SOCKET);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while UnixStream::connect(&sock).is_err() {
+                assert!(Instant::now() < deadline, "core.sock never became ready at {}", sock.display());
+                thread::park_timeout(Duration::from_millis(10));
+            }
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let data = tmp.path().join("data");
+        let run = tmp.path().join("run");
+        for dir in [&home, &data, &run] {
+            fs::create_dir_all(dir).unwrap();
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let system = System {
+            account: Some(Account { home: home.clone(), name: "test".into(), shell: "/bin/sh".into() }),
+            manager: Manager::Launchd { launchctl: tmp.path().join("no-launchctl") },
+            waits: Waits { other: Duration::from_millis(50), holder: Duration::from_millis(50), goodbye: Duration::from_millis(200), ..System::here().waits },
+            ..System::here()
+        };
+        // Fixture-injected loopback listen address only (never 0.0.0.0:7434 in tests).
+        let listen = SocketAddr::from(([127, 0, 0, 1], TcpListener::bind(loopback_zero()).unwrap().local_addr().unwrap().port()));
+
+        // 1. When the core lock is already held, serve_with_listen returns ThereIsOne without creating machine.pk8.
+        let held = link::the_lock(&data, Duration::from_secs(1)).unwrap().unwrap();
+        assert_eq!(serve_with_listen(&system, &run, &data, false, listen).unwrap(), End::ThereIsOne);
+        assert!(!places::data_v2(&data).join("machine.pk8").exists(), "identity must never be created before core lock");
+        drop(held);
+
+        // 2. First real `serve_with_listen` creates machine.pk8 (0600), machine.public, pair.sock, and keeps listen closed.
+        IS_TOLD_TO_END.store(false, Ordering::SeqCst);
+        let (s1, r1, d1) = (system.clone(), run.clone(), data.clone());
+        let handle = thread::spawn(move || serve_with_listen(&s1, &r1, &d1, false, listen));
+        wait_core_sock(&run);
+        let pk8 = places::data_v2(&data).join("machine.pk8");
+        let pub_file = places::data_v2(&data).join("machine.public");
+        let pair_sock = places::run_v2(&run).join("pair.sock");
+        assert_eq!(pk8.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        let first_id: Identity = serde_json::from_slice(&fs::read(&pub_file).unwrap()).expect("production serve must write machine.public");
+        assert!(pair_sock.exists(), "production serve must register MachineEdge and open pair.sock");
+        assert!(TcpStream::connect(listen).is_err(), "listener must stay closed with zero paired peers");
+        tells(&IS_TOLD_TO_END);
+        assert_eq!(handle.join().unwrap().unwrap(), End::Over);
+        assert!(!pair_sock.exists());
+
+        // 3. Seed a committed peer (reachable=false) -> production serve reuses identity and still keeps listen closed.
+        let peer_a = QuicIdentity::load_or_create(tempfile::tempdir().unwrap().path()).unwrap();
+        let peer_c = QuicIdentity::load_or_create(tempfile::tempdir().unwrap().path()).unwrap();
+        let id_a = MachineId([41; 8]);
+        {
+            let mut setup = make_test_core(&data);
+            setup
+                .try_unit(|cx| {
+                    records::set_local_public_key(cx, first_id.key);
+                    let offer = PairOffer {
+                        initiator_machine: id_a,
+                        initiator_key: PublicKey(peer_a.public()),
+                        initiator_attempt: 1,
+                        initiator_name: Line::cleaned("peer-a"),
+                        initiator_addresses: vec![],
+                        initiator_os: Line::cleaned("linux"),
+                        initiator_arch: Line::cleaned("x86_64"),
+                        initiator_version: None,
+                        initiator_managed: true,
+                        initiator_runs_without_login: Some(true),
+                    };
+                    let (handle, commit) = records::accept_pair_offer(cx, offer, first_id.key, &[])?;
+                    records::commit_pair_remote(cx, &handle, commit.responder_removal_rev)?;
+                    Ok(())
+                })
+                .unwrap()
+                .unwrap();
+        }
+        IS_TOLD_TO_END.store(false, Ordering::SeqCst);
+        let (s2, r2, d2) = (system.clone(), run.clone(), data.clone());
+        let handle = thread::spawn(move || serve_with_listen(&s2, &r2, &d2, false, listen));
+        wait_core_sock(&run);
+        let second_id: Identity = serde_json::from_slice(&fs::read(&pub_file).unwrap()).unwrap();
+        assert_eq!(second_id, first_id, "identity must be reused across restart");
+        assert!(TcpStream::connect(listen).is_err(), "listener must stay closed while reachable=false");
+        tells(&IS_TOLD_TO_END);
+        assert_eq!(handle.join().unwrap().unwrap(), End::Over);
+
+        // 4. Persist reachable=true -> real `serve_with_listen` binds loopback listen automatically and serves R2 QUIC+TCP.
+        {
+            let mut setup = make_test_core(&data);
+            setup.try_unit(|cx| MachineSetReachable { on: true }.run(cx).map(drop)).unwrap().unwrap();
+        }
+        IS_TOLD_TO_END.store(false, Ordering::SeqCst);
+        let (s3, r3, d3) = (system.clone(), run.clone(), data.clone());
+        let handle = thread::spawn(move || serve_with_listen(&s3, &r3, &d3, false, listen));
+        wait_core_sock(&run);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let dial_a = Dialer::new(loopback_zero(), &peer_a, first_id.key.0, listen, listen).unwrap();
+                match dial_a.connect(Transport::Tcp).await {
+                    Ok(link) => {
+                        drop(link);
+                        break;
+                    }
+                    Err(_) if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(10)).await,
+                    Err(e) => panic!("authorized peer could not connect to production serve_with_listen over TCP: {e}"),
+                }
+            }
+            let dial_a = Dialer::new(loopback_zero(), &peer_a, first_id.key.0, listen, listen).unwrap();
+            let q = dial_a.connect(Transport::Quic).await.expect("authorized peer must connect over QUIC");
+            drop(q);
+            let dial_c = Dialer::new(loopback_zero(), &peer_c, first_id.key.0, listen, listen).unwrap();
+            assert!(dial_c.connect(Transport::Tcp).await.is_err(), "unknown peer must be rejected");
+            assert!(dial_c.connect(Transport::Quic).await.is_err(), "unknown peer must be rejected");
+        });
+        tells(&IS_TOLD_TO_END);
+        assert_eq!(handle.join().unwrap().unwrap(), End::Over);
+        IS_TOLD_TO_END.store(false, Ordering::SeqCst);
+        assert!(!pair_sock.exists());
+        assert!(TcpStream::connect(listen).is_err(), "listener must close on clean shutdown");
     }
 }

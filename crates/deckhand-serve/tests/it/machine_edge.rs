@@ -1,11 +1,12 @@
 //! Production machine edge integration tests: lazy R2 listener exposure, refresh/revocation,
-//! cancellation/deadline-aware pinned probes, core-lock ordering, and two-core loopback pairing.
+//! rapid-restore and coalesced-sync fencing, forced-TCP selection delivery, real `serve_with_listen`
+//! registration/loop sync, and two-core loopback pairing.
 
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, ErrorKind, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream, UdpSocket},
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, net::UnixStream},
     path::Path,
     sync::{
         Arc,
@@ -19,19 +20,26 @@ use std::{
 use deckhand_core::{
     engine::{
         Core, HOLDER_NEEDS, Handle, Setup,
-        io::{BeganWith, Holder, LinkId, Mark, MessageBus, Sent},
+        io::{BeganWith, Holder, LinkId, Mark, MessageBus, Peer, ProcessId, Sent, Signed},
     },
     machines::{self as records, PairCommit, PairHandle, PairOffer, PairedHow, PublicKey},
     model::place::Place,
 };
 use deckhand_files::{credentials::Places, system::Trash};
-use deckhand_os::{places, wake};
+use deckhand_holder_wire::Moment;
+use deckhand_os::{machine, places, sock, wake};
 use deckhand_protocol::{
-    command::desk::{MachineRemove, MachineSetEnabled, MachineSetReachable},
-    frame::Channel,
-    id::MachineId,
+    command::{
+        Command,
+        desk::{ConfirmAccept, MachineRemove, MachineSetEnabled, MachineSetReachable, Quit},
+    },
+    frame::{Channel, Frame},
+    hello::{Client as HelloClient, ClientRun, Hello, WindowHello, write_hello},
+    id::{ClientId, MachineId, RequestId, StoreEpoch},
     limits::FRAME_BYTES_MAX,
-    text::{Line, Sha256},
+    message::{ClientMessage, CoreMessage, Final, FromCore, Request, Said, read_core, write as write_client},
+    number::Count,
+    text::{Line, Secret, Sha256},
     version::PROTOCOL,
 };
 use deckhand_serve::{
@@ -41,9 +49,8 @@ use deckhand_serve::{
     },
     io::{HolderLink, World, logs::Logs, store::Store, watch::Eyes, workers::Workers},
     launch::system::{Manager, System, Waits},
-    link::{End, the_lock},
-    machines::{Edge, Failure, Hub, Identity, pair, ssh::Ssh},
-    serve::serve_with_listen,
+    link::{Around, ByteStream, Door, End, Parts, serve as link_serve, the_lock},
+    machines::{Edge, Failure, Hub, Identity, Service, pair, ssh::Ssh},
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
@@ -125,17 +132,6 @@ fn make_core(data: &Path) -> Core {
     Core::start(Box::new(world), setup, &deckhand_core::ALL).unwrap()
 }
 
-fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
-    let end = Instant::now() + timeout;
-    while Instant::now() < end {
-        if pred() {
-            return true;
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    pred()
-}
-
 fn commit_remote_peer(core: &mut Core, own_key: PublicKey, peer_id: MachineId, peer_key: PublicKey, name: &str, attempt: u64) {
     let offer = PairOffer {
         initiator_machine: peer_id,
@@ -166,8 +162,210 @@ fn loopback_zero() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 0))
 }
 
+/// Deterministic close oracle: accepts only explicit EOF or transport disconnect errors,
+/// and rejects timeouts (`WouldBlock` / `TimedOut`) or unexpected data.
+fn assert_peer_closed(res: io::Result<usize>, context: &str) {
+    match res {
+        Ok(0) => {}
+        Err(e) if matches!(e.kind(), ErrorKind::NotConnected | ErrorKind::ConnectionReset | ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof | ErrorKind::ConnectionAborted) => {}
+        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+            panic!("{context}: timed out waiting for peer close ({e})");
+        }
+        other => panic!("{context}: expected peer-initiated close, got {other:?}"),
+    }
+}
+
+async fn assert_link_closed(control: &mut deckhand_serve::edge::quic::Pipe, context: &str) {
+    let mut byte = [0u8; 1];
+    let res = tokio::time::timeout(Duration::from_secs(2), control.read(&mut byte)).await.unwrap_or_else(|_| panic!("{context}: timed out waiting for revoked link to close"));
+    assert_peer_closed(res, context);
+}
+
+/// Connect and keep pumping the caller's current-thread runtime until the server admits the link into `active`.
+async fn connect_admitted(edge: &MachineEdge, dial: &Dialer, via: Transport) -> deckhand_serve::edge::quic::Link {
+    let target = edge.accepted_count() + 1;
+    let link = dial.connect(via).await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while edge.accepted_count() < target {
+        assert!(tokio::time::Instant::now() < deadline, "server did not admit link over {via:?}");
+        tokio::task::yield_now().await;
+        if edge.accepted_count() < target {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+    link
+}
+
+/// Bind a loopback address where UDP is blackholed (silently dropped) and TCP is forwarded
+/// transparently to `backend`. Forces `Edge::direct` to complete selection over TCP/yamux.
+struct TcpOnlyProxy {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl TcpOnlyProxy {
+    fn start(backend: SocketAddr) -> Self {
+        let tcp = TcpListener::bind(loopback_zero()).unwrap();
+        let addr = tcp.local_addr().unwrap();
+        // Bind UDP on the exact same loopback port without ever answering: blackholes all QUIC packets.
+        let blackhole_udp = UdpSocket::bind(addr).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let handle = thread::spawn(move || {
+            let _hold_udp = blackhole_udp;
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async move {
+                tcp.set_nonblocking(true).unwrap();
+                let listener = tokio::net::TcpListener::from_std(tcp).unwrap();
+                tx.send(()).unwrap();
+                let mut tasks = tokio::task::JoinSet::new();
+                while !flag.load(Ordering::Acquire) {
+                    if let Ok(Ok((mut inbound, _))) = tokio::time::timeout(Duration::from_millis(25), listener.accept()).await {
+                        let _ = inbound.set_nodelay(true);
+                        tasks.spawn(async move {
+                            if let Ok(mut outbound) = tokio::net::TcpStream::connect(backend).await {
+                                let _ = outbound.set_nodelay(true);
+                                let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                            }
+                        });
+                    }
+                    while tasks.try_join_next().is_some() {}
+                }
+                tasks.abort_all();
+            });
+        });
+        rx.recv().unwrap();
+        Self { addr, stop, handle: Some(handle) }
+    }
+
+    fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+}
+
+impl Drop for TcpOnlyProxy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Minimal framed Window client attached via [`Door::open`] (matching `hello.rs`) to drive
+/// the real `link::serve` + `live()` loop with user commands on both Linux and macOS.
+struct WindowClient {
+    stream: UnixStream,
+    buf: Vec<u8>,
+    epoch: StoreEpoch,
+    client_run: u64,
+    seq: u64,
+}
+
+impl WindowClient {
+    fn open(door: &Door, run: &Path, timeout: Duration) -> Self {
+        let tok_path = places::run_v2(run).join(places::WINDOW_TOKEN);
+        let deadline = Instant::now() + timeout;
+        while !tok_path.is_file() {
+            assert!(Instant::now() < deadline, "window.token never appeared at {}", tok_path.display());
+            thread::park_timeout(Duration::from_millis(5));
+        }
+        let (here, there) = sock::pair().unwrap();
+        let self_proc = ProcessId { pid: std::process::id(), started: 1 };
+        assert!(door.open(ByteStream::socket(here).unwrap(), Peer::Program { line: vec![self_proc], ours: Some(Signed { version: None }) }));
+        let stream = UnixStream::from(there);
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        let token = Secret::new(fs::read_to_string(&tok_path).unwrap());
+        let client_run = 1;
+        let mut client = Self { stream, buf: Vec::new(), epoch: StoreEpoch(0), client_run, seq: 0 };
+        let hello = write_hello(&Hello {
+            protocol: PROTOCOL,
+            client: HelloClient::Window(WindowHello { token }),
+            version: Some(Line::new("2.0.0").unwrap()),
+            run: Some(ClientRun { id: ClientId(client_run), received: Count::default() }),
+        });
+        client.write_frame(&hello);
+        loop {
+            match client.read_msg() {
+                CoreMessage::Welcome(welcome) => {
+                    client.epoch = welcome.store_epoch;
+                    return client;
+                }
+                CoreMessage::Refused(r) => panic!("window hello refused: {:?}", r.refusal),
+                _ => continue,
+            }
+        }
+    }
+
+    fn write_frame(&mut self, msg: &[u8]) {
+        let mut out = Vec::new();
+        Frame::Message(msg).write(&mut out);
+        self.stream.write_all(&out).unwrap();
+    }
+
+    fn read_msg(&mut self) -> CoreMessage {
+        let mut chunk = [0u8; 4096];
+        loop {
+            if let Some((frame, consumed)) = Frame::split(&self.buf, FRAME_BYTES_MAX).unwrap() {
+                let payload = match frame {
+                    Frame::Message(m) => Some(m.to_vec()),
+                    _ => None,
+                };
+                self.buf.drain(..consumed);
+                if let Some(bytes) = payload
+                    && let Ok(FromCore::Message(msg)) = read_core(&bytes)
+                {
+                    return msg;
+                }
+                continue;
+            }
+            let n = self.stream.read(&mut chunk).expect("core.sock read failed");
+            assert!(n > 0, "core.sock closed unexpectedly");
+            self.buf.extend_from_slice(&chunk[..n]);
+        }
+    }
+
+    fn next_request_id(&mut self) -> RequestId {
+        self.seq += 1;
+        RequestId { epoch: self.epoch, client: self.client_run, seq: self.seq.into() }
+    }
+
+    fn run_ok(&mut self, command: impl Into<Command>) {
+        let id = self.next_request_id();
+        let bytes = write_client(&ClientMessage::Command(Request { id, command: command.into() }));
+        self.write_frame(&bytes);
+        loop {
+            match self.read_msg() {
+                CoreMessage::Result(r) if r.id == id => match r.result {
+                    Said::Final(f) => {
+                        assert!(matches!(f.answer, Final::Ok(_)), "command {id:?} refused: {:?}", f.answer);
+                        return;
+                    }
+                    Said::NeedsConfirmation(nc) => {
+                        let accept_id = self.next_request_id();
+                        let token = nc.token.expect("window must receive confirmation token");
+                        let accept = write_client(&ClientMessage::Command(Request { id: accept_id, command: ConfirmAccept { ask: nc.ask, token }.into() }));
+                        self.write_frame(&accept);
+                    }
+                    Said::Pending(_) => {}
+                },
+                CoreMessage::Finished(f) if f.id == id => {
+                    assert!(matches!(f.answer, Final::Ok(_)), "command {id:?} finished with refusal: {:?}", f.answer);
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 #[test]
-fn lazy_listener_exposure_refresh_revocation_and_clean_shutdown() {
+fn lazy_listener_exposure_refresh_revocation_rapid_restore_and_clean_shutdown() {
     let tmp = tempfile::tempdir().unwrap();
     let mut core = make_core(tmp.path());
     let edge = MachineEdge::open(&places::data_v2(tmp.path()), loopback_zero(), false).unwrap();
@@ -213,17 +411,16 @@ fn lazy_listener_exposure_refresh_revocation_and_clean_shutdown() {
     commit_remote_peer(&mut core, own_key, id_a, PublicKey(peer_a.public()), "peer-a", 1);
     assert_eq!(records::allowed_peers(core.model()), vec![PublicKey(peer_a.public())]);
     runner.sync(core.model());
-    assert!(wait_until(Duration::from_secs(2), || edge.is_listening()));
-    let addr = edge.bound_addr().unwrap();
+    let addr = edge.wait_listening(Duration::from_secs(2)).expect("listener must bind once enabled+reachable+paired");
     assert!(addr.ip().is_loopback() && addr.port() != 0);
     assert_eq!(edge.addresses(), vec![addr]);
 
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let mut live_a = rt.block_on(async {
         let dial_a = Dialer::new(loopback_zero(), &peer_a, edge.public(), addr, addr).unwrap();
-        let q = dial_a.connect(Transport::Quic).await.unwrap();
+        let q = connect_admitted(&edge, &dial_a, Transport::Quic).await;
         drop(q);
-        let t = dial_a.connect(Transport::Tcp).await.unwrap();
+        let t = connect_admitted(&edge, &dial_a, Transport::Tcp).await;
         // Unknown peer C is refused over both transports.
         let dial_c = Dialer::new(loopback_zero(), &peer_c, edge.public(), addr, addr).unwrap();
         assert!(dial_c.connect(Transport::Quic).await.is_err());
@@ -232,43 +429,97 @@ fn lazy_listener_exposure_refresh_revocation_and_clean_shutdown() {
     });
     let mut control_a = live_a.take_control().unwrap();
 
-    // Adding Peer B refreshes in place on the same bound port.
+    // Adding Peer B refreshes in place on the same bound port without breaking Peer A.
     commit_remote_peer(&mut core, own_key, id_b, PublicKey(peer_b.public()), "peer-b", 2);
     runner.sync(core.model());
     assert_eq!(edge.bound_addr(), Some(addr));
-    rt.block_on(async {
+    let mut live_b = rt.block_on(async {
         let dial_b = Dialer::new(loopback_zero(), &peer_b, edge.public(), addr, addr).unwrap();
-        let link_b = dial_b.connect(Transport::Quic).await.unwrap();
-        drop(link_b);
+        connect_admitted(&edge, &dial_b, Transport::Tcp).await
     });
+    let mut control_b = live_b.take_control().unwrap();
 
-    // Disabling Peer A revokes its live connection and rejects new dials, while Peer B still connects.
+    // Rapid global disable -> re-enable in consecutive committed turns BEFORE sync must drop BOTH active links!
+    core.try_unit(|cx| MachineSetEnabled { on: false }.run(cx).map(drop)).unwrap().unwrap();
+    core.try_unit(|cx| MachineSetEnabled { on: true }.run(cx).map(drop)).unwrap().unwrap();
+    runner.sync(core.model());
+    rt.block_on(async {
+        assert_link_closed(&mut control_a, "Peer A after rapid global disable/enable").await;
+        assert_link_closed(&mut control_b, "Peer B after rapid global disable/enable").await;
+    });
+    drop((control_a, live_a, control_b, live_b));
+
+    // Reconnect both peers, wait until both are admitted into `active`, then test rapid per-peer
+    // disable -> enable BEFORE sync (Peer A fenced, admitted Peer B stays alive).
+    let (mut live_a, mut live_b) = rt.block_on(async {
+        let dial_a = Dialer::new(loopback_zero(), &peer_a, edge.public(), addr, addr).unwrap();
+        let dial_b = Dialer::new(loopback_zero(), &peer_b, edge.public(), addr, addr).unwrap();
+        (connect_admitted(&edge, &dial_a, Transport::Tcp).await, connect_admitted(&edge, &dial_b, Transport::Tcp).await)
+    });
+    let mut control_a = live_a.take_control().unwrap();
+    core.try_unit(|cx| records::set_machine_enabled(cx, id_a, false)).unwrap().unwrap();
+    core.try_unit(|cx| records::set_machine_enabled(cx, id_a, true)).unwrap().unwrap();
+    runner.sync(core.model());
+    rt.block_on(async {
+        assert_link_closed(&mut control_a, "Peer A after rapid per-peer disable/enable").await;
+    });
+    assert!(live_b.is_alive(), "unrevoked Peer B must stay alive across Peer A per-peer toggle");
+    drop((control_a, live_a));
+
+    // Coalesced watch update: back-to-back syncs for reachable=false then reachable=true must still drop Peer B.
+    let mut control_b = live_b.take_control().unwrap();
+    core.try_unit(|cx| MachineSetReachable { on: false }.run(cx).map(drop)).unwrap().unwrap();
+    runner.sync(core.model());
+    core.try_unit(|cx| MachineSetReachable { on: true }.run(cx).map(drop)).unwrap().unwrap();
+    runner.sync(core.model());
+    rt.block_on(async {
+        assert_link_closed(&mut control_b, "Peer B after coalesced reachable off/on").await;
+    });
+    drop((control_b, live_b));
+
+    // Rapid remove -> re-pair of Peer A before sync drops Peer A's old link.
+    let addr = edge.wait_listening(Duration::from_secs(2)).unwrap();
+    let mut live_a = rt.block_on(async {
+        let dial_a = Dialer::new(loopback_zero(), &peer_a, edge.public(), addr, addr).unwrap();
+        connect_admitted(&edge, &dial_a, Transport::Tcp).await
+    });
+    let mut control_a = live_a.take_control().unwrap();
+    core.try_unit(|cx| MachineRemove { machine: id_a }.run(cx).map(drop)).unwrap().unwrap();
+    commit_remote_peer(&mut core, own_key, id_a, PublicKey(peer_a.public()), "peer-a", 9);
+    runner.sync(core.model());
+    rt.block_on(async {
+        assert_link_closed(&mut control_a, "Peer A after rapid remove+re-pair").await;
+    });
+    drop((control_a, live_a));
+
+    // Single disable of Peer A revokes its active connection and rejects new dials, while Peer B still connects.
+    let mut live_a = rt.block_on(async {
+        let dial_a = Dialer::new(loopback_zero(), &peer_a, edge.public(), addr, addr).unwrap();
+        connect_admitted(&edge, &dial_a, Transport::Tcp).await
+    });
+    let mut control_a = live_a.take_control().unwrap();
     core.try_unit(|cx| records::set_machine_enabled(cx, id_a, false)).unwrap().unwrap();
     assert_eq!(records::allowed_peers(core.model()), vec![PublicKey(peer_b.public())]);
     runner.sync(core.model());
     rt.block_on(async {
-        let mut byte = [0u8; 1];
-        let closed = tokio::time::timeout(Duration::from_secs(2), control_a.read(&mut byte)).await.unwrap();
-        assert!(matches!(closed, Ok(0) | Err(_)), "revoked peer link must drop promptly: {closed:?}");
+        assert_link_closed(&mut control_a, "Peer A after single disable").await;
         let dial_a = Dialer::new(loopback_zero(), &peer_a, edge.public(), addr, addr).unwrap();
         assert!(dial_a.connect(Transport::Tcp).await.is_err());
         let dial_b = Dialer::new(loopback_zero(), &peer_b, edge.public(), addr, addr).unwrap();
         assert!(dial_b.connect(Transport::Tcp).await.is_ok());
     });
-    drop(control_a);
-    drop(live_a);
+    drop((control_a, live_a));
 
     // Removing Peer B leaves authorized set empty -> listener closes port and worker exits.
     core.try_unit(|cx| MachineRemove { machine: id_b }.run(cx).map(drop)).unwrap().unwrap();
     runner.sync(core.model());
-    assert!(wait_until(Duration::from_secs(2), || !edge.is_listening() && !edge.has_worker()));
+    assert!(edge.wait_stopped(Duration::from_secs(2)));
     assert!(TcpStream::connect(addr).is_err(), "port must be closed when no peer is authorized");
 
     // Re-enabling Peer A cleanly re-binds after empty->non-empty transition.
     core.try_unit(|cx| records::set_machine_enabled(cx, id_a, true)).unwrap().unwrap();
     runner.sync(core.model());
-    assert!(wait_until(Duration::from_secs(2), || edge.is_listening()));
-    let addr2 = edge.bound_addr().unwrap();
+    let addr2 = edge.wait_listening(Duration::from_secs(2)).unwrap();
     rt.block_on(async {
         let dial_a = Dialer::new(loopback_zero(), &peer_a, edge.public(), addr2, addr2).unwrap();
         assert!(dial_a.connect(Transport::Quic).await.is_ok());
@@ -278,20 +529,19 @@ fn lazy_listener_exposure_refresh_revocation_and_clean_shutdown() {
     core.try_unit(|cx| MachineSetEnabled { on: false }.run(cx).map(drop)).unwrap().unwrap();
     assert!(records::allowed_peers(core.model()).is_empty());
     runner.sync(core.model());
-    assert!(wait_until(Duration::from_secs(2), || !edge.is_listening() && !edge.has_worker()));
+    assert!(edge.wait_stopped(Duration::from_secs(2)));
 
     // Re-enable machines_on, then drop Runner -> clean shutdown with zero leaked threads or ports.
     core.try_unit(|cx| MachineSetEnabled { on: true }.run(cx).map(drop)).unwrap().unwrap();
     runner.sync(core.model());
-    assert!(wait_until(Duration::from_secs(2), || edge.is_listening()));
-    let addr3 = edge.bound_addr().unwrap();
+    let addr3 = edge.wait_listening(Duration::from_secs(2)).unwrap();
     drop(runner);
     assert!(!edge.is_listening() && !edge.has_worker());
     assert!(TcpStream::connect(addr3).is_err());
 }
 
 #[test]
-fn direct_probe_rejects_raw_sockets_wrong_keys_cancellation_and_never_selects_cancelled() {
+fn direct_probe_rejects_raw_sockets_wrong_keys_cancellation_and_proves_forced_tcp_selection() {
     let hub_dir = tempfile::tempdir().unwrap();
     let hub_v2 = hub_dir.path().join("v2");
     fs::create_dir_all(&hub_v2).unwrap();
@@ -309,22 +559,23 @@ fn direct_probe_rejects_raw_sockets_wrong_keys_cancellation_and_never_selects_ca
     let raw_stop = Arc::new(AtomicBool::new(false));
     let raw_flag = raw_stop.clone();
     let raw_accept = thread::spawn(move || {
-        raw_tcp.set_nonblocking(true).unwrap();
         while !raw_flag.load(Ordering::Acquire) {
             if let Ok((mut s, _)) = raw_tcp.accept() {
+                if raw_flag.load(Ordering::Acquire) {
+                    break;
+                }
                 let _ = s.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
             }
-            thread::sleep(Duration::from_millis(5));
         }
     });
     assert!(!hub.direct(peer, &[raw_addr], Instant::now() + Duration::from_millis(300), &|| false));
     raw_stop.store(true, Ordering::Release);
+    let _ = TcpStream::connect(raw_addr);
     raw_accept.join().unwrap();
 
     // 2. Real R2 Server with a wrong key (fake peer / MitM) must be rejected.
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let (fake_addr, fake_done) = {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(1);
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let hub_pub = hub.public();
@@ -335,7 +586,7 @@ fn direct_probe_rejects_raw_sockets_wrong_keys_cancellation_and_never_selects_ca
                 let server = Server::bind(loopback_zero(), &fake, &[hub_pub]).await.unwrap();
                 tx.send(server.addr()).unwrap();
                 while !flag.load(Ordering::Acquire) {
-                    if let Ok(Ok(pending)) = tokio::time::timeout(Duration::from_millis(50), server.accept()).await {
+                    if let Ok(Ok(pending)) = tokio::time::timeout(Duration::from_millis(25), server.accept()).await {
                         let _ = pending.finish().await;
                     }
                 }
@@ -343,30 +594,30 @@ fn direct_probe_rejects_raw_sockets_wrong_keys_cancellation_and_never_selects_ca
         });
         (rx.recv().unwrap(), (stop, handle))
     };
-    assert!(!hub.direct(peer, &[fake_addr], Instant::now() + Duration::from_millis(350), &|| false));
+    assert!(!hub.direct(peer, &[fake_addr], Instant::now() + Duration::from_millis(300), &|| false));
     fake_done.0.store(true, Ordering::Release);
     fake_done.1.join().unwrap();
 
-    // 3. Hung TCP listener cancelled mid-dial stops promptly without waiting for deadline.
+    // 3. Hung TCP listener cancelled deterministically on accept (no raw sleep!) stops promptly.
     let hung = TcpListener::bind(loopback_zero()).unwrap();
     let hung_addr = hung.local_addr().unwrap();
     let cancel = Arc::new(AtomicBool::new(false));
     let flip = cancel.clone();
-    let flipper = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(60));
+    let canceller = thread::spawn(move || {
+        // Hold the accepted socket open so TLS stalls, and cancel immediately once dial connects.
+        let _stalled_peer = hung.accept().unwrap();
         flip.store(true, Ordering::Release);
+        _stalled_peer
     });
     let started = Instant::now();
     assert!(!hub.direct(peer, &[hung_addr], Instant::now() + Duration::from_secs(5), &|| cancel.load(Ordering::Acquire)));
     assert!(started.elapsed() < Duration::from_millis(800), "cancellation took {:?}", started.elapsed());
-    flipper.join().unwrap();
-    drop(hung);
+    drop(canceller.join().unwrap());
 
-    // 4. Pre-cancelled or expired deadline returns false immediately without selecting a connection.
-    let (real_addr, accepted_real, real_stop, real_handle) = {
-        let (tx, rx) = mpsc::channel();
-        let accepted = Arc::new(AtomicBool::new(false));
-        let seen = accepted.clone();
+    // 4. Real authorized R2 Server recording every admitted Transport (keeping Link alive as production does).
+    let (real_addr, seen_rx, real_stop, real_handle) = {
+        let (addr_tx, addr_rx) = mpsc::sync_channel(1);
+        let (seen_tx, seen_rx) = mpsc::channel::<Transport>();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let hub_pub = hub.public();
@@ -375,79 +626,262 @@ fn direct_probe_rejects_raw_sockets_wrong_keys_cancellation_and_never_selects_ca
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             rt.block_on(async move {
                 let server = Server::bind(loopback_zero(), &remote, &[hub_pub]).await.unwrap();
-                tx.send(server.addr()).unwrap();
+                addr_tx.send(server.addr()).unwrap();
                 let mut tasks = tokio::task::JoinSet::new();
+                let mut admitted = Vec::new();
                 while !flag.load(Ordering::Acquire) {
-                    if let Ok(Ok(pending)) = tokio::time::timeout(Duration::from_millis(50), server.accept()).await {
-                        let seen = seen.clone();
-                        tasks.spawn(async move {
-                            if let Ok(Incoming::Machine(_)) = pending.finish().await {
-                                seen.store(true, Ordering::Release);
+                    tokio::select! {
+                        biased;
+                        done = tasks.join_next(), if !tasks.is_empty() => {
+                            if let Some(Ok(Ok(Incoming::Machine(link)))) = done {
+                                let _ = seen_tx.send(link.transport());
+                                admitted.push(link);
                             }
-                        });
+                        }
+                        got = tokio::time::timeout(Duration::from_millis(25), server.accept()) => {
+                            if let Ok(Ok(pending)) = got {
+                                tasks.spawn(async move { pending.finish().await });
+                            }
+                        }
                     }
-                    while tasks.try_join_next().is_some() {}
                 }
                 tasks.abort_all();
+                drop(admitted);
             });
         });
-        (rx.recv().unwrap(), accepted, stop, handle)
+        (addr_rx.recv().unwrap(), seen_rx, stop, handle)
     };
+
+    // Pre-cancelled or expired deadline returns false immediately without selecting a connection.
     assert!(!hub.direct(peer, &[real_addr], Instant::now() + Duration::from_secs(2), &|| true));
     assert!(!hub.direct(peer, &[real_addr], Instant::now(), &|| false));
-    assert!(!accepted_real.load(Ordering::Acquire), "cancelled or expired attempt must never be selected");
+    assert!(seen_rx.try_recv().is_err(), "cancelled or expired attempt must never be selected");
 
-    // 5. Real authenticated R2 peer succeeds.
+    // 5. FORCED-TCP PROOF: UDP blackholed on proxy port; TCP selection `1u8` MUST reach receiver BEFORE direct() returns true.
+    let tcp_only = TcpOnlyProxy::start(real_addr);
+    assert!(hub.direct(peer, &[tcp_only.addr()], Instant::now() + Duration::from_secs(3), &|| false), "forced-TCP direct probe must succeed");
+    let transport = seen_rx.recv_timeout(Duration::from_secs(1)).expect("receiver MUST complete TCP selection (Incoming::Machine) when direct() returns true");
+    assert_eq!(transport, Transport::Tcp, "forced-TCP probe must arrive on receiver over TCP");
+    drop(tcp_only);
+
+    // 6. Normal QUIC/TCP direct probe also reaches receiver cleanly.
     assert!(hub.direct(peer, &[real_addr], Instant::now() + Duration::from_secs(3), &|| false));
-    assert!(wait_until(Duration::from_secs(1), || accepted_real.load(Ordering::Acquire)));
+    let _ = seen_rx.recv_timeout(Duration::from_secs(1)).expect("receiver must observe Incoming::Machine");
+
     real_stop.store(true, Ordering::Release);
     real_handle.join().unwrap();
-    drop(rt);
 }
 
 #[test]
-fn in_flight_handshake_revoked_before_completion_is_never_admitted() {
+fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut core = make_core(tmp.path());
-    let edge = MachineEdge::open(&places::data_v2(tmp.path()), loopback_zero(), false).unwrap();
-    let own_key = PublicKey(edge.public());
-    core.try_unit(|cx| {
-        records::set_local_public_key(cx, own_key);
-        MachineSetReachable { on: true }.run(cx).map(drop)
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    let run = tmp.path().join("run");
+    for dir in [&home, &data, &run] {
+        fs::create_dir_all(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let system = System {
+        account: Some(places::Account { home: home.clone(), name: "test".into(), shell: "/bin/sh".into() }),
+        manager: Manager::Launchd { launchctl: tmp.path().join("no-launchctl") },
+        waits: Waits { other: Duration::from_millis(50), holder: Duration::from_millis(50), goodbye: Duration::from_millis(200), ..System::here().waits },
+        ..System::here()
+    };
+
+    // Reserve a fixture-injected loopback listen address (never 0.0.0.0:7434 in tests).
+    let listen = SocketAddr::from(([127, 0, 0, 1], TcpListener::bind(loopback_zero()).unwrap().local_addr().unwrap().port()));
+    let peer_a = quic_id();
+    let peer_c = quic_id();
+    let id_a = MachineId([31; 8]);
+
+    // Pre-seed committed Peer A (reachable=false) into Store on disk.
+    let own_pub = {
+        let mut setup_core = make_core(&data);
+        let edge = MachineEdge::open(&places::data_v2(&data), listen, false).unwrap();
+        let own_key = PublicKey(edge.public());
+        setup_core
+            .try_unit(|cx| {
+                records::set_local_public_key(cx, own_key);
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+        commit_remote_peer(&mut setup_core, own_key, id_a, PublicKey(peer_a.public()), "peer-a", 1);
+        own_key
+    };
+
+    let make_setup = |data: &Path, run: &Path, window: Sha256| {
+        let text = |s: &str| Line::new(s).unwrap();
+        let socket = places::run_v2(run).join(places::CORE_SOCKET);
+        Setup {
+            home: Place::new(data.to_str().unwrap()).unwrap(),
+            data: Place::new(data.to_str().unwrap()).unwrap(),
+            home_said: None,
+            name: text("desk"),
+            os: text("linux"),
+            arch: text("x86_64"),
+            version: None,
+            managed: true,
+            runs_without_login: true,
+            window,
+            large_view: FRAME_BYTES_MAX as usize,
+            holder_needs: HOLDER_NEEDS,
+            began_with: BeganWith::default(),
+            installed: None,
+            integrations: None,
+            failed_version: None,
+            is_tried: false,
+            gives_way: false,
+            temporary: vec![],
+            socket: Place::new(socket.to_str().unwrap()).unwrap(),
+            boot: "boot-1".into(),
+        }
+    };
+
+    // Part A: Real `link::serve` + `live()` loop with production `Service` + `MachineEdge` + `Runner`.
+    let (door_tx, door_rx) = mpsc::sync_channel(1);
+    let (edge_tx, edge_rx) = mpsc::sync_channel(1);
+    let (sys1, run1, data1) = (system.clone(), run.clone(), data.clone());
+    let server_thread = thread::spawn(move || {
+        let lock = the_lock(&data1, Duration::from_secs(1)).unwrap().unwrap();
+        let edge = MachineEdge::open_with_lock(&places::data_v2(&data1), &lock, listen, false).unwrap();
+        edge_tx.send(edge.clone()).unwrap();
+        link_serve(&run1, lock, |links| {
+            door_tx.send(links.door()).unwrap();
+            let runner = Runner::new(edge.clone());
+            runner.set_waker(links.waker());
+            let service = Service::new(sys1.clone(), &data1, &run1, links.waker(), Some(edge.clone()));
+            let workers = Workers::new(Places { data: data1.clone(), run: Some(run1.clone()), ..Places::default() }, Trash::Folder(data1.join("Trash")), links.waker());
+            let eyes = Eyes::new(links.waker(), |_| {});
+            let world = World { store: Store::of(&data1), found: None, workers: workers.clone(), logs: Logs::new(&data1, &run1), eyes: eyes.clone(), bus: links.clone(), holder: NoHolder };
+            let (ends, closes) = (workers.clone(), eyes.clone());
+            let ended = move || workers.take().or_else(|| eyes.take());
+            let (d_setup, r_setup) = (data1.clone(), run1.clone());
+            Ok(Parts {
+                io: Box::new(world),
+                setup: Box::new(move |window| make_setup(&d_setup, &r_setup, window)),
+                around: Around {
+                    now: || Moment(machine::awake()),
+                    ended: Box::new(ended),
+                    is_told_to_end: Box::new(|| false),
+                    gives_way: None,
+                    holder: None,
+                    machines: Some(service),
+                    edge: Some(runner),
+                },
+                last: Box::new(move |within| {
+                    let (until, ok) = (Instant::now() + within, ends.end(within));
+                    closes.end(until.saturating_duration_since(Instant::now())) && ok
+                }),
+            })
+        })
+    });
+
+    let edge = edge_rx.recv().unwrap();
+    let door = door_rx.recv().unwrap();
+    let mut win = WindowClient::open(&door, &run, Duration::from_secs(3));
+    assert!(places::run_v2(&run).join("pair.sock").exists(), "Service::prepare must open pair.sock");
+    assert!(!edge.is_listening() && TcpStream::connect(listen).is_err(), "listener must stay closed while reachable=false");
+
+    // 1. Toggle reachable=true via live Window command -> `live()` loop syncs Around::edge -> binds loopback!
+    win.run_ok(MachineSetReachable { on: true });
+    assert_eq!(edge.wait_listening(Duration::from_secs(2)), Some(listen));
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let mut live_a = rt.block_on(async {
+        let dial_a = Dialer::new(loopback_zero(), &peer_a, own_pub.0, listen, listen).unwrap();
+        let q = connect_admitted(&edge, &dial_a, Transport::Quic).await;
+        drop(q);
+        let t = connect_admitted(&edge, &dial_a, Transport::Tcp).await;
+        let dial_c = Dialer::new(loopback_zero(), &peer_c, own_pub.0, listen, listen).unwrap();
+        assert!(dial_c.connect(Transport::Tcp).await.is_err(), "unknown peer must be refused");
+        t
+    });
+    let mut control_a = live_a.take_control().unwrap();
+
+    // 2. Toggle machines_on=false via live Window command -> `live()` loop syncs -> closes link & port!
+    win.run_ok(MachineSetEnabled { on: false });
+    rt.block_on(async {
+        assert_link_closed(&mut control_a, "live() loop must close active link on MachineSetEnabled(false)").await;
+    });
+    drop((control_a, live_a));
+    assert!(edge.wait_stopped(Duration::from_secs(2)));
+    assert!(TcpStream::connect(listen).is_err());
+
+    // 3. Re-enable machines_on=true -> `live()` loop re-binds port & Peer A reconnects!
+    win.run_ok(MachineSetEnabled { on: true });
+    assert_eq!(edge.wait_listening(Duration::from_secs(2)), Some(listen));
+    let mut live_a = rt.block_on(async {
+        let dial_a = Dialer::new(loopback_zero(), &peer_a, own_pub.0, listen, listen).unwrap();
+        connect_admitted(&edge, &dial_a, Transport::Tcp).await
+    });
+    let mut control_a = live_a.take_control().unwrap();
+
+    // 4. Rapid disable -> enable through real live() loop still fences Peer A's active link!
+    win.run_ok(MachineSetEnabled { on: false });
+    win.run_ok(MachineSetEnabled { on: true });
+    rt.block_on(async {
+        assert_link_closed(&mut control_a, "live() loop rapid disable/enable must close old active link").await;
+    });
+    drop((control_a, live_a));
+    assert_eq!(edge.wait_listening(Duration::from_secs(2)), Some(listen));
+
+    // 5. Quit cleanly with reachable=true + peer_a persisted on disk.
+    win.run_ok(Quit { stop_sessions: None, unsaved: None });
+    drop(win);
+    assert_eq!(server_thread.join().unwrap().unwrap(), End::Over);
+    assert!(!edge.is_listening() && !edge.has_worker());
+    assert!(TcpStream::connect(listen).is_err());
+
+    // Part B: Prove startup `edge.sync` before `ours.publish` runs BEFORE `live()`'s loop sync.
+    // `is_told_to_end` is polled at the top of `live()` BEFORE `live()` calls `edge.sync`: if startup
+    // sync before `ours.publish` is deleted, `edge.wait_listening` fails here!
+    let (sys2, run2, data2) = (system.clone(), run.clone(), data.clone());
+    let startup_observed = Arc::new(AtomicBool::new(false));
+    let observed = startup_observed.clone();
+    let end = thread::spawn(move || {
+        let lock = the_lock(&data2, Duration::from_secs(1)).unwrap().unwrap();
+        let edge = MachineEdge::open_with_lock(&places::data_v2(&data2), &lock, listen, false).unwrap();
+        let edge_check = edge.clone();
+        link_serve(&run2, lock, |links| {
+            let runner = Runner::new(edge.clone());
+            runner.set_waker(links.waker());
+            let service = Service::new(sys2.clone(), &data2, &run2, links.waker(), Some(edge.clone()));
+            let workers = Workers::new(Places { data: data2.clone(), run: Some(run2.clone()), ..Places::default() }, Trash::Folder(data2.join("Trash")), links.waker());
+            let eyes = Eyes::new(links.waker(), |_| {});
+            let world = World { store: Store::of(&data2), found: None, workers: workers.clone(), logs: Logs::new(&data2, &run2), eyes: eyes.clone(), bus: links.clone(), holder: NoHolder };
+            let (ends, closes) = (workers.clone(), eyes.clone());
+            let ended = move || workers.take().or_else(|| eyes.take());
+            let (d_setup, r_setup) = (data2.clone(), run2.clone());
+            Ok(Parts {
+                io: Box::new(world),
+                setup: Box::new(move |window| make_setup(&d_setup, &r_setup, window)),
+                around: Around {
+                    now: || Moment(machine::awake()),
+                    ended: Box::new(ended),
+                    is_told_to_end: Box::new(move || {
+                        assert_eq!(edge_check.wait_listening(Duration::from_secs(2)), Some(listen), "startup edge.sync before ours.publish must bind before live() loop sync");
+                        observed.store(true, Ordering::Release);
+                        true
+                    }),
+                    gives_way: None,
+                    holder: None,
+                    machines: Some(service),
+                    edge: Some(runner),
+                },
+                last: Box::new(move |within| {
+                    let (until, ok) = (Instant::now() + within, ends.end(within));
+                    closes.end(until.saturating_duration_since(Instant::now())) && ok
+                }),
+            })
+        })
     })
+    .join()
     .unwrap()
     .unwrap();
-    let peer_a = quic_id();
-    let peer_b = quic_id();
-    let id_a = MachineId([3; 8]);
-    let id_b = MachineId([4; 8]);
-    commit_remote_peer(&mut core, own_key, id_a, PublicKey(peer_a.public()), "peer-a", 1);
-    commit_remote_peer(&mut core, own_key, id_b, PublicKey(peer_b.public()), "peer-b", 2);
-    let mut runner = Runner::new(edge.clone());
-    runner.sync(core.model());
-    assert!(wait_until(Duration::from_secs(2), || edge.is_listening()));
-    let addr = edge.bound_addr().unwrap();
-
-    // Open a raw TCP connection so `Server::accept` spawns `Pending::finish` while Peer A is still authorized.
-    let mut stalled = TcpStream::connect(addr).unwrap();
-    stalled.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-    thread::sleep(Duration::from_millis(30));
-
-    // Revoke Peer A while the handshake is in flight (keeping Peer B so the listener stays up).
-    core.try_unit(|cx| records::set_machine_enabled(cx, id_a, false)).unwrap().unwrap();
-    runner.sync(core.model());
-
-    // The aborted in-flight socket closes without admitting any link, and new dials from Peer A fail.
-    let mut buf = [0u8; 1];
-    let _ = stalled.write_all(&[0x16, 0x03, 0x01, 0x00, 0x01, 0x00]);
-    assert!(matches!(stalled.read(&mut buf), Ok(0) | Err(_)));
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    rt.block_on(async {
-        let dial_a = Dialer::new(loopback_zero(), &peer_a, edge.public(), addr, addr).unwrap();
-        assert!(dial_a.connect(Transport::Tcp).await.is_err());
-        assert!(dial_a.connect(Transport::Quic).await.is_err());
-    });
-    assert_eq!(edge.accepted_count(), 0);
+    assert_eq!(end, End::Over);
+    assert!(startup_observed.load(Ordering::Acquire));
+    assert!(TcpStream::connect(listen).is_err());
 }
 
 #[derive(Serialize, Deserialize)]
@@ -474,165 +908,153 @@ struct WireConfirm {
 }
 
 #[test]
-fn serve_loads_identity_after_core_lock_and_pairs_over_real_loopback_transport() {
-    // Part A: when the core lock is already held, serve_with_listen returns ThereIsOne without creating machine.pk8.
-    let locked_dir = tempfile::tempdir().unwrap();
-    let held = the_lock(locked_dir.path(), Duration::from_secs(1)).unwrap().unwrap();
-    let system = System { manager: Manager::Launchd { launchctl: locked_dir.path().join("none") }, waits: Waits { other: Duration::from_millis(50), ..System::here().waits }, ..System::here() };
-    let end = serve_with_listen(&system, locked_dir.path(), locked_dir.path(), false, loopback_zero()).unwrap();
-    assert_eq!(end, End::ThereIsOne);
-    assert!(!places::data_v2(locked_dir.path()).join("machine.pk8").exists(), "identity must never be created before core lock");
-    drop(held);
+fn two_core_r7_pairing_succeeds_over_real_loopback_and_forced_tcp() {
+    for force_tcp in [false, true] {
+        let hub_tmp = tempfile::tempdir().unwrap();
+        let recv_tmp = tempfile::tempdir().unwrap();
+        let mut hub_core = make_core(hub_tmp.path());
 
-    // Part B: two real cores (hub + receiver) complete R7 pairing + pinned R2 direct probe over loopback.
-    let hub_tmp = tempfile::tempdir().unwrap();
-    let recv_tmp = tempfile::tempdir().unwrap();
-    let mut hub_core = make_core(hub_tmp.path());
+        let probe_port = TcpListener::bind(loopback_zero()).unwrap().local_addr().unwrap().port();
+        let recv_listen = SocketAddr::from(([127, 0, 0, 1], probe_port));
+        let tcp_proxy = force_tcp.then(|| TcpOnlyProxy::start(recv_listen));
+        let advertised_addr = tcp_proxy.as_ref().map_or(recv_listen, TcpOnlyProxy::addr);
 
-    // Reserve a free loopback port for the receiver's lazy listener (closed before Confirm, bound right after Confirm).
-    let probe_port = TcpListener::bind(loopback_zero()).unwrap().local_addr().unwrap().port();
-    let recv_listen = SocketAddr::from(([127, 0, 0, 1], probe_port));
-
-    let hub_edge = MachineEdge::open(&places::data_v2(hub_tmp.path()), loopback_zero(), false).unwrap();
-    let hub_id = Identity { machine: hub_core.model().engine.machine(), key: PublicKey(hub_edge.public()) };
-    hub_core
-        .try_unit(|cx| {
-            records::set_local_public_key(cx, hub_id.key);
-            Ok(())
-        })
-        .unwrap()
-        .unwrap();
-
-    // Local TCP bridge acts as the stand-in SSH transport to the receiver core loop.
-    let ssh_bridge = TcpListener::bind(loopback_zero()).unwrap();
-    let bridge_addr = ssh_bridge.local_addr().unwrap();
-    let recv_path = recv_tmp.path().to_path_buf();
-    let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-    let recv_thread = thread::spawn(move || {
-        let mut recv_core = make_core(&recv_path);
-        let recv_edge = MachineEdge::open(&places::data_v2(&recv_path), recv_listen, false).unwrap();
-        let recv_id = Identity { machine: recv_core.model().engine.machine(), key: PublicKey(recv_edge.public()) };
-        recv_core
+        let hub_edge = MachineEdge::open(&places::data_v2(hub_tmp.path()), loopback_zero(), false).unwrap();
+        let hub_id = Identity { machine: hub_core.model().engine.machine(), key: PublicKey(hub_edge.public()) };
+        hub_core
             .try_unit(|cx| {
-                records::set_local_public_key(cx, recv_id.key);
+                records::set_local_public_key(cx, hub_id.key);
                 Ok(())
             })
             .unwrap()
             .unwrap();
-        // Receiver starts not reachable and not listening; first_install=true enables reachability only on Confirm.
-        let mut recv_runner = Runner::new(recv_edge.clone());
-        recv_runner.sync(recv_core.model());
-        assert!(!recv_edge.is_listening());
-        ready_tx.send((recv_id, recv_edge.clone())).unwrap();
 
-        let (mut stream, _) = ssh_bridge.accept().unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        writeln!(stream, "{}", serde_json::to_string(&recv_id).unwrap()).unwrap();
-        stream.flush().unwrap();
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        let WireOffer { peer, protocol, offer, repair } = serde_json::from_str(&line).unwrap();
-        assert_eq!(peer, recv_id);
-        assert!(PROTOCOL.agree(protocol).is_ok() && !repair);
-        let addrs: Vec<Line> = recv_edge.addresses().into_iter().map(|a| Line::cleaned(&a.to_string())).collect();
-        // Listener is still NOT bound before Confirm commits!
-        assert!(!recv_edge.is_listening());
-        let (handle, commit) = recv_core
-            .try_unit(|cx| {
-                assert!(records::may_pair_here(cx.model, true));
-                records::accept_pair_offer(cx, offer, recv_id.key, &addrs)
-            })
-            .unwrap()
-            .unwrap();
-        let revision = commit.responder_removal_rev;
-        writeln!(stream, "{}", serde_json::to_string(&Some(WireAccepted { protocol: PROTOCOL, commit })).unwrap()).unwrap();
-        stream.flush().unwrap();
-        line.clear();
-        reader.read_line(&mut line).unwrap();
-        let confirm: WireConfirm = serde_json::from_str(&line).unwrap();
-        assert_eq!((confirm.peer, confirm.hub, confirm.attempt, confirm.revision), (recv_id, hub_id, handle.attempt, revision));
-        recv_core.try_unit(|cx| records::confirm_ssh(cx, &handle, revision, true)).unwrap().unwrap();
-        // Receiver loop syncs edge immediately after Confirm commits (enabling listener for hub's pinned probe).
-        recv_runner.sync(recv_core.model());
-        writeln!(stream, "true").unwrap();
-        stream.flush().unwrap();
-        // Wait until hub's direct probe completes before dropping receiver runner.
-        assert!(wait_until(Duration::from_secs(5), || recv_edge.accepted_count() >= 1));
-        assert!(recv_edge.is_listening());
-        drop(recv_runner);
-    });
-    let (recv_id, recv_edge) = ready_rx.recv().unwrap();
+        let ssh_bridge = TcpListener::bind(loopback_zero()).unwrap();
+        let bridge_addr = ssh_bridge.local_addr().unwrap();
+        let recv_path = recv_tmp.path().to_path_buf();
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let recv_thread = thread::spawn(move || {
+            let mut recv_core = make_core(&recv_path);
+            let recv_edge = MachineEdge::open(&places::data_v2(&recv_path), recv_listen, false).unwrap();
+            let recv_id = Identity { machine: recv_core.model().engine.machine(), key: PublicKey(recv_edge.public()) };
+            recv_core
+                .try_unit(|cx| {
+                    records::set_local_public_key(cx, recv_id.key);
+                    Ok(())
+                })
+                .unwrap()
+                .unwrap();
+            let mut recv_runner = Runner::new(recv_edge.clone());
+            recv_runner.sync(recv_core.model());
+            assert!(!recv_edge.is_listening());
+            ready_tx.send((recv_id, recv_edge.clone())).unwrap();
 
-    // Stand-in ssh script replays the R7 probe/install header and bridges pair-hub JSON lines over loopback TCP.
-    let helper = hub_tmp.path().join("fake-ssh");
-    let script = format!(
-        r#"#!/bin/sh
+            let (mut stream, _) = ssh_bridge.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            writeln!(stream, "{}", serde_json::to_string(&recv_id).unwrap()).unwrap();
+            stream.flush().unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let WireOffer { peer, protocol, offer, repair } = serde_json::from_str(&line).unwrap();
+            assert_eq!(peer, recv_id);
+            assert!(PROTOCOL.agree(protocol).is_ok() && !repair);
+            assert!(!recv_edge.is_listening(), "listener must not bind before Confirm commits");
+            let addrs = vec![Line::cleaned(&advertised_addr.to_string())];
+            let (handle, commit) = recv_core
+                .try_unit(|cx| {
+                    assert!(records::may_pair_here(cx.model, true));
+                    records::accept_pair_offer(cx, offer, recv_id.key, &addrs)
+                })
+                .unwrap()
+                .unwrap();
+            let revision = commit.responder_removal_rev;
+            writeln!(stream, "{}", serde_json::to_string(&Some(WireAccepted { protocol: PROTOCOL, commit })).unwrap()).unwrap();
+            stream.flush().unwrap();
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            let confirm: WireConfirm = serde_json::from_str(&line).unwrap();
+            assert_eq!((confirm.peer, confirm.hub, confirm.attempt, confirm.revision), (recv_id, hub_id, handle.attempt, revision));
+            recv_core.try_unit(|cx| records::confirm_ssh(cx, &handle, revision, true)).unwrap().unwrap();
+            recv_runner.sync(recv_core.model());
+            assert!(recv_edge.wait_listening(Duration::from_secs(2)).is_some());
+            writeln!(stream, "true").unwrap();
+            stream.flush().unwrap();
+            assert!(recv_edge.wait_accepted(1, Duration::from_secs(3)), "receiver must observe hub's pinned selection (force_tcp={force_tcp})");
+            drop(recv_runner);
+        });
+        let (recv_id, recv_edge) = ready_rx.recv().unwrap();
+
+        let helper = hub_tmp.path().join("fake-ssh");
+        let script = format!(
+            r#"#!/bin/sh
 set -eu
 echo 'deckhand Linux x86_64'
 echo '{}'
 echo installed
 read -r launch
 python3 -c '
-import socket, sys, select
+import socket, sys
 s = socket.create_connection(("127.0.0.1", {}))
 sf = s.makefile("rwb", buffering=0)
-for _ in range(3):
+for i in range(3):
     line = sf.readline()
     if not line: break
     sys.stdout.buffer.write(line); sys.stdout.buffer.flush()
-    if _ == 2: break
+    if i == 2: break
     req = sys.stdin.buffer.readline()
     if not req: break
     sf.write(req); sf.flush()
 '
 "#,
-        serde_json::to_string(&recv_id).unwrap(),
-        bridge_addr.port(),
-    );
-    fs::write(&helper, script).unwrap();
-    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+            serde_json::to_string(&recv_id).unwrap(),
+            bridge_addr.port(),
+        );
+        fs::write(&helper, script).unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
 
-    struct CoreHub<'a> {
-        core: &'a mut Core,
-        handle: PairHandle,
-        committed: Option<u64>,
-    }
-    impl Hub for CoreHub<'_> {
-        fn current(&self) -> Result<(), Failure> {
-            Ok(())
+        struct CoreHub<'a> {
+            core: &'a mut Core,
+            handle: PairHandle,
+            committed: Option<u64>,
         }
-        fn reserve(&mut self, peer: Identity) -> Result<PairOffer, Failure> {
-            let h = self.handle.clone();
-            let (bound, offer) = self.core.try_unit(|cx| records::bind_ssh(cx, &h, peer.machine, peer.key)).unwrap().map_err(|_| Failure::Identity)?;
-            self.handle = bound;
-            Ok(offer)
+        impl Hub for CoreHub<'_> {
+            fn current(&self) -> Result<(), Failure> {
+                Ok(())
+            }
+            fn reserve(&mut self, peer: Identity) -> Result<PairOffer, Failure> {
+                let h = self.handle.clone();
+                let (bound, offer) = self.core.try_unit(|cx| records::bind_ssh(cx, &h, peer.machine, peer.key)).unwrap().map_err(|_| Failure::Identity)?;
+                self.handle = bound;
+                Ok(offer)
+            }
+            fn commit(&mut self, commit: PairCommit) -> Result<(), Failure> {
+                let h = self.handle.clone();
+                let rev = self
+                    .core
+                    .try_unit(|cx| {
+                        let machine = records::commit_pair_local(cx, &h, commit)?;
+                        Ok(records::removal_rev_of(cx.model, machine))
+                    })
+                    .unwrap()
+                    .map_err(|_| Failure::Identity)?;
+                self.committed = Some(rev);
+                Ok(())
+            }
         }
-        fn commit(&mut self, commit: PairCommit) -> Result<(), Failure> {
-            let h = self.handle.clone();
-            let rev = self
-                .core
-                .try_unit(|cx| {
-                    let machine = records::commit_pair_local(cx, &h, commit)?;
-                    Ok(records::removal_rev_of(cx.model, machine))
-                })
-                .unwrap()
-                .map_err(|_| Failure::Identity)?;
-            self.committed = Some(rev);
-            Ok(())
-        }
-    }
 
-    hub_core.try_unit(|cx| deckhand_protocol::command::desk::MachinePair { target: Line::cleaned("example.invalid"), name: None }.run(cx).map(drop)).unwrap().unwrap();
-    let job = hub_core.try_unit(|cx| Ok(records::take_ssh(cx).unwrap())).unwrap().unwrap();
-    let mut hub_bridge = CoreHub { core: &mut hub_core, handle: PairHandle { key: job.key, attempt: job.attempt }, committed: None };
-    let mut ssh = Ssh::open(&helper, "example.invalid").unwrap();
-    let outcome = pair(&mut ssh, &mut hub_bridge, hub_id, None, hub_edge.as_ref(), |_| Err(Failure::Package));
-    assert_eq!(outcome, Ok(()), "pairing with production MachineEdge must complete over real R2 transport");
-    let rev = hub_bridge.committed.unwrap();
-    let handle = hub_bridge.handle;
-    hub_core.try_unit(|cx| records::ssh_finished(cx, &handle, rev, None)).unwrap().unwrap();
-    assert!(records::record_of(hub_core.model(), recv_id.machine).is_some());
-    recv_thread.join().unwrap();
-    assert!(!recv_edge.is_listening() && !recv_edge.has_worker());
+        hub_core.try_unit(|cx| deckhand_protocol::command::desk::MachinePair { target: Line::cleaned("example.invalid"), name: None }.run(cx).map(drop)).unwrap().unwrap();
+        let job = hub_core.try_unit(|cx| Ok(records::take_ssh(cx).unwrap())).unwrap().unwrap();
+        let mut hub_bridge = CoreHub { core: &mut hub_core, handle: PairHandle { key: job.key, attempt: job.attempt }, committed: None };
+        let mut ssh = Ssh::open(&helper, "example.invalid").unwrap();
+        let outcome = pair(&mut ssh, &mut hub_bridge, hub_id, None, hub_edge.as_ref(), |_| Err(Failure::Package));
+        assert_eq!(outcome, Ok(()), "pairing with production MachineEdge must complete (force_tcp={force_tcp})");
+        let rev = hub_bridge.committed.unwrap();
+        let handle = hub_bridge.handle;
+        hub_core.try_unit(|cx| records::ssh_finished(cx, &handle, rev, None)).unwrap().unwrap();
+        assert!(records::record_of(hub_core.model(), recv_id.machine).is_some());
+        recv_thread.join().unwrap();
+        drop(tcp_proxy);
+        assert!(!recv_edge.is_listening() && !recv_edge.has_worker());
+    }
 }

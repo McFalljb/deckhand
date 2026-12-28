@@ -71,7 +71,8 @@ pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<Endin
             edge.sync(core.model());
         }
         let ControlFlow::Continue(next) = around.gives_way.as_mut().map_or(ControlFlow::Continue(None), |way| way.looks(core)) else { return Ok(Ending::Successor) };
-        let due = core.next_deadline().into_iter().chain(next).min().map(|at| at.since((around.now)()));
+        let edge_due = around.edge.as_ref().and_then(crate::edge::machine::Runner::retry_after);
+        let due = core.next_deadline().into_iter().chain(next).map(|at| at.since((around.now)())).chain(edge_due).min();
         wait(links, holder, if has_more { Some(Duration::ZERO) } else { due })?;
         // (what is there now came before it, so it is heard before it)
         let is_due = |core: &Core| core.next_deadline().is_some_and(|at| at <= (around.now)());

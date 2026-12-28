@@ -221,6 +221,18 @@ enum Path {
     Tcp(Mux, SocketAddr),
 }
 impl Path {
+    fn transport(&self) -> Transport {
+        match self {
+            Self::Quic(_) => Transport::Quic,
+            Self::Tcp(..) => Transport::Tcp,
+        }
+    }
+    fn is_closed(&self) -> bool {
+        match self {
+            Self::Quic(conn) => conn.close_reason().is_some(),
+            Self::Tcp(mux, _) => mux.is_closed(),
+        }
+    }
     async fn stream(&self, open: bool, control: bool) -> io::Result<Raw> {
         match self {
             Self::Tcp(mux, _) => {
@@ -341,18 +353,46 @@ impl Dialer {
     /// Complete mutual authentication and the `0u8`/`0u8` probe without writing selection byte `1u8` yet.
     pub(crate) async fn probe_candidate(self) -> io::Result<Candidate> {
         let (path, control) = self.probe_race().await?;
-        Ok(Candidate { dialer: self, path, control })
+        Ok(Candidate { _dialer: self, path, control })
+    }
+    #[cfg(test)]
+    pub(crate) async fn probe_candidate_via(self, via: Transport) -> io::Result<Candidate> {
+        let (path, control) = self.probe(via).await?;
+        Ok(Candidate { _dialer: self, path, control })
     }
 }
 
 /// A mutually authenticated candidate before selection (`1u8`) is written. Dropping it cancels without publishing a link.
 pub(crate) struct Candidate {
-    dialer: Dialer,
+    _dialer: Dialer,
     path: Path,
     control: Raw,
 }
 impl Candidate {
-    pub(crate) async fn elect(self) -> io::Result<Link> {
-        self.dialer.elect((self.path, self.control)).await
+    /// Transmit selection (`1u8`), half-close the probe control stream, and wait until the peer
+    /// admits the link and closes or answers the control stream while the transport stays open.
+    pub(crate) async fn elect_probe(mut self) -> io::Result<Transport> {
+        timeout(HANDSHAKE, async {
+            self.control.write_u8(1).await?;
+            self.control.flush().await?;
+            self.control.shutdown().await?;
+            let mut buf = [0u8; 1];
+            match self.control.read(&mut buf).await {
+                Ok(_) if !self.path.is_closed() => Ok(self.path.transport()),
+                _ => Err(bad()),
+            }
+        })
+        .await?
+    }
+    /// Wait until the peer aborts/closes this unselected candidate (rejecting timeouts and unexpected data).
+    #[cfg(test)]
+    pub(crate) async fn wait_peer_closed(&mut self) -> io::Result<()> {
+        let mut buf = [0u8; 1];
+        match self.control.read(&mut buf).await {
+            Ok(0) => Ok(()),
+            Err(e) if !matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Ok(()),
+            Ok(_) => Err(bad()),
+            Err(e) => Err(e),
+        }
     }
 }

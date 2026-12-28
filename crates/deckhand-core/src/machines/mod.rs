@@ -127,6 +127,10 @@ state! {
         pending_effects: Live<MachineId, PendingLinkEffects>,
         /// This machine's own public key (when loaded by the edge/serve; private key stays out of views/store).
         local_key: Live<(), PublicKey>,
+        /// Monotonic per-run revocation epoch for global switches (`enabled`/`reachable` turned off).
+        global_revoke_epoch: Live<(), u64>,
+        /// Monotonic per-run revocation epoch per peer public key (disabled or removed).
+        peer_revoke_epoch: Live<PublicKey, u64>,
         restore: Kept<(), ConversationId> = "machines_selection",
         selected: Live<sessions::Viewer, mirror::Selection>,
         alerts: Live<MachineId,alerts::Alerts>,
@@ -361,17 +365,36 @@ pub fn is_reachable(model: &Model) -> bool {
     model[Machines].is_reachable()
 }
 
-/// Public keys of committed, enabled paired machines allowed to connect while machines are enabled and reachable.
-pub fn allowed_peers(model: &Model) -> Vec<PublicKey> {
+/// Current incoming authorization snapshot with monotonic revocation epochs so rapid disable/re-enable
+/// or remove/re-pair transitions are never lost between edge synchronizations.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AuthorizedPeers {
+    pub global_epoch: u64,
+    pub peers: Vec<(PublicKey, u64)>,
+}
+
+/// Authorized peer public keys together with monotonic global and per-peer revocation epochs.
+pub fn authorized_peers(model: &Model) -> AuthorizedPeers {
     let state = &model[Machines];
+    let global_epoch = state.global_revoke_epoch.get(&()).copied().unwrap_or(0);
     if !state.is_enabled() || !state.is_reachable() {
-        return Vec::new();
+        return AuthorizedPeers { global_epoch, peers: Vec::new() };
     }
     let own = state.local_key.get(&()).copied();
-    let mut peers: Vec<PublicKey> = state.records.iter().filter(|(_, record)| record.enabled && Some(record.public_key) != own).map(|(_, record)| record.public_key).collect();
+    let mut peers: Vec<(PublicKey, u64)> = state
+        .records
+        .iter()
+        .filter(|(_, record)| record.enabled && Some(record.public_key) != own)
+        .map(|(_, record)| (record.public_key, state.peer_revoke_epoch.get(&record.public_key).copied().unwrap_or(0)))
+        .collect();
     peers.sort_unstable();
-    peers.dedup();
-    peers
+    peers.dedup_by_key(|(key, _)| *key);
+    AuthorizedPeers { global_epoch, peers }
+}
+
+/// Public keys of committed, enabled paired machines allowed to connect while machines are enabled and reachable.
+pub fn allowed_peers(model: &Model) -> Vec<PublicKey> {
+    authorized_peers(model).peers.into_iter().map(|(key, _)| key).collect()
 }
 
 /// Returns the currently active connection generation for `machine`, if paired and connected/connecting.
@@ -448,8 +471,10 @@ pub fn set_machine_enabled(cx: &mut Cx<'_>, machine: MachineId, enabled: bool) -
     let Some(rec) = cx.model[Machines].records.change(&machine) else {
         return Err(no_such_machine(machine));
     };
+    let key = rec.public_key;
     rec.enabled = enabled;
     if !enabled {
+        bump_peer_revoke(cx, key);
         let wall = cx.now().wall;
         cx.model[Machines].pending_effects.remove(&machine);
         let old = cx.model[Machines].links.change(&machine).and_then(|link| link.stop_for_disabled(wall));
@@ -1084,6 +1109,7 @@ impl Handle<Machines> for MachineSetEnabled {
             return Ok(Done {}.into());
         }
         if !self.on {
+            bump_global_revoke(cx);
             cx.model[Machines].ssh.remove_each(|_, _| true);
             cx.model[Machines].pending.remove_each(|_, pending| pending.side == PairSide::Responder);
         }
@@ -1133,6 +1159,7 @@ impl Handle<Machines> for MachineSetReachable {
         settings.reachable = self.on;
         cx.model[Machines].settings.insert((), settings);
         if !self.on {
+            bump_global_revoke(cx);
             // A re-enable must not revive an unconfirmed incoming offer.
             cx.model[Machines].pending.remove_each(|_, pending| pending.side == PairSide::Responder);
             // Close any active incoming machine links right away.
@@ -1243,10 +1270,14 @@ impl Handle<Machines> for MachineRemove {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let self_id = cx.model.engine.machine();
         let pair_key = PairKey { local: self_id, peer: self.machine };
-        let had_record = cx.model[Machines].records.remove(&self.machine).is_some();
+        let removed_key = cx.model[Machines].records.remove(&self.machine).map(|r| r.public_key);
+        let had_record = removed_key.is_some();
         let had_pending = cx.model[Machines].pending.remove(&pair_key).is_some();
         if !had_record && !had_pending {
             return Err(no_such_machine(self.machine));
+        }
+        if let Some(key) = removed_key {
+            bump_peer_revoke(cx, key);
         }
         // Durable removal tombstone: a cancel, late login, or late commit can NEVER undo this removal.
         pairing::bump_removal(&mut cx.model[Machines].removed, self.machine);
@@ -1327,6 +1358,16 @@ impl Handle<Machines> for SessionMarkAllRead {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<CountReply> {
         pass_on::mark_all(cx)
     }
+}
+
+fn bump_global_revoke(cx: &mut Cx<'_>) {
+    let next = cx.model[Machines].global_revoke_epoch.get(&()).copied().unwrap_or(0).saturating_add(1);
+    cx.model[Machines].global_revoke_epoch.insert((), next);
+}
+
+fn bump_peer_revoke(cx: &mut Cx<'_>, key: PublicKey) {
+    let next = cx.model[Machines].peer_revoke_epoch.get(&key).copied().unwrap_or(0).saturating_add(1);
+    cx.model[Machines].peer_revoke_epoch.insert(key, next);
 }
 
 fn next_pair_attempt(cx: &mut Cx<'_>) -> u64 {

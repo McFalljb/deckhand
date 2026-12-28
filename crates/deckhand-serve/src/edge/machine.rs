@@ -9,22 +9,29 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::Path,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+use std::sync::atomic::AtomicU32;
+
 use deckhand_core::{machines as records, model::Model};
+use deckhand_os::wake::Waker;
 use tokio::{sync::watch, task::JoinSet};
 
-use super::quic::{self, Dialer, Identity, Incoming, Link, Origin, PublicKey, Server, Transport};
+use super::quic::{self, Dialer, Identity, Incoming, Link, Origin, PublicKey, Server};
 
 /// Default UDP and TCP port for direct machine links (beside web access on 7433).
 pub const DEFAULT_PORT: u16 = 7434;
 /// Default production listen address; only bound while enabled, reachable, and paired peers are authorized.
 pub const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), DEFAULT_PORT);
+
+/// Maximum bounded retries for transient listener thread or Tokio runtime creation failures per unchanged auth state.
+pub const MAX_START_RETRIES: u32 = 8;
 
 const MAX_HANDSHAKES: usize = 64;
 const CANCEL_POLL: Duration = Duration::from_millis(20);
@@ -33,7 +40,41 @@ const PROBE_BACKOFF_MIN: Duration = Duration::from_millis(50);
 const PROBE_BACKOFF_MAX: Duration = Duration::from_millis(250);
 const BIND_RETRY_MIN: Duration = Duration::from_millis(100);
 const BIND_RETRY_MAX: Duration = Duration::from_secs(2);
-const QUIC_ELECT_FLUSH: Duration = Duration::from_millis(10);
+const START_RETRY_MIN: Duration = Duration::from_millis(100);
+const START_RETRY_MAX: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct AuthSnapshot {
+    global_epoch: u64,
+    peers: Arc<[(PublicKey, u64)]>,
+}
+
+impl AuthSnapshot {
+    fn from_core(auth: records::AuthorizedPeers) -> Self {
+        let peers: Vec<(PublicKey, u64)> = auth.peers.into_iter().map(|(key, epoch)| (key.0, epoch)).collect();
+        Self { global_epoch: auth.global_epoch, peers: peers.into() }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.peers.is_empty()
+    }
+
+    fn keys(&self) -> Vec<PublicKey> {
+        self.peers.iter().map(|(key, _)| *key).collect()
+    }
+
+    fn peer_epoch(&self, key: &PublicKey) -> Option<u64> {
+        self.peers.binary_search_by_key(key, |(k, _)| *k).ok().map(|idx| self.peers[idx].1)
+    }
+
+    fn has_revocation_since(&self, prev: &Self) -> bool {
+        self.global_epoch != prev.global_epoch || prev.peers.iter().any(|(key, epoch)| self.peer_epoch(key) != Some(*epoch))
+    }
+
+    fn still_valid(&self, accepted: &Self, peer: &PublicKey) -> bool {
+        self.global_epoch == accepted.global_epoch && accepted.peer_epoch(peer).is_some() && self.peer_epoch(peer) == accepted.peer_epoch(peer)
+    }
+}
 
 struct EdgeState {
     bound: Option<SocketAddr>,
@@ -41,6 +82,12 @@ struct EdgeState {
     worker_gen: u64,
     running: bool,
     shutting_down: bool,
+    accepted: u64,
+    start_failures: u32,
+    next_start_retry: Option<Instant>,
+    retry_min: Duration,
+    retry_max: Duration,
+    waker: Option<Waker>,
 }
 
 /// Shared production edge backing both [`crate::machines::Edge`] (R7 pairing) and [`Runner`] (core loop).
@@ -50,9 +97,15 @@ pub struct MachineEdge {
     goes_on: bool,
     listen: SocketAddr,
     state: Mutex<EdgeState>,
-    authorized: watch::Sender<Arc<[PublicKey]>>,
+    notify: Condvar,
+    authorized: watch::Sender<AuthSnapshot>,
     stopped: AtomicBool,
-    accepted: AtomicU64,
+    #[cfg(test)]
+    fail_spawns: AtomicU32,
+    #[cfg(test)]
+    fail_runtimes: AtomicU32,
+    #[cfg(test)]
+    spawn_attempts: AtomicU32,
 }
 
 impl MachineEdge {
@@ -69,17 +122,40 @@ impl MachineEdge {
     }
 
     fn from_identity(identity: Identity, origin: Origin, listen: SocketAddr, goes_on: bool) -> Arc<Self> {
-        let (authorized, _) = watch::channel(Arc::<[PublicKey]>::from([]));
+        let (authorized, _) = watch::channel(AuthSnapshot::default());
         Arc::new(Self {
             identity,
             origin,
             goes_on,
             listen,
-            state: Mutex::new(EdgeState { bound: None, worker: None, worker_gen: 0, running: false, shutting_down: false }),
+            state: Mutex::new(EdgeState {
+                bound: None,
+                worker: None,
+                worker_gen: 0,
+                running: false,
+                shutting_down: false,
+                accepted: 0,
+                start_failures: 0,
+                next_start_retry: None,
+                retry_min: START_RETRY_MIN,
+                retry_max: START_RETRY_MAX,
+                waker: None,
+            }),
+            notify: Condvar::new(),
             authorized,
             stopped: AtomicBool::new(false),
-            accepted: AtomicU64::new(0),
+            #[cfg(test)]
+            fail_spawns: AtomicU32::new(0),
+            #[cfg(test)]
+            fail_runtimes: AtomicU32::new(0),
+            #[cfg(test)]
+            spawn_attempts: AtomicU32::new(0),
         })
+    }
+
+    /// Register the core loop waker so transient runtime build failures wake the loop for bounded retry.
+    pub fn set_waker(&self, waker: Waker) {
+        self.state.lock().unwrap().waker = Some(waker);
     }
 
     /// How the private identity was obtained on startup.
@@ -104,35 +180,118 @@ impl MachineEdge {
 
     /// Number of mutually authenticated, currently authorized incoming machine links admitted.
     pub fn accepted_count(&self) -> u64 {
-        self.accepted.load(Ordering::Relaxed)
+        self.state.lock().unwrap().accepted
     }
 
-    /// Apply a new sorted, deduplicated set of authorized peer keys without blocking the core writer.
-    fn apply_peers(self: &Arc<Self>, peers: Vec<PublicKey>) {
+    /// Number of consecutive transient start failures recorded for the current unchanged auth state.
+    pub fn start_failures(&self) -> u32 {
+        self.state.lock().unwrap().start_failures
+    }
+
+    /// Block until the listener binds and returns its address, or `None` if `timeout` elapses first.
+    pub fn wait_listening(&self, timeout: Duration) -> Option<SocketAddr> {
+        let state = self.state.lock().unwrap();
+        let (state, _) = self.notify.wait_timeout_while(state, timeout, |s| s.bound.is_none() && !s.shutting_down).unwrap();
+        state.bound
+    }
+
+    /// Block until the listener has closed its port and the worker has exited, or `false` on timeout.
+    pub fn wait_stopped(&self, timeout: Duration) -> bool {
+        let state = self.state.lock().unwrap();
+        let (state, _) = self.notify.wait_timeout_while(state, timeout, |s| s.bound.is_some() || s.running).unwrap();
+        state.bound.is_none() && !state.running
+    }
+
+    /// Block until at least `count` authorized incoming links have been admitted, or `false` on timeout.
+    pub fn wait_accepted(&self, count: u64, timeout: Duration) -> bool {
+        let state = self.state.lock().unwrap();
+        let (state, _) = self.notify.wait_timeout_while(state, timeout, |s| s.accepted < count && !s.shutting_down).unwrap();
+        state.accepted >= count
+    }
+
+    /// Remaining delay until the next bounded start retry, if a transient thread/runtime start failure is pending.
+    pub fn retry_after(&self) -> Option<Duration> {
+        let state = self.state.lock().unwrap();
+        if state.shutting_down || state.running || self.authorized.borrow().is_empty() || state.start_failures == 0 || state.start_failures >= MAX_START_RETRIES {
+            return None;
+        }
+        Some(state.next_start_retry.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now())))
+    }
+
+    /// Apply a new authorized snapshot (with monotonic revocation epochs) without blocking the core writer.
+    fn apply_auth(self: &Arc<Self>, auth: AuthSnapshot) {
         let mut state = self.state.lock().unwrap();
         if state.shutting_down {
             return;
         }
-        let non_empty = !peers.is_empty();
-        self.authorized.send_replace(peers.into());
+        let non_empty = !auth.is_empty();
+        self.authorized.send_replace(auth);
+        state.start_failures = 0;
+        state.next_start_retry = None;
         if non_empty && !state.running {
-            let prev = Arc::new(Mutex::new(state.worker.take()));
-            let prev_for_thread = prev.clone();
-            let epoch = state.worker_gen.wrapping_add(1);
-            state.worker_gen = epoch;
-            state.running = true;
-            let edge = self.clone();
-            match thread::Builder::new().name("machine-edge".into()).spawn(move || {
-                let old = prev_for_thread.lock().unwrap().take();
-                edge.run_listener(epoch, old);
-            }) {
-                Ok(handle) => state.worker = Some(handle),
-                Err(_) => {
-                    state.running = false;
-                    state.worker = prev.lock().unwrap().take();
-                }
+            self.try_spawn_locked(&mut state);
+        }
+        self.notify.notify_all();
+    }
+
+    /// Retry starting the listener thread after a transient failure once its backoff expires (bounded by [`MAX_START_RETRIES`]).
+    fn maybe_retry_start(self: &Arc<Self>) {
+        let mut state = self.state.lock().unwrap();
+        if state.shutting_down || state.running || self.authorized.borrow().is_empty() {
+            return;
+        }
+        if state.start_failures >= MAX_START_RETRIES {
+            return;
+        }
+        if state.next_start_retry.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        self.try_spawn_locked(&mut state);
+        self.notify.notify_all();
+    }
+
+    fn try_spawn_locked(self: &Arc<Self>, state: &mut EdgeState) {
+        #[cfg(test)]
+        {
+            self.spawn_attempts.fetch_add(1, Ordering::Relaxed);
+            let remaining = self.fail_spawns.load(Ordering::Acquire);
+            if remaining > 0 && self.fail_spawns.compare_exchange(remaining, remaining - 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                self.record_start_failure_locked(state);
+                return;
             }
         }
+        let prev = Arc::new(Mutex::new(state.worker.take()));
+        let prev_for_thread = prev.clone();
+        let epoch = state.worker_gen.wrapping_add(1);
+        state.worker_gen = epoch;
+        state.running = true;
+        let edge = self.clone();
+        match thread::Builder::new().name("machine-edge".into()).spawn(move || {
+            let old = prev_for_thread.lock().unwrap().take();
+            edge.run_listener(epoch, old);
+        }) {
+            Ok(handle) => state.worker = Some(handle),
+            Err(_) => {
+                state.running = false;
+                state.worker = prev.lock().unwrap().take();
+                self.record_start_failure_locked(state);
+            }
+        }
+    }
+
+    fn record_start_failure_locked(&self, state: &mut EdgeState) {
+        state.start_failures = state.start_failures.saturating_add(1);
+        if state.start_failures < MAX_START_RETRIES {
+            let shift = (state.start_failures - 1).min(16);
+            let delay = state.retry_min.checked_mul(1u32 << shift).unwrap_or(state.retry_max).min(state.retry_max);
+            state.next_start_retry = Some(Instant::now() + delay);
+        } else {
+            state.next_start_retry = None;
+        }
+        if let Some(waker) = &state.waker {
+            waker.wake();
+        }
+        self.notify.notify_all();
     }
 
     /// Stop the listener, revoke all active links and in-flight handshakes, and join the edge thread.
@@ -141,12 +300,27 @@ impl MachineEdge {
         let worker = {
             let mut state = self.state.lock().unwrap();
             state.shutting_down = true;
-            self.authorized.send_replace(Arc::from([]));
+            state.next_start_retry = None;
+            let global_epoch = self.authorized.borrow().global_epoch.saturating_add(1);
+            self.authorized.send_replace(AuthSnapshot { global_epoch, peers: Arc::from([]) });
+            self.notify.notify_all();
             state.worker.take()
         };
         if let Some(handle) = worker {
             let _ = handle.join();
         }
+        self.notify.notify_all();
+    }
+
+    fn build_runtime(&self) -> io::Result<tokio::runtime::Runtime> {
+        #[cfg(test)]
+        {
+            let remaining = self.fail_runtimes.load(Ordering::Acquire);
+            if remaining > 0 && self.fail_runtimes.compare_exchange(remaining, remaining - 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                return Err(io::Error::other("injected runtime creation failure"));
+            }
+        }
+        tokio::runtime::Builder::new_current_thread().enable_all().build()
     }
 
     fn run_listener(self: Arc<Self>, epoch: u64, prev: Option<thread::JoinHandle<()>>) {
@@ -157,6 +331,7 @@ impl MachineEdge {
                 if state.worker_gen == self.1 {
                     state.bound = None;
                     state.running = false;
+                    self.0.notify.notify_all();
                 }
             }
         }
@@ -164,8 +339,28 @@ impl MachineEdge {
         if let Some(prev) = prev {
             let _ = prev.join();
         }
-        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-            return;
+        let rt = match self.build_runtime() {
+            Ok(rt) => {
+                let mut state = self.state.lock().unwrap();
+                if state.worker_gen == epoch {
+                    state.start_failures = 0;
+                    state.next_start_retry = None;
+                }
+                rt
+            }
+            Err(_) => {
+                let mut state = self.state.lock().unwrap();
+                if state.worker_gen == epoch {
+                    state.bound = None;
+                    state.running = false;
+                    if !state.shutting_down && !self.authorized.borrow().is_empty() {
+                        self.record_start_failure_locked(&mut state);
+                    } else {
+                        self.notify.notify_all();
+                    }
+                }
+                return;
+            }
         };
         rt.block_on(self.listener_loop());
     }
@@ -182,16 +377,20 @@ impl MachineEdge {
                     continue;
                 }
                 state.running = false;
+                self.notify.notify_all();
                 return;
             }
-            let mut server = match Server::bind(self.listen, &self.identity, &current).await {
+            let keys = current.keys();
+            let mut server = match Server::bind(self.listen, &self.identity, &keys).await {
                 Ok(server) => {
                     retry = BIND_RETRY_MIN;
                     self.state.lock().unwrap().bound = Some(server.addr());
+                    self.notify.notify_all();
                     server
                 }
                 Err(_) => {
                     self.state.lock().unwrap().bound = None;
+                    self.notify.notify_all();
                     tokio::select! {
                         biased;
                         _ = rx.changed() => {}
@@ -203,7 +402,7 @@ impl MachineEdge {
                 }
             };
             let mut active: BTreeMap<PublicKey, Link> = BTreeMap::new();
-            let mut handshakes: JoinSet<io::Result<Incoming>> = JoinSet::new();
+            let mut handshakes: JoinSet<(AuthSnapshot, io::Result<Incoming>)> = JoinSet::new();
             loop {
                 tokio::select! {
                     biased;
@@ -216,48 +415,56 @@ impl MachineEdge {
                             tokio::task::yield_now().await;
                             break;
                         }
-                        let revoked = current.iter().any(|key| !next.contains(key));
-                        if server.refresh(&self.identity, &next).is_err() {
+                        let global_revoked = next.global_epoch != current.global_epoch;
+                        let any_revoked = next.has_revocation_since(&current);
+                        let keys = next.keys();
+                        if server.refresh(&self.identity, &keys).is_err() {
                             handshakes.abort_all();
                             active.clear();
                             drop(server);
                             tokio::task::yield_now().await;
                             break;
                         }
-                        if revoked {
-                            active.retain(|key, _| next.contains(key));
+                        if global_revoked {
+                            active.clear();
+                            handshakes.abort_all();
+                        } else if any_revoked {
+                            active.retain(|key, _| next.still_valid(&current, key));
                             handshakes.abort_all();
                         }
                         current = next;
                     }
                     done = handshakes.join_next(), if !handshakes.is_empty() => {
-                        if let Some(Ok(Ok(incoming))) = done {
+                        if let Some(Ok((accepted_auth, Ok(incoming)))) = done {
                             let latest = rx.borrow().clone();
                             match incoming {
                                 Incoming::Machine(link) => {
-                                    // Recheck current authorization at admission, even for handshakes that started before revocation.
-                                    if !self.stopped.load(Ordering::Acquire) && latest.contains(&link.peer()) {
+                                    // Fence against any revocation that occurred after this handshake was accepted,
+                                    // even if authorization was quickly restored to the same key set.
+                                    let peer = link.peer();
+                                    if !self.stopped.load(Ordering::Acquire) && latest.still_valid(&accepted_auth, &peer) {
                                         // R3 seam: once live link delivery is wired, hand `link` to core instead of holding it idle here.
-                                        active.insert(link.peer(), link);
-                                        self.accepted.fetch_add(1, Ordering::Relaxed);
+                                        active.insert(peer, link);
+                                        self.state.lock().unwrap().accepted += 1;
+                                        self.notify.notify_all();
                                     } else {
                                         drop(link);
                                     }
                                 }
                                 Incoming::Update(door) => {
-                                    // R8 update door delivery is outside this scope; drop cleanly after auth check.
-                                    let _ = latest.contains(&door.peer());
+                                    // R8 update door delivery is outside this scope; drop cleanly after epoch-fenced auth check.
+                                    let _ = latest.still_valid(&accepted_auth, &door.peer());
                                     drop(door);
                                 }
                             }
                         }
                     }
                     got = server.accept() => {
-                        active.retain(|_, link| link.is_alive());
                         match got {
                             Ok(pending) => {
                                 if handshakes.len() < MAX_HANDSHAKES {
-                                    handshakes.spawn(async move { pending.finish().await });
+                                    let snap = current.clone();
+                                    handshakes.spawn(async move { (snap, pending.finish().await) });
                                 } else {
                                     drop(pending);
                                 }
@@ -278,6 +485,7 @@ impl MachineEdge {
                 }
             }
             self.state.lock().unwrap().bound = None;
+            self.notify.notify_all();
         }
     }
 }
@@ -360,25 +568,18 @@ impl crate::machines::Edge for MachineEdge {
                         drop(candidate);
                         return false;
                     }
+                    // Wait until selection (`1u8`) actually reaches the receiver and its Link processes
+                    // the half-closed probe control stream over QUIC or TCP/yamux.
                     let elected = tokio::select! {
                         biased;
                         () = wait_cancel(until, &cancelled) => return false,
-                        res = candidate.elect() => res,
+                        res = candidate.elect_probe() => res,
                     };
                     if cancelled() || Instant::now() >= until {
                         return false;
                     }
-                    if let Ok(link) = elected {
-                        if link.transport() == Transport::Quic {
-                            // Let quinn's driver transmit the `1u8` selection packet before Drop sends CONNECTION_CLOSE.
-                            let flush_until = (Instant::now() + QUIC_ELECT_FLUSH).min(until);
-                            tokio::select! {
-                                biased;
-                                () = wait_cancel(until, &cancelled) => return false,
-                                () = tokio::time::sleep_until(tokio::time::Instant::from_std(flush_until)) => {}
-                            }
-                        }
-                        return !cancelled() && Instant::now() < until;
+                    if elected.is_ok() {
+                        return true;
                     }
                 }
                 let pause_until = (Instant::now() + backoff).min(until);
@@ -396,22 +597,33 @@ impl crate::machines::Edge for MachineEdge {
 /// Core-loop owner of [`MachineEdge`]: syncs authorized peers cheaply on each turn and shuts down on drop.
 pub struct Runner {
     edge: Arc<MachineEdge>,
-    last: Vec<PublicKey>,
+    last: AuthSnapshot,
 }
 
 impl Runner {
     pub fn new(edge: Arc<MachineEdge>) -> Self {
-        Self { edge, last: Vec::new() }
+        Self { edge, last: AuthSnapshot::default() }
     }
 
-    /// Reconcile the listener against committed, enabled paired records without blocking the writer.
+    pub fn set_waker(&self, waker: Waker) {
+        self.edge.set_waker(waker);
+    }
+
+    /// Reconcile the listener against committed, enabled paired records (preserving revocation epochs)
+    /// and perform bounded start retries without blocking the core writer.
     pub fn sync(&mut self, model: &Model) {
-        let peers: Vec<PublicKey> = records::allowed_peers(model).into_iter().map(|key| key.0).collect();
-        if peers == self.last {
-            return;
+        let auth = AuthSnapshot::from_core(records::authorized_peers(model));
+        if auth != self.last {
+            self.last = auth.clone();
+            self.edge.apply_auth(auth);
+        } else if !self.last.is_empty() {
+            self.edge.maybe_retry_start();
         }
-        self.last = peers.clone();
-        self.edge.apply_peers(peers);
+    }
+
+    /// Next bounded start retry deadline if a transient thread/runtime startup failure is pending.
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.edge.retry_after()
     }
 
     pub fn edge(&self) -> &Arc<MachineEdge> {
@@ -552,9 +764,77 @@ fn local_interface_ips() -> Vec<IpAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machines::Edge;
-    use deckhand_os::lock;
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use crate::{edge::quic::Transport, io::tests::core as make_test_core, machines::Edge};
+    use deckhand_core::{
+        engine::{Core, Handle},
+        machines::{PairOffer, PublicKey as CoreKey},
+    };
+    use deckhand_os::{lock, places, poll, wake};
+    use deckhand_protocol::{
+        command::desk::{MachineRemove, MachineSetEnabled, MachineSetReachable},
+        id::MachineId,
+        text::Line,
+    };
+    use std::{
+        fs,
+        os::{fd::AsFd, unix::fs::PermissionsExt},
+    };
+
+    fn loopback_zero() -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], 0))
+    }
+
+    fn quic_id() -> Identity {
+        Identity::load_or_create(tempfile::tempdir().unwrap().path()).unwrap()
+    }
+
+    fn commit_peer(core: &mut Core, own_key: CoreKey, peer_id: MachineId, peer_key: CoreKey, name: &str, attempt: u64) {
+        let offer = PairOffer {
+            initiator_machine: peer_id,
+            initiator_key: peer_key,
+            initiator_attempt: attempt,
+            initiator_name: Line::cleaned(name),
+            initiator_addresses: vec![],
+            initiator_os: Line::cleaned("linux"),
+            initiator_arch: Line::cleaned("x86_64"),
+            initiator_version: None,
+            initiator_managed: true,
+            initiator_runs_without_login: Some(true),
+        };
+        core.try_unit(|cx| {
+            let (handle, commit) = records::accept_pair_offer(cx, offer, own_key, &[])?;
+            records::commit_pair_remote(cx, &handle, commit.responder_removal_rev)?;
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+    }
+
+    fn setup_edge_with_peers() -> (tempfile::TempDir, Core, Arc<MachineEdge>, Runner, Identity, Identity, MachineId, MachineId) {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path();
+        places::Cores::of(data).make().unwrap();
+        places::close_to_others(data).unwrap();
+        let mut core = make_test_core(data);
+        let edge = MachineEdge::open(&places::data_v2(data), loopback_zero(), false).unwrap();
+        let own = CoreKey(edge.public());
+        core.try_unit(|cx| {
+            records::set_local_public_key(cx, own);
+            MachineSetReachable { on: true }.run(cx).map(drop)
+        })
+        .unwrap()
+        .unwrap();
+        let peer_a = quic_id();
+        let peer_b = quic_id();
+        let id_a = MachineId([11; 8]);
+        let id_b = MachineId([12; 8]);
+        commit_peer(&mut core, own, id_a, CoreKey(peer_a.public()), "peer-a", 1);
+        commit_peer(&mut core, own, id_b, CoreKey(peer_b.public()), "peer-b", 2);
+        let mut runner = Runner::new(edge.clone());
+        runner.sync(core.model());
+        assert!(edge.wait_listening(Duration::from_secs(2)).is_some());
+        (tmp, core, edge, runner, peer_a, peer_b, id_a, id_b)
+    }
 
     #[test]
     fn candidate_ranking_excludes_wildcards_loopback_link_local_and_prefers_tailscale() {
@@ -598,18 +878,18 @@ mod tests {
         fs::set_permissions(&v2, fs::Permissions::from_mode(0o700)).unwrap();
         let held = lock::take(&v2, Instant::now() + Duration::from_secs(1)).unwrap().unwrap();
 
-        let first = MachineEdge::open_with_lock(&v2, &held, SocketAddr::from(([127, 0, 0, 1], 0)), false).unwrap();
+        let first = MachineEdge::open_with_lock(&v2, &held, loopback_zero(), false).unwrap();
         assert_eq!(first.origin(), Origin::CreatedFirst);
         assert!(first.created_identity());
         assert!(!first.is_listening() && !first.has_worker());
         assert!(first.addresses().is_empty(), "never advertise port 0 before binding");
 
-        let reused = MachineEdge::open_with_lock(&v2, &held, SocketAddr::from(([127, 0, 0, 1], 0)), false).unwrap();
+        let reused = MachineEdge::open_with_lock(&v2, &held, loopback_zero(), false).unwrap();
         assert_eq!(reused.origin(), Origin::Reused);
         assert!(!reused.created_identity());
         assert_eq!(reused.public(), first.public());
 
-        let handover = MachineEdge::open_with_lock(&v2, &held, SocketAddr::from(([127, 0, 0, 1], 0)), true).unwrap();
+        let handover = MachineEdge::open_with_lock(&v2, &held, loopback_zero(), true).unwrap();
         assert!(!handover.created_identity());
 
         // Missing key alongside existing core state is recovery, never first creation.
@@ -620,7 +900,7 @@ mod tests {
             fs::set_permissions(&sub, fs::Permissions::from_mode(0o700)).unwrap();
             fs::write(sub.join(marker), b"prior").unwrap();
             let sub_lock = lock::take(&sub, Instant::now() + Duration::from_secs(1)).unwrap().unwrap();
-            let recovered = MachineEdge::open_with_lock(&sub, &sub_lock, SocketAddr::from(([127, 0, 0, 1], 0)), false).unwrap();
+            let recovered = MachineEdge::open_with_lock(&sub, &sub_lock, loopback_zero(), false).unwrap();
             assert_eq!(recovered.origin(), Origin::RecoveredMissing, "{marker}");
             assert!(!recovered.created_identity(), "{marker}");
         }
@@ -628,17 +908,16 @@ mod tests {
         // Damaged key is refused, never silently replaced.
         let pk8 = v2.join("machine.pk8");
         fs::write(&pk8, b"corrupt").unwrap();
-        assert!(MachineEdge::open_with_lock(&v2, &held, SocketAddr::from(([127, 0, 0, 1], 0)), false).is_err());
+        assert!(MachineEdge::open_with_lock(&v2, &held, loopback_zero(), false).is_err());
         assert_eq!(fs::read(&pk8).unwrap(), b"corrupt");
     }
 
     #[tokio::test]
     async fn dropping_probe_candidate_before_elect_never_admits_on_server() {
-        let a = Identity::load_or_create(tempfile::tempdir().unwrap().path()).unwrap();
-        let b = Identity::load_or_create(tempfile::tempdir().unwrap().path()).unwrap();
-        let local = SocketAddr::from(([127, 0, 0, 1], 0));
-        let server = Server::bind(local, &b, &[a.public()]).await.unwrap();
-        let dialer = Dialer::new(local, &a, b.public(), server.addr(), server.addr()).unwrap();
+        let a = quic_id();
+        let b = quic_id();
+        let server = Server::bind(loopback_zero(), &b, &[a.public()]).await.unwrap();
+        let dialer = Dialer::new(loopback_zero(), &a, b.public(), server.addr(), server.addr()).unwrap();
         let accept = tokio::spawn(async move {
             let pending = server.accept().await.unwrap();
             pending.finish().await
@@ -647,5 +926,175 @@ mod tests {
         // Cancel before selection (`1u8`): dropping Candidate must prevent Incoming::Machine.
         drop(candidate);
         assert!(accept.await.unwrap().is_err());
+    }
+
+    #[test]
+    fn in_flight_handshakes_are_fenced_on_single_revocation_and_rapid_restore() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for via in [Transport::Tcp, Transport::Quic] {
+            // 1. Single per-peer revocation aborts an already-TLS-authenticated in-flight handshake.
+            {
+                let (_tmp, mut core, edge, mut runner, peer_a, _peer_b, id_a, _id_b) = setup_edge_with_peers();
+                let addr = edge.bound_addr().unwrap();
+                let mut cand = rt.block_on(async {
+                    let dial = Dialer::new(loopback_zero(), &peer_a, edge.public(), addr, addr).unwrap();
+                    dial.probe_candidate_via(via).await.unwrap()
+                });
+                core.try_unit(|cx| records::set_machine_enabled(cx, id_a, false)).unwrap().unwrap();
+                runner.sync(core.model());
+                rt.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(2), cand.wait_peer_closed()).await.expect("in-flight handshake must close deterministically, not time out").unwrap();
+                    assert!(cand.elect_probe().await.is_err());
+                });
+                assert_eq!(edge.accepted_count(), 0);
+            }
+
+            // 2. Rapid global disable -> re-enable in consecutive committed turns before sync fences in-flight handshakes.
+            {
+                let (_tmp, mut core, edge, mut runner, peer_a, _peer_b, _id_a, _id_b) = setup_edge_with_peers();
+                let addr = edge.bound_addr().unwrap();
+                let mut cand = rt.block_on(async {
+                    let dial = Dialer::new(loopback_zero(), &peer_a, edge.public(), addr, addr).unwrap();
+                    dial.probe_candidate_via(via).await.unwrap()
+                });
+                core.try_unit(|cx| MachineSetEnabled { on: false }.run(cx).map(drop)).unwrap().unwrap();
+                core.try_unit(|cx| MachineSetEnabled { on: true }.run(cx).map(drop)).unwrap().unwrap();
+                runner.sync(core.model());
+                rt.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(2), cand.wait_peer_closed()).await.expect("rapid global disable/enable must close in-flight handshake").unwrap();
+                    assert!(cand.elect_probe().await.is_err());
+                });
+                assert_eq!(edge.accepted_count(), 0);
+            }
+
+            // 3. Rapid reachable off -> on and coalesced watch updates fence in-flight handshakes.
+            {
+                let (_tmp, mut core, edge, mut runner, peer_a, _peer_b, id_a, _id_b) = setup_edge_with_peers();
+                let addr = edge.bound_addr().unwrap();
+                let mut cand = rt.block_on(async {
+                    let dial = Dialer::new(loopback_zero(), &peer_a, edge.public(), addr, addr).unwrap();
+                    dial.probe_candidate_via(via).await.unwrap()
+                });
+                // Two back-to-back syncs (coalescing inside the watch channel): revoke then restore immediately.
+                core.try_unit(|cx| MachineSetReachable { on: false }.run(cx).map(drop)).unwrap().unwrap();
+                runner.sync(core.model());
+                core.try_unit(|cx| MachineSetReachable { on: true }.run(cx).map(drop)).unwrap().unwrap();
+                runner.sync(core.model());
+                rt.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(2), cand.wait_peer_closed()).await.expect("coalesced reachable toggle must close in-flight handshake").unwrap();
+                    assert!(cand.elect_probe().await.is_err());
+                });
+                assert_eq!(edge.accepted_count(), 0);
+
+                // Also verify remove -> re-pair before sync fences a fresh in-flight handshake.
+                let addr2 = edge.wait_listening(Duration::from_secs(2)).unwrap();
+                let mut cand2 = rt.block_on(async {
+                    let dial = Dialer::new(loopback_zero(), &peer_a, edge.public(), addr2, addr2).unwrap();
+                    dial.probe_candidate_via(via).await.unwrap()
+                });
+                let own = CoreKey(edge.public());
+                core.try_unit(|cx| MachineRemove { machine: id_a }.run(cx).map(drop)).unwrap().unwrap();
+                commit_peer(&mut core, own, id_a, CoreKey(peer_a.public()), "peer-a", 9);
+                runner.sync(core.model());
+                rt.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(2), cand2.wait_peer_closed()).await.expect("remove+re-pair before sync must close in-flight handshake").unwrap();
+                    assert!(cand2.elect_probe().await.is_err());
+                });
+                assert_eq!(edge.accepted_count(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn transient_thread_and_runtime_start_failures_retry_boundedly_and_recover() {
+        for fail_runtime in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let data = tmp.path();
+            places::Cores::of(data).make().unwrap();
+            places::close_to_others(data).unwrap();
+            let mut core = make_test_core(data);
+            let edge = MachineEdge::open(&places::data_v2(data), loopback_zero(), false).unwrap();
+            {
+                let mut state = edge.state.lock().unwrap();
+                state.retry_min = Duration::from_millis(5);
+                state.retry_max = Duration::from_millis(15);
+            }
+            let (waker, wakes) = wake::pair().unwrap();
+            edge.set_waker(waker);
+
+            let own = CoreKey(edge.public());
+            let peer_a = quic_id();
+            let id_a = MachineId([21; 8]);
+            core.try_unit(|cx| {
+                records::set_local_public_key(cx, own);
+                MachineSetReachable { on: true }.run(cx).map(drop)
+            })
+            .unwrap()
+            .unwrap();
+            commit_peer(&mut core, own, id_a, CoreKey(peer_a.public()), "peer-a", 1);
+
+            if fail_runtime {
+                edge.fail_runtimes.store(2, Ordering::Release);
+            } else {
+                edge.fail_spawns.store(2, Ordering::Release);
+            }
+
+            let mut runner = Runner::new(edge.clone());
+            // Initial sync hits failure #1 (unchanged peers thereafter).
+            runner.sync(core.model());
+            let mut tries = 0;
+            while !edge.is_listening() && tries < 20 {
+                tries += 1;
+                let want = [poll::Want { name: (), fd: wakes.as_fd(), read: true, write: false }];
+                let wait = runner.retry_after().unwrap_or(Duration::from_millis(20));
+                let _ = poll::wait(&want, Some(wait));
+                wakes.clear();
+                runner.sync(core.model());
+            }
+            assert!(edge.wait_listening(Duration::from_secs(2)).is_some(), "listener must recover after transient failure (runtime={fail_runtime})");
+            assert_eq!(edge.start_failures(), 0);
+            assert!(runner.retry_after().is_none());
+            assert_eq!(edge.spawn_attempts.load(Ordering::Relaxed), 3);
+
+            // Now prove retries are strictly bounded under persistent failure and reset on auth change.
+            core.try_unit(|cx| MachineSetReachable { on: false }.run(cx).map(drop)).unwrap().unwrap();
+            runner.sync(core.model());
+            assert!(edge.wait_stopped(Duration::from_secs(2)));
+
+            edge.spawn_attempts.store(0, Ordering::Relaxed);
+            if fail_runtime {
+                edge.fail_runtimes.store(MAX_START_RETRIES + 5, Ordering::Release);
+            } else {
+                edge.fail_spawns.store(MAX_START_RETRIES + 5, Ordering::Release);
+            }
+            core.try_unit(|cx| MachineSetReachable { on: true }.run(cx).map(drop)).unwrap().unwrap();
+            runner.sync(core.model());
+            for _ in 0..(MAX_START_RETRIES * 3) {
+                if edge.start_failures() >= MAX_START_RETRIES && !edge.has_worker() {
+                    break;
+                }
+                let want = [poll::Want { name: (), fd: wakes.as_fd(), read: true, write: false }];
+                let wait = runner.retry_after().unwrap_or(Duration::from_millis(10));
+                let _ = poll::wait(&want, Some(wait));
+                wakes.clear();
+                runner.sync(core.model());
+            }
+            assert_eq!(edge.start_failures(), MAX_START_RETRIES);
+            assert!(runner.retry_after().is_none(), "retries must stop once MAX_START_RETRIES is reached");
+            let attempts_at_cap = edge.spawn_attempts.load(Ordering::Relaxed);
+            assert_eq!(attempts_at_cap, MAX_START_RETRIES);
+            // Extra unchanged syncs must NOT keep spawning past the bound.
+            runner.sync(core.model());
+            assert_eq!(edge.spawn_attempts.load(Ordering::Relaxed), attempts_at_cap);
+
+            // Clearing the fault and applying an authorization change resets the retry budget and brings listener up.
+            edge.fail_spawns.store(0, Ordering::Release);
+            edge.fail_runtimes.store(0, Ordering::Release);
+            let peer_b = quic_id();
+            commit_peer(&mut core, own, MachineId([22; 8]), CoreKey(peer_b.public()), "peer-b", 2);
+            runner.sync(core.model());
+            assert!(edge.wait_listening(Duration::from_secs(2)).is_some());
+            assert_eq!(edge.start_failures(), 0);
+        }
     }
 }

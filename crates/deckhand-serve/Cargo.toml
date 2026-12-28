@@ -20,6 +20,11 @@ name = "lifecycle"
 path = "tests/lifecycle/main.rs"
 harness = false
 
+[[test]]
+name = "whole"
+path = "tests/whole/main.rs"
+harness = false
+
 [dependencies]
 axum.workspace = true
 deckhand-core.workspace = true
@@ -52,6 +57,8 @@ yamux.workspace = true
 cc.workspace = true
 
 [dev-dependencies]
+ghostty-sys.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 tokio-tungstenite.workspace = true
+zstd.workspace = true

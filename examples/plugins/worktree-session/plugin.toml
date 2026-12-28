@@ -1,0 +1,24 @@
+id = "worktree-session"
+version = "1.0.0"
+api = 1
+name = "New Session in Worktree"
+description = "Choose a checkout of the selected project and start a session there."
+capabilities = ["display", "read_state", "focus", "run_process"]
+open = "action:new_session"
+
+[[events]]
+event = "session.focused"
+
+[[events]]
+event = "command"
+
+[[actions]]
+id = "new_session"
+title = "New session in worktree"
+
+[[panes]]
+id = "worktrees"
+title = "Worktrees"
+kind = "panel"
+placement = "split"
+entry = "ui/main.js"

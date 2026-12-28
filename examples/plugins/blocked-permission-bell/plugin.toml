@@ -1,0 +1,23 @@
+id = "blocked-permission-bell"
+version = "1.0.0"
+api = 1
+name = "Blocked Permission Bell"
+description = "List sessions waiting for you and ring once when a tab has waited five minutes."
+capabilities = ["display", "read_state"]
+background = true
+
+[[events]]
+event = "tab.changed"
+
+[[events]]
+event = "tab.exited"
+
+[[events]]
+event = "core.tick"
+
+[[panes]]
+id = "blocked"
+title = "Blocked sessions"
+kind = "panel"
+placement = "split"
+entry = "ui/main.js"

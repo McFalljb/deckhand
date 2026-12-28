@@ -1,0 +1,29 @@
+id = "finished-sessions-panel"
+version = "1.0.0"
+api = 1
+name = "Finished Sessions Panel"
+description = "Jump to a session that needs you or has just finished."
+capabilities = ["display", "read_state", "focus"]
+
+[[events]]
+event = "turn.finished"
+
+[[events]]
+event = "session.focused"
+
+[[events]]
+event = "session.closed"
+
+[[events]]
+event = "tab.changed"
+
+[[actions]]
+id = "jump_latest"
+title = "Go to the last finished session"
+
+[[panes]]
+id = "sessions"
+title = "Finished sessions"
+kind = "panel"
+placement = "split"
+entry = "ui/main.js"

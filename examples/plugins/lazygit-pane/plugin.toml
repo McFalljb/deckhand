@@ -1,0 +1,19 @@
+# A terminal needs no worker. With lazygit installed, open the pane and press Return.
+id = "lazygit-pane"
+version = "1.0.0"
+api = 1
+name = "Lazygit"
+description = "Put lazygit in a new shell, ready to run."
+capabilities = ["exec"]
+
+[[panes]]
+id = "lazygit"
+title = "Lazygit"
+kind = "terminal"
+placement = "tab"
+argv = ["lazygit"]
+
+[[link_handlers]]
+id = "commit"
+pattern = '\b[0-9a-f]{7,40}\b'
+pane = "lazygit"

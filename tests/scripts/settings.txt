@@ -18,7 +18,7 @@ assert_focused settings/*
 # ==== its pages ====
 clicknode list/"Instructions"
 eventually
-assert_drawn What agents read before anything else.
+assert_drawn Global instructions and project files
 assert_node instructions-global-edit Edit…
 clicknode list/"Atlas & Jobs"
 clicknode atlas-kinds/"Memory"

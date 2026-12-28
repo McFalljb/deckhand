@@ -666,7 +666,7 @@ fn nobody_who_answers_isnt_nobody() {
     hangs.hear(1);
     assert!(hangs.is_closed && desk.notes().contains("doesn't answer") && desk.heard.is_empty());
     // this one speaks no language of ours, and this one refuses us
-    for (says, why) in [(ToCore::Listed, "a message out of its turn"), (ToCore::Refused { key: None, code: Code::Wire, wire: 9, text: "too new" }, "too new")] {
+    for (says, why) in [(ToCore::Listed, "a message out of its turn"), (ToCore::Refused { key: None, code: Code::Busy, wire: 1, text: "busy right now" }, "busy right now")] {
         desk.later(PAUSE_MOST);
         let mut other = desk.holder();
         desk.rounds(&mut other);
@@ -884,4 +884,37 @@ fn regression_holder_link_control_drives_recover_replace_and_restart_reconnect()
     assert!(desk.link.control_holder(HolderControl::Replace { pid: 4242, stop: false }));
     assert!(desk.next_due().is_none(), "continue without holder stops polling");
     assert!(matches!(desk.link.0.borrow().state, State::WithoutHolder));
+}
+
+#[test]
+fn regression_incompatible_wire_enters_foreign_and_emits_from_another_build() {
+    use deckhand_holder_wire::Versions;
+
+    // 1. Holder too new: ToCore::Refused { code: Code::Wire, .. } enters State::Foreign and emits FromAnotherBuild.
+    let mut desk = Desk::new();
+    let mut newer = desk.holder();
+    desk.rounds(&mut newer);
+    newer.says(&ToCore::Refused { key: None, code: Code::Wire, wire: 9, text: "too new" });
+    desk.rounds(&mut newer);
+    assert!(newer.is_closed, "incompatible holder link must close");
+    assert!(matches!(desk.link.0.borrow().state, State::Foreign { .. }), "Code::Wire must enter State::Foreign");
+    assert!(desk.heard.iter().any(|ev| matches!(ev, FromHolder::FromAnotherBuild { pid: 1, sessions: 0 })), "Code::Wire must emit FromHolder::FromAnotherBuild: {:?}", desk.heard);
+    assert!(desk.next_due().is_none(), "State::Foreign must stop polling");
+
+    // 2. Holder too old: AttachError::TooOld enters State::Foreign and emits FromAnotherBuild.
+    let mut desk = Desk::new();
+    let mut older = desk.holder();
+    desk.round();
+    desk.round();
+    if let State::Greeting { it, .. } = &mut desk.link.0.borrow_mut().state {
+        *it = Attaching::new(Versions { oldest: 2, newest: 2 }, desk.now);
+    } else {
+        panic!("expected State::Greeting");
+    }
+    older.says(&ToCore::Welcome { wire: 1, instance: Instance([1; 16]), mark: b"" });
+    desk.rounds(&mut older);
+    assert!(older.is_closed, "too-old holder link must close");
+    assert!(matches!(desk.link.0.borrow().state, State::Foreign { .. }), "TooOld must enter State::Foreign");
+    assert!(desk.heard.iter().any(|ev| matches!(ev, FromHolder::FromAnotherBuild { pid: 1, sessions: 0 })), "TooOld must emit FromHolder::FromAnotherBuild: {:?}", desk.heard);
+    assert!(desk.next_due().is_none(), "State::Foreign must stop polling");
 }

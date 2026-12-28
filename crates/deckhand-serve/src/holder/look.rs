@@ -23,7 +23,7 @@ use deckhand_os::{
 };
 use rustix::process::{Pid, Signal};
 
-use crate::launch::{self, Found, system::System};
+use crate::launch::{self, Found, HolderReach, system::System};
 
 /// Somebody who listens as a holder and is Deckhand's.
 #[derive(Debug)]
@@ -52,8 +52,17 @@ pub fn looks(system: System, run: PathBuf, data: PathBuf, this: Option<String>, 
     Arc::new(move |starts, say| {
         let there = |it: Found, child| There { link: it.socket, who: ProcessId { pid: it.pid.as_raw_nonzero().get().unsigned_abs(), started: it.born }, child };
         let found = launch::reach_holder(&system, &run, say);
-        if holder_start(!matches!(found, Ok(None))) == HolderStart::Away || !starts {
-            return found.map(|found| found.map(|it| there(it, None))).map_err(Not::IsAway);
+        let reach = match found {
+            Ok(HolderReach::Foreign(f)) => {
+                let who = ProcessId { pid: f.pid.as_raw_nonzero().get().unsigned_abs(), started: f.born };
+                return Err(Not::Foreign { who, sessions: 0, why: f.why });
+            }
+            Ok(HolderReach::Found(it)) => Ok(Some(it)),
+            Ok(HolderReach::None) => Ok(None),
+            Err(why) => Err(why),
+        };
+        if holder_start(!matches!(reach, Ok(None))) == HolderStart::Away || !starts {
+            return reach.map(|found| found.map(|it| there(it, None))).map_err(Not::IsAway);
         }
         let started = launch::start_holder(&system, &run, &data, this.clone(), files, Instant::now() + system.limit, say);
         started.map(|(found, child)| Some(there(found, child))).map_err(|why| {

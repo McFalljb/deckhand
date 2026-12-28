@@ -579,13 +579,7 @@ impl All {
                 return;
             }
             Err(Not::Foreign { who, sessions, why }) => {
-                self.notes.push(format!("session holder from another build (pid {}): {why}", who.pid));
-                self.last_who = Some(who);
-                self.recovering = false;
-                self.state = State::Foreign { who };
-                if let Some(pid) = i32::try_from(who.pid).ok().filter(|&p| p > 0) {
-                    self.events.push_back(FromHolder::FromAnotherBuild { pid, sessions });
-                }
+                self.foreign(who, sessions, why);
                 return;
             }
             Err(Not::IsAway(why) | Not::IsNone(why)) => return self.ends(&why, None, now),
@@ -678,17 +672,13 @@ impl All {
                     self.notes.push("the session holder waits for another core, so this one ends".into());
                     self.state = State::Over { reserved: true };
                 }
+                Err(AttachError::Refused { code: Code::Wire, wire, text }) => {
+                    self.foreign(who, 0, format!("incompatible wire version {wire}: {text}"));
+                }
                 Err(AttachError::Late) => self.is_late(now),
                 Err(AttachError::Refused { text, .. }) => self.ends(&format!("it refuses this core: {text}"), None, now),
                 Err(AttachError::TooOld { wire }) => {
-                    self.notes.push(format!("no link to the session holder: it is too old for this core, and speaks version {wire}"));
-                    self.last_who = Some(who);
-                    self.recovering = false;
-                    self.state = State::Foreign { who };
-                    (self.wants_room, self.is_ready, self.is_deaf) = (false, false, false);
-                    if let Some(pid) = i32::try_from(who.pid).ok().filter(|&p| p > 0) {
-                        self.events.push_back(FromHolder::FromAnotherBuild { pid, sessions: 0 });
-                    }
+                    self.foreign(who, 0, format!("it is too old for this core, and speaks version {wire}"));
                 }
                 Err(AttachError::Nonsense(what)) => self.ends(&format!("it answers a hello with {what}"), None, now),
             };
@@ -712,6 +702,16 @@ impl All {
     }
 
     // ---- a link ends
+    fn foreign(&mut self, who: ProcessId, sessions: u32, why: String) {
+        self.notes.push(format!("session holder from another build (pid {}): {why}", who.pid));
+        self.last_who = Some(who);
+        self.recovering = false;
+        self.state = State::Foreign { who };
+        (self.wants_room, self.is_ready, self.is_deaf) = (false, false, false);
+        if let Some(pid) = i32::try_from(who.pid).ok().filter(|&p| p > 0) {
+            self.events.push_back(FromHolder::FromAnotherBuild { pid, sessions });
+        }
+    }
     fn is_late(&mut self, now: Moment) {
         self.ends("it doesn't answer. What it runs goes on, and is found again once it does", None, now);
     }

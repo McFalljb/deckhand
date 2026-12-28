@@ -149,7 +149,7 @@ pub fn holder_status(model: &Model) -> (HolderState, Option<u32>) {
     match life(model) {
         HolderLife::Connected { .. } => (HolderState::Connected, None),
         HolderLife::Connecting | HolderLife::Restarting { .. } | HolderLife::Replacing { .. } | HolderLife::WithoutHolder => (HolderState::Connecting, None),
-        HolderLife::Lost { .. } => (HolderState::Lost, None),
+        HolderLife::Lost { .. } => (HolderState::Lost, Some(model[Terminals].running_count())),
         HolderLife::FromAnotherBuild { sessions, .. } => (HolderState::FromAnotherBuild, Some(*sessions)),
     }
 }

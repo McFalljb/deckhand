@@ -43,9 +43,11 @@ pub(super) fn start(cx: &mut Cx<'_>) {
     let epoch = cx.model.engine.epoch();
     let mut settings = cx.model[Plugins].settings();
     if cx.model[Plugins].records.has_unread() || cx.model[Plugins].switches.has_unread() {
+        crate::harness::deactivate_all_plugins(cx);
         crate::activity::post(cx, NoticeKind::Plugin, "Plugins paused because approval records cannot be read.", None);
     } else if settings.epoch.is_some_and(|old| old != epoch) {
         settings.paused = true;
+        crate::harness::deactivate_all_plugins(cx);
         crate::activity::post(cx, NoticeKind::Plugin, "Plugins paused after recovery. Review them before resuming.", None);
     }
     settings.epoch = Some(epoch);
@@ -64,6 +66,7 @@ fn stopped(cx: &mut Cx<'_>, id: &PluginId) {
 }
 pub(super) fn retire(cx: &mut Cx<'_>, id: &PluginId) {
     stopped(cx, id);
+    crate::harness::deactivate_plugin(cx, id);
     tokens::revoke(cx, |who| matches!(who, Caller::Plugin { plugin } if plugin == id));
 }
 fn stop_all(cx: &mut Cx<'_>, disable: bool) {
@@ -79,7 +82,6 @@ fn stop_all(cx: &mut Cx<'_>, disable: bool) {
 }
 pub(super) fn hold(cx: &mut Cx<'_>, id: &PluginId, hold: Hold) {
     retire(cx, id);
-    crate::harness::deactivate_plugin(cx, id);
     let row = cx.model[Plugins].records.change(id).expect("known plugin");
     row.hold = Some(hold);
 }

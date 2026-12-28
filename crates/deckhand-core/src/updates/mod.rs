@@ -359,7 +359,7 @@ mod status_tests {
         desk.does(|cx| view = super::status(&cx.see()));
         let lost = view.take().unwrap();
         assert_eq!(lost.holder, HolderState::Lost, "StatusView must reflect Lost holder");
-        assert_eq!(lost.holder_sessions, None);
+        assert_eq!(lost.holder_sessions, Count::new(0));
 
         let mut desk2 = Desk::new();
         desk2.does(|cx| {

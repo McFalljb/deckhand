@@ -271,33 +271,88 @@ struct TargetPaths {
     run_dir: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     core_socket: Option<PathBuf>,
+    socket_in_v2: bool,
+    socket_name: Option<OsString>,
+    allow_root_fallback: bool,
+}
+
+enum DirSlot {
+    Ok(SafeDir),
+    Missing,
+    Untrusted(String),
+}
+
+struct OpenedPair {
+    root: DirSlot,
+    v2: DirSlot,
+}
+
+impl OpenedPair {
+    fn open(path: Option<&Path>) -> Self {
+        let Some(path) = path else {
+            return Self { root: DirSlot::Missing, v2: DirSlot::Missing };
+        };
+        match SafeDir::open(path) {
+            Ok(root) => {
+                let v2 = match root.open_dir(OsStr::new("v2")) {
+                    Ok(v2) => DirSlot::Ok(v2),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => DirSlot::Missing,
+                    Err(err) => DirSlot::Untrusted(err.to_string()),
+                };
+                Self { root: DirSlot::Ok(root), v2 }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self { root: DirSlot::Missing, v2: DirSlot::Missing },
+            Err(err) => Self { root: DirSlot::Untrusted(err.to_string()), v2: DirSlot::Missing },
+        }
+    }
 }
 
 /// Resolves target paths respecting `--run`, `--data`, `DECKHAND_SOCKET`, and `$HOME` before ever
 /// consulting the OS account home directory.
 fn resolve_paths(args: &Args, known: &KnownEnv, default_home: impl FnOnce() -> Option<PathBuf>) -> TargetPaths {
     let explicit_socket = known.socket.as_deref().map(PathBuf::from);
-    if args.run.is_some() || args.data.is_some() || explicit_socket.is_some() {
-        let run_dir = args.run.clone().or_else(|| explicit_socket.as_deref().and_then(Path::parent).map(Path::to_path_buf));
-        let core_socket = if let Some(run) = &args.run {
-            let v2_has_sock = SafeDir::open(run).and_then(|dir| dir.open_dir(OsStr::new("v2"))).and_then(|v2| v2.stat_entry(OsStr::new(places::CORE_SOCKET))).is_ok();
-            let root_has_sock = SafeDir::open(run).and_then(|dir| dir.stat_entry(OsStr::new(places::CORE_SOCKET))).is_ok();
-            if v2_has_sock || !root_has_sock { Some(places::run_v2(run).join(places::CORE_SOCKET)) } else { Some(run.join(places::CORE_SOCKET)) }
-        } else {
-            explicit_socket
+    if let Some(run) = &args.run {
+        return TargetPaths {
+            run_dir: Some(run.clone()),
+            data_dir: args.data.clone(),
+            core_socket: None,
+            socket_in_v2: true,
+            socket_name: Some(OsString::from(places::CORE_SOCKET)),
+            allow_root_fallback: true,
         };
-        return TargetPaths { run_dir, data_dir: args.data.clone(), core_socket };
+    }
+    if let Some(sock) = explicit_socket {
+        let socket_name = sock.file_name().map(OsStr::to_os_string);
+        let (run_dir, socket_in_v2) = match sock.parent() {
+            Some(parent) if parent.file_name() == Some(OsStr::new("v2")) => match parent.parent().filter(|p| !p.as_os_str().is_empty()) {
+                Some(root) => (Some(root.to_path_buf()), true),
+                None => (Some(parent.to_path_buf()), false),
+            },
+            Some(parent) if !parent.as_os_str().is_empty() => (Some(parent.to_path_buf()), false),
+            _ => (None, false),
+        };
+        return TargetPaths { run_dir, data_dir: args.data.clone(), core_socket: Some(sock), socket_in_v2, socket_name, allow_root_fallback: false };
+    }
+    if args.data.is_some() {
+        return TargetPaths { run_dir: None, data_dir: args.data.clone(), core_socket: None, socket_in_v2: false, socket_name: None, allow_root_fallback: false };
     }
     let home = known.home.as_deref().map(PathBuf::from).filter(|p| p.is_absolute()).or_else(default_home);
     let Some(home) = home else {
-        return TargetPaths { run_dir: None, data_dir: None, core_socket: None };
+        return TargetPaths { run_dir: None, data_dir: None, core_socket: None, socket_in_v2: false, socket_name: None, allow_root_fallback: false };
     };
     match places::folders(&home) {
         Ok(folders) => {
             let core_socket = places::run_v2(&folders.run).join(places::CORE_SOCKET);
-            TargetPaths { run_dir: Some(folders.run), data_dir: Some(folders.data), core_socket: Some(core_socket) }
+            TargetPaths {
+                run_dir: Some(folders.run),
+                data_dir: Some(folders.data),
+                core_socket: Some(core_socket),
+                socket_in_v2: true,
+                socket_name: Some(OsString::from(places::CORE_SOCKET)),
+                allow_root_fallback: false,
+            }
         }
-        Err(_) => TargetPaths { run_dir: None, data_dir: None, core_socket: None },
+        Err(_) => TargetPaths { run_dir: None, data_dir: None, core_socket: None, socket_in_v2: false, socket_name: None, allow_root_fallback: false },
     }
 }
 
@@ -312,10 +367,13 @@ fn collect_with_homes(args: &Args, known: &KnownEnv, homes: &[&str], default_hom
     let secrets = known.secrets();
     let clean_path = |path: &Path| truncate_utf8(&redact_text_with_homes(&path.display().to_string(), homes, &secrets), VALUE_BYTES_MAX);
 
-    let core = probe_core(targets.core_socket.as_deref(), known.token.as_deref(), homes, &secrets);
-    let holder = probe_holder(targets.run_dir.as_deref());
-    let storage = probe_storage(targets.data_dir.as_deref());
-    let logs = probe_logs(targets.run_dir.as_deref(), targets.data_dir.as_deref(), homes, &secrets);
+    let run_pair = OpenedPair::open(targets.run_dir.as_deref());
+    let data_pair = OpenedPair::open(targets.data_dir.as_deref());
+
+    let (core_socket, core) = probe_core(&targets, &run_pair, known.token.as_deref(), homes, &secrets);
+    let holder = probe_holder(targets.run_dir.as_deref(), &run_pair);
+    let storage = probe_storage(&data_pair);
+    let logs = probe_logs(&run_pair, &data_pair, homes, &secrets);
 
     let mut env_summary = BTreeMap::new();
     for (name, present) in [
@@ -346,7 +404,7 @@ fn collect_with_homes(args: &Args, known: &KnownEnv, homes: &[&str], default_hom
         version: option_env!("DECKHAND_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")).into(),
         os: env::consts::OS.into(),
         arch: env::consts::ARCH.into(),
-        paths: PathsReport { run_dir: targets.run_dir.as_deref().map(clean_path), data_dir: targets.data_dir.as_deref().map(clean_path), core_socket: targets.core_socket.as_deref().map(clean_path) },
+        paths: PathsReport { run_dir: targets.run_dir.as_deref().map(clean_path), data_dir: targets.data_dir.as_deref().map(clean_path), core_socket: core_socket.as_deref().map(clean_path) },
         core,
         holder,
         storage,
@@ -355,50 +413,71 @@ fn collect_with_homes(args: &Args, known: &KnownEnv, homes: &[&str], default_hom
     }
 }
 
-fn probe_core(socket: Option<&Path>, token: Option<&str>, homes: &[&str], secrets: &[&str]) -> CoreReport {
-    let Some(socket) = socket else {
-        return CoreReport { socket_exists: false, reachable: false, status: "not configured".into(), caller: None, commands_available: None };
-    };
-    let (Some(parent), Some(name)) = (socket.parent(), socket.file_name()) else {
-        return CoreReport { socket_exists: false, reachable: false, status: "invalid socket path".into(), caller: None, commands_available: None };
-    };
-    let dir = match SafeDir::open(parent) {
-        Ok(dir) => dir,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return CoreReport { socket_exists: false, reachable: false, status: "not found".into(), caller: None, commands_available: None };
-        }
-        Err(err) => {
-            let clean = truncate_utf8(&redact_text_with_homes(&err.to_string(), homes, secrets), VALUE_BYTES_MAX);
-            return CoreReport { socket_exists: false, reachable: false, status: format!("untrusted socket directory ({clean})"), caller: None, commands_available: None };
-        }
-    };
-    let entry = match dir.stat_entry(name) {
-        Ok(stat) if stat.is_socket => stat,
-        Ok(_) => return CoreReport { socket_exists: false, reachable: false, status: "not a socket".into(), caller: None, commands_available: None },
-        Err(_) => return CoreReport { socket_exists: false, reachable: false, status: "not found".into(), caller: None, commands_available: None },
-    };
-    let _ = entry;
-    // Reuse deckhand-client's socket ownership and directory permission validation before dialing or sending any token.
-    if let Err(why) = Place::check_socket(socket) {
-        let clean = truncate_utf8(&redact_text_with_homes(&why.to_string(), homes, secrets), VALUE_BYTES_MAX);
-        return CoreReport { socket_exists: true, reachable: false, status: format!("untrusted socket ({clean})"), caller: None, commands_available: None };
+fn probe_core(targets: &TargetPaths, run_pair: &OpenedPair, token: Option<&str>, homes: &[&str], secrets: &[&str]) -> (Option<PathBuf>, CoreReport) {
+    if targets.run_dir.is_none() && targets.socket_name.is_none() && targets.core_socket.is_none() {
+        return (None, CoreReport { socket_exists: false, reachable: false, status: "not configured".into(), caller: None, commands_available: None });
     }
-    let reachable = sock::is_answered(socket).unwrap_or(false);
+    let (Some(run_dir), Some(name)) = (targets.run_dir.as_deref(), targets.socket_name.as_deref()) else {
+        return (targets.core_socket.clone(), CoreReport { socket_exists: false, reachable: false, status: "invalid socket path".into(), caller: None, commands_available: None });
+    };
+    let root_dir = match &run_pair.root {
+        DirSlot::Ok(dir) => dir,
+        DirSlot::Missing => {
+            let display = targets.core_socket.clone().unwrap_or_else(|| if targets.socket_in_v2 { places::run_v2(run_dir).join(name) } else { run_dir.join(name) });
+            return (Some(display), CoreReport { socket_exists: false, reachable: false, status: "not found".into(), caller: None, commands_available: None });
+        }
+        DirSlot::Untrusted(why) => {
+            let clean = truncate_utf8(&redact_text_with_homes(why, homes, secrets), VALUE_BYTES_MAX);
+            return (None, CoreReport { socket_exists: false, reachable: false, status: format!("untrusted socket directory ({clean})"), caller: None, commands_available: None });
+        }
+    };
+    let (dir, socket_path) = if targets.socket_in_v2 {
+        match &run_pair.v2 {
+            DirSlot::Untrusted(why) => {
+                let clean = truncate_utf8(&redact_text_with_homes(why, homes, secrets), VALUE_BYTES_MAX);
+                return (None, CoreReport { socket_exists: false, reachable: false, status: format!("untrusted socket directory ({clean})"), caller: None, commands_available: None });
+            }
+            DirSlot::Ok(v2_dir) if v2_dir.stat_entry(name).is_ok() => (v2_dir, places::run_v2(run_dir).join(name)),
+            DirSlot::Ok(_) | DirSlot::Missing if targets.allow_root_fallback && root_dir.stat_entry(name).is_ok() => (root_dir, run_dir.join(name)),
+            DirSlot::Ok(_) | DirSlot::Missing => {
+                return (Some(places::run_v2(run_dir).join(name)), CoreReport { socket_exists: false, reachable: false, status: "not found".into(), caller: None, commands_available: None });
+            }
+        }
+    } else {
+        (root_dir, run_dir.join(name))
+    };
+    let stat = match dir.stat_entry(name) {
+        Ok(stat) if stat.is_socket => stat,
+        Ok(_) => return (Some(socket_path), CoreReport { socket_exists: false, reachable: false, status: "not a socket".into(), caller: None, commands_available: None }),
+        Err(_) => return (Some(socket_path), CoreReport { socket_exists: false, reachable: false, status: "not found".into(), caller: None, commands_available: None }),
+    };
+    if !root_dir.is_owned_unwritable_by_others() || !dir.is_owned_unwritable_by_others() || stat.uid != dir.uid() {
+        return (
+            Some(socket_path),
+            CoreReport { socket_exists: true, reachable: false, status: "untrusted socket directory (not privately owned by this user)".into(), caller: None, commands_available: None },
+        );
+    }
+    // Reuse deckhand-client's socket ownership and directory permission validation before dialing or sending any token.
+    if let Err(why) = Place::check_socket(&socket_path) {
+        let clean = truncate_utf8(&redact_text_with_homes(&why.to_string(), homes, secrets), VALUE_BYTES_MAX);
+        return (Some(socket_path), CoreReport { socket_exists: true, reachable: false, status: format!("untrusted socket ({clean})"), caller: None, commands_available: None });
+    }
+    let reachable = sock::is_answered(&socket_path).unwrap_or(false);
     if !reachable {
-        return CoreReport { socket_exists: true, reachable: false, status: "offline".into(), caller: None, commands_available: None };
+        return (Some(socket_path), CoreReport { socket_exists: true, reachable: false, status: "offline".into(), caller: None, commands_available: None });
     }
     let Some(token) = token.filter(|t| !t.is_empty()) else {
-        return CoreReport { socket_exists: true, reachable: true, status: "reachable (no token)".into(), caller: None, commands_available: None };
+        return (Some(socket_path), CoreReport { socket_exists: true, reachable: true, status: "reachable (no token)".into(), caller: None, commands_available: None });
     };
-    let place = match Place::trusted(socket.to_path_buf(), Who::Program { token: Secret::new(token) }, Line::new(env!("CARGO_PKG_VERSION")).ok()) {
+    let place = match Place::trusted(socket_path.clone(), Who::Program { token: Secret::new(token) }, Line::new(env!("CARGO_PKG_VERSION")).ok()) {
         Ok(place) => place,
         Err(why) => {
             let clean = truncate_utf8(&redact_text_with_homes(&why.to_string(), homes, secrets), VALUE_BYTES_MAX);
-            return CoreReport { socket_exists: true, reachable: false, status: format!("untrusted socket ({clean})"), caller: None, commands_available: None };
+            return (Some(socket_path), CoreReport { socket_exists: true, reachable: false, status: format!("untrusted socket ({clean})"), caller: None, commands_available: None });
         }
     };
     let until = Instant::now() + edge::patience(PROBE_WAIT);
-    match Client::connect(place, until) {
+    let report = match Client::connect(place, until) {
         Ok(client) => {
             let welcome = client.welcome();
             let caller = serde_json::to_value(&welcome.caller).ok().and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(String::from));
@@ -409,19 +488,32 @@ fn probe_core(socket: Option<&Path>, token: Option<&str>, homes: &[&str], secret
             let clean = truncate_utf8(&redact_text_with_homes(&why.to_string(), homes, secrets), VALUE_BYTES_MAX);
             CoreReport { socket_exists: true, reachable: true, status: format!("reachable (handshake failed: {clean})"), caller: None, commands_available: None }
         }
-    }
+    };
+    (Some(socket_path), report)
 }
 
-fn probe_holder(run_dir: Option<&Path>) -> HolderReport {
+fn probe_holder(run_dir: Option<&Path>, run_pair: &OpenedPair) -> HolderReport {
     let Some(run_dir) = run_dir else {
         return HolderReport { status: "unknown".into(), sockets_found: 0, sockets_answering: 0 };
     };
-    let Ok(root_dir) = SafeDir::open(run_dir) else {
-        return HolderReport { status: "not found".into(), sockets_found: 0, sockets_answering: 0 };
+    let root_dir = match &run_pair.root {
+        DirSlot::Ok(dir) => dir,
+        DirSlot::Missing => return HolderReport { status: "not found".into(), sockets_found: 0, sockets_answering: 0 },
+        DirSlot::Untrusted(_) => return HolderReport { status: "untrusted".into(), sockets_found: 0, sockets_answering: 0 },
     };
-    let mut dirs: Vec<(SafeDir, PathBuf)> = Vec::new();
-    if let Ok(v2_dir) = root_dir.open_dir(OsStr::new("v2")) {
-        dirs.push((v2_dir, places::run_v2(run_dir)));
+    if !root_dir.is_owned_unwritable_by_others() {
+        return HolderReport { status: "untrusted".into(), sockets_found: 0, sockets_answering: 0 };
+    }
+    let mut dirs: Vec<(&SafeDir, PathBuf)> = Vec::new();
+    match &run_pair.v2 {
+        DirSlot::Untrusted(_) => return HolderReport { status: "untrusted".into(), sockets_found: 0, sockets_answering: 0 },
+        DirSlot::Ok(v2_dir) => {
+            if !v2_dir.is_owned_unwritable_by_others() {
+                return HolderReport { status: "untrusted".into(), sockets_found: 0, sockets_answering: 0 };
+            }
+            dirs.push((v2_dir, places::run_v2(run_dir)));
+        }
+        DirSlot::Missing => {}
     }
     dirs.push((root_dir, run_dir.to_path_buf()));
 
@@ -429,9 +521,6 @@ fn probe_holder(run_dir: Option<&Path>) -> HolderReport {
     let mut answering = 0usize;
     let mut scanned = 0usize;
     for (dir, base_path) in dirs {
-        if !dir.is_owned_unwritable_by_others() {
-            continue;
-        }
         let remaining = DIR_ENTRIES_MAX.saturating_sub(scanned);
         if remaining == 0 {
             break;
@@ -461,14 +550,11 @@ fn probe_holder(run_dir: Option<&Path>) -> HolderReport {
     HolderReport { status: status.into(), sockets_found: found, sockets_answering: answering }
 }
 
-fn probe_storage(data_dir: Option<&Path>) -> StorageReport {
-    let Some(data_dir) = data_dir else {
+fn probe_storage(data_pair: &OpenedPair) -> StorageReport {
+    if !matches!(data_pair.root, DirSlot::Ok(_)) {
         return StorageReport { data_dir_exists: false, v2_dir_private: None, store_exists: false, store_bytes: None };
-    };
-    let Ok(root_dir) = SafeDir::open(data_dir) else {
-        return StorageReport { data_dir_exists: false, v2_dir_private: None, store_exists: false, store_bytes: None };
-    };
-    let Ok(v2_dir) = root_dir.open_dir(OsStr::new("v2")) else {
+    }
+    let DirSlot::Ok(v2_dir) = &data_pair.v2 else {
         return StorageReport { data_dir_exists: true, v2_dir_private: None, store_exists: false, store_bytes: None };
     };
     let v2_dir_private = Some(v2_dir.is_private());
@@ -476,27 +562,25 @@ fn probe_storage(data_dir: Option<&Path>) -> StorageReport {
     StorageReport { data_dir_exists: true, v2_dir_private, store_exists: store_stat.is_some(), store_bytes: store_stat.map(|s| s.size) }
 }
 
-fn probe_logs(run_dir: Option<&Path>, data_dir: Option<&Path>, homes: &[&str], secrets: &[&str]) -> Option<LogsReport> {
+fn probe_logs(run_pair: &OpenedPair, data_pair: &OpenedPair, homes: &[&str], secrets: &[&str]) -> Option<LogsReport> {
     let mut files = Vec::new();
     let mut issue_counts: BTreeMap<String, usize> = BTreeMap::new();
 
-    if let Some(run_dir) = run_dir
-        && let Ok(run_root) = SafeDir::open(run_dir)
+    if let (DirSlot::Ok(run_root), DirSlot::Ok(run_v2)) = (&run_pair.root, &run_pair.v2)
         && run_root.is_owned_unwritable_by_others()
-        && let Ok(run_v2) = run_root.open_dir(OsStr::new("v2"))
+        && run_v2.is_owned_unwritable_by_others()
     {
         for (file_name, label) in [("core.log", "run/v2/core.log"), ("holder.log", "run/v2/holder.log")] {
-            if let Some(entry) = read_v2_log(&run_v2, file_name, label, false, homes, secrets, &mut issue_counts) {
+            if let Some(entry) = read_v2_log(run_v2, file_name, label, false, homes, secrets, &mut issue_counts) {
                 files.push(entry);
             }
         }
     }
 
-    if let Some(data_dir) = data_dir
-        && let Ok(data_root) = SafeDir::open(data_dir)
+    if let (DirSlot::Ok(data_root), DirSlot::Ok(data_v2)) = (&data_pair.root, &data_pair.v2)
         && data_root.is_owned_unwritable_by_others()
-        && let Ok(data_v2) = data_root.open_dir(OsStr::new("v2"))
-        && let Some(entry) = read_v2_log(&data_v2, "commands.log", "v2/commands.log", true, homes, secrets, &mut issue_counts)
+        && data_v2.is_owned_unwritable_by_others()
+        && let Some(entry) = read_v2_log(data_v2, "commands.log", "v2/commands.log", true, homes, secrets, &mut issue_counts)
     {
         files.push(entry);
     }
@@ -546,10 +630,14 @@ fn read_v2_log(dir: &SafeDir, file_name: &str, label: &str, is_jsonl: bool, home
 
 fn classify_log_line(line: &str, is_jsonl: bool) -> (bool, bool) {
     if is_jsonl {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        let Ok(event) = serde_json::from_str::<deckhand_protocol::message::Event>(line) else {
             return (false, false);
         };
-        let has_error = value.get("error").is_some_and(|v| !v.is_null()) || value.get("refusal").is_some_and(|v| !v.is_null());
+        let has_error = match event.what {
+            deckhand_protocol::message::Happened::Command(cmd) => !cmd.ok || cmd.code.is_some(),
+            deckhand_protocol::message::Happened::PluginExecDone(done) => done.status.refusal.is_some(),
+            _ => false,
+        };
         return (has_error, false);
     }
     let lower = line.to_ascii_lowercase();
@@ -905,11 +993,6 @@ mod tests {
             fs::{PermissionsExt, symlink},
             net::UnixListener,
         },
-        sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        },
-        thread,
     };
 
     use super::*;
@@ -991,7 +1074,33 @@ mod tests {
         )
         .unwrap();
         fs::write(places::run_v2(&run).join("holder.log"), "2026-12-28T01:00:00Z deckhand-core[1]: listens on holder-12345678.sock\n").unwrap();
-        fs::write(places::data_v2(&data).join("commands.log"), "{\"command\":\"desk.status\"}\n{\"command\":\"agent.start\",\"error\":\"not_installed\"}\n").unwrap();
+        let ok_ev = deckhand_protocol::message::Event {
+            place: deckhand_protocol::message::EventPlace { epoch: deckhand_protocol::number::Serial::from(1u32), seq: deckhand_protocol::number::Count::from(1u32) },
+            at: deckhand_protocol::text::Wall::at(1_700_000_000_000),
+            what: deckhand_protocol::message::Happened::Command(deckhand_protocol::message::CommandEvent {
+                command: deckhand_protocol::version::OrNew::Known(deckhand_protocol::command::CommandName::UpdateCheck),
+                by: deckhand_protocol::caller::Caller::UserHere {},
+                ok: true,
+                arguments: None,
+                code: None,
+            }),
+        };
+        let err_ev = deckhand_protocol::message::Event {
+            place: deckhand_protocol::message::EventPlace { epoch: deckhand_protocol::number::Serial::from(1u32), seq: deckhand_protocol::number::Count::from(2u32) },
+            at: deckhand_protocol::text::Wall::at(1_700_000_000_001),
+            what: deckhand_protocol::message::Happened::Command(deckhand_protocol::message::CommandEvent {
+                command: deckhand_protocol::version::OrNew::Known(deckhand_protocol::command::CommandName::AgentStart),
+                by: deckhand_protocol::caller::Caller::UserHere {},
+                ok: false,
+                arguments: None,
+                code: Some(deckhand_protocol::error::ErrorCode::NotInstalled),
+            }),
+        };
+        let mut cmd_bytes = deckhand_protocol::message::write(&ok_ev);
+        cmd_bytes.push(b'\n');
+        cmd_bytes.extend(deckhand_protocol::message::write(&err_ev));
+        cmd_bytes.push(b'\n');
+        fs::write(places::data_v2(&data).join("commands.log"), cmd_bytes).unwrap();
 
         let known = KnownEnv { home: Some(dir.path().display().to_string()), token: Some("my-secret-token".into()), ..KnownEnv::default() };
         let args = Args { run: Some(run), data: Some(data), json: false, help: false };
@@ -1036,37 +1145,18 @@ mod tests {
         let run = dir.path().join("run");
         let v2 = places::run_v2(&run);
         fs::create_dir_all(&v2).unwrap();
+        fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
         let sock_path = v2.join(places::CORE_SOCKET);
         let listener = UnixListener::bind(&sock_path).unwrap();
         listener.set_nonblocking(true).unwrap();
         // Make socket directory group/world writable (untrusted!).
         fs::set_permissions(&v2, fs::Permissions::from_mode(0o777)).unwrap();
 
-        let got_bytes = Arc::new(AtomicBool::new(false));
-        let stop = Arc::new(AtomicBool::new(false));
-        let got_clone = got_bytes.clone();
-        let stop_clone = stop.clone();
-        let handle = thread::spawn(move || {
-            let mut buf = [0u8; 256];
-            while !stop_clone.load(Ordering::Relaxed) {
-                if let Ok((mut stream, _)) = listener.accept() {
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-                    if stream.read(&mut buf).is_ok_and(|n| n > 0) {
-                        got_clone.store(true, Ordering::SeqCst);
-                    }
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-        });
-
         let known = KnownEnv { home: Some(dir.path().display().to_string()), token: Some("super-secret-bearer-token".into()), ..KnownEnv::default() };
         let args = Args { run: Some(run), data: None, json: true, help: false };
         let report = collect(&args, &known, || panic!("must not read real home"));
 
-        stop.store(true, Ordering::SeqCst);
-        handle.join().unwrap();
-
-        assert!(!got_bytes.load(Ordering::SeqCst), "token must NEVER be sent to a socket in a world-writable directory");
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "token must NEVER be sent to a socket in a world-writable directory");
         assert!(!report.core.reachable, "untrusted socket must not be treated as reachable: {:?}", report.core);
         assert!(report.core.status.starts_with("untrusted socket"), "status={}", report.core.status);
     }
@@ -1124,5 +1214,60 @@ mod tests {
         let leaked = redact_text_with_homes("log from /Users/realaccount/project and /tmp/custom/work", &["/tmp/custom", "/Users/realaccount"], &[]);
         assert!(!leaked.contains("realaccount"), "{leaked}");
         assert!(!leaked.contains("/tmp/custom"), "{leaked}");
+    }
+
+    #[test]
+    fn regression_symlinked_run_never_dials_socket_or_reads_logs() {
+        let dir = tempfile::Builder::new().prefix("dh-diag-").tempdir_in("/tmp").unwrap();
+        let real_run = dir.path().join("real-run");
+        let real_v2 = places::run_v2(&real_run);
+        fs::create_dir_all(&real_v2).unwrap();
+        fs::set_permissions(&real_run, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&real_v2, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let core_listener = UnixListener::bind(real_v2.join(places::CORE_SOCKET)).unwrap();
+        core_listener.set_nonblocking(true).unwrap();
+        let holder_listener = UnixListener::bind(real_v2.join("holder-12345678.sock")).unwrap();
+        holder_listener.set_nonblocking(true).unwrap();
+        fs::write(real_v2.join("core.log"), "2026-12-28T01:00:00Z Deckhand: error SYMLINK_CANARY\n").unwrap();
+
+        let evil_run = dir.path().join("evil-run");
+        symlink(&real_run, &evil_run).unwrap();
+
+        let known = KnownEnv { home: Some(dir.path().display().to_string()), token: Some("super-secret-token".into()), ..KnownEnv::default() };
+        let report = collect(&Args { run: Some(evil_run), data: None, json: true, help: false }, &known, || panic!("no home"));
+
+        assert_eq!(core_listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "must never dial core socket behind symlinked --run");
+        assert_eq!(holder_listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "must never dial holder socket behind symlinked --run");
+        assert!(!report.core.reachable);
+        assert!(!report.core.socket_exists);
+        assert!(report.core.status.starts_with("untrusted socket directory"), "status={}", report.core.status);
+        assert!(report.paths.core_socket.is_none(), "must not synthesize <run>/v2/core.sock: {:?}", report.paths.core_socket);
+        assert!(report.logs.is_none(), "must not read logs behind symlinked --run: {:?}", report.logs);
+        assert_eq!((report.holder.sockets_found, report.holder.sockets_answering), (0, 0));
+    }
+
+    #[test]
+    fn regression_deckhand_socket_in_v2_discovers_v2_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let v2 = places::run_v2(&run);
+        fs::create_dir_all(&v2).unwrap();
+        fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&v2, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(v2.join("core.log"), "2026-12-28T01:00:00Z Deckhand: started\n").unwrap();
+        fs::write(v2.join("holder.log"), "2026-12-28T01:00:00Z deckhand-core[1]: listens\n").unwrap();
+
+        let sock = v2.join(places::CORE_SOCKET);
+        let known = KnownEnv { home: Some(dir.path().display().to_string()), socket: Some(sock.display().to_string()), ..KnownEnv::default() };
+        let resolved = resolve_paths(&Args::default(), &known, || panic!("no home"));
+        assert_eq!(resolved.run_dir, Some(run));
+        assert_eq!(resolved.core_socket, Some(sock));
+
+        let report = collect(&Args::default(), &known, || panic!("no home"));
+        let logs = report.logs.as_ref().expect("must discover v2 logs from DECKHAND_SOCKET=<run>/v2/core.sock");
+        assert_eq!(logs.files_read, 2, "{logs:?}");
+        assert!(logs.files.iter().any(|f| f.name == "run/v2/core.log"), "{logs:?}");
+        assert!(logs.files.iter().any(|f| f.name == "run/v2/holder.log"), "{logs:?}");
     }
 }

@@ -106,7 +106,7 @@ fn holder_recover_handles_loss_failed_retry_stop_escalation_and_reattach() {
 
     // Unexpected holder loss -> Lost state.
     desk.holder_dies();
-    assert_eq!(holder_status(desk.model()), (HolderState::Lost, None));
+    assert_eq!(holder_status(desk.model()), (HolderState::Lost, Some(0)));
 
     // Non-stop recover starts recovery; duplicate non-stop recover while recovering is Busy.
     ask(&mut desk, &mut window, HolderRecover { stop: Some(false) }).unwrap();
@@ -253,4 +253,18 @@ fn auto_recovery_schedule_requires_proven_death_backs_off_and_resets_after_stead
     assert!(sched.due(t5, true));
     assert_eq!(sched.attempts(), 1);
     assert_eq!(sched.next_at(), Some(t5.after(Duration::from_secs(5))));
+}
+
+#[test]
+fn regression_lost_holder_reports_running_session_count() {
+    use crate::terminal::viewers::tests::{SIZE, Stage};
+
+    let mut stage = Stage::new();
+    stage.starts(2, SIZE);
+    stage.starts(3, SIZE);
+    let child3 = stage.key(3);
+    stage.desk.holder(|holder| vec![holder.ends(child3, Some(0))]);
+
+    stage.desk.holder_dies();
+    assert_eq!(holder_status(stage.desk.model()), (HolderState::Lost, Some(2)), "Lost must publish exact running child count (excluding exited children)");
 }

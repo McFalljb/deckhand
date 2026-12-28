@@ -768,3 +768,39 @@ fn regression_disabling_plugin_deactivates_its_harness_rules() {
     assert!(ask(&mut desk, &mut user, AgentRuleList {}).unwrap().rules.is_empty(), "disabling plugin must remove its harness rules");
     assert!(crate::harness::effective_min_version(desk.model(), &codex, "codex").is_none());
 }
+
+#[test]
+fn regression_promote_retires_plugin_harness_rules() {
+    use deckhand_protocol::{
+        command::agents::{AgentRuleApprove, AgentRuleList, AgentRuleSet},
+        plugin::PluginCapability,
+        text::{HarnessId, Line},
+    };
+
+    let mut desk = Desk::with_adapters();
+    let mut user = desk.window();
+    ask(&mut desk, &mut user, PluginSetEnabled { on: true }).unwrap();
+    let mut agent = desk.agent(1, Level::Free);
+    let hash1 = ask(&mut desk, &mut agent, propose(A)).unwrap().package;
+    ask(&mut desk, &mut user, approve(hash1)).unwrap();
+
+    // Plugin proposes a harness rule, user approves it.
+    let mut plug = desk.plugin("sample", &[PluginCapability::HarnessRules]);
+    let codex: HarnessId = "codex".parse().unwrap();
+    let set = ask(
+        &mut desk,
+        &mut plug,
+        AgentRuleSet { harness: codex.clone(), row: Line::cleaned("codex"), min_version: Some(Line::cleaned("1.0.0")), install: None, update: None, status: None, why: None },
+    )
+    .unwrap();
+    ask(&mut desk, &mut user, AgentRuleApprove { rule: set.rule }).unwrap();
+    assert_eq!(ask(&mut desk, &mut user, AgentRuleList {}).unwrap().rules.len(), 1);
+    assert!(crate::harness::effective_min_version(desk.model(), &codex, "codex").is_some());
+
+    // Promoting an upgrade with `enabled = false` goes through versions::Promote -> holds::retire and must clear prior plugin rules!
+    let disabled_v2 = A.replace("version='a'\n", "version='b'\nenabled=false\n");
+    let hash2 = ask(&mut desk, &mut agent, propose(&disabled_v2)).unwrap().package;
+    ask(&mut desk, &mut user, approve(hash2)).unwrap();
+    assert!(ask(&mut desk, &mut user, AgentRuleList {}).unwrap().rules.is_empty(), "versions::Promote / holds::retire must clear prior plugin harness rules");
+    assert!(crate::harness::effective_min_version(desk.model(), &codex, "codex").is_none());
+}

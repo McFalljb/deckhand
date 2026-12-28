@@ -589,6 +589,11 @@ impl Terminals {
         let all = self.children.iter().map(|(key, child)| (key, &child.record)).chain(self.returns.iter().map(|(key, it)| (key, &it.record)));
         all.filter_map(|(key, record)| Some((*key, exit(record)?)))
     }
+    /// Number of running terminal processes across active and returning children.
+    pub(super) fn running_count(&self) -> u32 {
+        let count = self.children.iter().map(|(_, child)| &child.record).chain(self.returns.iter().map(|(_, it)| &it.record)).filter(|record| record.process == Process::Running).count();
+        u32::try_from(count).unwrap_or(u32::MAX)
+    }
     /// Its program runs, and what it showed isn't here yet. Whoever draws its tab says so.
     pub fn is_coming_back(&self, child: ChildKey) -> bool {
         self.returns.get(&child).is_some() || self.children.get(&child).is_some_and(|it| self.read(child) < it.told())

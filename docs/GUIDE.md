@@ -554,7 +554,7 @@ start fresh.
   from the last 1 MiB they printed. A job run in progress stops.
 - **The Mac sleeps, or Deckhand Core stalls for a while**: sessions keep running. If the holder
   stopped hearing from Deckhand Core meanwhile, the core attaches to it again and its tabs carry
-  on. Both logs (`holder.log`, `core.log` in the runtime folder) give each line's time in UTC.
+  on. Both logs (`run/v2/holder.log` and `run/v2/core.log`) give each line's time in UTC.
 - **The session holder crashes** (its process is gone, or its process id now belongs to another
   program) while **Keep sessions running** is on:
   Deckhand starts a new one by itself and a toast says "Session holder restarted". The sessions
@@ -589,10 +589,11 @@ start fresh.
   sessions restart. As after Stop All, pi, Claude and Codex resume their conversations and shells
   start fresh.
 
-**When Deckhand Core stops by itself.** With no window, no tab's program running, no job run, no
-scheduled job and nothing running on another machine it is linked to (whose alerts it shows) for
-10 minutes, it saves and exits; opening Deckhand starts it again. If it
-crashes, the holder starts it again and the window reconnects. A reconnect that fails (the core
+**When Deckhand Core stops by itself.** After 10 minutes with nothing to do, the core saves and
+exits. An open window, a running tab or service, a running or scheduled job, work on a linked
+machine and an active plugin with `background = true` all keep it running. Opening Deckhand
+starts it again. If it crashes, the holder starts it again and the window reconnects.
+A reconnect that fails (the core
 answers but drops the window, or sends it nothing, or a core can't be launched for a moment) is
 tried again after a short wait (a quarter of a second, then longer). "Reconnecting to Deckhand's
 background core…" stays at the bottom of the window until it is back ("Reconnected", briefly).
@@ -611,16 +612,12 @@ you say so in the window's question. Your sessions in the session holder keep ru
 or agent that it does not keep ends, and the question says so. One from before Deckhand's app
 identifier changed is yours to end: the window says which process it is.
 
-**Settings that change this** (in Settings › Sessions & Files and the palette; only you can change
-them):
+**Keep sessions running when Deckhand quits** (Settings › Sessions & Files or the palette) is on
+by default. Tabs' programs run in the session holder. Off, they stop when Deckhand Core stops.
+The old **Run sessions in a background core** switch is gone. Sessions always use Deckhand Core.
 
-- **Keep sessions running when Deckhand quits** (on by default):
-  tabs' programs run in the session holder. Off, they stop whenever Deckhand Core stops.
-- **Run sessions in a background core** has no effect any more: sessions always run there, and the
-  switch is on again at the next launch.
-
-**Sessions with no tab.** Sessions the holder keeps that no tab comes back for (you started with
-`--fresh`, or the saved workspace couldn't be read) are never stopped behind your back: they keep
+**Sessions with no tab.** If the saved workspace couldn't be read, the holder may have sessions
+that no tab comes back for. Deckhand never stops them behind your back: they keep
 running unseen, a message says how many, and **Quit Deckhand and Stop All Sessions…** ends them.
 If the running holder is from a build signed differently, Deckhand sends it nothing and asks:
 **Stop It and Start a New One** (its sessions end) or **Keep It Running** (Deckhand runs without a
@@ -636,42 +633,31 @@ settings. The Developer ID will close that gap.
 
 ## Services
 
-A service is a program of yours that Deckhand keeps running on this Mac: a dev server, a
-documentation site, a local model's server. Deckhand starts it when its core starts (or when you
-say), restarts it when it crashes, keeps its output in a log, and stops it only when you ask or
-when you **Quit Deckhand and Stop All Sessions…**. Services run in the session holder, so they need
-**Keep sessions running** (Settings › Sessions & Files): while it is off, Start says "Services need
-Keep sessions running (Settings › Sessions & Files)". At most 32 services.
+A service is a program Deckhand keeps running for you: a dev server, a documentation site,
+a local model's server. You choose when it starts and whether to restart it after a crash.
+Deckhand saves its output and stops it when you **Quit Deckhand and Stop All Sessions…**.
+You can have up to 32 services.
 
-**The Services page.** Click **Services** in the Bridge, under **Mods** (on a phone, under
-**Bridge**; palette: **Services**; `set_left_tab` `services`). Each service is a card: its name,
-its status in words and colour, its health, its ports, since when it runs, how many times it
-restarted, its last exit and, in a line of its own, why it is where it is ("keeps exiting: code
-1", "Port 8787 is in use by node, pid 4120"). Failed services come first, then away, unhealthy,
-waiting, running and stopped ones; a card doesn't move while you work on the page. A card offers
-**Start** (a stopped, failed or backing-off service), **Stop** (one that runs or is due to),
-**Restart** (one that runs), **Open ↗** (a running service with an `open` page: it opens in a
-browser tab of the session on screen, at your Mac), **Logs**, and **…** with **Edit…** and
-**Delete…**. A service whose program listens on every address, not only on this Mac, says
-**Reachable from your network (listens on all addresses)** in amber. While **Keep sessions
-running** is off, a bar says so with **Turn on…** (Settings › Sessions & Files), and Start and
-Restart are off.
+**Keep sessions running** (Settings › Sessions & Files) lets services outlive the window.
+Even with it off, you can **Start** and **Restart** services. They end with Deckhand and start
+with it again according to their start rules. The Services page offers **Turn on**.
 
-**New service…** (on the page, or in its empty state) opens a `service.toml` like the one under
-**Making one**, with everything but `name` commented out; **Save** (`service_save`) approves exactly that text and, for
-`start = "deckhand"`, starts it. If the text is wrong (a key Deckhand doesn't know, a program it
-can't find, a port another service declares), the error shows under the text and nothing is saved.
-**Edit…** opens a service's approved text the same way. In a paired browser, **New service…**,
-**Edit…**, **Review…**, **Delete…** and **Logs** say **at your Mac**, and **Open ↗** opens there only.
+**The Services page.** Click **Services** in the Bridge or choose **Services** in the palette
+(`view.left_tab`). Select a service to see its status, health, ports, restarts and last exit.
+If another program already holds a port, Deckhand tells you which one. A warning means the
+service listens on every address, so your network may be able to reach it. **Open** opens
+the service's page in a browser tab if it has one.
 
-**Logs** opens the service's log beside the cards (in their place on a narrow window or a phone):
-the end of its log in a monospace face, the newest line at the bottom, read again every second
-while it is open (`service.logs`). **Copy** puts the last 256 KiB on the clipboard. **Logs** again,
-or ×, closes it. Only your Mac's own window can read logs, including from a paired machine after
-naming that machine for your approval. A paired browser or phone shows status and controls but no log text.
+**New service** opens a `service.toml` like the one below. **Save** (`service.save`) approves
+that exact text. If a key is unknown, a program can't be found or a port is already declared,
+the form shows the error and nothing is saved. **Edit…** opens the approved text again.
 
-**Making one.** A service is a `service.toml`, saved at your Mac (`service_save`; the save is your
-approval). Deckhand keeps it in `<data dir>/services/<name>/service.toml` with its logs beside it:
+**View logs** (`service.logs`) shows the latest output and follows it until you choose **Hide logs**.
+Use the copy button to copy the displayed text. You can save a service and read its logs from
+the machine's own window or a paired Mac's window, not from a browser or phone.
+
+**Making one.** Deckhand keeps the approved file in `<data dir>/services/<slug>/service.toml`
+with its logs beside it:
 
 ```toml
 name = "Docs site"               # required: one line, at most 80 bytes
@@ -683,20 +669,22 @@ ports = [8000]                   # the ports it listens on (1024-65535, at most 
 health = "tcp:8000"              # optional: it is healthy while something answers on that port
 open = "http://127.0.0.1:8000/"  # optional: what Open shows (a port in ports)
 restart = "on-failure"           # on-failure (the default), always or never
-start = "deckhand"               # deckhand (when Deckhand's core starts; the default) or manual
+start = "deckhand"               # deckhand (the default), login or manual
 pass_env = ["OPENAI_API_KEY"]    # optional: names passed from your login environment
 ```
 
 Give `argv` or `cmd`, not both. A program name in `argv` is looked up on the `PATH` Deckhand gives
 jobs, and the path it found is part of what you approved: if `mkdocs` later resolves elsewhere,
 save the service again. Its environment is `HOME`, `USER`, `LOGNAME`, `LANG`, `TMPDIR`, `SHELL`,
-that `PATH` and the `pass_env` names. Keys from later versions (`env`, `pin`, `start_timeout_s` and others) say they
-are not available in this version; `start = "login"` is not available yet. A second service may not
-declare a port another one declares.
+that `PATH` and the `pass_env` names. Two services can't declare the same port.
+
+With `start = "deckhand"` the service starts with Deckhand Core. `start = "login"` lets it
+start at sign-in, before you open the window, when Deckhand's login agent is enabled.
+Use `start = "manual"` to start it yourself.
 
 **If the file changes.** Deckhand runs the bytes you approved. If `service.toml` is edited outside
 Deckhand, the service says **changed: review**: the approved version keeps running, Start and
-Restart are refused, and **Review…** on its card opens the new text; saving it at your Mac approves
+Restart are refused, and **Review change…** opens the new text; saving it approves
 it (a running service is then stopped and started on it).
 
 **Statuses.** **Stopped**; **Waiting** (a start is due but the session holder is not attached yet,
@@ -710,10 +698,10 @@ program exited at once leaving its port to another process, as a program that pu
 background does: run it in the foreground instead). A declared port another program holds stops a
 start: the service says which program and pid, and nothing is signalled.
 
-**Start, Stop, Restart.** **Stop** (`service_stop`) sends SIGTERM to the service's whole process
+**Start, Stop, Restart.** **Stop** (`service.stop`) sends SIGTERM to the service's whole process
 group and SIGKILL 10 seconds later, and keeps it stopped: no restart rule or core start brings it
-back until someone presses **Start** (`service_start`). A Stop wins over a restart under way.
-**Restart** (`service_restart`) stops it and starts it again at once (not counted as a failure).
+back until someone presses **Start** (`service.start`). A Stop wins over a restart under way.
+**Restart** (`service.restart`) stops it and starts it again at once (not counted as a failure).
 When a service's program exits, whatever it left in its process group is killed before the next
 start. Deckhand knows its processes by the program itself (its process id and start time: its whole
 process group with it) and by a lock file every process it started inherits (`run.lock` in its
@@ -721,7 +709,7 @@ folder), so a copy that put itself in the background but kept that file is stopp
 never signals anything else, and a service never starts while a process holding that lock runs.
 A process that closed every file it inherited and outlives the program is not found: if it keeps
 a declared port, the next start says so ("Port 8787 is in use by node, pid 4120"). **Delete…**
-(`service_delete`, at your Mac; the page asks first) stops it and removes its spec, its logs and
+(`service.delete`, at your Mac; the page asks first) stops it and removes its spec, its logs and
 its record. When something that holds the run lock can't be stopped by Deckhand (a `sudo` child,
 another user's process), the card says so ("its run lock can't be freed: held by sleep (pid
 4120)"), and Delete refuses and keeps everything until that process ends.
@@ -732,11 +720,11 @@ At 10 MiB it starts a new file, keeping two older files (`current.log.1` and `cu
 A line can span two files. The writer keeps reading through updates and after the program exits,
 until the last process that inherited the pipe closes it.
 
-A full disk can stall the program when the pipe fills. The writer reports the problem in `holder.log`
+A full disk can stall the program when the pipe fills. The writer reports the problem in `run/v2/holder.log`
 and retries for up to 30 seconds without progress. If it can't continue, the program may get a broken
 pipe and buffered output can be lost. If the writer can't open the log safely, the service won't start.
 
-Logs can contain secrets. **Logs** shows the end and follows it on your Mac. A line split between
+Logs can contain secrets. **View logs** shows the end and follows it on your Mac. A line split between
 files appears once, when it ends. To keep reads small, `service.logs` returns
 up to 64 KiB by default (256 KiB at most).
 
@@ -748,9 +736,10 @@ each file, not characters. Only a local read includes the file path. If the writ
 again with the same cursor. A window that reconnects must request the log again; Deckhand doesn't
 save a copy of the reply for replay.
 
-**Who can do what.** You, a paired browser, scripts and Atlas see services (`service_list`) and
-Start, Stop and Restart them. Only your Mac's own window can read logs (`service.logs`), not
-Atlas, agents, scripts, plugins, job runs, browsers or phones. Saving and deleting a service are yours at the Mac.
+**Who can do what.** `service.list`, **Start**, **Stop** and **Restart** follow the caller's
+permissions. Saving and reading logs require a window, here or on a paired Mac. Scripts, agents
+(including Atlas and jobs), plugins and browsers can't read the logs. Delete a service at its
+own Mac.
 
 ## Projects, sessions and chats
 
@@ -787,7 +776,7 @@ templates and one-off flags don't affect new chats. A long machine name in the h
 or New session is shortened to fit the dialog.
 
 - **Find a chat.** Open **Chats** in the Bridge or from Projects. Filter by harness or search
-  by title or message text. Titles match immediately. After a pause, `search_chats` checks
+  by title or message text. Titles match immediately. After a pause, `conversation.search` checks
   the memory index for up to 50 conversations (only allowed default accounts in a browser).
 - **Organize chats.** Use **…** for **Rename** on running pi chats and saved harness records,
   **Hide** or **Show**, and **Close chat** on an open conversation. None deletes transcripts.
@@ -826,28 +815,25 @@ want another one than the address's (for another port, add a `Host` entry with i
 `~/.ssh/config` and type that name). Deckhand calls a machine by its host's name (`nuc` for
 `me@nuc.local`). If it can't be added, the form keeps what you typed and says why.
 
+Deckhand uses SSH to pair, install or repair a machine. Once paired, the machines talk directly
+over QUIC or TCP on port `7434`. A working SSH login alone doesn't tell you whether that port
+is reachable.
+
 **In that window** each machine has its state, address, Deckhand version, system and how many
-sessions are open there, and what is wrong with it in plain words and in ssh's own. Its button is
-there when there is something to do: **Log in…** (ssh wants a password, a host key or a code: a
-shell tab here runs `ssh` to it so you can answer, in a new chat if no session is open, and the
-link connects once you are in), **Connect**, **Try again**, **Install…** or **Update** (see
-[Installing and updating other machines](#installing-and-updating-other-machines)), and **Cancel**
-while an install runs. The icons beside it connect again, open a web page of the machine, rename it
-and remove it.
+sessions are open there. **Log in…** opens a shell tab so you can answer SSH's questions.
+You can connect, try again, rename or remove a machine, or choose **Install…** (see
+[Installing and updating other machines](#installing-and-updating-other-machines)).
 
 Machines are on by default. Turned off, your list is kept, no machine is connected to, and the
-sidebar has only this Mac: the window says **Machines are off**, with **Turn on machines**. On a
-phone, tap **Machines** below the session tabs. In a paired browser, controls marked *at your
-Mac · host* are visible but disabled: add, rename, remove, log in, install or update, keep running,
-open a forwarded web page and continue a pi conversation at the named Mac. You can connect, select
-a project, start a fresh session and add a folder from the browser.
+sidebar has only this Mac: the window says **Machines are off**, with **Turn on machines**.
+Controls marked *at your Mac · host* require the named Mac.
 
 **In the sidebar** the open sessions are a tree: this Mac first, then each other machine, and in
 each its **Sessions**, **Chats** and **Dry Docks**. Only what has something open is there. Without
 another machine there is no line for this Mac: the three sections are the top of the list. A
 machine's line has its state (*Online*, *Offline*, *Connecting…*, *Needs you to log in*), how many
 sessions are open, and its button as an icon: point at it for its name. What is wrong is on the line
-below. Its **…** has the same button, **Add folder on nuc…**, **Open web page…**, **Rename…**,
+below. Its **…** has the same button, **Add folder on nuc…**, **Rename…**,
 **Remove…** and **All machines…**. Click a line or a heading to fold it: what waits for you stays in
 sight, unless its machine is offline. Folds last until Deckhand quits. The filter of **Sessions** is
 the same on every machine; **Chats** and **Dry Docks** have one on each. When a filter is on and its
@@ -902,21 +888,9 @@ If the machine went offline or restarted, or the project moved, after the menu w
 nothing starts and a toast says so. Nothing of this Mac's goes with it: not the conversation, not
 your uncommitted changes, not a path, account or git state. Push or sync your work first.
 
-**Continue this conversation on another machine.** A pi session of one of this Mac's projects
-(its row's or open row's menu) also has **Continue this conversation on nuc in api** for each
-such project on a machine whose Deckhand can take one. Only those machines count toward
-Continue’s own limit of three per machine and eight in all. It copies pi's transcript file to
-that machine, whose Deckhand forks it into a **new session** in that project's folder with
-`pi --fork` (pi 1.4.0 or later there): the conversation goes on there with a new id. The session
-here stays as it is. The whole transcript goes, with everything in it: what you and the agent
-wrote, and the file contents, command output and anything else its tools read or printed. Only
-pi sessions (not Claude Code or Codex), only from this Mac to another machine, only from your
-click in this window (not Atlas, a script or another machine viewing this one), one at a time,
-at most 256 MB. Paths in the history still name this Mac's folders, and your working tree does
-not go with it: push or sync it yourself. Sending the same conversation again opens the same
-session there; after more turns here it makes another one. In the window it is also **Continue
-elsewhere…** in a pi tab's tools, shown while some online machine can take it: pick **Continue on
-<machine and project>** (`pi_handoff`). It is only in this Mac's window, never a browser's.
+**Continue this conversation on another machine.** **Continue elsewhere…** isn't available
+in v2 yet. Deckhand can't send or receive a copy of a conversation (`conversation.resume_copy`
+or `conversation.receive_copy`). Start a new session on the other machine instead.
 
 **Working in its sessions.** While one of its sessions is on screen, the top bar shows a quiet
 **on <machine>** before its tabs, and the window's title and the tabs' tooltips start with the
@@ -927,24 +901,13 @@ machine; a confirmation it asks for shows here as *On <machine>: …*. Its other
 reconnect with their screen when it comes back; while it is offline its rows are greyed and show
 what it had when last seen. Nothing of another machine is saved on this Mac.
 
-**Its web pages.** **Open web page…** in an online machine's **…** (or **Open a machine's web
-page…** in the palette) asks for a port on that machine, like `3000` or `3000/admin`, and opens
-the page its own `localhost` serves (a dev server) in an ordinary browser tab here: in the
-session on screen, or the last one of this Mac's you looked at when another machine's is on
-screen (with none open, in a new chat). Deckhand starts an ssh of its own for it (a new
-connection with your ssh config, not the machine's link) that forwards a free port of this Mac
-(`127.0.0.1` only) to that port on the machine's own `127.0.0.1`, never to another host; the tab
-opens once the forward answers. That ssh cannot ask for a password or passphrase, so **opening
-pages needs key-based login to that machine** (a key ssh can use without asking: in your agent,
-or without a passphrase). The forward ends when you close the tab, when the link drops or when
-you remove the machine; if it drops by itself, its tab closes. The tab is like any other local
-tab: you and this Mac's agents can use it, and while it is open any program of yours on this Mac
-can reach that port too, as with your own `ssh -L`.
+**Its web pages.** **Open web page…** (palette: **Open a machine's web page…**) isn't available
+in v2 yet. A machine link doesn't forward a dev server's port (`machine.open_page`).
 
 **What crosses over.** This Mac's [Atlas](#what-atlas-can-do) sees the machine's sessions and jobs
 and can work in its sessions; this Mac's other agents can't act on it. That machine's agents use
-its own browser, never this Mac's: while you view it from here (or if it has no window, like a
-Linux machine) their browser tools answer that no browser is available there. Its programs can't
+its own browser, never this Mac's. Without a window there (as on Linux), no browser is available
+to them. Its programs can't
 use this Mac's clipboard (OSC 52 is ignored), open windows or links (a link you ⌘-click in its
 terminal opens in this Mac's default browser: your click, not that machine's) or notify here,
 but its jobs that need you and its bell's new entries ring the bell here
@@ -1344,8 +1307,8 @@ account totals.
   account's `CODEX_HOME` (as its tabs get it), asks it for the account's rate limits, and stops it;
   Codex makes the request with its own sign-in. **Deckhand never reads `auth.json` or any other
   credential and never calls a ChatGPT endpoint itself.** It keeps only the numbers, labels and
-  times (in `workspace.json`, so a restart shows them); the account's id is kept only as a
-  one-way hash under a random key of this Mac's own (`usage-salt` in Deckhand's data dir), to tell
+  times (in `v2/core.db`, so a restart shows them); the account's id is kept only as a
+  one-way hash under a random key of this Mac's own (also in `v2/core.db`), to tell
   two folders on one account apart, and is never shown nor sent anywhere. An email address in
   Codex's error words is taken out. Each read starts Codex as a tab would, so Codex does its own
   start-up work (it may refresh its model list and plugins and write its own files in that home);
@@ -1449,9 +1412,8 @@ On desktop web, browse, open and resume registered docks and preview setups. The
 receive source paths. Create docks, save templates, change resources or reveal files in the native
 app on the Mac named in the yard. On a phone, browse and resume here; **Create Dry Dock** points
 you to the desktop. The commands behind Dry Docks
-(`dry_dock_create`, `dry_dock_list`, `dry_dock_add_resource`, `dry_dock_remove_resource`,
-`dry_dock_recipe_save`, `dry_dock_recipe_delete`: [PROTOCOL.md](PROTOCOL.md)) are the user's
-only; agents cannot send them, and a browser or another machine can list docks but not make them.
+are `dock.create`, `dock.list`, `dock.add_resource`, `dock.remove_resource`, `dock.recipe_save`
+and `dock.recipe_delete`. Use the native window on the machine that owns the dock to make changes.
 
 ## Tabs
 
@@ -1475,8 +1437,8 @@ your previous tab.
   the boxes the app reports (its entities, panels…) over it: point at one to see its label, click
   one to write a comment on it for the agent ([Comments for
   the agent](#comments-for-the-agent)). Until **Stop inspecting**, the mouse over the tab is Deckhand's; keys still go
-  to the app. Agents drive it with `app_call` (any method the app offers; they ask it
-  with `tab.describe`), `app_input`, `app_events` and `app_screenshot` (see PROTOCOL.md).
+  to the app. Agents drive it with `app.call` (any method the app offers; they ask it
+  with `tab.describe`), `app.input`, `app.events` and `app.screenshot` (see PROTOCOL.md).
 - **To open a Claude tab** (Claude Code in a terminal), pick **New Claude tab** in the **+**
   menu, the File menu or the palette, or
   press ⌥⌘T. See
@@ -1524,7 +1486,7 @@ your previous tab.
   (unsaved changes are gone), a browser tab its address, a Claude tab its conversation (resumed),
   a Changes tab its checkout, and a shell tab a **new** shell in its folder ("Reopened a new
   terminal in …": what ran there is gone). App tabs are not reopened: open them again from the
-  **+** menu's **App tab…**; nor is another machine's page (its connection ends with its tab), or any page at `127.0.0.1`, where those open. A close counts once
+  **+** menu's **App tab…**. Pages at `127.0.0.1` aren't reopened either. A close counts once
   it happens: if it asks first and you press **Cancel**, it is forgotten, and pressing × again
   while it asks is still one. The list is in the window's memory only, never saved; a tab whose
   session you closed since is skipped. With nothing to reopen it
@@ -1639,8 +1601,8 @@ session's pi.
 
 ### Files an agent shows you
 
-When you ask an agent to open or show a file "in a tab", it shows it in Deckhand: pi with its
-`desk_show` tool, Claude with `deckhand show`. A Markdown file opens in a
+Ask an agent to show a file in a tab. Deckhand's command is `file.show` (`deckhand file show`
+in a terminal). A Markdown file opens in a
 [Markdown tab](#markdown-tabs), rendered; an image shows as a picture ([Editor tabs](#editor-tabs));
 any other text file opens in an editor tab, at a line if the agent gives one. A pi or Claude tab shows files only in its own session, right after its
 own tab; Atlas names the session. The tab opens behind the one you are looking at, and a file
@@ -1738,8 +1700,8 @@ Deckhand's own shortcuts come first even then: ⌘T opens a shell tab, ⌘W clos
   open pages" and opens when one closes), and it opens behind the tab you are looking at.
 - `file:` addresses are yours only: pi cannot open them.
 - **Agents**: a session's pi can open and drive its own session's browser tabs with
-  `browser_open`, `browser_navigate`, `browser_back`, `browser_forward`, `browser_reload` and
-  `browser_stop`, and reads each tab's `url`, `title`, `loading`, `can_back` and `can_forward`
+  `browser.open`, `browser.navigate`, `browser.back`, `browser.forward`, `browser.reload` and
+  `browser.stop`, and reads each tab's `url`, `title`, `loading`, `can_back` and `can_forward`
   in the state snapshot. A tab pi opens goes into pi's own session, never the one you look at,
   and opens behind that session's active tab;
   Atlas names the session (see PROTOCOL.md). pi can also read pages and act on them: click, type,
@@ -1750,13 +1712,11 @@ Deckhand's own shortcuts come first even then: ⌘T opens a shell tab, ⌘W clos
   "Browser: hand back to the agent", "Browser: stop the agent"). pi never types into password, card or one-time-code
   fields; an upload asks you first in a bar (**Allow** / **Block**); a page that changes your
   clipboard while pi acts is named in a toast. Details: [BROWSER.md §4](BROWSER.md#4-agent-control).
-- **App tabs by agents**: a session's pi (or Claude) can open the apps your project lists in
-  `.deckhand/apps.json`, by name, in its own session: never another program, never another
-  session. Deckhand does not ask you first: an agent that can write apps.json can already run
-  that program from its own shell. A Claude tab's open, restart and close go through Claude
-  Code's own permission mode (it asks unless you run it with permissions bypassed). The tab opens
-  behind the one you are looking at and closes like any tab; pi can also restart and close its
-  session's app tabs, and keeps at most 8 running per session.
+- **App tabs by agents**: Deckhand looks for `.deckhand/apps.json` in the session's folder
+  and up through its outermost project. An agent can request a listed app by name. An agent
+  with an unconfined shell can also ask `app.open` to run a one-off program with its arguments
+  (`argv`). A listed app runs inside the folder that declares it; a one-off runs inside the
+  session's folder. The tab opens behind the one you're looking at.
 
 ### Claude Code tabs
 
@@ -1766,15 +1726,12 @@ session, in the session's folder, with your login shell's environment: your PATH
 plugin (`--plugin-dir`, from inside Deckhand.app; nothing is installed in your Claude Code
 config). The plugin gives Claude:
 
-- a `deckhand` command for the **browser and app tabs of its own session**, with exactly the
-  rules pi has there (no JavaScript, refused password/card/code fields, your **Allow** for
-  uploads, **Take over** and **Stop**), `deckhand show` to show you a file in a tab
-  ([Files an agent shows you](#files-an-agent-shows-you)), and `deckhand memory`
-  (`search`, `open`, `rebuild`) to search indexed transcripts, shared memory notes, and skills
-  with local SQLite FTS5 BM25 ranking (indexed in the background — search reports when the
-  index is still building — and scoped to the tab's own project, its direct memory links and global notes, with
-  secrets/emails redacted, excerpts data-fenced, and `open` returning surrounding turns or
-  overlapping Markdown chunks). `deckhand --skill` prints its manual;
+- Deckhand's MCP server (`deckhand mcp --profile claude`) for the tools this tab may use.
+  The same rules as for pi apply to its **browser and app tabs**, including your **Allow**
+  for uploads, **Take over** and **Stop**. From a terminal, `deckhand file show` shows you
+  [a file in a tab](#files-an-agent-shows-you). `deckhand memory search` finds notes, skills
+  and past conversations the tab may see; `deckhand memory open` reads a result in context.
+  `deckhand help` lists commands;
 - your session's **comments** ([Comments for the agent](#comments-for-the-agent)) with your next message to
   Claude, the same way they go to pi;
 - hooks that tell Deckhand Claude's session id and whether it is working or waiting for you,
@@ -1896,7 +1853,7 @@ secret.
   changes the display name, not the provider ID. **Set as default** also picks the account used
   by pi’s `/antigravity` commands when you name none. **Find accounts again** looks for profiles.
 - **Sign in…** (in the account's **…** menu) shows `/antigravity login <name>`. **Copy**
-  (`agy_login_copy`) copies just that command on the Mac. Run it in a pi tab. The account appears in `/model` after a restart or `/reload`.
+  copies just that command on the Mac. Run it in a pi tab. The account appears in `/model` after a restart or `/reload`.
 - **The keychain.** agy signs a Google account in to one entry in the macOS keychain that every
   profile shares, unless it is told to keep the sign-in in the profile. One account uses the
   keychain: the default account (unless another one already does), as plain `agy` on this Mac
@@ -1966,7 +1923,7 @@ browser. When you save project options that skip permission prompts, Deckhand as
 confirm. Cancelling leaves your project options unchanged.
 
 If Deckhand can’t read your project harness settings, **Reset project harness settings**
-(`reset_project_harnesses`) on the Mac clears the overrides for **all** projects, not the global
+(`agent.configure_reset`) on the Mac clears the overrides for **all** projects, not the global
 defaults. **Undo** restores the previous file, including any errors. To keep working without
 resetting, **Use default for now** retries just that start with its original folder and flags.
 
@@ -2011,7 +1968,7 @@ models Claude Code offers you. If Claude is not ready within 30 seconds, a note 
 running Claude tabs that need it: see [Hot reload](#claude-tabs-claude-code-settings-and-updates).
 
 **Messages from Atlas and scripts never land in what you are typing.** Text Deckhand sends to a
-Claude tab (`claude_prompt`) waits until Claude has finished its turn and you have typed nothing
+Claude tab (`agent.send`) waits until Claude has finished its turn and you have typed nothing
 since your last message; a bar over the tab says so: "1 message from Atlas waits: you are typing
 a message", the start of the text, **Drop** and **Send now** (it goes into the prompt as is, once
 Claude has finished its turn; not while it is starting or asking you something: answer Claude
@@ -2042,12 +1999,12 @@ also when it is refused: the dialog says why.
   agents of a connected machine take messages like those here.
 
 **Peer messages between live agent tabs** (pi, Claude Code, Codex with hooks, and Copilot) show a
-separate notice bar above the active tab whenever messages or asks are awaiting approval (under
-**Strict** permission level) or queued for delivery. The bar shows only safe headers (sender,
+separate notice bar above the active tab whenever messages or questions are awaiting approval
+or queued for delivery. The bar shows only safe headers (sender,
 harness, tab, ask or message, byte count, and status—never untrusted message bodies) with per-item
-**Approve** (`peer_approve`, under Strict) and **Drop** (`peer_drop`) buttons on your Mac. Live
+**Approve** (`agent.mail_approve`) and **Drop** (`agent.mail_drop`) buttons on your Mac. Live
 local agent tabs also offer **Mute peer messages** / **Unmute peer messages** in the tab's
-right-click menu (`peer_set_mute`), with a **Muted** badge on the tab strip when muted. In a paired
+right-click menu (`agent.mute`), with a **Muted** badge on the tab strip when muted. In a paired
 browser, peer notices and mute state appear read-only (**Manage on Mac**). Those of every session are
 listed together in [Notifications](#notifications).
 
@@ -2212,7 +2169,7 @@ version 1.0.119 or newer) in its own terminal, with Deckhand's bundled plugin (`
   Copilot flags…** (Settings › Harnesses › Copilot, or the palette) sets defaults for every
   Copilot tab you start.
 - **Session resume**: Deckhand gives each tab its own UUID via `--session-id <uuid>`, records it
-  in Copilot history (`copilot_sessions` in `workspace.json`), and resumes the exact session on
+  in Copilot history (`v2/core.db`), and resumes the exact session on
   **Restart** or from its sidebar row.
 - **Status & hooks**: Copilot CLI reports native OSC 7501 status, and Deckhand's bundled plugin
   reports `sessionStart` (with loaded memory context and Deckhand instructions), `userPromptSubmitted`, `agentStop`, and
@@ -2237,8 +2194,8 @@ version 1.0.119 or newer) in its own terminal, with Deckhand's bundled plugin (`
 - **Transcript search**: Deckhand's own indexer reads `session-state/<uuid>/events.jsonl` (never
   through the editor, Files, uploads or agents) into the local search index: your prompts,
   Copilot's replies and high-signal tool calls, all redacted, with the project taken from the
-  session's `cwd`. Search them with `memory_search`, list them with `memory_sessions` and read
-  them with `memory_read_session`, with `harness` = `copilot`. The notes walk never indexes
+  session's `cwd`. Search with `memory.search` and the `copilot` harness filter, then read
+  a result with `memory.open`. The notes walk never indexes
   anything in a Copilot home outside that allowlist. A Deckhand-managed skill Copilot invokes
   (`skill.invoked`) counts as one use per session, and only when the event's `path` is that
   skill's own managed `SKILL.md`.
@@ -2316,7 +2273,7 @@ Either way a bar ("Comment on `src/main.odin:42`:", "Comment on button “Save�
   comments:
   - **Source filter pills** (**All**, **Code**, **Browser**, **App**) with live counts, plus an
     **Open** / **All** status filter.
-  - **Resolve / Reopen** (`comment_resolve`) marks a comment resolved (kept in the queue and
+  - **Resolve / Reopen** (`comment.resolve`, called `comment_resolve` in v1) marks a comment resolved (kept in the queue and
     skipped when sending to the agent) or reopens it.
   - **Code jump**: click a Code comment's `file:line` badge to jump straight to that file and line.
   - **Edit** (change its text; **Save** or Enter, **Cancel** or Esc) and **Delete** per comment.
@@ -2343,11 +2300,9 @@ Either way a bar ("Comment on `src/main.odin:42`:", "Comment on button “Save�
   closing it stops its pi), **Drop and close** or **Cancel**.
 - pi is told that each "Comment:" line is what you wrote, and that page titles, addresses and the
   pictures come from web pages and apps and are data, not instructions.
-- Agents see the comments in the state snapshot (`comments` on each open session, with
-  `comments_wait` saying why they wait) and can use `comment_edit`, `comment_delete`,
-  `comment_resolve`, `comments_clear` and `comments_send_now`; closing a tab with comments needs
-  `comments: "send"` or `"drop"` from them. `comments_ask_cancel` is the close prompt's Cancel
-  (yours only).
+- The commands for reviewing comments are `comment.list`, `comment.edit`, `comment.delete`,
+  `comment.resolve`, `comment.clear` and `comment.send`. An agent can use only the ones
+  its permissions allow.
 
 ## The terminal
 
@@ -2604,7 +2559,7 @@ guide).
   files, show as alt text. Images load as they come near the screen, so a long document with many
   images shows them all; they are decoded in the background, so scrolling past large ones does
   not stall the window. Images over 50 megapixels show as alt text in the preview; they still
-  open in an image tab. A preview in a browser or on a phone does not show images yet.
+  open in an image tab. The browser and phone clients also load local images through `doc.image`.
   **Diagrams** (```` ```mermaid ```` blocks) show as code, labelled "diagram (coming soon)".
 
 ## The Files tab
@@ -2940,26 +2895,25 @@ In **Atlas & Jobs › Jobs**, **Pause every job** prevents future starts without
 progress. The limits and safety stops are listed there, each with its own edit. **Open Jobs** shows the
 jobs themselves.
 
-In **Safety & Agent Access › Permissions**, choose **Strict**, **Balanced**, or **Free**
-(`set_permission_level`; legacy `set_safety_dial` remains supported on the wire). Changing the
-permission level governs memory daily write caps, skill activation, undo-rate circuit breakers,
-and Atlas's default confirmation policy across `library_write` (Library writes), `settings_write`
-(Settings & links), `fs_write` (Filesystem writes), `session_restart` (Session restarts), and
-`delete` (Deletes): by default, **Strict** queues proposals and asks in the confirmation bar for
-all five classes, **Balanced** allows direct memory writes and auto-runs reversible
-`library_write` edits while asking for settings/links, filesystem writes, restarts, and permanent
-deletes, and **Free** lets interactive Atlas auto-run reversible library and workspace edits
-(recorded in the ledger for 1-click Undo) **and** permanent deletions (`skill_purge`,
-`adoption_purge`, `subagent_profile_purge`, `service_delete`) without confirmation—permanent
-deletions cannot be undone—with unlimited daily memory writes, direct active skills, and undo
-breakers off (live peer concurrency caps remain 16 per owner / 32 global). Even in Free mode,
-Deckhand keeps Trust-Root settings strictly Mac-only—agents can never change permissions, add SSH
-machines/browsers/accounts, weaken sandbox flags, approve mods, or self-update, and unattended
-job runs never auto-run permanent deletes. If legacy per-area dial overrides differ from the
-selected level, **One by one** below it shows each area's own level, and **Make all _level_** gives
-them all the same. Open **Confirmations** to override individual
-caller and class rules (`set_confirm_policy`); it says how many rules are your own. A paired browser shows the
-permission level read-only. For the switches of all mods, see [Extensions & mods](#extensions--mods).
+In **Safety & Agent Access › Permissions**, choose whose permissions to change: **Atlas**,
+**Agents in tabs** or **Jobs**. Set a default for that role or choose a project to give it
+its own rules (`policy.set`).
+
+- **Preset**: **Strict** asks before important changes and blocks agents from writing notes
+  or skills. **Balanced** lets agents make many changes you can undo. **Free** asks less
+  often and can allow permanent deletes. Even on Free an agent can't change its own permissions.
+- **What it may handle** controls what the agent can manage, from its own work to Deckhand's
+  settings. **Reach** sets how far it can go, from its own session to paired machines.
+- Under **Areas and changes**, choose **Deny**, **Ask** or **Allow** for an area (such as
+  files, jobs or memory) or a particular action. The strictest rule applies. A job has nobody
+  to ask: unless a grant covers the action, **Ask** stops it. On Strict it always stops it.
+
+Under **Approvals › Standing approvals**, choose **New approval…** to tell agents what you've
+agreed to in a project. Choose a role or every agent there. They get your words at startup and
+after compaction. This is an instruction, not a permission: it neither overrides a refusal nor
+blocks an action. Use **Revoke** to take it back (`standing_approval.add` and
+`standing_approval.revoke`). Only you, at this Mac, can change these rules.
+For the switches for all mods, see [Extensions & mods](#extensions--mods).
 
 #### Instructions
 
@@ -2977,11 +2931,11 @@ In **What pi will receive**, choose another harness to see its reading order. **
 Deckhand** means Deckhand supplies the text. **Read by Claude Code itself**, for example,
 means that Claude Code reads the file directly. **Not sent** explains what was skipped,
 including duplicate text. **Show full text** previews Deckhand’s part. **⋯ → Write plan
-files** (`instruction_plan`) writes a copy of each plan, not a new set of rules. **Undo last
+files** (`library.instruction_plan`) writes a copy of each plan, not a new set of rules. **Undo last
 write** reverses that write. The date status refers to those files, not to a running agent.
 
 **Found in harness files → Show → Copy into shared AGENTS.md…** or **Copy into pi.md…** previews
-an import (`instructions_adopt`). Check the destination and choose **Confirm copy** or
+an import (`library.instructions_adopt`). Check the destination and choose **Confirm copy** or
 **Confirm overwrite**. This replaces the destination’s contents; it doesn’t merge them.
 **Archive original (recommended)** is on by default. It moves the source to
 `<data>/adoption-backups/` and removes verified symlinks. Turn it off to keep the original,
@@ -3015,7 +2969,7 @@ made for some projects only has **Who gets it…** in place of a default. Atlas 
 To make, edit, copy in or remove a tool, choose **Add and edit tools** at the top of the list, or
 **⋯** at the top of a tool’s own page.
 
-A batch is one change (`catalog_set_activations`); **Undo** reverses it (`ledger_undo`).
+A batch is one change (`library.tool_activate`); **Undo** reverses it (`ledger.undo`).
 **Undo** in Settings is only for the last thing you did there, and is not offered when that has no
 undo. The default of one of Deckhand’s own pi extensions has none, so where projects have it
 otherwise, switch its default first and then use **On everywhere** or **Off everywhere** for them.
@@ -3025,7 +2979,7 @@ Jobs follow the same project choices: a job that runs in a project's folder gets
 tools that are on for that project. Standalone Antigravity uses the same library defaults
 in every project.
 
-**Only what Deckhand assigns** (`catalog_set_policy`) is an opt-in isolation policy, off by
+**Only what Deckhand assigns** (`library.tool_policy`) is an opt-in isolation policy, off by
 default, that hides unmanaged user customizations at launch while preserving sign-in and
 session history. Turn it on for every project in **Tool Library → By project → Defaults**, or
 per project in **Tools**, at the end of the list. Toggling it updates running-tab reload/restart bars and can be
@@ -3063,7 +3017,7 @@ on** runs the version you approved; a mod with a new version waiting (or none ap
 **Review…** instead, which opens its details on [the Mods page](#the-mods-page), where that
 version is approved.
 
-**New** or **New in _project_** offers a skill, a Crew profile or a prompt (`prompt_create`,
+**New** or **New in _project_** offers a skill, a Crew profile or a prompt (`library.prompt_create`,
 for pi or Claude Code). Choose **Save to**. A skill made for a project is saved in your
 library and limited to that project. A project Crew profile lives in `.deckhand/agents/`.
 Library prompts live in `<notes root>/instructions/prompts/<name>.md` and project prompts
@@ -3100,7 +3054,7 @@ Tools are switched only at the Mac that Deckhand runs on; from another machine y
 **At your Mac · _host_** marks changes
 that require the named Mac. Available project files still open through Files, including
 **Create** when offered. If the host permits skill proposals, **New skill…** is saved as
-an agent write under its Safety dial.
+an agent write under its permissions.
 
 - **Every control runs what it ran before**: the same action as its row in the palette
   or the menu bar, with the same confirmations. The page adds no settings of its own.
@@ -3109,7 +3063,7 @@ an agent write under its Safety dial.
   the settings that bound what other machines and agents may do here: **Allow other machines to
   connect**, **Machines over SSH** and your machines list, the pi extensions, and the default
   flags (Claude Code's **Skip permission prompts in new tabs**, Codex's **Full access in new Codex
-  tabs**, and each agent's **Default … flags…**); the caller confirmation rules, the pi binary
+  tabs**, and each agent's **Default … flags…**); the agent permissions, the pi binary
   path for jobs, your folders, the accounts new Claude Code, Codex and Antigravity tabs start
   with (adding one, making one the default), and checking for updates; your notifications too. **Next start** and **Next launch** badges say when a change
   takes effect.
@@ -3193,13 +3147,13 @@ loaded**. Click one to see its settings below. The page opens on the harness you
   **Use default** beside each does that.
 - **Defaults.** For new tabs of every project; running tabs keep what they started with.
   **Change…** sets the model and **Thinking**, **Reasoning effort** or **Effort**
-  (`set_harness_model`); pi offers its models, another agent takes the name you type.
-  **Launch options → Set…** changes the complete line (`set_harness_flags`). Claude Code also has
+  (`agent.configure`); pi offers its models, another agent takes the name you type.
+  **Launch options → Set…** changes the complete line. Claude Code also has
   switches to skip permissions in new tabs, to show plan usage in the status line and to check it in
   the background; Codex has one for full access.
 - **Projects that differ.** Lists the projects with choices of their own; **Open** goes to one's
   settings, and **Project settings…** to the project on screen. There, **Change…** sets the account (where supported),
-  model, thinking and launch options for that project alone (`set_project_harness`). Each says where
+  model, thinking and launch options for that project alone (`agent.configure`). Each says where
   it comes from: **This project**, **Global default**, **Last used** or **Harness** (the harness’s own
   setting). **Use default** clears one choice, **Reset** all of that harness in that project. Project
   options that bypass permission prompts need approval on your Mac before they’re saved. If the file
@@ -3208,7 +3162,7 @@ loaded**. Click one to see its settings below. The page opens on the harness you
 - **Setup rules.** What mods and agents propose for how an agent is installed and updated: see
   [Harness overlays](#harness-overlays).
 
-What each agent is told is in [Instructions](#instructions) (`instructions_set`), and its tools are in the **Tool
+What each agent is told is in [Instructions](#instructions) (`library.instructions_set`), and its tools are in the **Tool
 Library**.
 
 A paired browser shows sources and option counts, not private values or paths. Mac-only
@@ -3236,7 +3190,7 @@ clicked). Any failed check stops it with the reason on the row and nothing insta
 never runs agy, nor Google's `agy install` (which edits your shell profiles), and never uses
 `sudo`. Afterwards the row shows the new version. When `~/.local/bin` is not on your tabs'
 `PATH`, the row says so: set agy's path with `/antigravity path` in a pi tab. (The command is
-`install_agy`; only you, at this Mac.) Without the button, install agy 1.5.25 or newer from
+`agent.install`, called `install_agy` in v1; only you, at this Mac.) Without the button, install agy 1.5.25 or newer from
 Google's getting-started page.
 
 **pi.** Its files: `settings.json` (model, theme, packages…), `models.json` (may hold API keys),
@@ -3363,132 +3317,16 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   runs an OpenAI GPT model (your `~/.pi/agent/rules/gpt.md` overrides the bundled copy; steps back
   if another extension already set `gpt_rules`).
 - **Action items** (`action-items`, on by default): lets pi agents file non-blocking questions,
-  choices or clarifications (`action_item` tool; `action_items.set` / `action_item_answer`) without
+  choices or clarifications (`action_item` tool; `action_item.set` / `action_item.answer`) without
   pausing their current turn. Answers queue until the agent's turn ends (or start a turn when idle);
   delivered batches collapse to one line in the transcript (expand to read the full answers).
-- **Shared Atlas memory** (`memory` extension on by default; [Agent memory](#atlas--jobs) off by default): exposes `memory_search`, `memory_open`,
-  `memory_sessions`, `memory_read_session`, `memory_query`, `memory_describe`,
-  `memory_write`, `remember`, `memory_read`, `memory_note`, `memory_timeline`, `memory_nap`,
-  `skill_list`, `skill_write`, `instructions_get`, `instructions_set`, `instructions_adopt`,
-  `skills_inventory`, `skill_set_scope`, `skill_adopt`, `skills_adopt_all`, `skill_trust_assets`,
-  and `skills_trust_all`, each through Deckhand (without a Deckhand connection they refuse and
-  touch no file) except `memory_read`, which reads a note directly. Without a notes root or
-  a connection, none of these tools is available. The shared files live under
-  `<notes root>/memory/` (`USER.md` 1,500-char Loaded cap, unbounded `recall/<kind>.md`
-  Recall tier, `ARCHIVE.md` and `FORGOTTEN.md` (both left out of the search index),
-  `.history/`, `changes.log`), `<notes root>/skills/<name>/SKILL.md` (Deckhand-owned shared skills
-  with deterministic no-model linting via `skill_lint`, local-user verification via `skill_verify`
-  (preview-confirmed execution: default `run_checks: false` runs zero subprocesses, validates
-  deterministic lint, step command/script existence, and every `## Verify` / `verify:` command
-  against a plain-operand-only allowlist — never flags, `git`, interpreters, wrappers, or absolute
-  paths; flags belong in a committed `./` repo script — and returns `checks` plus
-  `checks_digest = sha256(skill_raw || 0 || real_project_root)` along with `status`
-  (`idle` / `running` / `passed` / `failed`) and `last_check` only when an in-memory result matches
-  both `checks_digest` and the repository's current `HEAD`; optional asynchronous `run_checks: true`
-  requires a matching `confirm_digest`, runs checks directly via `posix_spawnp` in a temporary
-  detached `git clone --shared` checkout in `TMPDIR` — leaving the source repository's worktrees,
-  refs, config, and stash untouched, though practical limits apply: **HEAD only** (uncommitted
-  changes excluded), **submodules not initialized**, **30 s timeout per check**, and explicitly
-  **not a sandbox** (same OS user, network, and `$HOME`) — with unconditional temp-clone cleanup,
-  process-group kill on timeout or core shutdown (including during clone/checkout), non-fatal
-  draining past 64 KiB with up to 4 KiB redacted diagnostic `output` per check and
-  `output_truncated`, and bounded 32-entry in-memory results kept for the core's lifetime),
-  with Agent memory on, draft-by-default agent writes under Balanced that graduate
-  to `active` after 1+ real use or local-user `skill_graduate` (and activate directly under Free
-  after full write-scan/lint validation, including unarchive), privacy-safe per-skill usage
-  events via `skill_record_use` in `<data_dir>/metrics/skill-usage.jsonl` — automatically fired
-  once per session by the pi memory extension when pi reads a Deckhand-managed `SKILL.md` under
-  `<notes root>/skills/` or `<data_dir>/harness-skills/`, and recorded once per Codex session during
-  `.jsonl`/`.jsonl.zst` transcript indexing when Codex reads a Deckhand-managed `SKILL.md` under
-  `<notes root>/skills/` or `<data_dir>/harness-skills/codex/` or invokes an existing managed
-  `$<slug>` skill (deduplicated per `(session_id, slug)` via `<data_dir>/metrics/codex-skill-seen.txt`
-  so re-indexing never double-counts or falsely auto-graduates a draft skill) — plus active
-  cross-harness export across pi, Claude Code, and Codex), and Deckhand's local SQLite FTS5 search index across
-  Claude Code, pi,
-  Codex and Copilot CLI transcripts (filterable by `kind`, `harness`, `role` = `user` | `assistant` | `tool`,
-  `project_id`, `all_projects`, `account`, and `all_accounts`,
-  with redacted tool errors and high-signal commands indexed in an isolated `tool_fts` table so
-  tool output never dilutes prose BM25 scores and gated to the local user, Atlas — including local
-  control and any tab opened inside Home/Atlas — or local project tabs; Atlas searches all projects
-  and all configured accounts by default. Project tabs search their own project and its
-  [direct memory links](#atlas--jobs) within their own account. `project_id` narrows that set;
-  `all_projects` requires a link and never widens the set beyond those direct links.
-  `.Mod`, remote hubs, paired browsers, and scripts remain strictly restricted to active
-  default accounts with no `all_accounts`, `all_projects`, or tool chunks;
-  configurable `memory_fts_retention_days` via `set_memory_fts_retention` defaulting to 365
-  days with `0` = unlimited and automatic re-indexing when widened, plus a 250,000 total transcript
-  chunk soft ceiling that prunes oldest sessions' chunks while keeping `sources` and
-  `session_stats` readable via `memory_sessions`/`memory_read_session`, plus physically isolated
-  sandboxed read-only SQL analytics over scoped `:memory:` snapshots via `memory_describe` and
-  `memory_query` — `sessions`, `events`, and `memories` tables only, zero raw paths or cross-tenant
-  rows, strict pure-function authorizer excluding `LIKE`/`GLOB` in favor of linear-time `instr()`,
-  500k op / 200 ms abort, 100-row / 32 KiB cap, caller scoping, secret/email redaction, and data
-  fencing). Typed entries carry stable `^mem_...` IDs and compare-and-swap
-  `v:N` versions; Loaded-tier overflows and (in `balanced` mode) untrusted sources (`tool_output`,
-  `web`, `job`, `pasted`) auto-route to Recall. Includes secret/PEM/invisible-Unicode/prompt-injection
-  write scans, `FORGOTTEN.md` and `locked`-entry guards, a permission-level daily agent write cap (50/day Strict, 200/day Balanced, unlimited Free),
-  cross-harness frozen `memory_loaded` snapshots (with up to 5 titled, scoped recent sessions, mapping
-  linked git worktrees to their parent repository while preserving monorepo subpaths, and filtering
-  optional inline `[scope: models=...; projects=...; harnesses=...]` bullets), and no-model
-  guaranteed-delivery & narrowed recall (`memory_recall`, strictly `<= 600` chars with verified
-  absolute `path: <abs>` `SKILL.md` pointers and stable `^mem_...` tags): on
-  `trigger: "prompt"` (default, controlled by `set_prompt_recall`), recall is narrowed strictly to project-scoped active, model-scoped active, and
-  draft skills (excluding globally exported active skills already advertised in
-  `<available_skills>`, stale skills, and untriggered Recall prose — Recall prose remains
-  searchable on demand via `memory_search`), gated by `curated_fts` corpus IDF (`DF < 10%`), a
-  BM25 floor (`<= -2.5`), and a `len >= 6` prefix guard; on `trigger: "post_tool_error"` (wired
-  from Pi's `tool_result` error hook and Claude Code's `PostToolUseFailure` Bash hook), recall runs exact-keyed `triggered_lesson`
-  (`trigger:<kind>=<key>`) lookup across `memory/recall/*.md`, matches in-scope non-archived
-  skills' `## Error Recovery` bullets, and falls back to high-precision `curated_fts` hits. In the Atlas **Memory**
-  tab, **What Atlas knows** shows `memory/USER.md` ("Every session", 1,500-char cap)
-  and `memory/recall/*.md` ("Only when relevant"). The notes list is
-  backed by an mtime-cached snapshot and two dedicated commands: `memory_list` (user and local non-job Atlas,
-  read-only, filterable by `tier` and `kind`, paginated via the `after` offset cursor `pos:<N>`
-  — with legacy entry-id cursors supported and `stale_cursor: true` if an explicit id is gone —
-  with `limit` default 50 / max 100 and a 64 KB response cap, returning redacted text, relative
-  `memory/...` paths only, 1-based line numbers, exact `line_chars`, and capacity totals) and
-  `memory_curate` (local Mac only, compare-and-swap `version`; `lock` / `unlock` flips only the
-  `locked` flag while preserving `src:` provenance, `archive` moves an unlocked entry to
-  `ARCHIVE.md` without touching `FORGOTTEN.md`, `forget` archives and appends to `FORGOTTEN.md`,
-  and `move` transfers an entry to `user` or `recall` keeping the same `id` and `src:`
-  provenance while refusing honestly with `{code: "capacity", cur, next, cap, over_by}` if the
-  destination Loaded cap would be exceeded). Skills and memory bullets
-  can be scoped at runtime by `scope_projects` (absolute `/` or `~/...` paths; linked worktrees
-  resolve to their parent repo while monorepo subprojects and same-named repos stay separate),
-  `scope_harnesses` (`pi`, `claude`, `codex`), and `scope_models` (matched on model ID with provider
-  prefixes and thinking suffixes ignored, e.g. `haiku`, `claude-haiku*`, `qwen`, `gpt-5`); every
-  non-empty axis must match, passing `"*"` or `"all"` on `skill_write` `update` clears an axis back
-  to global, and unparseable or multi-line YAML `scope_*` fields fail closed (matching nothing
-  rather than falling back to global). Static active exports under `<data_dir>/harness-skills/` skip
-  invalid-scope and project/model-scoped skills (which are delivered at runtime via `memory_recall`)
-  and export harness-scoped skills only to matching harnesses. Tracked memory notes, skills,
-  prompts, and mods are recorded in
-  Deckhand's shared provenance ledger (`<data_dir>/ledger.json`, plain `0600` atomic JSON like
-  `workspace.json` for provenance and out-of-band edit detection across restarts — not a defense
-  against a malicious same-user process — with `0600` single-file undo backups under
-  `<data_dir>/ledger-backups/`) and governed by your local-only Safety Dial
-  (`strict`, `balanced`, `free`). You can pause mods from a paired browser and resume them at the Mac.
-  Customization proposals wait in
-  the Inbox (`<data_dir>/metrics/pending-proposals.json`, inspected via `proposal_list`,
-  approved via `proposal_approve`, or dismissed via `proposal_dismiss`).
-  Dismissing with `remember: true` records the pattern in `<data_dir>/metrics/rejected-proposals.json`
-  (`rejection_list`, `rejection_restore`) so Deckhand enforces suppression in code before staging
-  or applying future proposals. Meanwhile the background transcript indexer runs automatically on
-  startup (or after first-run setup), on schema upgrades, and every 15 minutes, recording
-  lightweight per-session counters (zero prompt/output text) into `memory-index.db`'s
-  `session_stats` table (schema v12: including per-role `agent_role`, `input_tokens`,
-  `output_tokens`, `cache_read_tokens`, `cost_usd`, `duration_ms`, and structured `outcome`).
-  Unified instructions commands
-  (`instructions_get`, `instructions_set`, `instructions_adopt`, `adoption_list`,
-  `adoption_restore`), 1-file subagent profile commands (`subagent_profiles_get`,
-  `subagent_profile_set`, `subagent_profile_create`, `subagent_profile_clone`,
-  `subagent_profile_delete`, `subagent_adopt`, `subagents_adopt_all`, exposed under **Settings → Tool library → Crew** in the native macOS app (and Subagent Profiles in the web UI) alongside starter templates, project-scoped `.deckhand/agents/*.md` profiles, shadowing detection, and 5-harness native subagent discovery & reversible adoption across pi, Claude Code, Antigravity, Copilot, and Codex), and unified skills commands (`skills_inventory`, `skill_set_scope`,
-  `skill_trust_assets`, `skill_adopt`, `skills_adopt_all`, `skills_trust_all`) manage global (`<notes root>/instructions/`, with `AGENTS.md`,
-  per-harness overrides `pi.md`, `CLAUDE.md`, `codex.md`, `agy.md`, `copilot.md`, and `overrides.json` modes
-  `inherit`/`append`/`replace`, delivered at `SessionStart` via `memory_loaded`'s
-  `instructions_context` separate from data-only
-  Loaded memory — symlink-refused and budgeted up to 16 KiB in pi and 6,000 UTF-16 chars
-  inside Claude/Codex/Antigravity/Copilot's `SessionStart` budget without touching user dotfiles).
+
+**Shared memory and skills.** Use [Agent memory](#atlas--jobs)
+for notes and timelines and the [Tool Library](#assign-tools) to choose the skills a project gets.
+Deckhand records skill use (`skill.record_use`), but using a draft doesn't edit its `SKILL.md` or
+make it active. Review the draft and choose **Activate** (`skill.graduate`). Use `skill.lint` to
+check the text and `skill.verify` to check the skill's own tests. Deckhand keeps the history of
+managed changes and the hashes it uses to spot outside edits in `v2/core.db`.
 
 With another pi extension that has the shell's tool names, Deckhand's shell steps back: the other
 one's tools and `/shells` stay, a notice in the tab says so once, and the Shells panel shows the
@@ -3574,32 +3412,19 @@ that the agent **uses its own**.
 
 ### Machines
 
-**Machines over SSH** (on by default) shows other machines' sessions over `ssh`. Turn it off and
-Deckhand keeps no link to any machine; your machines are kept. Until you add a machine nothing
-happens: no `ssh`, no process. **Open Machines** leads to the window where you see, add, rename and
-remove them ([Work on another machine](#work-on-another-machine)). To remove one asks first: nothing
-on it is deleted, and its sessions keep running there. An address can be pasted as
-`ssh me@nuc.local` or `ssh://me@nuc.local` too. Deckhand runs your own `ssh` with your `~/.ssh/config` (never
-edited), without prompts (`BatchMode`), and starts that machine's Deckhand there. The newest
-connection wins: a Mac whose Deckhand window was showing its sessions shows **Viewed elsewhere** and
-who has them, with **Take Back**; its sessions keep running either way. A remote machine can never
-use this Mac's clipboard, open links, notify or ask for a confirmation here. Its sessions show in
-the sidebar ([Projects, sessions and chats](#projects-sessions-and-chats)).
+**Machines over SSH** is on by default. Turning it off closes the links but keeps your list.
+**Open Machines** lets you add, rename and remove machines. Removing one doesn't delete anything
+there or stop its sessions. For setup, give the address you use with SSH. Deckhand uses your own
+`ssh` and `~/.ssh/config` to pair, install or repair; it doesn't edit the file. After pairing,
+sessions use a direct connection, not an SSH tunnel ([Work on another machine](#work-on-another-machine)).
 
-**Allow other machines to connect to this Mac** (off by default, separate from Machines over SSH): turn it on
-on the Mac you want to reach (it asks first). Then another machine's Deckhand that logs in here
-over `ssh` as you (Remote Login on, your keys) can see and drive this Mac's sessions. Off, no
-other machine can. A machine you allow acts as you on this Mac: it can type into its shells and
-prompt its sessions and its Atlas, and so reach the machines this Mac reaches. It can't change the
-settings that bound it and your agents here: **Allow other machines to connect**, **Machines over
-SSH**, your machines list, the pi extensions (guardrails among them) and the Claude Code and
-Codex default flags, the caller confirmation rules, the pi binary path for jobs, your folders, a
-job's sheet (Create and Save), the accounts new tabs start with, and checking for updates; only
-you, at this Mac, change those (and your notifications). Nor can it answer what this Mac asks you
-here (a page's question in a browser tab's bar, a download, a popup, a mod's prompt, which session
-holder to keep), or switch this Mac to its previous core: its machine **Update** still hands this
-Mac's sessions over to the new core. A browser you paired can't do any of these either. Allow only
-machines you trust as yourself.
+**Allow other machines to connect to this Mac** is separate and off by default. Turn it on at
+the Mac you want to reach. A paired Mac can type into shells and prompt agents here, so pair
+only machines you trust as yourself. The local window and a paired Mac can view sessions at the
+same time. Each can look at a different session. Neither has to give up its view.
+
+Only you at this Mac can change the permissions, pairing settings and control tokens that
+protect it. A paired Mac can save [services](#services) and read their logs here.
 
 Direct machine links listen on UDP and TCP port `7434` (`0.0.0.0:7434`) using mutual TLS 1.3 pinned
 to each paired machine's Ed25519 key. The listener starts only while both **Machines** and **Allow
@@ -3608,24 +3433,21 @@ the last paired machine closes the port immediately and revokes its access.
 
 #### Web access
 
-**Web access** (off by default; it asks first) lets a browser on a phone or another computer show
-this machine's sessions. How to use it: [Deckhand in a browser](#deckhand-in-a-browser).
+**Web access** is off by default. The settings for **Listen address…**, **Pair a browser…** and
+**Paired browsers** are present, but v2 doesn't yet serve the page or accept browser connections.
+Turning it on won't make the address work. See [Deckhand in a browser](#deckhand-in-a-browser).
 
-- **Listen address…** (default `0.0.0.0:7433`: every network interface; an IP address and port,
-  not a host name). Deckhand serves plain HTTP: prefer the address of the network that encrypts
-  the traffic, for Tailscale `100.x.y.z:7433`. Firewalls are yours to set.
-- **Pair a browser…** shows a one-time code such as `ABCD-EFGH` and the address to open.
-- **Paired browsers** lists each one, when it was paired and last seen; **Revoke** signs it out
-  and closes its view.
+#### Keeping a machine available
 
-While web access is on, Deckhand's background core keeps running without a window. Only you, at
-this Mac, change these settings; a paired browser can't.
+On a Mac, **Start at login** uses `~/Library/LaunchAgents/dev.deckhand.v2.login.plist`.
+Allowing connections doesn't turn on login startup for you. Without it, the Mac is reachable
+only while Deckhand is running there.
 
-A Linux machine (x86_64) runs its core as your systemd user service `deckhand-core`, started when
+A Linux machine (x86_64) runs its core as your systemd user service `deckhand-core-v2.service`, started when
 needed. Unless lingering is on for you there, it stops when you log out of that machine, and its
 jobs with it: `loginctl enable-linger` there keeps it running. Its sessions keep running when that
 core restarts or updates, as on a Mac: they run in a session holder of their own
-(`deckhand-holder-…` in `systemctl --user list-units`). Under each online machine, its coding
+(`deckhand-v2-holder-….scope` in `systemctl --user list-units`). Under each online machine, its coding
 agents (pi, Claude Code, Codex and their extras, as that machine's own checklist has them) are listed
 read-only, each with **Copy** for the command that installs or updates it there: open a shell tab
 on that machine and paste it (a fresh machine: **Add folder on nuc…**, then the **+** on
@@ -3633,8 +3455,8 @@ that project's row and ⌘T, as above).
 
 #### Installing and updating other machines
 
-- **Install.** Add a machine that has no Deckhand, or click **Install…** on its row: Deckhand
-  installs its core there over your ssh. To another Mac (Apple silicon), it checks this Mac's
+- **Install.** When pairing a machine without Deckhand, **Install…** uses SSH to install the
+  core there. To another Mac (Apple silicon), it checks this Mac's
   installed Deckhand Core.app against Deckhand's signature and copies it; to a Linux machine
   (x86_64), it downloads the release's Linux core for this Mac's version from GitHub, checks its
   signature and checksum here, then copies it. Nothing is downloaded on the other machine, and
@@ -3643,52 +3465,39 @@ that project's row and ⌘T, as above).
   to connect**, so the install turns it on there: you asked for it from this Mac. Another Mac's
   stays as it is: turn it on there. **Cancel** stops it and removes what it copied. If it
   fails, its row says why (*Install failed: its disk is full*) and offers **Retry**.
-- **Update.** When this Mac's Deckhand is newer than a machine's core, or that core is too old to
-  work with (*Needs an update*), its row shows **Update**. A click installs this Mac's version as
-  above and hands that machine's sessions over to the new core: they keep running, with a short
-  pause. Never to an older version. A core that does not run from Deckhand's own folder (or is
-  too old to say where it runs) is left alone: there is no button, and its row says to update it on that machine.
+- **Update.** Updating another machine from this window (`machine.update`) isn't available in
+  v2 yet. Update Deckhand on that machine instead.
 - **Linger (Linux).** If lingering is off there, the machine's jobs stop when you log out of it,
   and its row offers **Keep running…**: a click asks that machine's login manager to turn it on
   for you (no password, no `sudo`). If it refuses, run `loginctl enable-linger` there yourself.
 
 #### Panels of other machines' plugins
 
-A plugin that runs on another machine can have a panel. It is drawn on this Mac only after you review it
-here: Settings › Web & Machines › **Machines** lists each one, with its machine and its version.
-**Review…** asks about that version, for that plugin on that machine. Another version, or the same plugin on
-another machine, needs a yes of its own. Nothing of the plugin runs on this Mac. **Take back…** ends it, for
-every machine with that same version: the question names them.
+You can't approve or revoke another machine's plugin panels here yet. **Review…** and
+**Take back…** for remote panels (`plugin.approve_remote_panel` and
+`plugin.revoke_remote_panel`) aren't available in v2.
 
 #### Removing Deckhand's core from a machine
 
 Removing a machine here (**×**) leaves its core installed and its sessions running. To take
-Deckhand off that machine, remove it here first, then run these there. Stopping the session
-holder ends every session Deckhand runs on that machine.
+Deckhand off that machine, first save your work and [back up your data](#backups). Stopping the
+session holder ends every session Deckhand runs there.
 
-- **Linux.** The install wrote the systemd user unit `~/.config/systemd/user/deckhand-core.service`
-  and Deckhand's folders `~/.local/share/deckhand` (the core, its data) and `~/.local/state/deckhand`
-  (its sockets); the session holder runs in a scope `deckhand-holder-….scope`, and a core started
-  without the unit in `deckhand-core-….scope`:
+- **Linux.** Stop the holder and core on that machine, then remove the systemd user unit:
 
   ```sh
-  systemctl --user stop 'deckhand-holder-*.scope'
-  systemctl --user stop deckhand-core.service 'deckhand-core-*.scope'
-  rm -f ~/.config/systemd/user/deckhand-core.service
+  systemctl --user stop 'deckhand-v2-holder-*.scope'
+  systemctl --user stop deckhand-core-v2.service 'deckhand-v2-core-*.scope'
+  rm -f ~/.config/systemd/user/deckhand-core-v2.service
   systemctl --user daemon-reload
-  rm -rf ~/.local/share/deckhand ~/.local/state/deckhand
   ```
 
-  If you turned linger on only for Deckhand, `loginctl disable-linger` turns it off again.
-- **Mac.** The install put Deckhand Core.app in `~/Library/Application Support/Deckhand/core`,
-  and the core keeps its data and sockets in that folder too; nothing goes in
-  `~/Library/LaunchAgents`. If you also use Deckhand on that Mac, it is that Deckhand's own core
-  and folder: leave them. Otherwise:
-
-  ```sh
-  pkill -x deckhand-core; pkill -x deckhand-core-serve
-  rm -rf ~/Library/Application\ Support/Deckhand
-  ```
+  The installed cores are in `~/.local/share/deckhand/v2/core/`. If you turned linger on only
+  for Deckhand, `loginctl disable-linger` turns it off again.
+- **Mac.** The core in `~/Library/Application Support/Deckhand/v2/core/` is also the one the
+  app uses. Leave it if you still use Deckhand there. Otherwise turn off **Start at login**
+  and choose **Quit Deckhand and Stop All Sessions…** before removing the installed cores.
+  Keep the rest of the [data folder](#where-it-lives) if you want to keep your history.
 
 ### Sessions & chats
 
@@ -3709,41 +3518,23 @@ Open **Settings › Sessions & Files** for these controls:
 
 ### Atlas & jobs
 
-**Agent memory** is off by default. Turn it on at your Mac in **Settings → Atlas** or
-from the palette to let agents read and write
-shared memory and skills across sessions. This enables Loaded notes (`USER.md`, the owning timeline
-and recent sessions), recall and skill usage tracking. **Only-when-relevant notes** also
-needs to be on for prompt-time recall. Both that control and **Prompt recall** in Atlas are disabled until **Agent memory** is on. Turning Agent memory off leaves manual memory
-editing, search, managed instructions and the active skill catalog available.
+**Agent memory** is off by default. Turn it on at your Mac in **Settings › Atlas & Jobs › Memory**
+or [Atlas › Memory](#memory-tab) (`memory.set_enabled`). At startup, agents can get pinned notes,
+their own timeline and recent conversations. They can search for other notes as needed. Deckhand
+doesn't search for and insert notes each time you send a prompt. It keeps notes and timelines in
+`v2/core.db`, not in your main folder.
 
-If Agent memory was paused in an older version, it stays off after upgrading. Only the Mac
-can turn Agent memory on or off.
+**Linked memory projects.** In **Settings › Atlas & Jobs › Memory**, link a second
+local project to share searches both ways (`memory.link_projects`). Linking A to B and B to C
+doesn't link A to C. Account restrictions still apply. A link lets an agent find the other
+project's notes, conversations and timeline; it doesn't give it permission to write there.
+Removing the link can't take back what an agent has already read.
 
-**Linked memory projects.** Project tabs start with only their own transcripts and Recent
-Sessions. On your Mac, open **Project Settings → Linked memory projects** and switch on a
-second local project to share them both ways (`set_project_memory_link`). Linking A to B and
-B to C does not link A to C. Account restrictions still apply, and project tabs can read tool
-output only from their own project. Turning a link off also discards pending `memory_query`
-results. It cannot retract context an agent has already received.
-
-**Timelines.** Each local project, Atlas and Chats has its own diary. Harnesses and
-accounts in the same project share diary entries, not unrestricted transcript access.
-Startup loads only the owning diary. A direct link lets a project search another diary
-on demand (`memory_search` with `kind: "timeline"`), open an entry and its neighbors
-(`memory_open`), or zoom in with `memory_timeline` and the linked `project_id`. It does
-not grant write access. Upgrading from the former global switch creates no links.
-
-`memory_note` appends one line (up to 280 UTF-8 bytes). `memory_timeline` shows recent
-entries in detail and older history in progressively larger blocks, so the number of
-rows grows logarithmically. Pass `block: "0-3"`, for example, to see its two halves.
-Until a summary is ready, a preview shows the first and last entries. An agent can use
-`next_nap` to summarize two children with `memory_nap` at the supplied revision. Only
-original entries are indexed. All three timeline tools require a live Deckhand connection.
-
-Deckhand leaves existing `memory/MEMORY.md` and `memory/daily/` untouched as local
-archives. They are not loaded, indexed, migrated or available through `memory_read`.
-Re-enter useful history with `memory_note`; use `memory_write` or `remember` with
-`user` or `recall` for durable preferences and facts.
+**Timelines.** Each local project, Atlas and Chats has its own diary. Use `memory.log` to add
+one line (up to 280 UTF-8 bytes). `memory.timeline` shows recent entries in detail and groups
+older entries into blocks. Open a block to see its two halves. Until a summary is ready, the
+preview shows the first and last entries. `memory.nap` saves a summary for that revision of the
+block. To record a fact or preference rather than an event, use `memory.note`.
 
 **Atlas's model…** (see [Its model](#its-model)), Atlas's prompt file `ATLAS.md` and
 `HEARTBEAT.md` when there is one, **Show jobs** (the Jobs tab), and every job note in the jobs
@@ -3762,50 +3553,28 @@ Click **Mods** in the Bridge (palette: **Show mods**) to see and manage your mod
 [the Mods page](#the-mods-page). **Settings › Tool Library › Add and edit tools › Mods** keeps the
 switches for all of them.
 
-There are the **Mods enabled** and **Mods may hide rows** switches, **Pause** (or **Resume**) for every
-mod, **Reload all**, **Check** (`mod_check`: each mod's files against what you approved) and
-**Restart without mods**… (`restart_without_mods`), which asks first, then stops every mod and keeps them paused
-until you choose **Resume**. A mod that may run commands
-(`exec`) says **Can run any command on this Mac** in its details and on its card in Atlas's
-**Inbox**; an exec mod's every new version waits for your **Approve**, on every Mods Safety Dial
-setting (Free too). The version you approved keeps running until Deckhand restarts; after a
-restart the mod waits until you approve (or reject) the pending version, and never runs it
-unapproved. Your own local mods load as today. A mod's `ui/` files (`ui/**/*.js`, the panes it
-adds to the window) are part of the version you approve: adding or editing one after the
-approval is drift (**Check** shows it), and the window shows none of that mod's UI until you
-approve the new version. A button in a mod's UI never acts as you: it asks the mod to act under
-the permissions you approved for it, and anything those do not cover is refused.
+The window calls Deckhand plugins **Mods**. **Mods enabled** turns them on or off, and
+**Mods may hide rows** controls whether they can hide non-urgent rows. **Pause** stops them
+without taking away approvals, even across a restart; **Resume** starts them again
+(`plugin.pause_all`). **Reload all** reads their folders again (`plugin.reload`). **Check**
+compares what's on disk with what you approved (`plugin.check`).
 
-An agent never takes over a mod you made. When you give an agent access to one of your mods
-(`grant_create`: that agent's profile, `mod_source`, `mod:<id>`; once, for this session, or until
-you revoke it), its edits are written in place and hot-reloaded without asking, and all its saves
-in a row are one history entry you undo at once (`grant_undo_group`); if you edited the mod after
-it, Undo shows the difference instead of overwriting your edit. Without that access the agent
-only gets a preview. A change that adds permissions still asks, and so does any new code for a
-mod that can run commands, type into tabs, open processes, write files or use the network. An
-agent edits only the version you approved: if the mod's files changed outside Deckhand it asks
-first, and if you saved the mod since the agent read it, its edit is a conflict and nothing is
-written. Undo never approves more permissions than the mod has now: such a version waits for your
-approval. An agent is one Claude or Codex account; tabs on the default account get access only in
-the projects you name. A Strict Safety Dial makes agents only propose there, whatever access they
-have. **This session** access ends when Deckhand's core stops: closing or reopening the window does not end it, and an update
-restarts the core, so it ends then.
-The window's list shows each grant as the core keeps it, and if you fix or remove an unreadable
-`grants.json` (or edit it), Deckhand reads it again without a restart.
-**Last use: Not reported** means no reliable date was supplied for a grant.
-Choose **Pause access**, **Resume access**, **Narrow…** or **Revoke access** under a grant (`grant_pause`, `grant_narrow`, `grant_revoke`);
-revoking stops further edits at once, survives a restart and undoes nothing by itself. If you undo
-too many of one agent's changes, only that access is suspended, never your other mods: the
-grant says so, and its **Resume access** sits with its other actions under it.
+A plugin's source lives in `<data dir>/plugins/<id>/`, with a `plugin.toml` that lists what
+it asks to do. Deckhand runs the approved copy, not an unreviewed edit. A plugin with `exec`
+can run any command on this Mac. Every new version asking for `exec`, `service` or `ui_override`
+needs your approval, even on Free. See [Mods and capabilities](#mods-and-capabilities).
 
-**Disable** stops the mod even if Undo history is full. When disabling one or all mods,
-Deckhand warns if it couldn't record every stop, save overlay removals, or keep the mods
-disabled across restarts. If an overlay removal couldn't be saved, **Disable** and **Enable**
-retry it. Restore write access and retry **Enable** to run that mod again.
+**Agent access.** Under **Settings › Safety & Agent Access › Agent access**, choose **New grant…**
+(`grant.create`) to let an agent change named items in one project. Choose the agent, what it
+may change (**Mods** for plugin source), the items and how long the grant lasts. A grant doesn't
+turn a denied action into an allowed one. **Pause**, **Resume**, **Narrow…** and **Revoke**
+change that access (`grant.pause`, `grant.resume`, `grant.narrow`, `grant.revoke`). Revoking
+access doesn't undo edits. Use **Undo** on a group of saves (`grant.undo_group`); if the files
+have changed since, check the difference first.
 
 ### The Mods page
 
-Click **Mods** in the Bridge, or choose **Show mods** in the palette (`set_left_tab` `mods`). The mods
+Click **Mods** in the Bridge, or choose **Show mods** in the palette (`view.left_tab`). The mods
 are in a list on the left, and the chosen one's details beside it. A row has the mod's name and
 status, its id, version and the start of its hash, what it may do (amber for what to be careful
 with) and its errors. The header counts the mods that are running, pending, disabled and quarantined,
@@ -3822,21 +3591,21 @@ while one does. **Search mods** and **Status** (**All mods**, **Running**, **Pen
 A mod's status is **Running**, **Pending approval** (no version is approved yet), **Update pending** (a
 new version waits; the approved one goes on running), **Disabled**, **Quarantined** (three errors in
 a row stopped it), **Changed on disk** (its files are not the ones you approved), **Error**, **Off in
-mod.toml**, or **Archived**. While mods are off or paused, a bar says so, with **Turn mods on** or
+plugin.toml**, or **Archived**. While mods are off or paused, a bar says so, with **Turn mods on** or
 **Resume**.
 
 The details begin with what you can do:
 
 - **Review in Deckhand…**, or **Review & enable…** for a mod that is off: opens Deckhand's own prompt
-  with the exact version and what it may do. Only your answer there approves one (`mod_approve`),
+  with the exact version and what it may do. Only your answer there approves one (`plugin.approve`),
   at this Mac; no button on the page does.
-- **Open**: what the mod's `mod.toml` says (`open`, see [Mods and
+- **Open**: what the mod's `plugin.toml` says (`open`, see [Mods and
   capabilities](#mods-and-capabilities)), from the version you approved, never one that waits
-  (`mod_open`). It is there while the mod runs and has something to open.
-- **Reload** loads it from its folder again; it stays off when it is off.
-- **Revert** (only when there is an earlier version) puts the version before this one back and turns
+  (`plugin.open`). It is there while the mod runs and has something to open.
+- **Reload** (`plugin.reload`) loads it from its folder again; it stays off when it is off.
+- **Revert** (`plugin.revert`) (only when there is an earlier version) puts the version before this one back and turns
   the mod off, until you approve it.
-- **Disable** (`mod_disable`), or **Reject** for one that was never approved. Revert, Disable and Reject ask first.
+- **Disable** (`plugin.disable`), or **Reject** for one that was never approved. Revert, Disable and Reject ask first.
 
 Below are its status in words, **Waiting for your approval** with what a new version asks for (what it
 did not have before says **New**), an **Overview** (version, hashes, errors, how often it was used,
@@ -3858,7 +3627,7 @@ The original stays as it is.
 Under **Settings › Sessions & Files**, **Storage** has the main folder, with **Choose…** (or
 **Change…**) and **Reveal**, and below it the folders for jobs, memory, Atlas and chats, each with
 **Change…**. One that you moved says **Custom**, and **Reset** puts it back in the main folder. Nothing
-is moved when you change one. See [Your folders](#your-folders).
+is moved when you change one. The memory folder isn't the store for v2 notes. See [Your folders](#your-folders).
 
 To take projects whose folders are gone off the list, use **Forget missing** in Projects (see
 [A tidy project list](#a-tidy-project-list)).
@@ -3870,7 +3639,7 @@ To take projects whose folders are gone off the list, use **Forget missing** in 
 - **Keyboard shortcuts** (⌘/) is on the same page.
 - **Settings › Sessions & Files** has **Set up Deckhand**: the [first run](#the-first-run) sheet again.
 - **Settings › Safety & Agent Access › Permissions** has **Copy a control token**. Use it with
-  `deckhand --ctl` (see [Updates](#updates), "Release builds").
+  the `deckhand` CLI and `deckhand do` (see [Updates](#updates), "Release builds").
 
 ### This project
 
@@ -3997,7 +3766,7 @@ when the build session finishes").
   what, **Undo**, confirmed Mac-only **Undo since**, and **Restore** for dismissed items). Mods,
   Tools, Settings, Jobs and [Services](#services) are not part of Atlas and have pages of their own.
   On a phone the sections are a strip of short names over one section.
-- **Tabs opened in Atlas**: files and Markdown previews, files Atlas shows you (`desk_show`), shells
+- **Tabs opened in Atlas**: files and Markdown previews, files Atlas shows you (`file.show`), shells
   and browser pages are ordinary tabs of its session, with split panes (⌘T, ⌘D, ⇧⌘D, ⌘1–⌘9; ⌘W
   closes the active tab, never Atlas itself). A strip of them is under the bar once there is one;
   **Chat** in the bar goes back to the terminal. The tab in front keeps its own tools above the page
@@ -4005,7 +3774,7 @@ when the build session finishes").
   comments asks first. If Atlas never started since Deckhand opened, going to its chat starts it
   (nothing is sent to it). Atlas has no IDE, so nothing opened in it is kept there; a workspace
   saved by an older Deckhand with Atlas files in its IDE brings them back in this strip.
-- **Files opened from Atlas**: clicking `USER.md`, `FORGOTTEN.md`, `AGENTS.md`, a skill's `SKILL.md`, a mod's `worker/main.js`, or a job definition opens the file as a regular editor tab right in Atlas's tab strip—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
+- **Files opened from Atlas**: clicking `AGENTS.md`, a skill's `SKILL.md`, a mod's `worker/main.js`, or a job definition opens the file as a regular editor tab right in Atlas's tab strip—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
 - In **Chat**, click **[Model](#its-model)** beside the tabs to change the model for this session.
 - While Deckhand is in the background, Atlas finishing or
   asking raises a macOS notification (Settings › Notifications, Keys & Updates: **Atlas's notifications**).
@@ -4045,7 +3814,7 @@ Make decisions on the Mac.
 - **Agent proposals:** Choose **Review change** to see what would run and why. **Approve**
   (`A`) applies it, **Dismiss** (`D`) remembers your decision, and **Not now** (`X`) clears
   just this request. **Undo last approval** reverses the most recent proposal approval.
-  **Open in Safety** shows the Safety Dials.
+  **Open in Safety** shows agent permissions.
 - **Draft skills:** **Open in Skills** to review the managed skill in the Tool library, then
   **Activate** it or **Archive** it.
 - **Skill files:** For new or changed files alongside `SKILL.md`, choose **Inspect & Trust…**.
@@ -4054,35 +3823,31 @@ Make decisions on the Mac.
   **Ignore for now** hides the request until you switch Atlas sections without trusting anything.
 - **Mods:** Review the permissions requested by a new or changed version. **Approve** applies
   only to that version. **Reject & disable mod** stops the entire mod, including any previously
-  approved version. You can revisit it from **Settings → Safety → Mods**.
+  approved version. You can revisit it from [the Mods page](#the-mods-page).
 - **Harness install rules:** Review the proposed minimum version or install and update commands
   under **Settings → Harnesses → Setup rules** or directly in the Inbox. **Approve** the rule
   or **Remove** it.
 
 #### Memory tab
-Use **Search notes** and expand **Filters** to combine a memory tier and kind. **Clear filters**
-resets the search and both selections when nothing matches.
 
-**What Atlas knows** shows the note count and space used in `USER.md`. Select **View**
-for details. **Lock** protects a note from editing. Unlock it before choosing **Move to
-USER.md**, **Move to Recall**, **Archive** or **Forget**.
+Use **Remember** for a fact or preference. Choose **Every project**, one project or **A folder…**
+for who should see it. Each note can hold up to 1,000 characters. Notes and [timelines](#atlas--jobs)
+live in `v2/core.db`. You can export a Markdown copy (`memory.export`); editing the copy doesn't
+change what Deckhand remembers.
 
-- **Timelines → Browse timelines** on your Mac shows pending counts. Choose Atlas, Chats
-  or a project to read its diary. **Zoom** opens a block. **Forget summary**
-  (`memory_forget_block`, local user and local non-job control) invalidates that summary and its ancestors
-  for recomputation. It does not erase the original entries.
-- **Remember** saves a fact or preference. Use the timeline for diary entries.
-- **Edit** updates the version you opened (`op = "update"`). If someone changed it meanwhile,
-  Deckhand refuses the save and keeps your edit so you can retry.
-- **Search** covers local Claude Code, pi, Codex and Copilot transcripts, memory notes and
-  skills. Narrow by **Kind**, **Harness**, **Role**, **Project** or account. Expand a hit for
-  context or open `USER.md` or `FORGOTTEN.md` in Atlas's editor.
-- **Rebuild Index** picks up changes. **Full rebuild** (`memory_rebuild` with `full: true`)
-  rebuilds from scratch. You can keep working while **Indexing…** appears.
-- **Older chats** aren't searched: 365 days by default (`set_memory_fts_retention`, `0` for no limit).
-  You still find them in the lists. The words of an older or deleted chat leave the index file later, at the
-  latest when it is rebuilt. To have them gone at once, choose **Full rebuild**
-  (`deckhand memory rebuild --full`).
+- **Pin** a note to include it when an agent starts with **Agent memory** on. The pinned notes
+  an agent gets share a budget of 2,600 characters. **Unpin** keeps a note searchable. Deckhand
+  doesn't look up extra notes automatically with each prompt.
+- **Edit** changes a note, **Move** changes who sees it, and **Lock** stops agents from changing
+  or removing it. If someone edited it while you were working, review the new version before
+  saving. **Forget** removes the note, not the conversations that mentioned it.
+- **Search notes and conversations** (`memory.search`) also finds skills. Narrow the search by
+  kind, project or harness. Select a hit to read it in context (`memory.open`).
+- **Rebuild index** picks up changes. **Rebuild from scratch** (`memory.rebuild` with
+  `from_scratch: true`) discards the old index first. You can keep working while it builds.
+  The index holds at most 1,000,000 pieces of text. The default search history for conversations
+  is 365 days. Change it under **Settings › Atlas & Jobs › Memory › Keep what can be searched**
+  (`memory.set_retention`; `0` means no age limit).
 
 #### Instructions, subagents & skills (in Settings)
 
@@ -4093,43 +3858,36 @@ These settings apply beyond Atlas. Choose what you want to change:
   will receive** for order and duplicates.
 - **Who can do the work:** [Settings → Tool library → Crew](#subagents) for profiles, templates,
   models and project restrictions. **Reset to default…** snapshots a customized built-in first
-  (`ledger_undo`). Profiles live in `<main folder>/instructions/agents/<slug>.md` or
+  (`ledger.undo`). Profiles live in `<main folder>/instructions/agents/<slug>.md` or
   `<project>/.deckhand/agents/<slug>.md`. pi loads project profiles only for trusted projects.
   Standalone Antigravity shares a managed profile across tabs, so it gets global profiles
   without project restrictions, not project-only agents.
 - **Which skills are available:** [Settings → Tool library → Skills](#skills). Review changes
-  to sibling files before trusting them individually (`skill_trust_assets`) or together
-  (`skills_trust_all`). See [where each is on](#assign-tools) in the Tool Library.
+  to sibling files before trusting them individually or together (`skill.trust`). See
+  [where each is on](#assign-tools) in the Tool Library.
 
-**What can change without approval?** With **Permission level** on **Free** (in **Settings → Safety**), Atlas
-and local pi tabs can make customization changes directly. **Balanced** and **Strict** queue
-`CUSTOMIZATION` proposals in **Atlas › Inbox** for approval on this Mac. Mods, remote hubs and
-paired browsers can't make these changes. Only the local Mac user can run `skill_remove`.
+**What can change without approval?** Check **Settings › Safety & Agent Access › Permissions**
+for the agent's role and project. Review proposed changes in **Atlas › Inbox**. Using a draft
+skill doesn't activate it. Choose **Activate** (`skill.graduate`) when it's ready.
 
-**What can a project agent see?** `skills_inventory` and `skill_list` are scoped to the
-session's project, harness and model. They include drafts and stale entries, not just what
-was loaded. The inventory includes native skills and hides other project names. A request
-for a different `project_id` is refused. Atlas, Home and the native window see the machine-wide
-catalogue. Model-specific skills reach a matching model through prompt-time recall, not by
-export to the harness folder. Recall excludes stale skills and active exports already advertised
-in `<available_skills>`. A pi tab using `antigravity/*` or `antigravity-<name>/*` also sees
-`agy` skills and native Antigravity skills (`via: "agy"`); that doesn't apply to Claude Bridge.
+**What can a project agent see?** `skill.list` lists skills in scope for the session's project,
+harness and model. A listed skill isn't necessarily active. Check the [Tool Library](#assign-tools)
+to see what Deckhand assigns to the project.
 
 **What happens to originals?** When you copy instructions, skills or Crew profiles in
 Settings, Deckhand archives eligible originals by default. Turn off archiving to leave them
 in place. Restore a backup from **Activity & Audit** (`<data>/adoption-backups/<id>/`).
 Discovery groups links to the same file (`linked_paths`). Archiving with `cleanup_symlinks`
-records verified aliases in `manifest.json` so `adoption_restore` can recreate them. **Remove…**
+records verified aliases in `manifest.json` so `library.adoption_restore` can recreate them. **Remove…**
 on a direct skill symlink removes only the link. Read-only Copilot sources, managed Antigravity
 profiles and files under symlinked parent directories aren't removable here.
 
-For the profile commands, see [PROTOCOL.md](PROTOCOL.md) (`subagent_profiles_get`,
-`subagent_profile_set`, `subagent_profile_create`, `subagent_profile_clone`,
-`subagent_profile_archive`, `subagent_profile_purge`, `subagent_adopt`, `subagents_adopt_all`).
+The commands for Crew profiles include `agent.profile.list`, `agent.profile.set`,
+`agent.profile.create`, `agent.profile.clone` and `agent.profile.remove`.
 
 #### Mods (in Settings)
 
-Open **Settings → Safety → Mods** to [pause or reload all mods](#extensions--mods); review,
+Open **Settings → Tool Library → Add and edit tools → Mods** to [pause or reload all mods](#extensions--mods); review,
 turn on or off and approve each one on [the Mods page](#the-mods-page) (**Open Mods page →**).
 Only the local Mac can **Approve** or **Enable** a mod, and approval applies to the reviewed
 hash. **Mods may hide rows** is off by default. For harness changes, use
@@ -4138,8 +3896,8 @@ ask first. See [Atlas customizations](ATLAS.md#6a-memory-and-customizations) and
 [harness overlays](HARNESSES.md#6a-harness-rule-overlays) for safeguards and limits.
 
 #### Activity & Audit tab
-The **Change Log** (`ledger_list`) shows who changed a tracked file. Choose **Undo**
-(`ledger_undo`) to reverse a change or **Undo since…** to undo a series of changes after
+The **Change Log** (`ledger.list`) shows who changed a tracked file. Choose **Undo**
+(`ledger.undo`) to reverse a change or **Undo since…** to undo a series of changes after
 confirmation. **Undo since…** skips project harness settings. Undo those changes individually
 on the Mac; if an account was removed, add it again before restoring it. **Dismissed** shows
 remembered decisions; restore one to allow similar requests again. Archived adoptions and removed skills can also be restored.
@@ -4156,10 +3914,9 @@ An **Undo** can restore files before reporting an error. Atlas refreshes the Cha
 
 ### Its model
 
-Choose **Atlas's model…** in the palette or press Ctrl+L in Atlas Chat. This opens pi's own model selector (Ctrl+L) in Atlas Chat. Your pick stays with Atlas's session. To change the starting model for new sessions, use **Settings → Atlas**.
+Choose **Atlas's model…** in the palette or press Ctrl+L in Atlas Chat. This opens pi's own model selector (Ctrl+L) in Atlas Chat. Your pick stays with Atlas's session. To change the starting model for new sessions, use **Settings › Atlas & Jobs › Atlas**.
 
-The `agent_model` setting ("provider/id", optionally ":thinking") is the model Atlas starts a
-new session with; when it changes, Atlas uses it from its next start.
+**Model** (`atlas.set_model`) sets the starting model for Atlas and for jobs that don't name one.
 
 ### Its prompt
 
@@ -4182,8 +3939,7 @@ new session with; when it changes, Atlas uses it from its next start.
 
 ### What Atlas can do
 
-Atlas uses the **desk tools** of Deckhand's pi integration; each tool's description in pi lists exactly what it accepts.
-In short, Atlas can:
+Atlas uses Deckhand's commands within the permissions you give it. For example, it can:
 
 - look at what is open (projects, sessions, tabs, panels, status);
 - do what you can do in the window: open, start, focus and close sessions and tabs, open files,
@@ -4192,17 +3948,12 @@ In short, Atlas can:
   message waits like any other: never into what you are typing);
 - type a command into a shell tab, only while it sits at its prompt (never while a program runs
   there; at most 64 KB; [PROTOCOL.md](PROTOCOL.md) has the details);
-- **watch** a session when you ask ("tell me when it finishes / needs me / exits"): it gets one
-  message when that happens and tells you (`desk_watch`; at most 5 at a time);
-- open **peer Pi tabs** behind your view (`pi_tab_open`, `pi_tab_status`, `pi_tab_send`,
-  `pi_tab_close`), as any pi tab can: in any of this Mac's projects or a git worktree of one
-  (never inside `.git`), each a fresh session it can monitor and prompt even if you watch or type
-  in it; its background shells and subagents count as work, so it is not reported idle while they
-  run (once you type or prompt in a peer tab, only you can close it; switching it to another
-  conversation with `/resume` or `/new` detaches it from the coordinator); a peer tab cannot open
-  peers of its own;
-- tell you **what happened while you were away**, from the bell's entries (`desk_events`);
-- **show you a file** in a tab of a session it names (`desk_show`; see
+- **watch** a session when you ask (“tell me when it finishes, needs me or exits”): it gets
+  one message when that happens (`agent.watch`);
+- start another agent (`agent.start`), check its progress (`agent.status`), send a message
+  (`agent.send`) and wait for a result (`wait`);
+- tell you **what happened while you were away**, from the bell's entries (`notice.list`);
+- **show you a file** in a tab of a session it names (`file.show`; see
   [Files an agent shows you](#files-an-agent-shows-you));
 - **reach your other machines** ([Machines over SSH](#projects-sessions-and-chats)): it sees
   their sessions and jobs, under each machine's name, and can prompt, wait for and work in their
@@ -4288,7 +4039,7 @@ and asks before it discards changes. What you typed is still there when somethin
 and you come back to it. Editing loads the complete saved definition, never the shortened preview.
 
 **Reassign owner** moves a job to another group: a project, Atlas, Chats or none. Only its
-note's `for_project:` line changes (`job_owner_reassign`), so a note with more steps than the job
+note's `for_project:` line changes (`job.set_owner`), so a note with more steps than the job
 sheet lists is reassigned too, and Atlas needs no main folder here; where it runs (`folder:`), its
 id and its run history (each run's folder) stay as they were. **Jobs** in a workspace starts
 with that workspace. The owner choices use the same project list as **Projects** on this Mac.
@@ -4377,7 +4128,7 @@ complete note. On a phone, manage existing jobs.
 
 ### A job is a note
 
-The [job sheet](#the-job-sheet)'s **Create job** (and Atlas's `job_create`) writes a note in the
+The [job sheet](#the-job-sheet)'s **Create job** (and Atlas's `job.create`) writes a note in the
 jobs folder (`<main folder>/jobs/`):
 
 ```markdown
@@ -4647,17 +4398,21 @@ a clone: if you have a `~/code/deckhand-example-web` (or set `CODE_ROOT` somewhe
 one), Run now opens a pi session there and tells it to make a pull request. The script skips,
 on stderr, a repository that is not `<org>/<name>`; an item's key is `<org>-<name>`.)
 
-### No approval step
+### When Deckhand asks before saving a job
 
-Jobs need no approval: a job note runs on its schedule as it is written, whoever wrote it (you,
-the job sheet, Atlas or another agent), and an edited note runs as edited. What stops a job:
+An agent below **Free** needs your confirmation to create or change a job with a script,
+`script_env` or `access: full`. Saving the note as an ordinary file through Deckhand is refused
+in that case. The agent must use a job command such as `job.save` so Deckhand can ask you.
+Review the script, its folder and the environment names before you agree. A scheduled run
+doesn't ask again each time it starts.
+
+What stops a job:
 
 - **Pause job** prevents future starts, including later steps of a run in progress. It does
   not interrupt the current step. **Pause all jobs** does the same for all jobs on the host
   and prevents manual starts. Only you can resume jobs, not Atlas or another agent.
-- **Disable** writes `enabled: false` in the job's note. It is per job and lasts only until
-  something edits the note back to `enabled: true`, and anything that may edit notes can do that
-  (Atlas, another agent).
+- **Disable** writes `enabled: false` in the job's note. It affects only that job and lasts
+  until the note is changed back to `enabled: true`.
 - The [limits and safety stops](#limits-and-safety-stops).
 
 Check new and changed jobs in the Jobs tab and the note itself.
@@ -4693,8 +4448,8 @@ you.
 - **The bell** gets every run's result (finished, needs you, failed); see [Notifications](#notifications).
 - **macOS notifications** while Deckhand is in the background: runs that need you or failed come
   through the bell's notifications; a finished run raises one only with `notify: always`.
-- A run's files live in Deckhand's data dir, `jobs/<id>/runs/<time>/` (**Open run folder**): its
-  report `summary.md`, `meta.json`, pi's events and errors. Runs older than 30 days (or beyond
+- A run's files live in Deckhand's data dir, `v2/jobs/runs/<job>/<run>/` (**Open run folder**),
+  including `summary.md` and `meta.json`. Runs older than 30 days (or beyond
   the newest 100) are removed. Secrets that look like API keys are redacted from reports.
 - Atlas does not get job results pushed to it; ask it ("what did my jobs report?") and it reads
   them.
@@ -4709,23 +4464,16 @@ adds its own `--tools` could widen the list. It needs pi 1.0.4 or newer: on an o
 a read job fails with that message instead of starting. `access: full` runs pi with its normal tools and guardrails: an action the guardrails
 would ask you about is blocked instead, and the run reports it under "Needs you".
 
-**Deckhand control (`access: full` only).** A full run also gets Atlas's desk tools (`desk_state`,
-`desk_run`, `desk_prompt`, `desk_wait`) on a connection of its own. Read runs get none. It is the
-same control connection Atlas has, so a full run can do in Deckhand what Atlas can: open projects
-and sessions, prompt other sessions (Atlas too), and, where your confirmation settings let an agent
-go ahead without asking, write files. The Deckhand commands it sends go through the same checks as
-Atlas's. Only four things differ:
+**Deckhand control.** Each step of a full run gets its own token and follows the **Jobs**
+permissions, not Atlas's. Where allowed, it can check what's open (`state.get`), start an agent
+(`agent.start`), send a message (`agent.send`) and wait for an answer (`wait`). Read-only runs
+get no control token. `access: workspace` isn't available yet: choose `read` or `full`.
 
-- **cannot touch jobs**: it cannot create, edit, delete, run, stop or pause a job, nor write a file
-  in the jobs folder through Deckhand (it can still list jobs and read their runs). The job's
-  prompt says so too;
-- **never waits for you**: a command that would ask you to confirm is refused at once
-  (`needs_confirmation_unattended`) and listed under the run's "Needs you", instead of a bar
-  nobody answers. What your confirmation settings let an agent do without asking (Auto, or
-  Trusted) goes ahead, as it would for Atlas;
-- **this Mac only**: it never acts on another machine's sessions;
-- **ends with the run**: whatever ends it (finished, failed, timed out, stopped, Deckhand quitting
-  or updating), its token is revoked and the connection closed.
+- A job can't create, edit, delete, run, stop or pause jobs, or change their notes through
+  Deckhand. It can list jobs and read their reports.
+- A run can't wait for your confirmation. If a command still needs your approval, Deckhand
+  refuses it rather than leave a question open. Check the run's **Needs you**.
+- A job acts on its own machine. Each token expires when the step ends.
 
 What it does is the job's: every command it sends is recorded as that job's run, its memory writes
 are recorded as the job's, a session it opens shows **from job *name*** in the sidebar (also in a
@@ -4738,19 +4486,11 @@ Sessions and tabs it opens are ordinary sessions, not part of the run: they run 
 login environment (not the job's), keep running after the run ends, are not stopped by its timeout
 or limits, and can write memory, skills or job notes with their own tools, like any session.
 
-Memory: a full run reads and writes memory as Atlas does (its prompt's memory snapshot from
-Deckhand, writes through Deckhand under the Safety Dial and daily caps, recorded as the job's).
-Read and workspace runs have no connection. Their prompt starts with a frozen snapshot of
-`USER.md` only, read from the notes folder. A read run has no memory tools at all
-(only `read`, `grep`, `find` and `ls`). In a workspace run, `memory_read` reads notes;
-other memory tools refuse ("requires a live Deckhand connection") and write nothing.
-
-The bundled **memory-nap-drainer** job checks for pending summaries every four hours
-across all projects, Atlas and Chats. Its script calls `deckhand memory pending-naps`
-(`memory_timeline` with `pending_only: true`). With `run_agent: changed`, an empty
-queue costs **0 tokens** and sends no notification. When work is pending, the job
-uses `access: full` to call `memory_nap` until each queue is empty. `notify: attention`
-keeps routine runs silent and alerts you to failures.
+**Memory.** With agent memory on, a full run can use the memory commands its permissions allow,
+such as `memory.search` and `memory.open`. It doesn't read a special preferences file. For work
+that summarizes a timeline, `deckhand memory timeline --pending` (`memory.timeline` with
+`pending: true`) lists the blocks waiting for summaries in timelines the caller can write to.
+`memory.nap` saves a summary for a block. Deckhand doesn't install a job to do this for you.
 
 ## Notifications
 
@@ -4853,9 +4593,9 @@ changes while the palette is open, reopen Quick switch to choose the action agai
 ([Editor tabs](#editor-tabs)); open sessions and projects are listed after the files. It lists what git
 does not ignore, never credential files, and shows the best 50 matches: type more to narrow them.
 
-On the Mac, type a machine name to connect, log in or remove it. For an online machine, **Open
-web page** takes a port and optional path (for example `3000/admin`); **Add folder** takes a path
-on that machine when supported. The **Default flags…** actions include the harness name in the
+On the Mac, type a machine name to connect, log in or remove it. **Add folder** takes a path on
+an online machine when supported. **Open web page** on another machine (`machine.open_page`)
+isn't available in v2 yet. The **Default flags…** actions include the harness name in the
 palette (for example, **Default Codex flags…**) and open **Launch options** on that page.
 **Add a machine…** and **Machines settings…** open the [Machines window](#work-on-another-machine). ⌘/ lists menu shortcuts plus Terminal, Editor, Deck and Files keys.
 See [All palette actions](#all-palette-actions).
@@ -4895,9 +4635,13 @@ opens it too) and in the palette.
 
 ## Deckhand in a browser
 
-A Deckhand core can serve Deckhand to a browser, on a desktop or a phone: the same sessions,
-tabs and terminals as the window, on this machine and the machines it is linked to. It is off
-by default.
+**You can't connect a browser or phone to a v2 core yet.** The browser client and web settings
+are present, but the core doesn't serve the page over HTTP or accept its WebSocket connection.
+A pairing code alone won't connect a browser. Use the native window or a [paired Mac](#machines)
+to reach your sessions. This doesn't affect [browser tabs](#browser-tabs) inside the window.
+
+The browser and phone controls described here and elsewhere in this guide are a reference for
+the client, not steps you can complete against this version of the core.
 
 **What a paired browser can do.** You can use the Bridge, command palette and project picker
 and type into shells and agents on this machine and every machine it is linked to. Commands
@@ -4905,125 +4649,31 @@ that need confirmation still ask. Setup, settings marked *Only you, at this Mac*
 itself, and window controls such as selecting a Changes diff or opening it in the Mac editor
 stay at the Mac. Pair only browsers on devices you trust as yourself.
 
-### To turn it on and pair a browser
+### Browser pairing settings
 
-1. On the Mac: Settings › Web & Machines › **Web access** (it asks first). On Linux, see
-   [From a terminal](#from-a-terminal-linux).
-2. **Pair a browser…** shows an 8-character code, such as `ABCD-EFGH`.
-3. In the browser, open `http://<the machine's address>:7433/` and type the code. It works once,
-   for 2 minutes; five wrong tries void it.
-
-The browser stays paired for 60 days from its last visit. It pairs again after:
-
-- **Revoke** in Settings › Web & Machines › **Paired browsers** (or **Unpair this browser** in the
-  **…** menu at the top of the browser's sidebar);
-- clearing the site's data, or a private window (it keeps nothing);
-- 7 days without a visit in Safari, which may clear a site's storage then;
-- opening it at another address. Pairing is per address: `http://192.0.2.10:7433/` and
-  `http://my-mac.example:7433/` are two pairings.
-
-### Plain HTTP
-
-Deckhand serves the page over plain HTTP, with no encryption of its own. Everything you see and
-type, and the cookie that keeps the browser paired, crosses the network as plain text unless the
-network encrypts it: Tailscale, WireGuard or another VPN, or an HTTPS proxy in front. On a network
-you don't control, anyone who can see the traffic can read your sessions and take them over.
-Set **Listen address…** to that network's address rather than every interface.
-
-Away from `localhost` the page is not a secure context for the browser, so:
-
-- it can't be installed as an app, and gives no system notifications: they show in the page
-  while it is open, and in the bell;
-- it can't use the clipboard directly: **Copy** (session info, a link) opens a box with the text
-  selected and a **Copy** button that tries the browser's older copy command; if that fails,
-  copy it by hand.
-
-### HTTPS with Tailscale Serve
-
-If your devices are on a Tailscale network, Tailscale Serve can put Deckhand's page behind HTTPS,
-with a certificate the browser trusts, at `https://<the Mac's name>.<your tailnet>.ts.net/`:
-
-1. In Settings › Web & Machines, set **Listen address…** to `127.0.0.1:7433`, so only Serve (and this
-   Mac) reaches the plain HTTP page.
-2. In Terminal on the Mac: `tailscale serve --bg 7433`. It prints the address; the first time,
-   it may ask you to turn on HTTPS certificates for your tailnet in Tailscale's admin console.
-3. On the phone (signed in to the same tailnet), open that `https://` address and pair it as
-   above. It is a new address, so it is a new pairing.
-
-`tailscale serve status` shows what Serve shares, and `tailscale serve --https=443 off` stops
-sharing it. Use Serve, never `tailscale funnel`, which publishes the page to the whole internet.
-Another HTTPS reverse proxy works the same way if it passes WebSocket upgrades and keeps the
-browser's `Host` header: the page refuses a connection whose origin is not the address it was
-opened at, so a proxy that rewrites `Host` shows the page but never connects.
-
-Over HTTPS the page is a secure context: **Copy** puts text on the clipboard directly, without
-the box, and you can install Deckhand as a standalone Home Screen app (on iOS Safari: Share › **Add
-to Home Screen**; on Android Chrome: **Add to Home screen** / **Install app**). Deckhand serves a
-web app manifest (`/manifest.webmanifest`), PNG app icons (including a 180×180 Apple touch icon),
-light/dark `theme-color` metadata so it launches full screen without browser chrome, and a
-push-only service worker (`/sw.js`). Pairing storage is separate from Safari tabs on iOS, so pair
-once after opening the Home Screen icon.
+**Settings › Web & Machines › Web access** is off by default. Its controls are **Listen address…**,
+**Pair a browser…** and **Paired browsers › Revoke**. These use `web.set_access`, `web.set_listen`,
+`web.pair`, `web.devices` and `web.revoke` in the local window. They don't start a working web
+server in this version. Don't open a firewall port or publish the address to try to fix this.
 
 ### Push notifications
 
-Opt-in Web Push notifications can alert your phone or desktop browser when an agent is waiting for
-you, hits an error, or a job needs attention, following your notification settings in
-Settings › Notifications, Keys & Updates:
+The browser client includes **Push notifications** under **This browser**. They need a paired
+browser, a secure connection and your permission. You can't set up a new subscription through
+this version of the server. Revoking a browser removes its subscriptions.
 
-1. **HTTPS is required.** Serve Deckhand over HTTPS (for example via [HTTPS with Tailscale
-   Serve](#https-with-tailscale-serve) or another HTTPS reverse proxy). Plain HTTP pages cannot
-   register a push subscription.
-2. **On iOS, install to Home Screen first.** Open the `https://` address in Safari, choose
-   Share › **Add to Home Screen**, open the installed Deckhand icon, and pair it.
-3. **Turn it on per browser.** Open **This browser** and tap **Enable** under
-   **Push notifications**. Use **Retry** if the setup could not be read. **Test** verifies
-   delivery; tapping a notification
-   jumps straight to its session (`/#s/<id>`); a job's opens the sidebar (`/#`), any other the
-   Deck (`/#deck`).
-4. **Revocation.** Tapping **Disable** removes that browser's push subscription. Choosing
-   **Unpair…** then **Unpair** in **This browser**, or clicking **Revoke** in Settings ›
-   Machines › **Paired browsers** also deletes all
-   push subscriptions for that browser automatically, and turning **Web access** off pauses push
-   delivery. Deckhand encrypts push payloads end-to-end (`aes128gcm` / RFC 8291) with a locally
-   generated VAPID keypair (`web_push_vapid.json`, mode `0600`) and sends only short titles and
-   labels.
+### Viewing sessions together
 
-### One view at a time
-
-A core shows its sessions in one place at a time. While the Mac's window shows them, a browser
-that opens or reconnects on its own (a page load, a network change, the phone waking, Deckhand
-restarting after an update) leaves them there and shows **Your Mac is showing these sessions**
-with **View here**. Tap **View here** to show them in the browser: the Mac's window then shows
-**Viewed in a browser** with **Take Back**. The first connect right after you pair a browser
-shows them there at once. With no Mac window open, a browser shows the sessions as soon as it
-connects. When the window, another machine or another browser takes the view from a browser, the
-browser shows **Take back**. When the browser has lost Deckhand altogether (web access turned
-off, Deckhand stopped), it shows **Disconnected** with **Try again here**, which connects again
-and shows the sessions in the browser. Your sessions keep running either way.
-
-When a browser already has a view and the connection drops or the phone wakes from sleep, the
-page keeps showing the last-known session and drafts subtly dimmed with a compact
-**Reconnecting…** pill at the top instead of blanking back to **Connecting…**, and reconciles in
-place once the fresh snapshot arrives. Returning to the foreground (after any pause), coming back
-online, or restoring from the back/forward cache immediately probes the WebSocket with a
-lightweight `ping`/`pong` heartbeat (2.5 s timeout, plus a periodic 22 s idle heartbeat while
-visible) so silently dropped mobile sockets reconnect in 2–3 seconds instead of hanging. If the
-Mac took the view while the phone was away, the reconnected browser still shows **Your Mac is
-showing these sessions** with **View here**.
-
-While a browser has the view, an agent's commands on browser tabs fail, as when another machine
-views this one.
+The core supports the Mac window, paired Macs and paired browsers at the same time. Each has
+its own view, so looking at a session on one device doesn't take it away from another. They
+share the running sessions: a command typed into a shell affects that shell for everyone.
+Only a second local window replaces the first one.
 
 ### On a desktop
 
-Each paired device remembers its own layout, open panels, project tree, filters
-and focus while the core is running. It starts with your Mac's layout but without its focus
-or search text. Only the Mac's layout is saved on disk. Taking the view back restores that
-layout. Each device remembers its Project Settings tab and which tabs to return to in Session
-and IDE. The selected project, checkout, session, open tabs, pane splits and documents stay shared.
-A folder opened without adding a project stays at the Mac.
-A brief disconnect (under 60 seconds) keeps your forms and drafts if no other browser
-takes over. Unpairing removes the device’s view and drafts.
+The desktop client has its own layout, open panels, filters and keyboard focus. It doesn't
+need to switch the Mac's view to show you another session. A folder opened without adding
+a project stays at the Mac.
 
 A browser has an interface of its own over the same state as the window ([The window](#the-window)):
 the Bridge and the session list, the work column (Session · IDE · Jobs · Tools · Settings), the
@@ -5070,8 +4720,8 @@ What the browser draws itself:
   be a verified worktree listed by Git for that project. Files still uses its own selected folder.
   **Clean up…** checks eligibility, then asks you to **Confirm at your Mac**. You can confirm
   or cancel from another Mac connected as a hub, but not from the browser.
-  **Open session** on a Dry Dock can add it as a project by dock ID (`add_project` with
-  `folder_id`), without showing the host path. **Open in IDE…** opens local projects in the
+  **Open session** on a Dry Dock can add it as a project by dock ID (`project.add` with
+  `what: { kind: "dock", dock }`), without showing the host path. **Open in IDE…** opens local projects in the
   browser too. Recent folders show names only. **Choose folder…**, opening standalone folders,
   **Reveal in Finder** and adding a folder already open in the IDE stay at the Mac.
 - The open session's row menu offers **Copy path** and **Session info**. Open **Session info**
@@ -5079,7 +4729,7 @@ What the browser draws itself:
   **Copy path** and **Copy session info** include the full folder or transcript path.
   **Send to Atlas** pastes the same text into Atlas without sending the message. If the
   paste fails, the browser gets that text to copy instead.
-- In the sidebar, **Connect** an offline machine or **Take back** one in use elsewhere.
+- In the sidebar, **Connect** an offline machine.
   **Fleet** shows machine status with the session count. **Reconnect** restores a disconnected link; **Open** selects the first session on a connected machine.
   Under **Harnesses**, **Rename**, **Remove…** and **Find accounts again** work here; **Add account**,
   Antigravity’s **New profile…** and **Set as default** require the Mac.
@@ -5092,12 +4742,8 @@ What the browser draws itself:
   In Settings → Harnesses → Templates, review each tool before applying. Live links follow edits;
   pinned links keep the chosen revision. Sync updates all listed Live projects, not local overrides.
   Unlink keeps the choices as the project's own.
-- In **Atlas → Memory**, **Load more** reads another page of redacted notes.
-  With **Agent memory** on, **Edit** on an eligible note and **Create skill** in Settings
-  are available in the browser. **Saved as an agent write** means the agent safety rules
-  apply. If **Agent memory is off**, turn it on at the Mac first. A **Strict** Skills dial
-  blocks browser skill creation. A **Strict** Memory dial blocks edits to loaded notes,
-  but not notes in recall.
+- In **Atlas → Memory**, **Load more** reads another page of redacted notes. Change
+  **Agent memory** at the Mac.
 - **Settings** can rescan sessions, refresh the shell environment, reload pi tabs, restart
   Claude tabs and show jobs. System folder choosers and copying a control token stay at the Mac.
   Check **Atlas → Inbox** for all decisions waiting on you. Make those decisions on the Mac.
@@ -5106,8 +4752,7 @@ What the browser draws itself:
   *at your Mac*. The rest (answering questions and permission prompts,
   **Pause Mods**, a change's **Undo**) works from the
   browser.
-- **The view**: the browser shows **View here** / **Take Back** as in [One view at a
-  time](#one-view-at-a-time); after a reset it shows a recovery view with what went wrong.
+- After a reset, a recovery view shows what went wrong.
 
 The Sessions search and its Working, Waiting and Pinned filters are each browser's own: they narrow
 that browser's list and never the Mac's (until the core restarts). Opening or closing Atlas in a
@@ -5129,9 +4774,8 @@ navigation (**Now | Spaces | Atlas | Jobs**):
 - **Spaces** switches between **Projects** (grouped by worktree branch), **Chats** (Open and Recent
   under `~/Deckhand/chats`), and **Dry Docks** (multi-folder workspaces with folder aliases, live
   status, and read-only templates; creating a new Dry Dock stays at the Mac).
-- **Atlas** switches between **Terminal** (opens the Atlas PTY), **Unified Inbox** (inspect diffs and
-  defer; approving stays at the Mac), and **Memory** (OptMem timeline across Projects, Chats, and
-  Atlas).
+- **Atlas** switches between **Terminal**, **Unified Inbox** and **Memory**. Approvals stay at
+  the Mac.
 - **Jobs** shows today's usage, online machines, and scheduled jobs with **Last run** output and
   **Run now**.
 
@@ -5157,8 +4801,7 @@ When the tab waits for confirmation, the same row switches to **1**, **2**, **3*
 Drag to scroll. New output won’t pull you out of scrollback; tap **↓ Newest** to return to the
 bottom. Pinch or use **Actions → A− / Reset / A+** to adjust text size in this browser. The same menu
 has **Copy terminal** for the visible screen, **Select text** for the last 5,000 rows including
-scrollback, **Paste** and **Interrupt (^C)**. While another device has the view, tap **View here**
-or **Take Back** to regain control. Reconnecting alone doesn’t take the view back.
+scrollback, **Paste** and **Interrupt (^C)**.
 
 Opening or closing Atlas on a phone is that browser's own view: it never switches to or leaves Atlas
 at the Mac. When Atlas isn't running (or has never run, with pi installed), **Start Atlas** starts it
@@ -5166,31 +4809,9 @@ without taking the Mac's keyboard.
 
 ### From a terminal (Linux)
 
-A Linux machine has no window, so web access is set from a shell there, which must be an ssh
-login (`ssh localhost` at the machine's own screen). It is refused in a Deckhand tab or a program
-started from one. The binary is `~/.local/share/deckhand/core/current/deckhand-core-serve`:
-
-```sh
-deckhand-core-serve web on              # turn it on (does not ask)
-deckhand-core-serve web pair            # a pairing code
-deckhand-core-serve web list            # paired browsers, with their ids
-deckhand-core-serve web revoke ID
-deckhand-core-serve web listen 100.64.0.5:7433
-deckhand-core-serve web off
-```
-
-A program that can itself ssh into the machine (a key without a passphrase) can run these too.
-The same commands work over ssh on a Mac.
-
-### If it doesn't work
-
-- **The page doesn't load:** web access is on (Settings › Web & Machines, or `web list`), the address
-  and port are the listen address's, and no firewall blocks the port.
-- **"That code did not work":** codes last 2 minutes and work once; make a new one.
-- **The page asks for a code every time:** the browser keeps no site data (a private window, or
-  storage blocked for the site).
-- **"Deckhand's web client is not in this build of its core":** it was built without Node
-  ([DEVELOPING.md](DEVELOPING.md#the-browser-client)); release builds always have it.
+The installed core is normally `~/.local/share/deckhand/v2/core/chosen/current/deckhand-core-serve`.
+It has no `web` subcommand. The web settings above are local window commands, not shell commands.
+For a Linux machine, use [Machines](#work-on-another-machine) from a Mac.
 
 ## Updates
 
@@ -5198,7 +4819,7 @@ Deckhand checks for a newer release of itself a minute after it starts and then 
 while it runs. It asks GitHub for the latest published release of `McFalljb/deckhand` and sends
 nothing about you (only `User-Agent: Deckhand/<version>`). Pre-releases and drafts are never
 offered. If the check fails (offline, GitHub down) nothing shows; the attempt is in
-`commands.log`.
+`v2/commands.log`.
 
 **When a newer version exists**, the update bar over the work column says "Deckhand 0.5.1 is
 available":
@@ -5256,15 +4877,14 @@ build from source signed ad hoc (without the certificate, [DEVELOPING.md](DEVELO
 is a new app to macOS after every rebuild. Who may control your sessions:
 [How Deckhand runs](#how-deckhand-runs).
 
-**Release builds have no test or development switches**: no test mode, no `DECKHAND_*`
-overrides of where data and sockets live, and no token printed at start. To drive Deckhand from a
-terminal, take a token with **Copy a control token** (Settings › Safety & Agent Access, or the palette): it puts `export
-DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard (only at this Mac's own window: never another machine's nor a browser's) for `deckhand --ctl`, `deckhand api`
-(`deckhand api list`, `deckhand api describe <command>`, `deckhand api call <command> ...`, backed
-by the `list_commands` and `describe` queries), or `deckhand do <file.js>` (a sandboxed
-JavaScript file running as a capability-bounded `mod` caller with `await deck.call({type: …})`,
-`deck.args` and `deck.log`; what it returns is printed as JSON),
-which starts Deckhand Core if it isn't running.
+**Release builds** don't print a control token at startup. To use the `deckhand` CLI in a
+terminal, choose **Copy a control token** in **Settings › Safety & Agent Access** or the palette
+on this Mac. Paste the `export DECKHAND_SOCKET=… DECKHAND_TOKEN=…` line only into a shell you
+trust. Anyone with that token and access to the socket can use it.
+
+`deckhand help` lists commands. Try `deckhand state` to see what's open. Most commands take a
+group and an action, as in `deckhand memory search`. For several steps, `deckhand do <file.js>`
+runs JavaScript under your token, limited further by `--cap` ([Mods and capabilities](#mods-and-capabilities)).
 
 **Settings › Notifications, Keys & Updates › Updates** shows the version and where
 the update stands (**Up to date**, **Checking…**, **Update available**, **Downloading…**, **Ready
@@ -5278,96 +4898,84 @@ from there). A development build (`build/Deckhand.app`) does not check for updat
 **Check for Updates…** is in the Deckhand menu and the palette; it checks now, whatever the
 setting. **Check for updates automatically** (Settings › Notifications, Keys & Updates › Updates, or the palette) turns the daily check
 off. Your choices (the setting, the skipped version, the last check's time) are in
-`<data dir>/update.json`.
+`<data dir>/v2/core.db`.
 
 **To update by hand**, quit Deckhand with **Quit Deckhand and Stop All Sessions…** (this stops
 your sessions, which the in-app update keeps), then install again as in
 [Installing](#installing): the install script replaces `Deckhand.app` where it is, or replace it
 yourself with a downloaded copy.
 
-Agents (Atlas, pi tabs) can see whether an update is available (`get_state`), but cannot check,
+Agents (Atlas, pi tabs) can see whether an update is available (`state.get`), but cannot check,
 download or install one: only you can.
+
+### Switching from v1 and going back
+
+The switch to v2 imports a copy of your old data into `v2/` rather than editing the v1 store.
+Deckhand records the switch in `v2-switch.json` and keeps backups under `backups/`. Don't run
+both versions at once. Save your work before switching: stopping the holder ends live sessions.
+
+**Go back** is different from **Use previous core**. Going back to v1 leaves the v2 store in
+place and restores the harness profiles changed by the switch, without overwriting later edits.
+Changes you made in v2 aren't copied back to v1.
+
+When you return, jobs and services wait until you choose which copy to use:
+
+- **Take over from v1** imports the current v1 data again and keeps the previous v2 folder as
+  `v2.kept-<generation>/`. This is the default after going back.
+- **Keep v2** uses the v2 copy you left. Changes you made in v1 won't appear there.
+
+Deckhand doesn't merge the two histories. It does carry over the record of forgotten notes so
+they don't come back with an import.
 
 ### From pi-desk to Deckhand
 
-pi-desk is now Deckhand. pi-desk 0.1.x does not update itself to Deckhand: install it fresh. Quit
-pi-desk first (the two must not run at the same time), delete `pi-desk.app`, then
-[install Deckhand](#installing) (the install script reminds you if `pi-desk.app` is still there).
-Your projects, sessions, settings, Atlas, jobs and Claude accounts carry over. While pi-desk
-runs, Deckhand does not start: it says so and quits.
-
-**Old names that still work.** From 0.2.0 everything is named Deckhand, and the old names keep
-working, so your data and setup carry over and nothing you rely on breaks:
-
-- the data dir: the release that changes the bundle id moves `~/Library/Application
-  Support/pi-desk` to `…/Deckhand` the first time it starts (even with sessions running), and
-  leaves a link `pi-desk` → `Deckhand` in its place, so kept tabs and an older Deckhand still find
-  it (see [Where it lives](#where-it-lives));
-- the environment variables Deckhand sets in Claude tabs, app tabs and job runs are set under both
-  names, `DECKHAND_*` and the old `PI_DESK_*`, for three releases after 0.2.0; `DECKHAND_GUI_LAUNCH` and
-  `DECKHAND_CEF_SHARED_TEXTURE` are read under their old names too;
-- the `pi-desk` command in Claude tabs, an alias of `deckhand`;
-- the project file: `.deckhand/apps.json`, or `.pi-desk/apps.json` if that is the one you have
-  (Deckhand never moves it: `git mv` it when you like);
-- your main folder, wherever it is (`~/pi-desk` stays `~/pi-desk`).
-
-The app's bundle id was `dev.pi-desk.app` through 0.25.0; this release changes it to
-`dev.deckhand.app`, and macOS then asks once more, one time only, for notifications and privacy
-grants (folder access, camera, microphone: see [Updates](#updates)). Install it with Restart to
-update and your sessions carry over as usual. If you install it by hand (a DMG, Homebrew) while
-the earlier version's background core still runs, that core does not accept the new window:
-Deckhand asks once to **Restart Background Core**, which stops it cleanly (held sessions keep
-running; running jobs stop) and starts the new one, which picks them up. Not Now offers what it did before: run the
-sessions in Deckhand itself, or Quit. Deckhand 0.1.6 and older
-cannot take that update: update to 0.2.0 first, or install again by hand. Going back to an older
-release still works: it is still Deckhand to the updater, and reads the moved data dir through
-the link.
+Deckhand used to be called pi-desk. Its app identifier changed from `dev.pi-desk.app` to
+`dev.deckhand.app`, so macOS may ask again for notifications and folder access. Use `deckhand`
+in your terminal and `.deckhand/apps.json` for a project's app list. If your list still lives
+under the old name, move it to that path first.
 
 ## Your data
 
 ### Where it lives
 
-Deckhand's data dir is `~/Library/Application Support/Deckhand` on macOS (Linux:
-`~/.local/share/deckhand`; a release build always uses this one; a development build can move it,
-docs/DEVELOPING.md). On macOS, an install from before the rename has its `~/Library/Application
-Support/pi-desk` moved there at the first start after the bundle id change, with a link left at
-the old place ([From pi-desk to Deckhand](#from-pi-desk-to-deckhand)); Linux keeps
-`~/.local/share/pi-desk` if that is where its data is. It is private
-to you (`0700`), and its files are `0600`:
+The data folder is normally `~/Library/Application Support/Deckhand` on macOS and
+`~/.local/share/deckhand` on Linux. The paths below start there unless noted.
 
-| File | What |
+| File or folder | What it holds |
 |---|---|
-| `workspace.json` | open sessions, tabs, projects you added, pins, hidden rows, sort, layout and settings |
-| `session-titles.tsv` | a cache of session titles, so start-up does not reread every session |
-| `commands.log` | every command run, one JSON line each, rotated at 10 MB (`commands.log.1`, `.2`) |
-| `atlas/ATLAS.md` | Atlas's prompt (yours to edit) until a main folder is set; then the fallback |
-| `atlas/GUIDE.md` | this guide, rewritten by Deckhand on start (do not edit) |
-| `home/` | Atlas's own pi sessions |
-| `jobs/<id>/` | each job's state, its runs (`runs/`) and pi's sessions of them (`sessions/`) |
-| `jobs/scheduler.log` | what the scheduler did: runs started, skipped and why |
-| `update.json` | [updates](#updates): the setting, a skipped version, when it last checked |
-| `usage-salt` | a random key of this Mac's own, for the one-way hash of a Codex account's id ([Usage](#usage)) |
-| `core/`, `run/` | Deckhand Core and the session holder: the installed cores, the sockets and their logs; PERSISTENCE.md has these and the other files |
-| `updates/` | an update being downloaded and checked (removed afterwards) |
+| `v2/core.db` | projects, sessions, tabs, titles, layout, settings, memory notes and timelines, change history, update choices, usage numbers and salt, paired browsers and push subscriptions |
+| `v2/commands.log` | events, one JSON line each; at 10 MiB Deckhand starts a new log and keeps two old ones |
+| `v2/core/` | installed versions of Deckhand Core and the choice of which to run |
+| `v2/recovery/` | recovery copies of unsaved editor files |
+| `v2/jobs/runs/<job>/<run>/` | job reports and step output |
+| `atlas/` | Atlas's fallback prompt and the copy of this guide it reads |
+| `home/` | Atlas's own working folder when the main folder isn't available |
+| `plugins/` | source folders for your [mods](#mods-and-capabilities) |
+| `v2/packages/` | approved copies of plugins, by id and hash |
+| `services/` | service definitions and logs |
+| `v2-switch.json`, `backups/` | the [switch from v1](#switching-from-v1-and-going-back) and its backups |
+| `run/v2/core.sock` | the core's control socket |
+| `run/v2/core.log`, `run/v2/holder.log` | what Deckhand Core and the session holder print |
+
+On Linux, `run/` is under `~/.local/state/deckhand/`, not the data folder.
 
 Elsewhere:
 
 - **pi's sessions** stay in pi's store, `~/.pi/agent/sessions`. Deckhand reads them; it never
   writes or deletes them (closing a session keeps its file).
-- **Your folders**: notes, jobs, memory, Atlas's prompt and chats live in the main folder (see
-  below). These are yours: Deckhand's data dir above is machine-only state.
-- **Chats** run in the chats folder; their sessions are in pi's store like any other.
-- The control socket is `run/core.sock` in the data dir, in a private folder.
+- **Your folders**: keep your main folder and any custom folders with your backups. Job notes,
+  Atlas's prompt and chat instructions live there, not in the database.
+- **Chats** run in the chats folder; their pi sessions are in pi's store like any other.
 
 ### Your folders
 
-One **main folder** holds everything that is yours (new users: `~/Deckhand`; set it up in the
-[first run](#the-first-run) sheet). Its standard subfolders:
+Choose a **main folder** in the [first run](#the-first-run) sheet (new users: `~/Deckhand`).
+Its standard subfolders:
 
 | Folder | What |
 |---|---|
 | `jobs/` | Atlas's job notes (see [Jobs](#jobs)) |
-| `memory/` | shared [agent memory](#atlas--jobs) notes |
+| `memory/` | may contain older Markdown notes; v2 keeps [agent memory](#atlas--jobs) in `v2/core.db` |
 | `atlas/` | Atlas's prompt `ATLAS.md` and `HEARTBEAT.md` |
 | `chats/` | where chats run, with their `AGENTS.md` (chat instructions) |
 
@@ -5398,28 +5006,28 @@ One **main folder** holds everything that is yours (new users: `~/Deckhand`; set
 
 ### What is stored about your sessions
 
-- `session-titles.tsv` holds, per session file: its path, size, the name you gave it, and the
-  **first 200 bytes of your first message** (used as the title). It never holds the rest of a
-  session.
-- `workspace.json` holds session ids and folders, never their content, tokens or typed text.
-- `commands.log` holds commands with paths, project names and session titles; the text of
-  prompts and pasted text is replaced with `<redacted N bytes>`.
+- `v2/core.db` includes session ids, folders, titles and searchable material from conversations.
+  Treat it as private, like the original transcripts.
+- `v2/commands.log` records activity without the text of your prompts or pastes. A service's
+  own logs can include anything its program prints.
 
 ### Privacy
 
 - Deckhand never shows, opens or logs credential files (coding agents' sign-ins and state,
   secret-looking names in pi's folder: [Editor tabs](#editor-tabs)), not on the Settings page, in the Files tab's editor, or to Atlas.
-- Connection tokens for the control socket are never logged or saved.
-- Deckhand's only network call of its own is the [update check](#updates) (and the download
-  you start with **Update**), to GitHub. Only pi (and its extensions) talk to model providers.
+- Don't share the control token you copy from Settings or a terminal that has it set.
+- Deckhand contacts GitHub for [updates](#updates) and release downloads. [Machines](#machines)
+  uses SSH for setup and direct QUIC or TCP connections on port `7434` for paired machines.
+  With Web Push enabled and a subscription in place, Deckhand sends encrypted notifications
+  to the browser's push service. [Browser pairing isn't available in v2 yet](#deckhand-in-a-browser).
+- Your agents, extensions, browser tabs and services can make their own network requests.
 
 ### Backups
 
-To back up Deckhand, copy the data dir (after **Quit Deckhand and Stop All Sessions…**) and `~/.pi/agent` (pi's sessions and
-settings). Your projects are your own folders. Deckhand itself keeps:
-`workspace.json.bak-<time>` when you start with `--fresh`, `workspace.json.bad-<time>` when the
-saved workspace could not be read, and `atlas/ATLAS.md.bak-<date>` when a newer starter replaced
-an unedited prompt.
+Save your work and choose **Quit Deckhand and Stop All Sessions…** before copying the whole
+data folder, including `v2/`. Back up your main folder, custom folders, projects and the agents'
+own settings and sessions separately (for pi, `~/.pi/agent`). The backups made when
+[switching from v1](#switching-from-v1-and-going-back) don't replace a regular backup.
 
 ## Troubleshooting
 
@@ -5438,8 +5046,8 @@ from the list: pi resumes it from its file.
 
 **A pi tab says "[process exited: …]".** Its pi ended: the line says the exit code or the
 signal that stopped it, and its output above it says why. Click the bar's **Restart** (or
-**Restart with model…**) or open the session again. `commands.log` records it (`tab_exited` with
-`exit`).
+**Restart with model…**) or open the session again. Check `v2/commands.log` for activity
+around the time it stopped.
 
 **Where Deckhand's environment comes from.** Started from a terminal, Deckhand and everything it
 starts use that terminal's environment, unchanged. Started from the Dock, Finder, Spotlight or
@@ -5478,45 +5086,33 @@ to close it.
 whose program exited before it reported its conversation id is not saved. Start it again.
 
 **A Linux machine's core runs outside its unit.** A `systemctl --user stop` or `restart` of
-`deckhand-core` in the middle of an update can leave the new core running outside the unit until
+`deckhand-core-v2.service` in the middle of an update can leave the new core running outside the unit until
 it is stopped once. No sessions are lost.
 
 ### Diagnose a slow window
 
-`deckhand diagnostics` in Terminal ranks the slowest operations recorded on this Mac. If the command
-isn't on your path, use:
-
-```sh
-/Applications/Deckhand.app/Contents/MacOS/deckhand-cli diagnostics
-```
-
-It reads `run/diagnostics.log` and its previous copy (`.1`), also when the core is offline. The
-window does not write that log since Deckhand 2.0, so the report covers what an older version
-recorded; **No local diagnostics yet** means there is nothing. Diagnostics never send data off the
-Mac or record prompts, command arguments, document contents or raw error messages.
+`deckhand diagnostics` isn't available in v2 yet. Note what you were doing and when the
+window slowed down. Check the logs below for errors or repeated reconnects at that time.
 
 ### Find logs and recover the window
 
-**Where are the logs?** `commands.log` in the data dir (every command and its result), and
-`run/core.log` and `run/holder.log` (what Deckhand Core and the session holder print).
-When a window, a
-browser or another machine's link to the core ends, `core.log` says which one (its pid, or a
-browser's name and device), whether the core or the other side closed it, and why. A pi
-session's own logs are pi's.
+**Where are the logs?** Look in the [data folder](#where-it-lives) for `v2/commands.log`
+(activity), `run/v2/core.log` (Deckhand Core) and `run/v2/holder.log` (the session holder).
+On Linux, look for `run/v2/` under `~/.local/state/deckhand/`. A core started by systemd
+may write to the journal instead: `journalctl --user -u deckhand-core-v2.service`.
+A pi session's own logs are pi's.
 
 **Deckhand says it can't start its background core.** The message says why. **Use Previous Core**
 goes back to the core from before the last update ([How Deckhand runs](#how-deckhand-runs)).
-`run/core.log` has the details.
+`run/v2/core.log` has the details.
 
-**Deckhand says another process holds `core.lock` or `instance.lock`.** The message names the
-process (its pid and program). When it is a Deckhand process left over after its app quit (an
-older Deckhand's child that hung before it could start its program, and kept the lock), Deckhand
-offers **End It and Start**. Anything else, quit it yourself (Activity Monitor), then open
-Deckhand again.
+**Deckhand says another process holds a lock.** The core locks the `v2/` data folder and the
+holder locks `run/v2/`. Don't delete either folder. Check whether another copy of Deckhand
+is running. Save your work and quit that copy with **Quit Deckhand and Stop All Sessions…**
+before trying again.
 
-**To reset the layout**, start Deckhand with `--fresh` (`build/deckhand --fresh`): it starts with
-nothing open and keeps the old workspace as `workspace.json.bak-<time>`. To reset just one
-column's width, double-click its edge.
+**To reset a column's width**, double-click its edge. The old `--fresh` flag has no effect
+in v2. It doesn't reset the layout or make a backup.
 
 ## All shortcuts
 
@@ -5764,7 +5360,7 @@ Everything ⌘K can run, and after these your open sessions by name. One that do
 | Add a machine… |  | the form in the [Machines window](#work-on-another-machine) (machines off: the button there that turns them on) |
 | Machines settings… |  | the [Machines window](#work-on-another-machine) |
 | Connect to, Log in to, Remove machine |  | a row for each machine, by its name, with what it needs now; logging in and removal ask first |
-| Open web page on, Add folder on |  | a row for each online machine: a port, or a folder there |
+| Open web page on, Add folder on |  | add a folder on an online machine; opening a remote web page isn’t available in v2 yet |
 | Inspect app boxes |  | the app tab's **Inspect**: its boxes and their labels over it |
 | Close tab | ⌘W | close the current (non-pi) tab |
 | Restart session |  | stop and respawn the session's agent process fresh on the same conversation (asks if busy or unsaved) |
@@ -5843,7 +5439,7 @@ Everything ⌘K can run, and after these your open sessions by name. One that do
 | Tidy project list |  | on or off: see [A tidy project list](#a-tidy-project-list) |
 | Keep sessions running when Deckhand quits |  | on by default: on or off (Settings › Sessions & Files) |
 | Machines over SSH |  | on by default: on or off; see [Settings › Web & Machines](#machines) |
-| Copy a control token |  | `export DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard, for `deckhand --ctl` ([Updates](#updates)) |
+| Copy a control token |  | `export DECKHAND_SOCKET=… DECKHAND_TOKEN=…` on the clipboard, for the `deckhand` CLI and `deckhand do` ([Updates](#updates)) |
 | Use previous core |  | a background core only: hand the sessions to the core from before the last update |
 | Restart session holder |  | development builds only, with a session holder running: upgrade it in place to the holder you built |
 | Reload all pi tabs |  | `/reload` every idle pi tab, busy ones once idle ([Hot reload](#hot-reload)) |
@@ -5965,73 +5561,65 @@ Five more [plugin examples](../examples/plugins/) show what to review before you
 - **Lazygit** declares a terminal pane and a commit-hash pattern. **Open in a shell** puts
   `lazygit` in a new shell. Check the command and press Return to run your installed copy.
 
-Deckhand isolates mods and scripted runs (`deckhand do`) behind a dedicated `mod` caller identity
-with ephemeral, in-memory per-mod tokens (never written to `tokens.json`) and an explicit
-capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`, `file_write`,
-`network`, `harness_overlay`, `exec`).
+### What's in a plugin
 
-- **What a mod is:** a folder `<data dir>/mods/<id>/` with `mod.toml`, and any of: `worker/main.js`,
-  JavaScript that runs without a window; `ui/main.js` and other `ui/**/*.js` files, for Deckhand's
-  window; and panes in `mod.toml`. The version you approve is all of these files: a change to any of them on disk stops the
-  mod's window parts at once and asks again, and the worker goes on running what you approved.
-- **What a worker can do:** the JavaScript language and `deck.*`, nothing else: no files, no
-  network, no `import`, no `eval`. `deck.on(event, handler)` and `deck.action(name, handler)` (while
-  it loads), `deck.exec`, `deck.call({type: …})`, `deck.state()`, `deck.ui.input` and `deck.ui.pick`
-  (the answer, or `null`), `deck.toast` and `deck.log`; those that ask Deckhand return promises. A
-  load or an event may use 16 MiB of memory and 5 seconds, waiting for your answer aside; more is
-  an error, and three errors in a row turn the mod off, whatever capabilities it has.
-- **What `mod.toml` can add**, each shown with the version you approve:
-  `[[actions]]` (`id`, `label`, `shortcut`?, `description`?, `handler`?: the worker's `deck.action`
-  name, the id by default); `[[events]]` (`match`: the only events the worker may listen to, such as
-  `tab.*`; needs `read_state`); `[[panes]]` (`id`, `title`, `placement`: `split`, `tab` or `modal`,
-  and `kind`: `gpui` with `entry = "ui/…js"`, which needs `display`, or `command` with `command`,
-  `args`? and `cwd`?, which needs `exec`, as it can run anything); `[[link_handlers]]` (`id`, `pattern`: a regular
-  expression without look-around or backreferences, and the `action` or `pane` of this mod it opens).
-- **Hard ceiling:** user-only and internal commands (such as safety settings, permission modes,
-  web access, pairing, control tokens, remote machines, and model selection) are never grantable
-  to a `mod` caller, even with every capability enabled.
-- **Scoped discovery & high-trust capabilities:** `list_commands` and `describe` for a `mod`
-  caller show only the commands permitted by that mod's granted capabilities, and event
-  subscriptions (`subscribe`) require `read_state`. Grant high-trust capabilities with care:
-  `send_text` can type into shell tabs, `file_write` includes `job_create`, and `read_state`
-  includes cross-project `memory_search` / `memory_open` (strictly single-account; `all_accounts`
-  is always refused).
-- **A mod acts as itself:** UI actions exposed by a mod dispatch `mod.action` (user-only, never
-  an arbitrary core command under `ui` authority), and mod-namespaced commands use
-  `mod.<mod_id>.<action>` (`mod.command`, isolated to the calling mod's own `mod_id`) with
-  default redaction of `args` to `args_bytes` in logs and events.
-- **Running commands (`exec`):** an approved mod with `exec` can run any command on this Mac,
-  with no list of allowed programs: approving it is trusting it. `await deck.exec("git",
-  ["fetch"], {cwd, stdin, env, timeout_s})` runs the program directly and `deck.exec("git fetch |
-  tail -1", {…})` a line through your login shell (`mod_exec`), in `cwd` (default: your home folder)
-  with the PATH jobs use plus the mod's `env`. The promise resolves when
-  the command ends, whatever its exit code, with `code`, `signal`, `timed_out`, `cancelled`, `truncated`, `stdout`,
-  `stderr` and `duration_ms` (the `mod.exec.done` event, which only that mod receives; it needs no
-  `read_state`); `mod_exec_status` and `mod_exec_cancel` look at or stop one. The wait
-  is not counted in a handler's 5 seconds; a worker cannot wait for a command while it loads. The limits exist only so a stuck command
-  cannot hold Deckhand up: at most 4 run at once per mod (more wait their turn), a command is
-  stopped after `timeout_s` (10 minutes unless the mod says otherwise, at most 24 hours), its
-  output is kept up to 1 MiB per stream, and it is stopped with its mod (disabled, unloaded, any
-  mod host restart) or when Deckhand quits. A running or waiting command keeps a Deckhand with no
-  window from closing for being idle, so a mod that runs commands more often than every 10 minutes
-  keeps Deckhand's background core running. If Deckhand crashes, its next start stops the
-  commands left running, but only a command whose first process is still alive: what it left
-  behind after that process exited, or what left its process group, is not stopped. Each run is
-  one line in the command log: the mod, the command (secrets redacted), the folder, the exit and
-  how long it took, and `killed: the core quit` for one that Deckhand's quit stopped; never its
-  output. A command that times out does not count as one of the mod's errors. Example:
-  [`examples/mods/git-fetch-all`](../examples/mods/git-fetch-all/) (palette: **Git fetch all
-  projects**, results in a panel).
-- **A mod's card (`icon`, `open`):** `mod.toml` may name the card's `icon` (one of Deckhand's
-  icon names, such as `clock`, `bell`, `file_shell`, `anchor` or `file_package`, the default; not a status
-  mark, a coding agent's logo or Deckhand's own) and what a click on the card does, `open`:
-  `details` (the default), `action:<id>` (runs that palette action of the mod, as the mod),
-  `service:<name>` (not available yet: opens the details) or `url:<address>`, a page on this Mac
-  only: `http` or `https`, the host `localhost`, `127.0.0.1` or `[::1]`, and a port from 1024 to
-  65535 (`url:http://127.0.0.1:8787/prs`). Any other value is an error in `mod.toml`. Both are
-  part of the version you approve. The click is yours (`mod_open`, user only): a mod never clicks
-  a card or opens details (`set_page_detail`), Deckhand writes what the card says a click does,
-  and the browser tab it opens says which mod opened it.
+The [Mods page](#the-mods-page) lists plugins from `<data dir>/plugins/<id>/`. Each has a
+`plugin.toml` with its `id`, `name`, `version`, `api` and `capabilities`. Check those and the
+files that go with them before approving. Deckhand keeps the approved copy under
+`<data dir>/v2/packages/<id>/<hash>/`. An edit to the source isn't an edit to that copy.
+
+- `[[actions]]` adds palette actions. `[[events]]` names events for the worker to hear.
+  `[[link_handlers]]` matches text to an action or pane.
+- `[[panes]]` adds a `panel` with a JavaScript entry or a `terminal` with a command.
+  `[[themes]]` and `[[layouts]]` offer looks. `[[panel_overrides]]` asks to put a pane in a
+  built-in slot. You choose whether to use it.
+- `[[services]]` declares [services](#services). `background = true` at the top level keeps
+  Deckhand Core running without a window while the plugin is active.
+- `icon` and `open` describe the card. **Open** (`plugin.open`) can show details, run a
+  declared action or open a local URL. A `service:` target shows details instead; it doesn't
+  open the service yet. `view.page_detail` selects details on a page. Choosing a plugin action
+  (`plugin.action`) doesn't give the worker your permissions.
+
+### What you're approving
+
+| Capability | What the plugin can do |
+|---|---|
+| `display` | Show actions, bars, styles and panels |
+| `read_state` | Read desk state and events, and search and open memory (`memory.search`, `memory.open`) |
+| `focus` | Change what you're looking at |
+| `send_text` | Send messages or type into tabs, including shells |
+| `run_process` | Open sessions and tabs or start jobs |
+| `file_write` | Change files and create jobs |
+| `network` | Open, read and use browser pages |
+| `harness_rules` | Propose setup rules for coding agents |
+| `exec` | Run any command on this machine |
+| `service` | Keep a program running as a service |
+| `ui_override` | Put a panel in an approved built-in slot |
+
+The last three require approval for each version, even on Free. Grant `exec` only to code you
+trust as yourself. A plugin can't approve itself, change your permissions or pair another device
+through Deckhand's commands.
+
+### Workers and scripts
+
+A worker in `worker/main.js` uses `deck.on` and `deck.action` for events and actions. It can
+request commands with `deck.call`, read state with `deck.state`, and use `deck.log` and
+`deck.toast`. `deck.store.get` and `deck.store.set` read and write the plugin's own values.
+`deck.ui.input`, `deck.ui.pick` and `deck.ui.confirm` ask you a question. `deck.bar.set` and
+`deck.bar.remove` manage bars; `deck.style.set` and `deck.style.clear` change row styles.
+Each request is checked against the plugin's permissions.
+
+With `exec`, `await deck.exec("git", ["fetch"])` runs a program directly. A command line
+instead of a program and argument list runs through the shell. The command is `plugin.exec`;
+the worker gets `plugin.exec_done` when it ends. `plugin.exec_status` and `plugin.exec_cancel`
+check or stop a run. See [Git Fetch All Projects](../examples/plugins/git-fetch-all/).
+
+**For a one-off script**, `deckhand do <file.js>` runs JavaScript, not Lua. It uses the
+[calling terminal's token](#updates), not a plugin's. `--cap` limits it further; without that
+flag it gets at most `display`, `read_state` and `focus`. You can't request `exec`, `service`
+or `ui_override`. Set limits with `--timeout-ms`, `--max-memory-mb` and `--max-steps`.
+Arguments after `--` are in `deck.args`. The result is printed as JSON; `deck.log` goes to
+standard error. Run `deckhand do --help` for the options.
 
 ### Change the window
 
@@ -6045,9 +5633,8 @@ in `ui` in the data dir (`~/Library/Application Support/Deckhand/ui/`):
 - `panels/<name>/`: a panel in JavaScript, new or in place of one of Deckhand's.
 
 Save a file and the window has it at once. When a file is wrong, the window keeps what it had and
-writes why beside it, as `<name>.error`. `deckhand check` reads every file and says what is wrong;
-`deckhand shot out.png` draws the window to a picture. If a change leaves nothing to see or press,
-**⌃⌥⇧Esc** goes back to the shipped layout and shortcuts until the next save.
+writes why beside it, as `<name>.error`. If a change leaves nothing to see or press, **⌃⌥⇧Esc**
+goes back to the shipped layout and shortcuts until the next save.
 
 You can ask an agent to do it: Deckhand keeps an `AGENTS.md` in that folder that explains the files,
 beside the types of everything a panel can use. **Edit UI…** in the palette opens the kit gallery,
@@ -6055,16 +5642,26 @@ every control in its states and in the look in use. A mod can add panes too (`[[
 in a runtime of its own and without your permissions. Deckhand draws approvals, confirmations and
 the labels that say where something comes from itself, above every panel and mod: none can cover or
 answer them. The reference is [UI-API.md](UI-API.md); the examples are in
-[`examples/mods`](../examples/mods/).
+[`examples/plugins`](../examples/plugins/).
 
 ## Peer messaging
 
-Live local agent tabs (**pi**, **Antigravity-in-pi**, **Claude Code**, **Codex** with hooks/MCP, and **Copilot**) can discover each other and exchange messages without sharing chat history. Peer messaging works within the same project (including sibling git worktrees) and across **Linked projects**, and follows Deckhand's single **Strict | Balanced | Free** permission level (under **Strict**, incoming peer messages park for user approval; under **Balanced** and **Free**, they deliver automatically when the target tab is ready; per-tab mute is always respected). Same-harness Claude Code or Codex tabs on different named accounts stay isolated from each other.
+Live agent tabs can exchange messages without sharing their chat histories. The agent's
+**Reach** and **Message other agents** rules determine who it can write to and when Deckhand
+asks you first. In the tab's menu, choose **Mute peer messages** or **Unmute peer messages**
+(`agent.mute`). Only you at the Mac can mute a tab, **Approve** a waiting message or **Drop** it.
 
-- **pi and Antigravity-in-pi (`peer` tool):** One multiplexed `peer` tool supports `action: "list" | "send" | "ask" | "wait" | "reply" | "cancel" | "pending" | "read"` (exposed directly to Antigravity-in-pi via the `deckhand-pi` MCP bridge, alongside the bundled `peer` skill). `ask` returns an `ask_id` immediately without blocking; replies arrive automatically as a `peer.reply` follow-up wakeup, or can be awaited with `wait` (`timeout_s` up to 300 s, default 30 s). Incoming messages arrive as `/compact`-safe `deckhand-peer` follow-up messages, verified against the active session id and deduplicated by `mail_id`.
-- **Codex and Copilot (MCP tools):** Deckhand's MCP server exposes two tools — `peer_read` (`readOnlyHint: true`, actions `list`, `pending`, `read`, `wait` with `timeout_s <= 60`) and `peer_write` (`readOnlyHint: false`, actions `send`, `ask`, `reply`, `cancel`).
-- **Claude Code (`deckhand peer` CLI):** Run `deckhand peer list`, `send`, `ask`, `wait` (`--timeout` clamped to `<= 60` s), `reply`, `cancel`, `pending`, or `read`. Raw `deckhand api call peer_*` is refused so every peer payload stays curated and fenced.
-- **Safety:** Every peer body is capped at 16 KB UTF-8, stripped of control/bidi characters, and wrapped in an adaptive backtick fence as untrusted data. Claude Code, Codex, and Copilot tabs receive only a fixed ASCII wake-up nudge in the terminal and pull the fenced payload via `peer_read` / `deckhand peer read`. Wait cycles are rejected immediately on `ask`, and queued mail or active asks purge automatically if a tab exits or switches sessions (`/new`, `/clear`, `/resume`).
+Agents use the commands their profile allows through Deckhand's MCP server or the `deckhand`
+CLI. For example, from an agent's terminal:
+
+1. `deckhand agent list` (`agent.list`) shows the agents it can reach.
+2. `deckhand agent send agt_5 'Which port does the server use?' --wake --expects-reply`
+   (`agent.send`) asks for a reply and starts a turn if the recipient is idle. Substitute the
+   id from the list. Use the returned message id with `wait`, for example `deckhand wait --mail mail_3`.
+3. `deckhand agent inbox` (`agent.inbox`) lists incoming messages. Give it a message id to
+   read the text. Reading the whole message marks it read.
+4. `deckhand agent reply mail_3 'Port 3000.'` (`agent.reply`) answers the message. Use the
+   id from the inbox.
 
 ## Coming soon
 

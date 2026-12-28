@@ -2,6 +2,8 @@
 //! runs the lazy R2 QUIC/TCP listener only while enabled and reachable with authorized peers,
 //! and pumps authenticated control frames to the writer alongside R7 pairing probes.
 
+mod outbound;
+
 use std::{
     fs::File,
     io,
@@ -181,6 +183,14 @@ impl Pump {
                 bytes = next;
             }
         };
+        // The initiating viewer chooses the heartbeat cadence in both directions.
+        let mut cadence = self.link.monitor();
+        let follow = async {
+            while let Some(fast) = cadence.changed().await {
+                cadence.viewer(fast);
+            }
+            std::future::pending::<()>().await;
+        };
         let mut changes = auth.clone();
         let until_closed = async {
             let probe = tokio::select! {
@@ -204,6 +214,7 @@ impl Pump {
             biased;
             _ = changes.wait_for(|now| !now.still_valid(&accepted, &key)) => {}
             _ = until_closed => {}
+            _ = follow => {}
         }
     }
 }
@@ -216,6 +227,7 @@ struct EdgeState {
     shutting_down: bool,
     accepted: u64,
     incoming: Vec<Mailbox>,
+    starts: Option<mpsc::Sender<outbound::Start>>,
     start_failures: u32,
     next_start_retry: Option<Instant>,
     retry_min: Duration,
@@ -271,6 +283,7 @@ impl MachineEdge {
                 shutting_down: false,
                 accepted: 0,
                 incoming: vec![],
+                starts: None,
                 start_failures: 0,
                 next_start_retry: None,
                 retry_min: START_RETRY_MIN,
@@ -310,7 +323,7 @@ impl MachineEdge {
         self.bound_addr().is_some()
     }
 
-    /// True while the lazy edge listener thread is running.
+    /// True while incoming or outgoing machine links need the edge thread.
     pub fn has_worker(&self) -> bool {
         self.state.lock().unwrap().running
     }
@@ -419,11 +432,15 @@ impl MachineEdge {
         state.worker_gen = epoch;
         state.running = true;
         let edge = self.clone();
+        let (send, starts) = mpsc::channel(records::MACHINES_MAX);
         match thread::Builder::new().name("machine-edge".into()).spawn(move || {
             let old = prev_for_thread.lock().unwrap().take();
-            edge.run_listener(epoch, old);
+            edge.run_edge(epoch, old, starts);
         }) {
-            Ok(handle) => state.worker = Some(handle),
+            Ok(handle) => {
+                state.starts = Some(send);
+                state.worker = Some(handle);
+            }
             Err(_) => {
                 state.running = false;
                 state.worker = prev.lock().unwrap().take();
@@ -447,7 +464,7 @@ impl MachineEdge {
         self.notify.notify_all();
     }
 
-    /// Stop the listener, revoke all active links and in-flight handshakes, and join the edge thread.
+    /// Stop the runtime, revoke all active links and in-flight handshakes, and join the edge thread.
     pub fn shutdown(&self) {
         self.stopped.store(true, Ordering::Release);
         let worker = {
@@ -478,7 +495,7 @@ impl MachineEdge {
         tokio::runtime::Builder::new_current_thread().enable_all().build()
     }
 
-    fn run_listener(self: Arc<Self>, epoch: u64, prev: Option<thread::JoinHandle<()>>) {
+    fn run_edge(self: Arc<Self>, epoch: u64, prev: Option<thread::JoinHandle<()>>, starts: mpsc::Receiver<outbound::Start>) {
         struct Cleanup<'a>(&'a MachineEdge, u64);
         impl Drop for Cleanup<'_> {
             fn drop(&mut self) {
@@ -504,8 +521,12 @@ impl MachineEdge {
                 rt
             }
             Err(_) => {
+                drop(starts);
                 let mut state = self.state.lock().unwrap();
                 if state.worker_gen == epoch {
+                    if let Some(waker) = &state.waker {
+                        waker.wake();
+                    }
                     state.bound = None;
                     state.running = false;
                     if !state.shutting_down && !self.authorized.borrow().is_empty() {
@@ -517,7 +538,7 @@ impl MachineEdge {
                 return;
             }
         };
-        rt.block_on(self.listener_loop());
+        rt.block_on(self.runtime(starts));
     }
 
     async fn listener_loop(&self) {
@@ -531,7 +552,6 @@ impl MachineEdge {
                 if !state.shutting_down && !self.authorized.borrow().is_empty() {
                     continue;
                 }
-                state.running = false;
                 self.notify.notify_all();
                 return;
             }
@@ -765,11 +785,12 @@ impl crate::machines::Edge for MachineEdge {
 pub struct Runner {
     edge: Arc<MachineEdge>,
     last: AuthSnapshot,
+    outgoing: outbound::Outgoing,
 }
 
 impl Runner {
     pub fn new(edge: Arc<MachineEdge>) -> Self {
-        Self { edge, last: AuthSnapshot::default() }
+        Self { edge, last: AuthSnapshot::default(), outgoing: outbound::Outgoing::default() }
     }
 
     pub fn set_waker(&self, waker: Waker) {

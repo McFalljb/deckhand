@@ -1,0 +1,509 @@
+//! Outgoing machine clients. The network owns the sockets; the writer alone owns Dial and ConnGen.
+
+use super::{CONTROL_CHUNK, Dialer, Identity, Link, MachineEdge, MachineId, Model, PublicKey, Runner, Waker, client_bind, quic, records, sanitize_targets};
+use deckhand_core::engine::{
+    Broken, Core,
+    io::Sent,
+    outbox::{Next, Outbox, Sending},
+};
+use deckhand_holder_wire::Moment;
+use deckhand_protocol::{
+    caller::Caller,
+    frame::Frame,
+    hello::write_hello,
+    limits::FRAME_BYTES_MAX,
+    message::{ClientMessage, CoreMessage, FromCore, read_core, write},
+    version::PROTOCOL,
+    view::MachineState,
+};
+use records::{ConnGen, Dial, LinkEffect};
+use std::{
+    collections::BTreeMap,
+    io,
+    net::SocketAddr,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::{mpsc, oneshot},
+    task::JoinSet,
+};
+
+pub(super) struct Start {
+    peer: PublicKey,
+    targets: Vec<SocketAddr>,
+    offers: mpsc::Sender<Control>,
+    waker: Waker,
+}
+
+impl MachineEdge {
+    fn start(self: &Arc<Self>, record: &records::Record, offers: mpsc::Sender<Control>) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.shutting_down || record.public_key.0 == self.identity.public() {
+            return false;
+        }
+        let Some(waker) = state.waker.clone() else { return false };
+        if !state.running {
+            self.try_spawn_locked(&mut state);
+        }
+        let targets = record.addresses.iter().filter_map(|a| a.as_str().parse().ok()).collect::<Vec<_>>();
+        let start = Start { peer: record.public_key.0, targets: sanitize_targets(&targets), offers, waker };
+        state.running && state.starts.as_ref().is_some_and(|tx| tx.try_send(start).is_ok())
+    }
+
+    /// The last client and the listener can leave independently. Check for a queued start under
+    /// the same lock as start(), so it cannot be stranded in the retiring worker.
+    pub(super) async fn runtime(&self, mut starts: mpsc::Receiver<Start>) {
+        let mut jobs = JoinSet::new();
+        let mut auth = self.authorized.subscribe();
+        while !self.stopped.load(Ordering::Acquire) {
+            let listen = !auth.borrow_and_update().is_empty();
+            if !listen && jobs.is_empty() {
+                let mut state = self.state.lock().unwrap();
+                if starts.is_empty() && self.authorized.borrow().is_empty() {
+                    state.running = false;
+                    state.starts = None;
+                    self.notify.notify_all();
+                    return;
+                }
+            }
+            let listener = async {
+                if listen {
+                    self.listener_loop().await;
+                } else {
+                    let _ = auth.wait_for(|peers| !peers.is_empty() || self.stopped.load(Ordering::Acquire)).await;
+                }
+            };
+            tokio::pin!(listener);
+            loop {
+                tokio::select! {
+                    () = &mut listener => break,
+                    Some(start) = starts.recv(), if jobs.len() < records::MACHINES_MAX => {
+                        jobs.spawn(start.run(self.identity.clone()));
+                    }
+                    _ = jobs.join_next(), if !jobs.is_empty() => {
+                        if let Some(waker) = &self.state.lock().unwrap().waker {
+                            waker.wake();
+                        }
+                        if !listen && jobs.is_empty() { break; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Start {
+    async fn race(&self, identity: Identity) -> io::Result<(Link, Dialer)> {
+        let mut probes = JoinSet::new();
+        for &addr in &self.targets {
+            if let Ok(dialer) = Dialer::new(client_bind(addr), &identity, self.peer, addr, addr) {
+                probes.spawn(dialer.probe_candidate());
+            }
+        }
+        while let Some(result) = probes.join_next().await {
+            if let Ok(Ok(candidate)) = result {
+                probes.abort_all();
+                return candidate.elect_live().await;
+            }
+        }
+        Err(io::ErrorKind::NotConnected.into())
+    }
+
+    async fn run(self, identity: Identity) {
+        tokio::select! {
+            biased;
+            () = self.offers.closed() => {}
+            () = self.serve(identity) => {}
+        }
+    }
+
+    async fn serve(&self, identity: Identity) {
+        let Ok(Ok((mut link, dialer))) = tokio::time::timeout(Duration::from_secs(15), self.race(identity)).await else { return };
+        let mut pumps = JoinSet::new();
+        loop {
+            let (from, input) = mpsc::channel(1);
+            let (output, to) = mpsc::channel(1);
+            let (welcome, welcomed) = oneshot::channel();
+            let mut monitor = link.monitor();
+            let generation = monitor.generation();
+            let control = Control { input, output, waiting: Outbox::default(), monitor: monitor.clone(), viewer: false, welcome: Some(welcome) };
+            if self.offers.try_send(control).is_err() {
+                return;
+            }
+            self.waker.wake();
+            let waker = self.waker.clone();
+            pumps.spawn(async move {
+                pump(link, from, to, waker).await;
+                generation
+            });
+            // Keep the old pump until the writer commits the replacement and drops its old queues.
+            let replacement = async {
+                welcomed.await.map_err(|_| io::ErrorKind::NotConnected)?;
+                monitor.replacement(&dialer).await
+            };
+            tokio::pin!(replacement);
+            loop {
+                tokio::select! {
+                    next = &mut replacement => {
+                        let Ok(next) = next else { return };
+                        link = next;
+                        break;
+                    }
+                    ended = pumps.join_next() => {
+                        if !matches!(ended, Some(Ok(old)) if old != generation) { return; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn pump(mut link: Link, input: mpsc::Sender<Vec<u8>>, mut output: mpsc::Receiver<Vec<u8>>, waker: Waker) {
+    let mut monitor = link.monitor();
+    let (mut read, mut send) = tokio::io::split(link.take_control().expect("new outgoing control"));
+    let incoming = async {
+        let mut bytes = Vec::new();
+        let mut buf = vec![0; CONTROL_CHUNK];
+        while let Ok(room) = input.reserve().await {
+            loop {
+                match Frame::split(&bytes, FRAME_BYTES_MAX) {
+                    Ok(Some((Frame::Message(payload), used))) => {
+                        room.send(payload.to_vec());
+                        bytes.drain(..used);
+                        waker.wake();
+                        break;
+                    }
+                    Ok(None) => {
+                        let Ok(n @ 1..) = read.read(&mut buf).await else { return };
+                        bytes.extend_from_slice(&buf[..n]);
+                    }
+                    _ => return,
+                }
+            }
+        }
+    };
+    let outgoing = async {
+        while let Some(bytes) = output.recv().await {
+            waker.wake();
+            let (head, body) = Frame::Message(&bytes).head();
+            if input.is_closed() || send.write_all(&head).await.is_err() || send.write_all(body).await.is_err() {
+                return;
+            }
+        }
+    };
+    let health = async {
+        while monitor.changed().await.is_some() {
+            waker.wake();
+        }
+        // A final reply can still be buffered after FIN.
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+        biased;
+        () = input.closed() => {}
+        () = incoming => {}
+        () = outgoing => {}
+        () = health => {}
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Outgoing {
+    seeded: bool,
+    clients: BTreeMap<MachineId, Client>,
+}
+
+struct Client {
+    peer: PublicKey,
+    offers: mpsc::Receiver<Control>,
+    owner: Owner,
+}
+
+enum Owner {
+    Initial(Dial),
+    Live(ConnGen, Box<Control>),
+}
+
+struct Control {
+    input: mpsc::Receiver<Vec<u8>>,
+    output: mpsc::Sender<Vec<u8>>,
+    waiting: Outbox,
+    monitor: quic::Monitor,
+    viewer: bool,
+    welcome: Option<oneshot::Sender<()>>,
+}
+
+impl Control {
+    fn queue(&mut self, bytes: Vec<u8>) -> bool {
+        bytes.len() <= FRAME_BYTES_MAX as usize && self.waiting.send(Sending::Message(bytes)) == Sent::Yes
+    }
+
+    fn flush(&mut self) {
+        if let Ok(room) = self.output.try_reserve()
+            && let Next::Send(Sending::Message(bytes)) = self.waiting.take()
+        {
+            room.send(bytes);
+        }
+    }
+
+    fn receive(&mut self, core: &mut Core, machine: MachineId, generation: ConnGen, bytes: &[u8]) -> Result<bool, Broken> {
+        let Ok(from) = read_core(bytes) else { return Ok(false) };
+        let first = self.welcome.is_some();
+        if first && !matches!(from, FromCore::Message(CoreMessage::Welcome(_) | CoreMessage::Refused(_))) {
+            return Ok(false);
+        }
+        let messages = match from {
+            FromCore::Skip => return Ok(true),
+            FromCore::Answer(answer) => vec![ClientMessage::Answer(answer)],
+            FromCore::Message(CoreMessage::Welcome(ref welcome))
+                if !first || !(PROTOCOL.accepts..=PROTOCOL.speaks).contains(&welcome.protocol) || welcome.caller != (Caller::UserElsewhere { machine: core.model().engine.machine() }) =>
+            {
+                return Ok(false);
+            }
+            // Never acknowledge streamed data without a complete, verified transfer. Ordinary
+            // full views and deltas go through the same domain validation as other messages.
+            FromCore::Message(CoreMessage::ViewLarge(_)) => return Ok(false),
+            FromCore::Message(message) => {
+                let Ok(effects) = core.try_unit(|cx| records::on_core_message(cx, machine, generation, message, bytes.len()).map_err(|e| e.0))? else { return Ok(false) };
+                if !records::is_current_gen(core.model(), machine, generation) {
+                    return Ok(false);
+                }
+                if let Some(welcome) = self.welcome.take() {
+                    let _ = welcome.send(());
+                }
+                effects.send
+            }
+        };
+        Ok(messages.iter().all(|message| self.queue(write(message))))
+    }
+}
+
+impl Client {
+    fn current(&self, model: &Model, machine: MachineId) -> bool {
+        records::outbound_peer(model, machine).is_some_and(|rec| rec.public_key.0 == self.peer)
+            && match self.owner {
+                Owner::Initial(dial) => records::dial_current(model, dial),
+                Owner::Live(generation, _) => records::is_current_gen(model, machine, generation),
+            }
+    }
+
+    fn poll(&mut self, core: &mut Core, machine: MachineId, viewer: bool) -> Result<bool, Broken> {
+        if !self.current(core.model(), machine) {
+            return Ok(false);
+        }
+        if let Ok(mut control) = self.offers.try_recv() {
+            let Ok((generation, hello)) = core.try_unit(|cx| {
+                let adopted = match &self.owner {
+                    Owner::Initial(dial) => records::adopt_dial(cx, *dial),
+                    Owner::Live(_, _) => records::adopt_connection(cx, machine),
+                }?;
+                records::on_link_health(cx, machine, adopted.0, viewer, None);
+                Ok(adopted)
+            })?
+            else {
+                return Ok(false);
+            };
+            control.viewer = viewer;
+            control.monitor.viewer(viewer);
+            let queued = control.queue(write_hello(&hello));
+            self.owner = Owner::Live(generation, Box::new(control));
+            return Ok(queued && self.current(core.model(), machine));
+        }
+        let Owner::Live(generation, control) = &mut self.owner else { return Ok(!self.offers.is_closed()) };
+        let age = control.monitor.progress();
+        if age.is_some() || control.viewer != viewer {
+            control.viewer = viewer;
+            control.monitor.viewer(viewer);
+            core.try_unit(|cx| {
+                let heard = age.map(|age| Moment(cx.now().mono.0.saturating_sub(age.as_nanos() as u64)));
+                records::on_link_health(cx, machine, *generation, viewer, heard);
+                Ok(())
+            })?
+            .map_err(|_| Broken)?;
+        }
+        match control.input.try_recv() {
+            Ok(bytes) => control.receive(core, machine, *generation, &bytes),
+            Err(mpsc::error::TryRecvError::Empty) => Ok(!self.offers.is_closed()),
+            Err(mpsc::error::TryRecvError::Disconnected) => Ok(false),
+        }
+    }
+
+    fn end(self, core: &mut Core, machine: MachineId) -> Result<(), Broken> {
+        core.try_unit(|cx| {
+            Ok(match self.owner {
+                Owner::Initial(dial) => records::on_dial_failed(cx, dial),
+                Owner::Live(generation, _) => records::on_disconnect(cx, machine, generation, MachineState::Offline, None, None),
+            })
+        })?
+        .map(drop)
+        .map_err(|_| Broken)
+    }
+}
+
+impl Runner {
+    /// One frame per client and one committed, domain-bounded batch per round. Never sleep on
+    /// effects created while settling that batch, nor carry a drained batch across writer turns.
+    pub(crate) fn outbound(&mut self, core: &mut Core) -> Result<bool, Broken> {
+        if !self.outgoing.seeded {
+            core.try_unit(|cx| {
+                records::seed_reconnects(cx);
+                Ok(())
+            })?
+            .map_err(|_| Broken)?;
+            self.outgoing.seeded = true;
+        }
+        let clients = &mut self.outgoing.clients;
+        let viewer = core.model().engine.links().any(|(_, link)| matches!(link.caller, Some(Caller::UserHere {} | Caller::UserInBrowser { .. })));
+        for machine in clients.keys().copied().collect::<Vec<_>>() {
+            if !clients.get_mut(&machine).unwrap().poll(core, machine, viewer)? {
+                clients.remove(&machine).unwrap().end(core, machine)?;
+            }
+        }
+        if records::has_pending_effects(core.model()) {
+            let effects = core.try_unit(|cx| Ok(records::take_all_pending_effects(cx)))?.map_err(|_| Broken)?;
+            for effect in effects {
+                let (machine, generation, messages) = match effect {
+                    LinkEffect::Reconnect(machine) => {
+                        let Some(dial) = core.try_unit(|cx| Ok(records::begin_dial(cx, machine)))?.map_err(|_| Broken)? else { continue };
+                        let Some(record) = records::outbound_peer(core.model(), machine).filter(|_| records::dial_current(core.model(), dial)) else { continue };
+                        let (tx, offers) = mpsc::channel(1);
+                        let client = Client { peer: record.public_key.0, offers, owner: Owner::Initial(dial) };
+                        if self.edge.start(record, tx) {
+                            clients.insert(machine, client);
+                        } else {
+                            client.end(core, machine)?;
+                        }
+                        continue;
+                    }
+                    LinkEffect::SubscribeWhole { machine, conn_gen } => (machine, conn_gen, vec![records::mirror_subscribe()]),
+                    LinkEffect::Send { machine, conn_gen, messages } => (machine, conn_gen, messages),
+                };
+                if let Some(client) = clients.get_mut(&machine)
+                    && client.current(core.model(), machine)
+                    && let Owner::Live(active, control) = &mut client.owner
+                    && generation == *active
+                    && !messages.iter().all(|message| control.queue(write(message)))
+                {
+                    clients.remove(&machine).unwrap().end(core, machine)?;
+                }
+            }
+        }
+        let mut more = records::has_pending_effects(core.model());
+        for (&machine, client) in clients {
+            if !client.current(core.model(), machine) {
+                more = true;
+                continue;
+            }
+            more |= !client.offers.is_empty() || client.offers.is_closed();
+            if let Owner::Live(_, control) = &mut client.owner {
+                control.flush();
+                more |= !control.input.is_empty() || control.input.is_closed();
+            }
+        }
+        Ok(more)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deckhand_core::model::Domain;
+    use deckhand_protocol::{
+        hello::{CoreInfo, Welcome},
+        id::StoreEpoch,
+        message::Pong,
+        number::Serial,
+        text::Line,
+    };
+
+    #[tokio::test]
+    async fn welcome_then_quiet_heartbeat_and_a_queued_old_close() {
+        let addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        let data = tempfile::tempdir().unwrap();
+        let base = deckhand_os::places::data_v2(data.path());
+        std::fs::create_dir(&base).unwrap();
+        let mut core = crate::io::tests::core(data.path());
+        let edge = MachineEdge::open(&base, addr, false).unwrap();
+        let remote = Identity::load_or_create(tempfile::tempdir().unwrap().path()).unwrap();
+        let server = quic::Server::bind(addr, &remote, &[edge.identity.public()]).await.unwrap();
+        let peer = remote.public();
+        let machine = MachineId([12; 8]);
+        let info = CoreInfo {
+            machine,
+            name: Line::cleaned("peer"),
+            epoch: Serial::new(1).unwrap(),
+            os: Line::cleaned("linux"),
+            arch: Line::cleaned("x86_64"),
+            managed: true,
+            version: None,
+            runs_without_login: None,
+        };
+        let offer = records::PairOffer {
+            initiator_machine: machine,
+            initiator_key: records::PublicKey(peer),
+            initiator_attempt: 1,
+            initiator_name: info.name.clone(),
+            initiator_addresses: vec![Line::cleaned(&server.addr().to_string())],
+            initiator_os: info.os.clone(),
+            initiator_arch: info.arch.clone(),
+            initiator_version: None,
+            initiator_managed: true,
+            initiator_runs_without_login: None,
+        };
+        let generation = core
+            .try_unit(|cx| {
+                let own = records::PublicKey(edge.identity.public());
+                records::set_local_public_key(cx, own);
+                let (handle, commit) = records::accept_pair_offer(cx, offer, own, &[])?;
+                records::commit_pair_remote(cx, &handle, commit.responder_removal_rev)?;
+                Ok(records::adopt_connection(cx, machine)?.0)
+            })
+            .unwrap()
+            .unwrap();
+        let dial = Dialer::new(addr, &edge.identity, peer, server.addr(), server.addr()).unwrap();
+        let (link, incoming) = tokio::try_join!(dial.connect(quic::Transport::Tcp), async { server.accept().await?.finish().await }).unwrap();
+        let quic::Incoming::Machine(other) = incoming else { panic!() };
+        let (send, input) = mpsc::channel(1);
+        let (output, mut read) = mpsc::channel(1);
+        let (welcome, mut accepted) = oneshot::channel();
+        let (_replace, offers) = mpsc::channel(1);
+        let control = Control { input, output, waiting: Outbox::default(), monitor: link.monitor(), viewer: true, welcome: Some(welcome) };
+        let mut client = Client { peer, offers, owner: Owner::Live(generation, Box::new(control)) };
+        let welcome =
+            Welcome { protocol: PROTOCOL.speaks, core: info, store_epoch: StoreEpoch(1), caller: Caller::UserElsewhere { machine: core.model().engine.machine() }, commands: vec![], again: None };
+        for malformed in [
+            CoreMessage::Pong(Pong { n: Default::default() }),
+            CoreMessage::Welcome(Welcome { protocol: PROTOCOL.speaks + 1, ..welcome.clone() }),
+            CoreMessage::Welcome(Welcome { caller: Caller::UserHere {}, ..welcome.clone() }),
+        ] {
+            send.try_send(write(&malformed)).unwrap();
+            assert!(!client.poll(&mut core, machine, false).unwrap());
+            assert_eq!(records::link_state(core.model(), machine), Some(MachineState::Connecting));
+            assert!(accepted.try_recv().is_err());
+        }
+        send.try_send(write(&CoreMessage::Welcome(welcome))).unwrap();
+        assert!(client.poll(&mut core, machine, false).unwrap());
+        accepted.try_recv().unwrap();
+        let now = core.try_unit(|cx| Ok(cx.now())).unwrap().unwrap();
+        let next = |core: &Core| records::Machines::next(core.model(), now).unwrap();
+        let first = next(&core);
+        assert!(first.since(now.mono) > records::STALE_AFTER);
+        assert!(client.poll(&mut core, machine, false).unwrap());
+        assert_eq!(next(&core), first, "a poll is not progress");
+        let mut observed = link.monitor();
+        other.monitor().viewer(false);
+        assert_eq!(tokio::time::timeout(Duration::from_secs(1), observed.changed()).await.unwrap(), Some(false));
+        assert!(client.poll(&mut core, machine, false).unwrap());
+        assert!(next(&core) > first, "a real quiet heartbeat advances the writer's deadline");
+        // The subscription and EOF belong to the old generation, even after the same key returns.
+        drop(send);
+        let new = core.try_unit(|cx| records::adopt_connection(cx, machine)).unwrap().unwrap().0;
+        let mut runner = Runner::new(edge);
+        runner.outgoing.clients.insert(machine, client);
+        assert!(!runner.outbound(&mut core).unwrap());
+        assert_eq!(records::current_gen(core.model(), machine), Some(new));
+        assert!(read.try_recv().is_err());
+    }
+}

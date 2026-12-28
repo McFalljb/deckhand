@@ -220,6 +220,14 @@ impl Monitor {
     pub fn generation(&self) -> Generation {
         self.generation
     }
+    /// Only a received slice advances this clock. Reading it, or changing viewer cadence, does not.
+    pub(in crate::edge) fn progress(&mut self) -> Option<Duration> {
+        self.last.has_changed().ok()?.then(|| self.last.borrow_and_update().0.elapsed())
+    }
+    pub(in crate::edge) async fn changed(&mut self) -> Option<bool> {
+        self.last.changed().await.ok()?;
+        Some(self.last.borrow_and_update().1)
+    }
     pub fn health(&self) -> Health {
         let (at, fast) = *self.last.borrow();
         let age = at.elapsed().as_secs();
@@ -294,7 +302,9 @@ async fn heartbeat(raw: Raw, pump: DuplexStream, last: watch::Sender<(Instant, b
     let output = async {
         let mut buf = [0; 8192];
         loop {
-            let fast = *viewer.borrow_and_update();
+            // Only changed() consumes a new cadence. It can arrive before the driver even
+            // starts, or during a write; the peer still needs that marker before a long gap.
+            let fast = *viewer.borrow();
             let n = tokio::select! {
                 _=viewer.changed()=>0,
                 _=sleep(Duration::from_secs(if fast{1}else{15}))=>0,

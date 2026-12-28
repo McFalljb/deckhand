@@ -794,75 +794,50 @@ async fn exchange(control: &mut deckhand_serve::edge::quic::Pipe, message: &[u8]
     .expect("the writer must wake up and answer")
 }
 
-#[test]
-fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
-    let tmp = tempfile::tempdir().unwrap();
-    let home = tmp.path().join("home");
-    let data = tmp.path().join("data");
-    let run = tmp.path().join("run");
-    for dir in [&home, &data, &run] {
-        fs::create_dir_all(dir).unwrap();
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+fn make_setup(data: &Path, run: &Path, window: Sha256) -> Setup {
+    let text = |s: &str| Line::new(s).unwrap();
+    let socket = places::run_v2(run).join(places::CORE_SOCKET);
+    Setup {
+        home: Place::new(data.to_str().unwrap()).unwrap(),
+        data: Place::new(data.to_str().unwrap()).unwrap(),
+        home_said: None,
+        name: text("desk"),
+        os: text("linux"),
+        arch: text("x86_64"),
+        version: None,
+        managed: true,
+        runs_without_login: true,
+        window,
+        large_view: FRAME_BYTES_MAX as usize,
+        holder_needs: HOLDER_NEEDS,
+        began_with: BeganWith::default(),
+        installed: None,
+        integrations: None,
+        failed_version: None,
+        is_tried: false,
+        gives_way: false,
+        temporary: vec![],
+        socket: Place::new(socket.to_str().unwrap()).unwrap(),
+        boot: "boot-1".into(),
     }
-    let system = synthetic_system(tmp.path(), &home);
+}
 
-    // Reserve a fixture-injected loopback listen address (never 0.0.0.0:7434 in tests).
-    let listen = SocketAddr::from(([127, 0, 0, 1], TcpListener::bind(loopback_zero()).unwrap().local_addr().unwrap().port()));
-    let peer_home = tempfile::tempdir().unwrap();
-    let peer_a = QuicIdentity::load_or_create(peer_home.path()).unwrap();
-    let probe = MachineEdge::open(peer_home.path(), loopback_zero(), false).unwrap();
-    let peer_c = quic_id();
-    let id_a = MachineId([31; 8]);
-
-    // Pre-seed committed Peer A (reachable=false) into Store on disk.
-    let own_pub = {
-        let mut setup_core = make_core(&data);
-        let edge = MachineEdge::open(&places::data_v2(&data), listen, false).unwrap();
-        let own_key = PublicKey(edge.public());
-        setup_core
-            .try_unit(|cx| {
-                records::set_local_public_key(cx, own_key);
-                Ok(())
-            })
-            .unwrap()
-            .unwrap();
-        commit_remote_peer(&mut setup_core, own_key, id_a, PublicKey(peer_a.public()), "peer-a", 1);
-        own_key
-    };
-
-    let make_setup = |data: &Path, run: &Path, window: Sha256| {
-        let text = |s: &str| Line::new(s).unwrap();
-        let socket = places::run_v2(run).join(places::CORE_SOCKET);
-        Setup {
-            home: Place::new(data.to_str().unwrap()).unwrap(),
-            data: Place::new(data.to_str().unwrap()).unwrap(),
-            home_said: None,
-            name: text("desk"),
-            os: text("linux"),
-            arch: text("x86_64"),
-            version: None,
-            managed: true,
-            runs_without_login: true,
-            window,
-            large_view: FRAME_BYTES_MAX as usize,
-            holder_needs: HOLDER_NEEDS,
-            began_with: BeganWith::default(),
-            installed: None,
-            integrations: None,
-            failed_version: None,
-            is_tried: false,
-            gives_way: false,
-            temporary: vec![],
-            socket: Place::new(socket.to_str().unwrap()).unwrap(),
-            boot: "boot-1".into(),
+struct Stop(mpsc::Sender<()>, wake::Waker, Option<thread::JoinHandle<Result<End, String>>>);
+impl Drop for Stop {
+    fn drop(&mut self) {
+        if let Some(server) = self.2.take() {
+            let _ = self.0.send(());
+            self.1.wake();
+            let _ = server.join();
         }
-    };
+    }
+}
 
-    // Part A: Real `link::serve` + `live()` loop with production `Service` + `MachineEdge` + `Runner`.
+fn serving(system: &System, run: &Path, data: &Path, listen: SocketAddr) -> (Stop, Arc<MachineEdge>, WindowClient) {
     let (door_tx, door_rx) = mpsc::sync_channel(1);
     let (edge_tx, edge_rx) = mpsc::sync_channel(1);
     let (live_tx, live_rx) = mpsc::sync_channel(1);
-    let (sys1, run1, data1) = (system.clone(), run.clone(), data.clone());
+    let (sys1, run1, data1) = (system.clone(), run.to_owned(), data.to_owned());
     let (stop_tx, stop_rx) = mpsc::channel();
     let server_thread = thread::spawn(move || {
         let lock = the_lock(&data1, Duration::from_secs(1)).unwrap().unwrap();
@@ -906,19 +881,141 @@ fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
     });
 
     let edge = edge_rx.recv().unwrap();
-    struct Stop(mpsc::Sender<()>, wake::Waker, Option<thread::JoinHandle<Result<End, String>>>);
-    impl Drop for Stop {
-        fn drop(&mut self) {
-            if let Some(server) = self.2.take() {
-                let _ = self.0.send(());
-                self.1.wake();
-                let _ = server.join();
-            }
+    let (door, waker) = door_rx.recv().unwrap();
+    let stop = Stop(stop_tx, waker, Some(server_thread));
+    let win = WindowClient::open(&door, run, &live_rx);
+    (stop, edge, win)
+}
+
+fn watch(win: &mut WindowClient, view: deckhand_protocol::view::ViewName, until: impl Fn(&deckhand_protocol::view::Views) -> bool) {
+    use deckhand_protocol::{
+        message::ViewSubscribe,
+        view::{OneView, Replica, Selector},
+    };
+    win.write_frame(&write_client(&ClientMessage::ViewSubscribe(ViewSubscribe { views: vec![Selector::View(OneView { view })] })));
+    let mut replica = Replica::default();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !until(replica.views()) {
+        assert!(Instant::now() < deadline, "waiting for {view:?}");
+        match win.read_msg() {
+            CoreMessage::ViewFull(full) => replica.full(full),
+            CoreMessage::ViewDelta(delta) => replica.delta(delta).unwrap(),
+            _ => (),
         }
     }
-    let (door, waker) = door_rx.recv().unwrap();
-    let mut stop = Stop(stop_tx, waker, Some(server_thread));
-    let mut win = WindowClient::open(&door, &run, &live_rx);
+}
+
+#[test]
+fn restored_one_way_hub_dispatches_over_both_live_transports() {
+    use deckhand_protocol::{
+        command::desk::{FolderProject, NewProject, ProjectAdd},
+        text::FileArg,
+        view::{MachineState, ViewName},
+    };
+    for via in [Transport::Tcp, Transport::Quic] {
+        let root = tempfile::tempdir().unwrap();
+        let system = synthetic_system(root.path(), root.path());
+        let here = root.path().join("hub");
+        let there = root.path().join("peer");
+        let (mut hub, mut remote) = (make_core(&here), make_core(&there));
+        let key = |core: &mut Core, path: &Path| {
+            let edge = MachineEdge::open(&places::data_v2(path), loopback_zero(), false).unwrap();
+            let key = PublicKey(edge.public());
+            core.try_unit(|cx| {
+                records::set_local_public_key(cx, key);
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+            key
+        };
+        key(&mut hub, &here);
+        let peer = key(&mut remote, &there);
+        let machine = remote.model().engine.machine();
+        let (local, offer) = hub.try_unit(|cx| records::begin_pair_with_identity(cx, machine, peer, "remote", PairedHow::Ssh { target: Line::cleaned("remote.invalid") }, &[])).unwrap().unwrap();
+        let (other, mut commit) = remote
+            .try_unit(|cx| {
+                MachineSetReachable { on: true }.run(cx).map(drop)?;
+                records::accept_pair_offer(cx, offer, peer, &[])
+            })
+            .unwrap()
+            .unwrap();
+        remote.try_unit(|cx| records::commit_pair_remote(cx, &other, commit.responder_removal_rev)).unwrap().unwrap();
+        drop(remote);
+        let (_stop, listener, mut local_win) = serving(&system, &root.path().join("r"), &there, loopback_zero());
+        let backend = listener.wait_listening(Duration::from_secs(1)).unwrap();
+        let (tcp, quic);
+        let address = match via {
+            Transport::Tcp => {
+                tcp = TcpOnlyProxy::start(backend);
+                tcp.addr()
+            }
+            Transport::Quic => {
+                quic = QuicOnlyProxy::start(backend);
+                quic.addr()
+            }
+        };
+        commit.responder_addresses = vec![Line::cleaned(&address.to_string())];
+        hub.try_unit(|cx| records::commit_pair_local(cx, &local, commit)).unwrap().unwrap();
+        drop(hub);
+        let (_stop_hub, edge, mut win) = serving(&system, &root.path().join("h"), &here, loopback_zero());
+        assert!(listener.wait_accepted(1, Duration::from_secs(1)), "restored initiator must dial via {via:?}");
+        watch(&mut win, ViewName::Workspaces, |v| v.workspaces.as_ref().is_some_and(|w| w.machines.iter().any(|m| m.machine == machine && m.state == MachineState::Online)));
+        assert!(!edge.is_listening());
+        let folder = root.path().join("sent-here");
+        fs::create_dir(&folder).unwrap();
+        let add = ProjectAdd { what: NewProject::Folder(FolderProject { folder: FileArg::new(folder.to_str().unwrap()).unwrap(), machine: Some(machine) }) };
+        win.run_ok(add);
+        watch(&mut local_win, ViewName::Projects, |v| v.projects.as_ref().is_some_and(|p| p.0.values().any(|row| row.name.as_str() == "sent-here")));
+        watch(&mut win, ViewName::Projects, |v| v.projects.as_ref().is_some_and(|p| p.0.values().any(|row| row.name.as_str() == "sent-here" && row.project.machine == Some(machine))));
+        assert_eq!(listener.accepted_count(), 1);
+        win.run_ok(MachineSetEnabled { on: false });
+        assert!(edge.wait_stopped(Duration::from_secs(1)), "idle runtime stayed up");
+        win.run_ok(MachineSetEnabled { on: true });
+        assert!(listener.wait_accepted(2, Duration::from_secs(1)));
+        watch(&mut win, ViewName::Workspaces, |v| v.workspaces.as_ref().is_some_and(|w| w.machines.iter().any(|m| m.machine == machine && m.state == MachineState::Online)));
+        assert!(!edge.is_listening());
+    }
+}
+
+#[test]
+fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    let run = tmp.path().join("run");
+    for dir in [&home, &data, &run] {
+        fs::create_dir_all(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let system = synthetic_system(tmp.path(), &home);
+
+    // Reserve a fixture-injected loopback listen address (never 0.0.0.0:7434 in tests).
+    let listen = SocketAddr::from(([127, 0, 0, 1], TcpListener::bind(loopback_zero()).unwrap().local_addr().unwrap().port()));
+    let peer_home = tempfile::tempdir().unwrap();
+    let peer_a = QuicIdentity::load_or_create(peer_home.path()).unwrap();
+    let probe = MachineEdge::open(peer_home.path(), loopback_zero(), false).unwrap();
+    let peer_c = quic_id();
+    let id_a = MachineId([31; 8]);
+
+    // Pre-seed committed Peer A (reachable=false) into Store on disk.
+    let own_pub = {
+        let mut setup_core = make_core(&data);
+        let edge = MachineEdge::open(&places::data_v2(&data), listen, false).unwrap();
+        let own_key = PublicKey(edge.public());
+        setup_core
+            .try_unit(|cx| {
+                records::set_local_public_key(cx, own_key);
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+        commit_remote_peer(&mut setup_core, own_key, id_a, PublicKey(peer_a.public()), "peer-a", 1);
+        own_key
+    };
+
+    // Part A: Real `link::serve` + `live()` loop with production `Service` + `MachineEdge` + `Runner`.
+    let (mut stop, edge, mut win) = serving(&system, &run, &data, listen);
     assert!(places::run_v2(&run).join("pair.sock").exists(), "Service::prepare must open pair.sock");
     assert!(!edge.is_listening() && TcpStream::connect(listen).is_err(), "listener must stay closed while reachable=false");
 

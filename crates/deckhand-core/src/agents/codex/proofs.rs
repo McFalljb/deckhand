@@ -847,3 +847,186 @@ fn plain_resume_reserves_the_writer_and_has_no_integrated_features() {
         assert_eq!(look(&mut desk, &it).unwrap_err().code(), ErrorCode::Unsupported);
     }
 }
+
+fn terminal_wish(name: &str) -> Wish {
+    Wish { harness: name.parse().unwrap(), size: Some(deckhand_holder_wire::launch::Size { columns: 80, rows: 24, width: 0, height: 0 }), ..wish() }
+}
+
+#[test]
+fn staged_codex_config_preserves_hooks_and_native_handshake_without_promoting_a_catalogue() {
+    let stage = Place::new("/stage/fallback 2").unwrap();
+    let config = r#"agents.deckhand_reader.config_file="/stage/fallback 2/agents/deckhand-reader.toml""#;
+    let args = ["-c", config, "-c", "skills.bundled.enabled=false", "-c", "mcp_servers.outside.enabled=false"].map(String::from);
+    let inputs = harness::LaunchInputs { stage_dir: &stage, args: &args, env: &[], codex_skills_catalog: None, delivery_digest: deckhand_protocol::text::Sha256([1; 32]) };
+    for (release, it) in [("0.162.9", terminal_wish("codex")), ("0.167.2", terminal_wish("codex")), ("0.167.2", wish())] {
+        let (mut desk, _) = desk(release);
+        let saw = look(&mut desk, &it).unwrap();
+        let facts = desk.tries(|cx| harness::effective_launch(cx, &it, &saw)).unwrap();
+        let start = |d: &mut Desk, lib: &harness::LaunchInputs<'_>| {
+            d.tries(|cx| {
+                let begun = harness::start_prepared(cx, &it, &saw, &facts, lib)?;
+                cx.model[Probe].set("child.7", &begun.child.get().to_string());
+                Ok(begun)
+            })
+        };
+        for bad in ["sandbox_mode=\"danger-full-access\"", "mcp_servers.deckhand.enabled=false", r#"agents.deckhand_reader.config_file="/other""#] {
+            let why = start(&mut desk, &harness::LaunchInputs { args: &["-c".into(), bad.into()], ..inputs }).unwrap_err();
+            assert!(matches!(why.code(), ErrorCode::BadArguments | ErrorCode::Unsupported));
+        }
+        let why = start(&mut desk, &harness::LaunchInputs { codex_skills_catalog: Some("untrusted"), ..inputs }).unwrap_err();
+        assert_eq!(why.code(), ErrorCode::Unsupported);
+        assert!(why.message().contains("Codex"));
+        assert!(desk.there.0.borrow().holder.starting().is_empty());
+        if facts.plain_terminal {
+            assert_eq!(start(&mut desk, &inputs).unwrap_err().code(), ErrorCode::Unsupported);
+            continue;
+        }
+        let child = start(&mut desk, &inputs).unwrap().child;
+        desk.holder(|h| h.reads_all());
+        let launch = desk.there.0.borrow().holder.launch(child);
+        assert!(launch.argv.windows(args.len()).any(|a| a == args));
+        assert_eq!(launch.argv.iter().any(|a| a.starts_with("hooks.SessionStart=")), facts.terminal);
+        assert!(launch.argv.iter().any(|a| a.starts_with("mcp_servers.deckhand={enabled=true")));
+        assert!(!launch.argv.join(" ").contains("untrusted"));
+        if !facts.terminal {
+            desk.holder(|h| vec![h.starts(child)]);
+            for line in &lines(&desk, it.agent)[..2] {
+                push(&mut desk, child, line);
+            }
+            let req: Value = serde_json::from_str(input(&mut desk, child).lines().last().unwrap()).unwrap();
+            assert_eq!(req["method"], "thread/start");
+            assert_eq!(req["params"], json!({"cwd":"/project","model":"example"}));
+        }
+    }
+}
+
+#[test]
+fn staged_plugins_keep_the_installed_integration_and_only_claudes_chosen_agents() {
+    let stage = Place::new("/stage/fallback 2").unwrap();
+    for (name, staged, user) in [("copilot", true, false), ("claude", false, false), ("claude", true, false), ("claude", true, true)] {
+        let mut desk = Desk::with_adapters();
+        desk.attaches();
+        let disk = desk.there.0.borrow().files.clone();
+        let bin = format!("/opt/Caskroom/{name}/2.1.295");
+        disk.put(format!("{bin}/{name}"), "stand-in");
+        disk.mode(format!("{bin}/{name}"), 0o755);
+        let setup = desk.model().engine.setup();
+        let core = setup.data.inside(&format!("v2/core/{}", setup.installed.as_ref().unwrap())).unwrap();
+        let (cli, plugins) = if cfg!(target_os = "macos") { ("Deckhand Core.app/Contents/MacOS/deckhand", "Deckhand Core.app/Contents/Resources/integrations") } else { ("deckhand", ".") };
+        disk.put(core.inside(cli).unwrap(), "stand-in");
+        disk.mode(core.inside(cli).unwrap(), 0o755);
+        let copilot = name == "copilot";
+        let plugin = core.inside(plugins).unwrap().inside(if copilot { "copilot" } else { "claude-code" }).unwrap();
+        disk.put(plugin.inside(if copilot { "plugin.json" } else { ".claude-plugin/plugin.json" }).unwrap(), "{}");
+        disk.put(plugin.inside("hooks/hooks.json").unwrap(), "{}");
+        disk.put(plugin.inside("agents/worker.md").unwrap(), "---\ndescription: Builds\n---\nWork");
+        desk.does(|cx| launch::users_environment(cx, [("PATH".into(), bin)].into()));
+        let mut it = terminal_wish(name);
+        if user {
+            it.chosen.flags = vec!["--agents={}".into()];
+        }
+        let saw = look(&mut desk, &it).unwrap();
+        let facts = desk.tries(|cx| harness::effective_launch(cx, &it, &saw)).unwrap();
+        assert_eq!(facts.user_args.iter().filter(|a| a.starts_with("--agents")).count(), usize::from(user));
+        let mut args = vec!["--plugin-dir".into(), String::from(stage.clone())];
+        let mut env = vec![("DECKHAND_INSTRUCTIONS_FILE".into(), "/stage/fallback 2/instructions.md".into())];
+        if copilot {
+            args.extend(["--disable-builtin-mcps".into(), "--disable-mcp-server=other".into()]);
+        } else {
+            if !user {
+                args.extend(["--agents".into(), r#"{"reader":{"prompt":"read"}}"#.into()]);
+            }
+            args.extend(["--setting-sources", "project,local", "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#].map(String::from));
+            env.push(("ENABLE_CLAUDEAI_MCP_SERVERS".into(), "false".into()));
+        }
+        let inputs = harness::LaunchInputs { stage_dir: &stage, args: &args, env: &env, codex_skills_catalog: None, delivery_digest: deckhand_protocol::text::Sha256([2; 32]) };
+        let start = |d: &mut Desk, lib: &harness::LaunchInputs<'_>| d.tries(|cx| harness::start_prepared(cx, &it, &saw, &facts, lib));
+        let child = if staged {
+            for bad in [vec![env[0].clone(), env[0].clone()], vec![("PATH".into(), "/other".into())], vec![(env[0].0.clone(), "/other".into())]] {
+                assert_eq!(start(&mut desk, &harness::LaunchInputs { env: &bad, ..inputs }).unwrap_err().code(), ErrorCode::BadArguments);
+            }
+            assert!(start(&mut desk, &harness::LaunchInputs { args: &["--plugin-dir".into(), "/other".into()], ..inputs }).is_err());
+            if user {
+                assert_eq!(start(&mut desk, &harness::LaunchInputs { args: &["--agents".into(), r#"{"reader":{"prompt":"read"}}"#.into()], ..inputs }).unwrap_err().code(), ErrorCode::BadArguments);
+            }
+            start(&mut desk, &inputs).unwrap().child
+        } else {
+            desk.tries(|cx| harness::start(cx, &it, &saw)).unwrap().child
+        };
+        desk.holder(|h| h.reads_all());
+        let launch = desk.there.0.borrow().holder.launch(child);
+        let mounts: Vec<_> = launch.argv.windows(2).filter(|p| p[0] == "--plugin-dir").map(|p| p[1].clone()).collect();
+        assert_eq!(mounts, if staged { vec![String::from(plugin), String::from(stage.clone())] } else { vec![String::from(plugin)] });
+        if staged {
+            assert!(launch.argv.windows(args.len()).any(|a| a == args));
+            assert!(env.iter().all(|(k, v)| launch.env.contains(&format!("{k}={v}"))));
+        }
+        if copilot {
+            assert!(launch.argv.iter().any(|a| a == "--additional-mcp-config"));
+            let session = launch.argv.windows(2).find(|p| p[0] == "--session-id").unwrap();
+            assert!(launch.env.contains(&format!("DECKHAND_COPILOT_SESSION={}", session[1])));
+        } else {
+            assert_eq!(launch.argv.iter().filter(|a| a.starts_with("--agents")).count(), 1);
+            assert_eq!(launch.argv.iter().any(|a| a.contains("Builds")), !staged);
+            assert_eq!(launch.argv.iter().any(|a| a == "--agents={}"), user);
+        }
+    }
+}
+
+#[test]
+fn codex_app_server_refuses_staged_instructions_while_terminal_delivers_them() {
+    use crate::library::{Folders, GiveRequest, export_given, gather_for_launch, reads_from, resolve_given};
+
+    let (mut desk, _) = desk("0.167.2");
+    let disk = desk.there.0.borrow().files.clone();
+    let main = Place::new("/library").unwrap();
+    disk.folder(main.inside("skills").unwrap());
+    disk.put(main.inside("instructions/AGENTS.md").unwrap(), "Follow repository rules.\n");
+    disk.put(main.inside("instructions/agents/reader.md").unwrap(), "---\ndescription: Reads code\nmode: read-only\n---\nInspect files only.\n");
+    desk.does(|cx| {
+        reads_from(cx, Folders { skills: main.inside("skills"), instructions: main.inside("instructions"), own: vec![] });
+    });
+
+    for it in [wish(), terminal_wish("codex")] {
+        let saw = look(&mut desk, &it).unwrap();
+        let facts = desk.tries(|cx| harness::effective_launch(cx, &it, &saw)).unwrap();
+        let req = GiveRequest {
+            project: facts.project,
+            folder: facts.folder.clone(),
+            account: facts.account.clone(),
+            pi_home: facts.pi_home.clone(),
+            harness: facts.harness.clone(),
+            model: facts.model.clone(),
+            is_atlas: facts.is_atlas,
+            is_chat: facts.is_chat,
+            shared_profile: facts.shared_profile,
+            user_args: facts.user_args.clone(),
+            codex_version: facts.version,
+            mcp_problem: None,
+            claude_has_managed_mcp: false,
+            codex_mcp_server_ids: vec![],
+            copilot_mcp_server_ids: vec![],
+        };
+        let gathered = gather_for_launch(desk.model(), &req).unwrap().work(&mut a_worker(disk.files())).unwrap();
+        let given = resolve_given(desk.model(), &req, &gathered).unwrap();
+        let plan = export_given(&given, desk.model().engine.data(), &req).unwrap();
+        assert!(plan.codex_skills_catalog.is_none());
+        let expected_env = plan.env.iter().find(|(k, _)| k == deckhand_protocol::environment::INSTRUCTIONS_FILE).unwrap().clone();
+        assert!(plan.args.windows(2).any(|pair| pair[0] == "-c" && pair[1].starts_with("agents.deckhand_reader.config_file=")));
+        let inputs =
+            harness::LaunchInputs { stage_dir: &plan.stage_dir, args: &plan.args, env: &plan.env, codex_skills_catalog: plan.codex_skills_catalog.as_deref(), delivery_digest: plan.delivery_digest };
+        let result = desk.tries(|cx| harness::start_prepared(cx, &it, &saw, &facts, &inputs));
+        if !facts.terminal {
+            let why = result.unwrap_err();
+            assert_eq!(why.code(), ErrorCode::Unsupported);
+            assert!(desk.there.0.borrow().holder.starting().is_empty(), "refusal must happen before launching app-server");
+        } else {
+            let child = result.unwrap().child;
+            desk.holder(|h| h.reads_all());
+            let launch = desk.there.0.borrow().holder.launch(child);
+            assert!(launch.argv.windows(plan.args.len()).any(|a| a == plan.args));
+            assert!(launch.argv.iter().any(|a| a.starts_with("hooks.SessionStart=")));
+            assert!(launch.env.contains(&format!("{}={}", expected_env.0, expected_env.1)));
+        }
+    }
+}

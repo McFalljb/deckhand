@@ -278,10 +278,14 @@ pub struct Preparation {
 }
 #[derive(Clone, Default, PartialEq)]
 pub struct Prepared {
+    /// Bundled Claude roles for starts without a staged library. Never a user choice.
+    pub bundled_agents: Option<String>,
     pub flags: Vec<String>,
     pub sets: BTreeMap<String, Option<String>>,
     pub warnings: Vec<Line>,
     pub permission_mode: Option<Line>,
+    /// Same preparation evaluated with `--setting-sources project,local`, used when staged delivery adds it.
+    pub managed_only: Option<Box<Prepared>>,
 }
 // Neither flags nor environment values belong in logs.
 impl fmt::Debug for Preparation {

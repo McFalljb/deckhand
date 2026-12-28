@@ -118,6 +118,11 @@ impl Harness for Antigravity {
         let sets = [("DECKHAND_CLI".into(), Some(cli(ready.data, ready.installed)?.into()))].into();
         Ok(Own { args, sets, conversation: None, confinement: Confinement::NotKnown, shell: true })
     }
+    fn plan_with_library(&self, ready: &Ready<'_>, _: &harness::LaunchInputs<'_>) -> Result<Own, Refusal> {
+        self.plan(ready)?;
+        // The exporter always produces a plugin. Neither ACP's MCP server list nor the shared account mounts one.
+        Err(Refusal::new(ErrorCode::Unsupported, "Antigravity cannot mount a staged library plugin for this session."))
+    }
     fn find(&self, _: &mut dyn Outside, _: &Place, _: Which<'_>) -> Found {
         Found { them: vec![], whole: Err(Refusal::new(ErrorCode::Unsupported, "Antigravity doesn't expose verified answers for chats outside Deckhand.")) }
     }

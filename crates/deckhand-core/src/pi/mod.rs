@@ -448,6 +448,13 @@ impl Harness for PiAdapter {
         Ok(Own { args, sets: BTreeMap::new(), conversation, confinement, shell })
     }
 
+    fn plan_with_library(&self, ready: &Ready<'_>, inputs: &harness::LaunchInputs<'_>) -> Result<Own, Refusal> {
+        let mut own = self.plan(ready)?;
+        let at = own.args.len();
+        give(&mut own.args, at, &mut own.sets, inputs)?;
+        Ok(own)
+    }
+
     fn find(&self, outside: &mut dyn Outside, home: &crate::model::place::Place, which: Which<'_>) -> Found {
         report::find_conversations(outside, home, which)
     }
@@ -531,4 +538,44 @@ fn apply_confinement(args: &mut Vec<String>, ready: &Ready<'_>) -> (Confinement,
     }
 
     (Confinement::None, true)
+}
+
+/// A job owns its session, restrictions, environment and literal prompt. Insert only before its final delimiter.
+pub fn give_job(spec: &mut launch::Spec, inputs: &harness::LaunchInputs<'_>) -> Result<(), Refusal> {
+    let [options @ .., delimiter, _] = spec.args.as_slice() else { return Err(bad_delivery()) };
+    if delimiter != "--" || !matches!(&spec.env.is_for, launch::For::Nobody { .. }) {
+        return Err(bad_delivery());
+    }
+    let at = options.len();
+    give(&mut spec.args, at, &mut spec.env.sets, inputs)
+}
+
+fn bad_delivery() -> Refusal {
+    Refusal::new(ErrorCode::BadArguments, "Invalid staged Pi library options.")
+}
+
+fn give(args: &mut Vec<String>, at: usize, sets: &mut BTreeMap<String, Option<String>>, inputs: &harness::LaunchInputs<'_>) -> Result<(), Refusal> {
+    let env = inputs.environment(PI_FACTS.harness)?;
+    if env.keys().any(|key| sets.contains_key(key)) {
+        return Err(bad_delivery());
+    }
+    let mut words = inputs.args.iter();
+    while let Some(flag) = words.next() {
+        let allowed = match flag.as_str() {
+            "--no-mcp" | "--no-skills" | "--no-prompt-templates" => true,
+            "--skill" => inputs.stage_dir.inside("skills").is_some_and(|dir| words.next().is_some_and(|path| path == dir.told().as_str())),
+            "--prompt-template" => {
+                let path = words.next().ok_or_else(bad_delivery)?;
+                let name = path.rsplit('/').next().unwrap_or_default();
+                name.ends_with(".md") && inputs.stage_dir.inside(&format!("prompts/{name}")).is_some_and(|file| file.told().as_str() == path)
+            }
+            _ => false,
+        };
+        if !allowed {
+            return Err(bad_delivery());
+        }
+    }
+    args.splice(at..at, inputs.args.iter().cloned());
+    sets.extend(env);
+    Ok(())
 }

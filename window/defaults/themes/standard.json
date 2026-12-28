@@ -30,14 +30,14 @@
   "dark": {
     "bg": {
       "base": "#141415",
-      "panel": "#1a1a1c",
-      "elevated": "#222225",
-      "subtle": "#2a2a2e",
-      "input": "#1c1c1f",
+      "panel": "#0e1014",
+      "elevated": "#20232a",
+      "subtle": "#27292f",
+      "input": "#181a20",
       "hover": "#ffffff0d",
       "active": "#ffffff17",
       "selected": "#4d8dff2e",
-      "overlay": "#0000008c"
+      "overlay": "#04071185"
     },
     "text": {
       "primary": "#ededf0",
@@ -47,8 +47,8 @@
       "on_accent": "#ffffff"
     },
     "border": {
-      "subtle": "#28282c",
-      "default": "#38383e",
+      "subtle": "#2c3038",
+      "default": "#40454f",
       "strong": "#8d8d97",
       "focus": "#bdd5ff"
     },
@@ -90,9 +90,9 @@
       "tag": "#ec989d"
     },
     "elevation": {
-      "low": { "y": 1, "blur": 2, "color": "#0000004c" },
-      "medium": { "y": 4, "blur": 12, "color": "#0000006b" },
-      "high": { "y": 16, "blur": 40, "color": "#00000099" }
+      "low": { "y": 1, "blur": 3, "color": "#0307114c" },
+      "medium": { "y": 5, "blur": 16, "color": "#0307116b" },
+      "high": { "y": 12, "blur": 36, "color": "#03071199" }
     },
     "terminal": {
       "fg": "#d4d4d8",
@@ -107,15 +107,15 @@
   },
   "light": {
     "bg": {
-      "base": "#ffffff",
-      "panel": "#f6f6f7",
+      "base": "#f8f9fc",
+      "panel": "#edf0f5",
       "elevated": "#ffffff",
       "subtle": "#ededf0",
       "input": "#ffffff",
       "hover": "#18181b0d",
       "active": "#18181b17",
       "selected": "#2563eb1f",
-      "overlay": "#18181b52"
+      "overlay": "#10182747"
     },
     "text": {
       "primary": "#18181b",
@@ -125,8 +125,8 @@
       "on_accent": "#ffffff"
     },
     "border": {
-      "subtle": "#e8e8eb",
-      "default": "#d6d6db",
+      "subtle": "#d9dfe8",
+      "default": "#c4ccd9",
       "strong": "#6f6f7a",
       "focus": "#06173e"
     },
@@ -168,9 +168,9 @@
       "tag": "#a72525"
     },
     "elevation": {
-      "low": { "y": 1, "blur": 2, "color": "#18181b0f" },
-      "medium": { "y": 4, "blur": 12, "color": "#18181b1a" },
-      "high": { "y": 16, "blur": 40, "color": "#18181b2e" }
+      "low": { "y": 1, "blur": 3, "color": "#10182712" },
+      "medium": { "y": 5, "blur": 16, "color": "#10182721" },
+      "high": { "y": 12, "blur": 36, "color": "#10182730" }
     },
     "terminal": {
       "fg": "#27272a",

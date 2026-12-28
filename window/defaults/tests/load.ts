@@ -15,6 +15,11 @@ export const STATES = [...UI.matchAll(/export const (\w+State): \{ \(/g)].map(([
 /** `deckhand-ui`, or a part of it, out of a test's own elements or states. */
 export const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 
+/** Native backgrounds are values, not elements in the panel tree. */
+export const Background = {
+  linear_gradient: (angle: number, from: string, to: string) => ({ opacity: (alpha: number) => ({ angle, from, to, alpha }) }),
+};
+
 /**
  * The exports of each of `files` (paths from window/defaults), which share what they import as they do in
  * the window. `modules` are given for the imports of that name, as it is written: "deckhand",

@@ -44,7 +44,7 @@ export const THEMES: Record<ThemeName, { label: string } & Record<ThemeMode, The
       }
     },
     "light": {
-      "base": "#ffffff",
+      "base": "#f8f9fc",
       "terminal": {
         "fg": "#27272a",
         "bg": "#ffffff",
@@ -101,7 +101,7 @@ export const THEMES: Record<ThemeName, { label: string } & Record<ThemeMode, The
       }
     },
     "light": {
-      "base": "#ffffff",
+      "base": "#f8fafc",
       "terminal": {
         "fg": "#262b33",
         "bg": "#ffffff",
@@ -158,7 +158,7 @@ export const THEMES: Record<ThemeName, { label: string } & Record<ThemeMode, The
       }
     },
     "light": {
-      "base": "#fdfdfc",
+      "base": "#f9f9fc",
       "terminal": {
         "fg": "#4d4d4c",
         "bg": "#ffffff",

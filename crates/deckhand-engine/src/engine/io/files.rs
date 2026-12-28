@@ -76,8 +76,8 @@ pub trait Files {
     /// Opens a chat, to read it in parts. Its harness keeps it where [`read`](Files::read) sees nothing. `root` is the real folder of that
     /// harness's chats: nothing outside it is read, nothing through a link at its end, and no sign-in.
     fn chat<'a>(&'a mut self, chat: &Place, root: &Place) -> Result<Box<dyn Chat + 'a>, Refusal>;
-    /// The same open-file reads for a service log, refusing links in every component, including its folders.
-    fn service_log(&mut self, _at: &Place) -> Result<Box<dyn Chat + '_>, Refusal> {
+    /// Pin all generations from a single directory snapshot. Only the chosen data root may be an alias.
+    fn service_logs(&mut self, _data: &Place, _slug: &str) -> Result<Box<dyn ServiceLogs + '_>, Refusal> {
         Err(Refusal::new(ErrorCode::Unsupported, "This worker cannot read service logs."))
     }
     /// `deckhand_files::save`, of what is there now, if that is what is to be replaced. The one way to change a file, and to make
@@ -141,6 +141,12 @@ pub trait Files {
     /// where. If others take the rest of it away meanwhile, it is removed. It never goes through a link: one in it goes itself, and
     /// what it leads to stays.
     fn remove(&mut self, what: &Listed) -> Result<(), NotDone>;
+}
+
+/// The open service log files: 0 is current, 1 and 2 are older. Sizes are fixed at the snapshot.
+pub trait ServiceLogs {
+    fn file(&self, age: usize) -> Option<&Thing>;
+    fn part(&mut self, age: usize, from: u64, most: usize) -> Result<Vec<u8>, Refusal>;
 }
 
 /// A chat's file that is open. Whatever has its name by now, it stays this one.
@@ -275,11 +281,35 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
         let file = self.drive.chat(chat.path(), root.path()).map_err(|why| unread(chat, &why))?;
         Ok(Box::new(OpenChat { drive: &mut self.drive, gate: &self.gate, file, at: chat.clone() }))
     }
-    fn service_log(&mut self, at: &Place) -> Result<Box<dyn Chat + '_>, Refusal> {
-        let path = at.path();
-        let parent = self.drive.open(path.parent().expect("a log has a folder")).map_err(|why| refusal(at, why))?;
-        let file = self.drive.file(&parent, path.file_name().expect("a log has a name")).map_err(|why| refusal(at, why))?;
-        Ok(Box::new(OpenChat { drive: &mut self.drive, gate: &self.gate, file, at: at.clone() }))
+    fn service_logs(&mut self, data: &Place, slug: &str) -> Result<Box<dyn ServiceLogs + '_>, Refusal> {
+        let denied = |why| refusal(data, why);
+        let (real, chosen) = self.drive.real(data.path()).map_err(denied)?;
+        let mut dir = self.drive.open(&real).map_err(denied)?;
+        if self.drive.about_open(Open::Folder(&dir)).map_err(denied)?.id != chosen.id {
+            return Err(Refusal::new(ErrorCode::Stale, "The data folder moved while opening the log."));
+        }
+        for name in ["services", slug, "logs"] {
+            dir = self.drive.enter(&dir, name.as_ref()).map_err(denied)?;
+        }
+        let locked = self.drive.share_logs(dir).map_err(|why| match why {
+            Errno::AGAIN => Refusal::new(ErrorCode::Busy, "The service log is being written. Try again."),
+            _ => denied(why),
+        })?;
+        let mut files = [None, None, None];
+        for (slot, name) in files.iter_mut().zip(["current.log", "current.log.1", "current.log.2"]) {
+            let file = match self.drive.file(&locked, name.as_ref()) {
+                Err(Errno::NOENT) => continue,
+                other => other.map_err(denied)?,
+            };
+            let is = self.drive.about_open(Open::File(&file)).map_err(denied)?;
+            if is.names != 1 {
+                return Err(Refusal::new(ErrorCode::NoAccess, "The service log has another name."));
+            }
+            *slot = Some((is, file));
+        }
+        // Appends never change a pinned prefix, even when the writer renames or unlinks the file.
+        drop(locked);
+        Ok(Box::new(OpenLogs { drive: &mut self.drive, gate: &self.gate, files }))
     }
     fn save(&mut self, save: &Save) -> Saved {
         saved(self, None, save, SavePolicy::Keep)
@@ -375,6 +405,24 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
 fn whole(from: &Place, read: Result<acts::Whole, ReadError>) -> Result<Read, Refusal> {
     let whole = read.map_err(|why| unread(from, &why))?;
     Ok(Read { bytes: whole.bytes, cut: whole.cut, is: Item { at: place(&whole.real, from)?, is: whole.is } })
+}
+struct OpenLogs<'a, D: Drive, G> {
+    drive: &'a mut D,
+    gate: &'a G,
+    files: [Option<(Thing, D::File)>; 3],
+}
+impl<D: Drive, G: Gate> ServiceLogs for OpenLogs<'_, D, G> {
+    fn file(&self, age: usize) -> Option<&Thing> {
+        self.files[age].as_ref().map(|(is, _)| is)
+    }
+    fn part(&mut self, age: usize, from: u64, most: usize) -> Result<Vec<u8>, Refusal> {
+        if self.gate.is_stopped() {
+            return Err(Refusal::new(ErrorCode::Cancelled, "Reading the service log was cancelled."));
+        }
+        let (is, file) = self.files[age].as_ref().expect("an open log");
+        assert!(from + most as u64 <= is.size);
+        self.drive.part(file, from, most).map_err(|why| Refusal::new(code_of(&why), "The service log could not be read."))
+    }
 }
 struct OpenChat<'a, D: Drive, G> {
     gate: &'a G,

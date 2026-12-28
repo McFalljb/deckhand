@@ -726,17 +726,18 @@ its record. When something that holds the run lock can't be stopped by Deckhand 
 another user's process), the card says so ("its run lock can't be freed: held by sleep (pid
 4120)"), and Delete refuses and keeps everything until that process ends.
 
-**Logs.** Everything the program prints goes straight to `logs/current.log` in the service's folder.
-It can contain secrets. **Logs** shows whole lines, waiting for the last line to end before showing it.
-To keep reads small, `service.logs` returns up to 64 KiB by default (256 KiB at most). It reads the
-current 10 MiB section and the two before it. This limits what you can read through Deckhand, **not**
-how large the file can grow on disk. Deckhand doesn't yet reclaim the older bytes.
+**Logs.** The program's output can contain secrets. **Logs** reads `logs/current.log` and the two
+older files `current.log.1` and `current.log.2` in the service's folder. Each holds up to 10 MiB.
+A line split between files appears once, when it ends. To keep reads small, `service.logs` returns
+up to 64 KiB by default (256 KiB at most).
 
-Without a cursor you get the tail (`log: previous` for the preceding section). To keep reading,
-pass `next` as `after`. A reply with `after` has more complete lines ready now. A `gap` means you
-missed output: the log changed, your place fell outside the available history, or a whole line was
-too large for the requested page. Positions count file bytes, not characters. Only a local read
-includes the file path.
+Without a cursor you get the tail (`log: previous` for the preceding file). Pass `next` as `after`
+to read on, even after the file rotates. A reply with `after` has more complete lines ready now.
+A `gap` means output was lost or skipped: your place expired, the log changed, the oldest fragment
+had no known beginning, or a line was too large for the requested page. Positions count bytes in
+each file, not characters. Only a local read includes the file path. If the writer is busy, try
+again with the same cursor. A window that reconnects must request the log again; Deckhand doesn't
+save a copy of the reply for replay.
 
 **Who can do what.** You, a paired browser, scripts and Atlas see services (`service_list`) and
 Start, Stop and Restart them. Only your Mac's own window can read logs (`service.logs`), not

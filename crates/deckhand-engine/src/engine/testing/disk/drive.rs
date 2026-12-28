@@ -115,6 +115,9 @@ impl Drive for Disk {
     fn enter(&mut self, within: &Folder, name: &OsStr) -> Result<Folder, Errno> {
         self.looks()?.enter(within, name)
     }
+    fn share_logs(&mut self, folder: Folder) -> Result<Folder, Errno> {
+        Ok(folder)
+    }
     fn real(&mut self, path: &Path) -> Result<(PathBuf, Thing), Errno> {
         let tree = self.looks()?;
         let (real, node) = tree.walk(path, true, false)?;

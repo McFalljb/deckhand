@@ -91,26 +91,98 @@ fn tails_and_pages_never_invent_lines_or_loop_on_long_ones() {
 
 #[test]
 fn retained_reader_crosses_a_boundary_then_falls_behind() {
-    const TURN: usize = 10 * 1024 * 1024;
     let (mut desk, mut window, path, mut read) = reader();
     let disk = disk(&desk);
-    disk.put(&path, vec![b'\n'; TURN - 2]);
+    let one = format!("{path}.1");
+    let two = format!("{path}.2");
+    disk.put(&path, vec![b'\n'; 300 * 1024]);
     let then = send(&mut desk, &mut window, read.clone()).unwrap();
     assert_eq!(then.text.len(), 64 * 1024);
-    let mut log = vec![b'\n'; TURN - 2];
-    log.extend_from_slice(b"across\nend\n");
-    disk.put(&path, log);
+    let mut more = disk.get(&path).unwrap();
+    more.extend_from_slice(b"after\nacross \xc3");
+    disk.put(&path, more);
+    disk.rename(&path, &one);
+    disk.put(&path, b"\xa9\nend\n".to_vec());
     read.log = Some(LogStream::Previous);
     read.max_bytes = Some(u32::MAX);
     let previous = send(&mut desk, &mut window, read.clone()).unwrap();
-    assert!(previous.text.len() <= 256 * 1024 && previous.next == then.next);
+    assert_eq!(previous.text.len(), 256 * 1024 - b"across \xc3".len());
+    assert!(previous.text.ends_with("after\n"));
+    assert_eq!(previous.path.unwrap().as_str(), one);
+    assert_eq!(previous.next.run, then.next.run);
     read.after = Some(then.next.clone());
-    let more = send(&mut desk, &mut window, read.clone()).unwrap();
-    assert_eq!((more.from, more.text.as_str(), more.gap), (then.next, "across\nend\n", false));
-    disk.put(&path, vec![b'\n'; TURN * 3 + 1]);
+    let rest = send(&mut desk, &mut window, read.clone()).unwrap();
+    assert_eq!((rest.from, rest.text.as_str(), rest.gap), (then.next, "after\nacross é\nend\n", false));
+    assert_ne!(rest.next.run, previous.next.run);
+    assert_eq!(rest.next.offset.get(), 6);
+    disk.rename(&one, &two);
+    disk.rename(&path, &one);
+    disk.put(&path, "later\n");
+    let oldest = send(&mut desk, &mut window, read.clone()).unwrap();
+    assert_eq!(oldest.text, rest.text + "later\n");
+    assert!(!oldest.gap);
+    disk.delete(&two);
+    disk.rename(&one, &two);
+    disk.rename(&path, &one);
+    disk.put(&path, "newest\n");
     let expired = send(&mut desk, &mut window, read).unwrap();
-    assert!(expired.gap && expired.from.offset.get() == TURN as u64);
-    assert_eq!(expired.text.len(), 256 * 1024);
+    assert!(expired.gap);
+    assert_eq!(expired.text, "end\nlater\nnewest\n");
+    assert_eq!(expired.path.unwrap().as_str(), two);
+}
+
+#[test]
+fn a_first_line_keeps_its_place_while_growing_across_rotations() {
+    let (mut desk, mut window, path, mut read) = reader();
+    let disk = disk(&desk);
+    disk.put(&path, "a");
+    let place = send(&mut desk, &mut window, read.clone()).unwrap().next;
+    read.after = Some(place.clone());
+    disk.put(&path, "a".repeat(200));
+    disk.rename(&path, format!("{path}.1"));
+    disk.put(&path, "b");
+    let held = send(&mut desk, &mut window, read.clone()).unwrap();
+    assert_eq!(held.next, place);
+    assert!(held.text.is_empty() && !held.gap && held.after.is_none());
+    disk.rename(format!("{path}.1"), format!("{path}.2"));
+    disk.rename(&path, format!("{path}.1"));
+    disk.put(&path, "c\n");
+    let whole = send(&mut desk, &mut window, read).unwrap();
+    assert!(!whole.gap);
+    assert_eq!(whole.from, place);
+    assert_eq!(whole.text, "a".repeat(200) + "bc\n");
+}
+
+#[test]
+fn a_torn_oldest_fragment_cannot_become_a_whole_line_on_the_next_read() {
+    let (mut desk, mut window, path, mut read) = reader();
+    let disk = disk(&desk);
+    disk.put(format!("{path}.2"), "torn");
+    disk.put(format!("{path}.1"), " across");
+    disk.put(&path, " rotations");
+    read.max_bytes = Some(4);
+    let held = send(&mut desk, &mut window, read.clone()).unwrap();
+    assert!(held.text.is_empty() && held.after.is_none());
+    read.after = Some(held.next);
+    read.max_bytes = None;
+    disk.put(&path, " rotations\nwhole\n");
+    let complete = send(&mut desk, &mut window, read).unwrap();
+    assert!(complete.gap);
+    assert_eq!(complete.text, "whole\n");
+}
+
+#[test]
+fn chosen_data_root_can_be_an_alias_but_no_folder_below_it_can() {
+    let (mut desk, mut window, path, read) = reader();
+    let disk = disk(&desk);
+    let data = data_dir(&desk);
+    disk.put(&path, "chosen\n");
+    disk.rename(&data, "/chosen");
+    disk.link(&data, "/chosen");
+    assert_eq!(send(&mut desk, &mut window, read.clone()).unwrap().text, "chosen\n");
+    disk.rename("/chosen/services", "/other");
+    disk.link("/chosen/services", "/other");
+    assert_eq!(send(&mut desk, &mut window, read).unwrap_err().code(), ErrorCode::NoAccess);
 }
 
 #[test]
@@ -141,19 +213,27 @@ fn a_worker_pins_the_open_file_and_never_follows_a_redirected_folder() {
     use std::{fs, os::unix::fs::symlink};
 
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
-    let logs = root.join("logs");
+    let root = tmp.path();
+    let logs = root.join("services/printer/logs");
     let old = root.join("old");
-    fs::create_dir(&logs).unwrap();
+    fs::create_dir_all(&logs).unwrap();
     fs::write(logs.join("current.log"), b"one\n").unwrap();
-    let at = super::place(logs.join("current.log").to_str().unwrap());
-    let mut files = disk::real(&root, &disk::Steps::default());
-    let mut open = files.service_log(&at).unwrap();
+    let alias = root.join("alias");
+    symlink(root, &alias).unwrap();
+    let data = super::place(alias.to_str().unwrap());
+    let mut files = disk::real(root, &disk::Steps::default());
+    let writer = fs::File::open(&logs).unwrap();
+    writer.try_lock().unwrap();
+    assert_eq!(files.service_logs(&data, "printer").err().unwrap().code(), ErrorCode::Busy);
+    writer.unlock().unwrap();
+    let mut open = files.service_logs(&data, "printer").unwrap();
+    writer.try_lock().unwrap(); // A slow reader never holds the writer up after pinning the files.
     fs::rename(&logs, &old).unwrap();
     symlink(&old, &logs).unwrap();
-    assert_eq!(open.part(0, 4).unwrap(), b"one\n");
+    assert_eq!(open.part(0, 0, 4).unwrap(), b"one\n");
     drop(open);
-    assert!(files.service_log(&at).is_err());
+    writer.unlock().unwrap();
+    assert!(files.service_logs(&data, "printer").is_err());
 }
 
 #[test]

@@ -230,6 +230,18 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
     }
     assert_eq!(report.library.seen as u64, expected["skill_uses_seen"].as_u64().unwrap());
     assert_eq!(report.library.changes as u64, expected["ledger_changes"].as_u64().unwrap());
+    assert_eq!(report.machines.imported.len(), expected["machines"].as_object().unwrap().len());
+    assert_eq!(report.plugins_services.plugins_imported.len(), expected["plugins"].as_object().unwrap().len());
+    let runnable_services = expected["services"].as_object().unwrap().values().filter(|s| s["runs_here"].as_bool() == Some(true)).count();
+    assert_eq!(report.plugins_services.services_awaiting_approval.len(), runnable_services);
+    assert!(report.plugins_services.held.contains_key("service:later"));
+    assert_eq!(report.plugins_services.templates_staged, expected["templates"].as_array().unwrap().len());
+    assert!(stage.path().join("setup-templates.json").is_file());
+    let machines_snap = super::machines::capture_snapshot(reopened.model());
+    assert_eq!((machines_snap.awaiting.len(), machines_snap.paired_count, machines_snap.authorized_peers_count), (report.machines.imported.len(), 0, 0));
+    let plugins_snap = super::plugins_services::capture_snapshot(reopened.model());
+    assert_eq!(plugins_snap.unapproved_plugins.len(), report.plugins_services.plugins_imported.len());
+    assert_eq!((plugins_snap.approved_plugins_count, plugins_snap.approved_services_count), (0, 0));
     use deckhand_core::sessions::{Dormant, stored_desk};
     let desk = stored_desk(reopened.model());
     assert!(desk.tabs.values().all(|tab| tab.agent.is_none() && tab.child.is_none()));

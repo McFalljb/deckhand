@@ -1018,7 +1018,7 @@ pub fn take_over_from_v1(
         drop(reopened);
         drop(reload_store);
 
-        temp.install(&image, vec![], final_ownership)?;
+        temp.install(&image, vec![], final_ownership, &[])?;
         (prior_forgotten.len(), v1_forgotten_count)
     };
 

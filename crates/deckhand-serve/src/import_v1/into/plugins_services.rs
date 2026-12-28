@@ -182,7 +182,7 @@ pub(super) struct PreparedMod {
     id: String,
     plugin_id: PluginId,
     package_hash: [u8; 32],
-    status: PluginPackageStatus,
+    pub(super) status: PluginPackageStatus,
     files: BTreeMap<String, (Vec<u8>, u32)>,
 }
 
@@ -548,7 +548,7 @@ pub(super) fn write_staged_plugin_at(stage_fd: BorrowedFd<'_>, stage_dev: u64, i
 
 /// Stages unapproved plugins into `cx` from `prepared` mods + `v1.stores.plugins` (`mod-state.json`).
 /// Returns the subset of `prepared` indices accepted into the store (so only valid plugins get written to `<stage>/plugins/`).
-fn stage_plugins_in_unit(cx: &mut Cx<'_>, v1: &V1, prepared: &[PreparedMod], report: &mut PluginsServicesReport) -> Result<Vec<usize>, Refusal> {
+pub(super) fn stage_plugins_in_unit(cx: &mut Cx<'_>, v1: &V1, prepared: &[PreparedMod], report: &mut PluginsServicesReport) -> Result<Vec<usize>, Refusal> {
     let mod_states = match &v1.stores.plugins {
         Err(Not::Missing) => {
             report.mod_state_missing = true;
@@ -1093,6 +1093,6 @@ pub fn import_plugins_services_and_templates(stage: &VerifiedStage<'_>, project_
     drop(reopened);
     drop(reload_store);
 
-    temp.install(&image, vec![], final_ownership)?;
+    temp.install(&image, vec![], final_ownership, &[])?;
     Ok(report)
 }

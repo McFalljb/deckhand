@@ -40,7 +40,7 @@ use crate::import_v1::switch::VerifiedStage;
 use crate::io::store::DraftStore;
 
 /// Combined outcome of staging v1 workspace/projects and settings into `<stage>/core.db`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WorkspaceSettingsOutcome {
     /// Import stopped before writing anything; the user must decide.
     Stopped(StopReport),
@@ -48,7 +48,7 @@ pub enum WorkspaceSettingsOutcome {
     Imported(Box<WorkspaceSettingsReport>),
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct WorkspaceSettingsReport {
     pub workspace: WorkspaceImportReport,
     pub settings: SettingsImportReport,
@@ -56,13 +56,15 @@ pub struct WorkspaceSettingsReport {
     pub library: library::Report,
     pub sessions: sessions::Report,
     pub recovery: recovery::Report,
+    pub machines: machines::MachinesImportReport,
+    pub plugins_services: plugins_services::PluginsServicesReport,
 }
 
 impl WorkspaceSettingsReport {
     /// All filenames that the user-facing report must name across workspace and settings.
     pub fn all_names(&self) -> Vec<String> {
         let mut out = self.workspace.names.clone();
-        for name in self.settings.names.iter().chain(&self.jobs.names).chain(&self.library.names).chain(&self.recovery.names) {
+        for name in self.settings.names.iter().chain(&self.jobs.names).chain(&self.library.names).chain(&self.recovery.names).chain(&self.machines.names).chain(&self.plugins_services.names) {
             if !out.contains(name) {
                 out.push(name.clone());
             }
@@ -103,6 +105,10 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
     }
 
     // 1. Compose once inside a bounded pathless in-memory SQLite store (zero destination filesystem writes).
+    let mut plugins_services = plugins_services::PluginsServicesReport::default();
+    let prepared_mods = plugins_services::prepare_mods(stage.data_root(), v1, &mut plugins_services)?;
+    plugins_services::inspect_services(v1, &mut plugins_services);
+
     let draft = Arc::new(Mutex::new(DraftStore::empty(max_image_bytes)));
     let mut core = notes::open_offline_draft(places, Arc::clone(&draft))?;
     let mut ws_report = WorkspaceImportReport::default();
@@ -111,6 +117,8 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
     let mut jobs = jobs::Report::default();
     let mut sessions = sessions::Report::default();
     let mut library = library::Report::default();
+    let mut machines = machines::MachinesImportReport::default();
+    let mut accepted_mods = Vec::new();
     let unit = core
         .try_unit(|cx| {
             cx.lasts();
@@ -125,6 +133,8 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
             jobs::stage(cx, v1, &mut st_report, &mut jobs)?;
             library::stage(cx, v1, &ws_report, &mut library)?;
             sessions::stage(cx, stage, &mut ws_report, &mut st_report, &mut sessions)?;
+            machines::stage_in_unit(cx, v1, &mut machines)?;
+            accepted_mods = plugins_services::stage_plugins_in_unit(cx, v1, &prepared_mods, &mut plugins_services)?;
             #[cfg(test)]
             maybe_inject_late_refusal(&ws_report)?;
             Ok(())
@@ -166,6 +176,8 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
     verify_snapshot(&expected, &actual, &ws_report, &st_report)?;
     jobs.verify(&actual.jobs)?;
     library.verify(&actual)?;
+    machines::verify_snapshot(&expected.machines, &actual.machines, &machines)?;
+    plugins_services::verify_snapshot(&expected.plugins_services, &actual.plugins_services, &plugins_services)?;
     let desk = &actual.desk;
     if (desk.sessions.len(), desk.tabs.len(), desk.dormant.len(), desk.chats(), desk.current(), desk.pinned(), desk.held.len())
         != (sessions.sessions, sessions.tabs, sessions.tabs, sessions.chats, sessions.current, sessions.pinned, sessions.writer_holds)
@@ -179,10 +191,20 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
     drop(reopened);
     drop(reload_store);
 
+    // 3b. Write accepted, non-conflicting plugin packages and native setup-templates into `<stage>`
+    //     only after all in-memory snapshot and endpoint verifications have passed.
+    for idx in accepted_mods {
+        let item = &prepared_mods[idx];
+        if item.status == plugins_services::PluginPackageStatus::Staged {
+            plugins_services::write_staged_plugin(stage, item)?;
+        }
+    }
+    let _ = plugins_services::stage_setup_templates(stage, &ws_report.project_ids, &mut plugins_services)?;
+
     // 4. Write, fsync, hash-verify, recheck all invariants and staged endpoints, and install via strict native NOREPLACE rename.
     temp.install(&image, staged_endpoints, final_ownership, &copies)?;
 
-    Ok(WorkspaceSettingsOutcome::Imported(Box::new(WorkspaceSettingsReport { workspace: ws_report, settings: st_report, jobs, recovery, library, sessions })))
+    Ok(WorkspaceSettingsOutcome::Imported(Box::new(WorkspaceSettingsReport { workspace: ws_report, settings: st_report, jobs, recovery, library, sessions, machines, plugins_services })))
 }
 
 #[cfg(test)]
@@ -222,6 +244,8 @@ struct Snapshot {
     ledger: deckhand_core::ledger::Past,
     usage: deckhand_core::library::UsageHistory,
     choices: BTreeMap<(Option<ProjectId>, deckhand_protocol::text::HarnessId), harness::Choice>,
+    machines: machines::MachinesSnapshot,
+    plugins_services: plugins_services::PluginsServicesSnapshot,
 }
 
 impl Snapshot {
@@ -259,6 +283,8 @@ impl Snapshot {
             ledger: deckhand_core::ledger::stored_past(model),
             usage: deckhand_core::library::stored_usage(model),
             choices: harness::stored_choices(model),
+            machines: machines::capture_snapshot(model),
+            plugins_services: plugins_services::capture_snapshot(model),
         }
     }
 

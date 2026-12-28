@@ -238,6 +238,6 @@ pub fn import_machines(stage: &VerifiedStage<'_>) -> io::Result<MachinesImportRe
     drop(reopened);
     drop(reload_store);
 
-    temp.install(&image, vec![], final_ownership)?;
+    temp.install(&image, vec![], final_ownership, &[])?;
     Ok(report)
 }

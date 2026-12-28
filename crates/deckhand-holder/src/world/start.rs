@@ -278,15 +278,7 @@ fn become_it(plan: &mut Plan, words: BorrowedFd<'_>) -> Result<Infallible, (Step
     // returns.
     unsafe { fd::close_all_but(&[words.as_raw_fd(), plan.gate.as_ref().map_or(-1, |gate| gate.read.as_raw_fd())]) };
     if let Connection::Service(files) = &mut plan.connection {
-        let gate = match plan.gate.take() {
-            Some(Gate { attempt, key, read }) => Some((ManuallyDrop::new(attempt), key, birth(read).map_err(at(Step::Prepare))?)),
-            None => None,
-        };
-        let run = open_files(files)?;
-        if let Some((attempt, key, born)) = gate {
-            let witness = attempt.prepare(key.get(), born, run.as_fd()).map_err(at(Step::Prepare))?;
-            inherit(&witness, WITNESS_FD).map_err(at(Step::Prepare))?;
-        }
+        open_files(files, plan.gate.take())?;
         raise_files();
         plan.given.give_mask_back();
     } else {
@@ -320,15 +312,28 @@ fn birth(read: OwnedFd) -> Result<u64, Errno> {
 
 /// Its output goes to the log, and it has the lock for as long as it or anything it starts lives. If it can't have it, the log
 /// says why.
-fn open_files(files: &mut Files) -> Result<OwnedFd, (Step, Errno)> {
+fn open_files(files: &mut Files, gate: Option<Gate>) -> Result<(), (Step, Errno)> {
     let new = Mode::RUSR | Mode::WUSR;
     // through no link: whoever can put one there could have anything overwritten
     let flags = OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let open_run = || rustix::fs::open(files.lock.as_c_str(), OFlags::RDWR | flags, new);
+    // Publish the exact file we will lock. Until we win, even brief contention or a log line can hurt a replacement.
+    let run = if let Some(Gate { attempt, key, read }) = gate {
+        let attempt = ManuallyDrop::new(attempt);
+        let prepare = |error| (Step::Prepare, error);
+        let born = birth(read).map_err(prepare)?;
+        let run = open_run().map_err(|error| (Step::Lock, error))?;
+        let witness = attempt.prepare(key.get(), born, run.as_fd()).map_err(prepare)?;
+        inherit(&witness, WITNESS_FD).map_err(prepare)?;
+        Some(run)
+    } else {
+        None
+    };
     let no_log = |error| (Step::Log, error);
     let log = ManuallyDrop::new(rustix::fs::open(files.log.as_c_str(), OFlags::WRONLY | OFlags::APPEND | flags, new).map_err(no_log)?);
     rustix::stdio::dup2_stdout(&*log).map_err(no_log)?;
     rustix::stdio::dup2_stderr(&*log).map_err(no_log)?;
-    take_lock(&files.lock, flags, new).map_err(|error| {
+    run.map_or_else(open_run, Ok).and_then(take_lock).map_err(|error| {
         if error == Errno::WOULDBLOCK {
             let _ = rustix::io::write(rustix::stdio::stdout(), "— already running: another one of this service has its run lock\n".as_bytes());
         } else {
@@ -338,11 +343,9 @@ fn open_files(files: &mut Files) -> Result<OwnedFd, (Step, Errno)> {
     })
 }
 
-fn take_lock(path: &CStr, flags: OFlags, new: Mode) -> Result<OwnedFd, Errno> {
-    let lock = rustix::fs::open(path, OFlags::RDWR | flags, new)?;
+fn take_lock(lock: OwnedFd) -> Result<(), Errno> {
     rustix::fs::flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
-    inherit(&lock, RUN_FD)?;
-    Ok(lock)
+    inherit(&lock, RUN_FD)
 }
 
 fn inherit(file: &OwnedFd, at: RawFd) -> Result<(), Errno> {

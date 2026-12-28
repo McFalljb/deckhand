@@ -996,6 +996,7 @@ struct TestPeer {
     edge: Arc<MachineEdge>,
     blocked: mpsc::Receiver<LinkId>,
     events: mpsc::SyncSender<Event>,
+    refuse: mpsc::SyncSender<LinkId>,
 }
 impl TestPeer {
     fn send(&self, event: Event) {
@@ -1022,6 +1023,7 @@ fn data_peer(data: &Path, run: &Path) -> (TestPeer, WindowClient) {
     let (stop, stops) = mpsc::channel();
     let (blocked_tx, blocked) = mpsc::sync_channel(1);
     let (events, received) = mpsc::sync_channel(32);
+    let (refuse, closing) = mpsc::sync_channel(1);
     let token = Secret::new(["synthetic-", "viewer"].concat());
     let hash = deckhand_core::engine::tokens::hash(&token);
     let join = thread::spawn(move || {
@@ -1062,9 +1064,20 @@ fn data_peer(data: &Path, run: &Path) -> (TestPeer, WindowClient) {
         }
         ready.send((links.waker(), links.door(), edge)).unwrap();
         let (jobs, watch) = (workers.clone(), eyes.clone());
+        let mut bus = links.clone();
         let mut around = Around {
             now: || Moment(machine::awake()),
-            ended: Box::new(move || received.try_recv().ok().or_else(|| jobs.take()).or_else(|| watch.take())),
+            ended: Box::new(move || {
+                if let Ok(link) = closing.try_recv() {
+                    use deckhand_protocol::{
+                        error::{ErrorCode, Refusal},
+                        hello::Refused,
+                    };
+                    let refusal = Refusal::new(ErrorCode::CoreOutdated, "Upgrade required.");
+                    bus.end_link(link, write_client(&CoreMessage::Refused(Refused { protocol: PROTOCOL, refusal })));
+                }
+                received.try_recv().ok().or_else(|| jobs.take()).or_else(|| watch.take())
+            }),
             is_told_to_end: Box::new(move || stops.try_recv().is_ok()),
             gives_way: None,
             holder: None,
@@ -1076,7 +1089,7 @@ fn data_peer(data: &Path, run: &Path) -> (TestPeer, WindowClient) {
         result.map(|_| End::Over)
     });
     let (waker, door, edge) = listener.recv_timeout(Duration::from_secs(2)).unwrap();
-    let peer = TestPeer { stop: Stop(stop, waker, Some(join)), edge, blocked, events };
+    let peer = TestPeer { stop: Stop(stop, waker, Some(join)), edge, blocked, events, refuse };
     (peer, WindowClient::with_token(&door, token))
 }
 
@@ -1194,15 +1207,20 @@ fn live_data(via: Transport) {
     win.write_frame(&write_client(&ClientMessage::TerminalDetach(TerminalDetach { tab: TabId::on(machine, 2) })));
 
     assert_eq!(listener.accepted_count(), 1);
-    win.run_ok(MachineSetEnabled { on: false });
-    assert!(edge.wait_stopped(Duration::from_secs(1)), "idle runtime stayed up");
-    win.run_ok(MachineSetEnabled { on: true });
+    // The remote closes its data streams and sends its final control reply. A local
+    // disable deliberately forgets viewers; a remote FIN must preserve them.
+    remote.refuse.try_send(link).unwrap();
+    remote.stop.1.wake();
+    watch(&mut win, ViewName::Workspaces, |v| v.workspaces.as_ref().is_some_and(|w| w.machines.iter().any(|m| m.machine == machine && m.state == MachineState::NeedsUpdate)));
+    win.write_frame(&write_client(&ClientMessage::ViewUnsubscribe(deckhand_protocol::message::ViewUnsubscribe {})));
+    win.run_ok(deckhand_protocol::command::desk::MachineConnect { machine });
     assert!(listener.wait_accepted(2, Duration::from_secs(1)));
     let resumed = loop {
         match win.read_msg() {
             CoreMessage::TerminalAttached(it) => {
                 assert_eq!(it.tab, TabId::on(machine, 1));
                 assert_eq!(it.to, TerminalTo::Channel(slow));
+                assert_eq!(it.output.get(), 6, "the client has already seen these bytes");
                 break it.channel;
             }
             CoreMessage::TerminalGone(it) => panic!("{:?}", it.refusal),
@@ -1210,17 +1228,15 @@ fn live_data(via: Transport) {
         }
     };
     assert_ne!(resumed, slow);
-    let wire = win.read_frame();
-    assert!(matches!(Frame::split(&wire,FRAME_BYTES_MAX).unwrap(),Some((Frame::Data{channel,offset:0,bytes:b"unread"},_)) if channel==resumed));
-    // Fill the entire new window and leave exactly one byte queued. Typing produces an
-    // ordered receipt on this same pipe: old credit cannot let that byte get there first.
+    // Fill the entire new window, leaving seven bytes queued. Ordered typing receipts
+    // on this pipe prove stale credit releases none, and six new credits release only six.
     let limit = records::TERMINAL_CREDIT_MAX as usize;
-    remote.print(1, 6, &vec![0; limit - 6 + 1]);
-    let mut count = 6;
+    remote.print(1, 6, &vec![0; limit + 7]);
+    let mut count = 0;
     while count < limit {
         let wire = win.read_frame();
         let Some((Frame::Data { channel, offset, bytes }, _)) = Frame::split(&wire, FRAME_BYTES_MAX).unwrap() else { panic!("missing data") };
-        assert_eq!((channel, offset), (resumed, count as u64));
+        assert_eq!((channel, offset), (resumed, 6 + count as u64));
         count += bytes.len();
     }
     assert_eq!(count, limit);
@@ -1228,7 +1244,15 @@ fn live_data(via: Transport) {
     win.frame(Frame::Data { channel: resumed, offset: 0, bytes: b"x" });
     assert!(matches!(Frame::split(&win.read_frame(), FRAME_BYTES_MAX).unwrap(), Some((Frame::Credit { channel, bytes: 1 }, _)) if channel == resumed));
     win.frame(Frame::Credit { channel: resumed, bytes: 6 });
-    assert!(matches!(Frame::split(&win.read_frame(), FRAME_BYTES_MAX).unwrap(), Some((Frame::Data { channel, offset, bytes: [0] }, _)) if channel == resumed && offset == limit as u64));
+    win.frame(Frame::Data { channel: resumed, offset: 1, bytes: b"y" });
+    assert!(matches!(Frame::split(&win.read_frame(), FRAME_BYTES_MAX).unwrap(), Some((Frame::Data { channel, offset, bytes: [0,0,0,0,0,0] }, _)) if channel == resumed && offset == 6 + limit as u64));
+    assert!(matches!(Frame::split(&win.read_frame(), FRAME_BYTES_MAX).unwrap(), Some((Frame::Credit { channel, bytes: 1 }, _)) if channel == resumed));
+    win.frame(Frame::Credit { channel: resumed, bytes: 1 });
+    assert!(matches!(Frame::split(&win.read_frame(), FRAME_BYTES_MAX).unwrap(), Some((Frame::Data { channel, offset, bytes: [0] }, _)) if channel == resumed && offset == 12 + limit as u64));
+    win.run_ok(MachineSetEnabled { on: false });
+    assert!(edge.wait_stopped(Duration::from_secs(1)), "idle runtime stayed up");
+    win.run_ok(MachineSetEnabled { on: true });
+    assert!(listener.wait_accepted(3, Duration::from_secs(1)));
     watch(&mut win, ViewName::Workspaces, |v| v.workspaces.as_ref().is_some_and(|w| w.machines.iter().any(|m| m.machine == machine && m.state == MachineState::Online)));
     assert!(!edge.is_listening());
 }

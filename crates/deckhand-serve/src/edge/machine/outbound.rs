@@ -856,34 +856,48 @@ mod tests {
             id::TabId,
             message::{TerminalAttached, TerminalTo},
         };
-        for n in 1..=2 {
-            let tab = TabId::on(machine, n);
-            let ask = core.try_unit(|cx| records::open_terminal(cx, tab)).unwrap().unwrap();
-            let attached = TerminalAttached {
-                tab: ask.tab,
-                to: TerminalTo::Attach(ask.attach),
-                channel: Channel::new(n as u32).unwrap(),
+        let attached = |n, to, channel| {
+            CoreMessage::TerminalAttached(TerminalAttached {
+                tab: TabId::here(n),
+                to,
+                channel: Channel::new(channel).unwrap(),
                 run: "shell".into(),
                 input: Default::default(),
                 refused: Default::default(),
                 output: Default::default(),
                 grid: Grid { cols: 80, rows: 24, width: 0, height: 0 },
                 takes: true,
-            };
-            send.try_send(write(&CoreMessage::TerminalAttached(attached))).unwrap();
+            })
+        };
+        for n in 1..=4 {
+            let ask = core.try_unit(|cx| records::open_terminal(cx, TabId::on(machine, n))).unwrap().unwrap();
+            send.try_send(write(&attached(n, TerminalTo::Attach(ask.attach), n as u32))).unwrap();
             assert!(client.poll(&mut core, machine, false).unwrap());
         }
-        // An EOF on the data pipe can be seen before the heartbeat driver or control reader notices.
-        drop(requests.try_recv().unwrap());
-        send.try_send(write(&CoreMessage::Pong(Pong { n: Default::default() }))).unwrap();
-        assert!(client.poll(&mut core, machine, false).unwrap());
+        // Three EOFs arrive together, before control FIN. One channel has been superseded,
+        // one detached, only the third is still entitled to ask the peer to resume.
+        let superseded = attached(1, TerminalTo::Channel(Channel::MIN), 5);
+        let change = core.try_unit(|cx| records::on_core_message(cx, machine, generation, superseded, 128).map_err(|e| e.0)).unwrap().unwrap();
+        let Some(TerminalChange::Attached { stream: current, .. }) = change.terminal else { panic!() };
+        let detached = TabId::on(machine, 2);
+        assert!(core.try_unit(|cx| Ok(records::close_terminal(cx, detached))).unwrap().unwrap().is_some());
+        for n in 1..=3 {
+            let (channel, reader) = requests.try_recv().unwrap();
+            assert_eq!(channel.get(), n);
+            drop(reader);
+        }
+        let Owner::Live(_, control) = &mut client.owner else { panic!() };
+        let retry = control.terminals.poll(&mut core).unwrap();
+        assert!(matches!(retry.as_slice(),[ClientMessage::TerminalAttach(ask)] if ask.tab==TabId::here(3)));
+        assert!(control.terminals.poll(&mut core).unwrap().is_empty(), "no duplicate attach");
+        assert!(current.is_current(core.model()));
+        assert!(core.try_unit(|cx| Ok(records::close_terminal(cx, detached))).unwrap().unwrap().is_none());
+        // The fourth reader closes with the entire pump as its last message drains.
         send.try_send(write(&CoreMessage::Pong(Pong { n: Default::default() }))).unwrap();
         drop(send);
         drop(requests);
         assert!(client.poll(&mut core, machine, false).unwrap());
-        for n in 1..=2 {
-            assert!(core.try_unit(|cx| Ok(records::close_terminal(cx, TabId::on(machine, n)))).unwrap().unwrap().is_some());
-        }
+        assert!(core.try_unit(|cx| Ok(records::close_terminal(cx, TabId::on(machine, 4)))).unwrap().unwrap().is_some());
         // The subscription and EOF belong to the old generation, even after the same key returns.
         let new = core.try_unit(|cx| records::adopt_connection(cx, machine)).unwrap().unwrap().0;
         let mut runner = Runner::new(edge);

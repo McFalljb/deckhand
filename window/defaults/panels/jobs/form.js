@@ -37,13 +37,15 @@ export class JobForm {
    * @param {(id: string, cx: import("gpui-kit").Context) => void} saved
    * @param {(cx: import("gpui-kit").Context) => void} closed  the dialog of a new job
    * @param {() => void} stopped  the edit in place
+   * @param {() => void} overview  bring the draft back from Runs before revealing a field
    */
-  constructor(cx, saved, closed, stopped) {
+  constructor(cx, saved, closed, stopped, overview) {
     this.cx = cx;
     this.keys = cx.focus_handle();
     this.saved = saved;
     this.closed = closed;
     this.stopped = stopped;
+    this.overview = overview;
     this.turn = 0; // of what was begun last: an answer to anything before it is of a draft that is gone
     this.overlay = OverlayState.new("modal"); // of a new job
     this.editing = ""; // the job whose note is edited in place, as the list keys it
@@ -63,7 +65,7 @@ export class JobForm {
     this.steps = [];
     this.made = 0; // how many there were: each has its own key
     this.at = ""; // the step that is shown, by its key; "" for the settings
-    this.showSteps = false; // narrow edit: choose a step or work on it
+    this.folded = false; // scan the draft without leaving it
     this.adding = false; // whether the kinds of steps are offered
     /** @type {{ step: Slot, at: number } | null} */
     this.removed = null; // the last one that was, while it can come back
@@ -151,17 +153,25 @@ export class JobForm {
   }
   clear() {
     this.release(...this.steps, ...(this.removed ? [this.removed.step] : []));
-    Object.assign(this, { steps: [], removed: null, adding: false, showSteps: false, at: "" });
+    Object.assign(this, { steps: [], removed: null, adding: false, folded: false, at: "" });
   }
 
   chosen() {
     return this.steps.findIndex(({ key }) => key === this.at);
   }
 
+  toggle(cx, key) {
+    if (this.folded || this.at !== key) return this.choose(cx, key);
+    this.folded = true;
+    this.keys.focus();
+    cx.notify();
+  }
+
   /** Shows a step, or the settings for "", with the keyboard in it. */
   choose(cx, key, part = "text") {
+    if (this.editing) this.overview();
     this.at = key;
-    this.showSteps = false;
+    this.folded = false;
     this.adding = false;
     const step = this.steps.find((one) => one.key === key);
     if (step) step[part === "name" ? "name" : "text"].focus();
@@ -198,7 +208,9 @@ export class JobForm {
   }
 
   move(cx, at, by) {
-    if (movable(this.steps, at, by)) this.arrange(cx, moved(this.steps, at, by));
+    if (!movable(this.steps, at, by)) return;
+    if (this.editing) this.overview();
+    this.arrange(cx, moved(this.steps, at, by));
   }
 
   remove(cx, at) {
@@ -206,7 +218,7 @@ export class JobForm {
     this.removed = { step: this.steps[at], at };
     this.arrange(cx, this.steps.filter((_, i) => i !== at));
     this.choose(cx, (this.steps[at] ?? this.steps[at - 1])?.key ?? "");
-    this.adding = this.steps.length === 0;
+    this.folded = this.adding = this.steps.length === 0;
   }
 
   /** Puts the step that was removed last back. */
@@ -233,7 +245,7 @@ export class JobForm {
     else if (errors.steps) {
       const { at, part } = errors.steps[0];
       this.choose(cx, this.steps[at]?.key ?? "", part);
-      this.adding = at < 0;
+      this.folded = this.adding = at < 0;
     } else {
       this.choose(cx, "");
       const [key] = Object.keys(errors);
@@ -281,7 +293,7 @@ export class JobForm {
   }
 
   /** Opens the note of a job of this Mac as it is on disk now, never what the list shows of it, at one of its steps. */
-  edit(cx, job, projects, step = 0) {
+  edit(cx, job, projects, /** @type {number | "settings" | "add"} */ step = 0) {
     if (this.sending || this.is_open()) return;
     this.turn++;
     this.ask(cx, { type: "job_list" }, ({ jobs = [] }, cx) => {
@@ -297,8 +309,8 @@ export class JobForm {
           this.fill(form);
           this.editing = `0:${job.id}`;
           this.tell();
-          this.choose(cx, (this.steps[step] ?? this.steps[0])?.key ?? ""); // the button that was pressed is gone
-          this.adding = this.steps.length === 0;
+          this.choose(cx, typeof step === "number" ? (this.steps[step] ?? this.steps[0])?.key ?? "" : "");
+          this.folded = this.adding = step === "add" || this.steps.length === 0;
         },
         tell,
       );
@@ -327,6 +339,7 @@ export class JobForm {
 
   submit(cx) {
     if (this.sending) return;
+    if (this.editing) this.overview();
     const form = this.values();
     this.tried = true;
     this.refusal = "";
@@ -339,8 +352,10 @@ export class JobForm {
       this.sending = false;
       this.tell();
       this.refusal = why;
+      if (this.editing) this.overview();
       // the core says which step or setting it means
       const step = form.steps[Number(/^step (\d+)\b/i.exec(why)?.[1]) - 1];
+      this.folded = false;
       if (step) this.at = this.steps.find(({ key }) => key === step.key)?.key ?? this.at;
       else if (KEYS.includes(/^(\w+):/.exec(why)?.[1] ?? "")) this.at = "";
     };
@@ -420,9 +435,9 @@ export class JobForm {
     });
   }
 
-  /** The job that is edited, in the room of its page. */
-  inline(cancel, asNote, compact) {
-    return inline(this, cancel, asNote, compact);
+  /** Edits share the job's detail pane with its run history. */
+  inline(cancel, asNote, context) {
+    return inline(this, cancel, asNote, context);
   }
 
   /** The note as it is now, in place of what was typed: the only way on when it changed. */

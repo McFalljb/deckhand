@@ -4292,10 +4292,12 @@ handled** (clears the waiting status while keeping the run history).
 it. **Runs** lists each run's time, result, duration, turns, tokens, cost and headline; click one to
 read its output above **Run history**, including the result of each step in a multi-step job.
 
-**Edit** opens the job in the room of the whole page, and **New job** opens the same form in a
-dialog: see [the job sheet](#the-job-sheet). **Cancel**, **Esc** or **Jobs** at the top goes back,
-and asks before it discards changes. What you typed is still there when something else covers the page
-and you come back to it. Editing loads the complete saved definition, never the shortened preview.
+Edit in place on **Overview**. Choose **Schedule & settings**, click a step, or choose **Add step**.
+**Edit** starts at the first step. The jobs list stays beside your work where it fits. You can
+check **Runs** and return to **Overview** without saving or losing the draft. **Save** applies the
+changes. **Cancel**, **Esc**, switching jobs or **Back to jobs** in a narrow window asks before
+discarding unsaved changes. Editing loads the complete saved definition, never the shortened preview.
+**New job** uses the same controls in a dialog: see [the job sheet](#the-job-sheet).
 
 **Change owner** shows the current owner and lets you choose a project, Atlas, Chats or Standalone. Only its
 note's `for_project:` line changes (`job_owner_reassign`), so a note with more steps than the job
@@ -4333,12 +4335,11 @@ job with an owner, run folder and schedule. **View job…** shows a read-only su
 complete note. On a phone, manage existing jobs.
 
 - The **name** is at the top, with **Cancel** and **Save** (or **Create job**; **⌘Return** does the
-  same). On the left are **Settings** and, under them, the job's [steps](#steps) in the order they run.
-  The schedule appears below **Settings**. Choose it to change when the job runs, its folder,
-  access, notifications or limits. Choose a step to edit it beside the list. When editing in a
-  narrow work area, use **Steps and settings** to switch between them.
-- **Steps**: each has its number, its kind and its name, or its first line. Its text has the rest of
-  the window, as code: line numbers, **Wrap** (⌥Z), **Find** (⌘F) and several cursors (⌘D). Write a
+  same). **Schedule & settings** shows the schedule and owner above the [steps](#steps).
+  Expand it to change when the job runs, its folder, access, notifications or limits.
+  Clicking an expanded heading folds it up without discarding anything.
+- **Steps** appear in the order they run. Each shows its number, kind, optional name and a preview.
+  Click a step to expand its editor with line numbers, **Wrap** (⌥Z), **Find** (⌘F) and several cursors (⌘D). Write a
   **Script**'s command alone, without ```` ``` ```` lines: Deckhand writes the fence. Under a prompt is
   what it can say in braces, such as `{prev}` for the output of the step above.
 - **Add step** offers the kinds that can be added, each with what it does: **Prompt**, **Script**,
@@ -4350,7 +4351,7 @@ complete note. On a phone, manage existing jobs.
   back. **⌃⌥↑** and **⌃⌥↓** go to the step above or below; with **⇧** they move this one there.
   A Script after a Prompt gets a name (*script*) when none of the steps has one: without it, the
   Script would run first.
-- **Settings › When it runs**: a **Schedule** from the list, or **Another schedule** to type a cron line,
+- **Schedule & settings › When it runs**: a **Schedule** from the list, or **Another schedule** to type a cron line,
   `every 30m` or `at 2026-11-03 09:00`; **Active hours**; and **Enabled**, for a job there is already. A new
   job runs only when you choose **Run now**, until you give it a schedule.
 - **Where it runs**: **Belongs to** (a project, Atlas, Chats or Standalone), **Runs in** (the run folder,
@@ -4364,7 +4365,7 @@ complete note. On a phone, manage existing jobs.
   in the note), one with a handoff has **Handoff model** (`handoff_model`).
 - **Limits**: **Timeout**, **Max turns**, **Max cost**, **Script timeout** (`script_timeout`, default 5m,
   for each script step) and **Handoff sessions** (`max_sessions`, 1 to 20, default 5).
-- What is not right is marked at its step or at **Settings**, and saving takes you to it: a step without
+- What is not right is marked at its step or at **Schedule & settings**, and saving takes you to it: a step without
   text, a heading such as `## Script` inside a step's text, a `{name}` of a step that has not run by then,
   a handoff after a prompt with read-only access (the agent could not write its items), a misspelled model.
 - **Create job** writes the job's note (`enabled: true`); **Save** rewrites only the settings the

@@ -1,9 +1,8 @@
-// How the form of a job looks, in the dialog of a new one and in the page of one there is: its steps on the
-// left, from the first that runs to the last, with the settings over them, and what is chosen there beside it.
+// One ordered workflow, in the selected job and in New job. Only the selected row expands into fields.
 
 import { Background, div } from "gpui-kit";
 import { Button, CodeEditor, Divider, Icon, IconButton, Input, Row, ScrollArea, Select, SettingsGroup, Stack, Switch, Text, Tooltip } from "deckhand-ui";
-import { frame, railNote, railTitle } from "../modals/chrome.js";
+import { frame, railNote } from "../modals/chrome.js";
 import { browseButton } from "../modals/folder.js";
 import { formErrors } from "./note.js";
 import { STEPS_MAX, TITLES, addable, fills, movable } from "./steps.js";
@@ -28,7 +27,7 @@ const DOES = [
   ["follow-up", "Continue the last prompt"],
   ["handoff", "Open a session per item"],
 ];
-const [RAIL, FIELD, SHORT] = [208, 264, 120];
+const [FIELD, SHORT] = [264, 120];
 
 const press = (id, icon, label, act) => IconButton.new(id, icon, label).on_click((_, cx) => void act(cx));
 
@@ -37,7 +36,7 @@ const wrongs = (form, errors, at) => (errors.steps || []).filter((one) => one.at
 
 // ---- the list ----
 
-const entry = (/** @type {{ id: string, kind?: Kind, label: string, about: string, no?: string, selected: boolean, wrong: boolean }} */ { id, kind, label, about, no = "", selected, wrong }, go) =>
+const entry = (/** @type {{ id: string, kind?: Kind, label: string, title?: string, about: string, no?: string, selected: boolean, wrong: boolean }} */ { id, kind, label, title = label, about, no = "", selected, wrong }, go) =>
   Row.new()
     .id(id)
     .spacing("sm")
@@ -47,82 +46,66 @@ const entry = (/** @type {{ id: string, kind?: Kind, label: string, about: strin
     .on_click((_, cx) => void go(cx))
     .children(no ? [Text.new(no).size("sm").ink("muted").mono()] : [])
     .child(Icon.new(kind ? STEP_ICONS[kind] : "sliders-horizontal").ink(kind ? STEP_INK[kind] : "secondary"))
-    .child(Stack.new().flex_1().min_w_0().spacing("xxs").child(Tooltip.new(label).min_w_0().child(Text.new(label).weight(selected ? "semibold" : "medium"))).child(Text.new(about).size("xs").ink("muted").wrap()))
+    .child(Stack.new().flex_1().min_w_0().spacing("xxs").child(Tooltip.new(title).min_w_0().child(Text.new(title).weight(selected ? "semibold" : "medium"))).child(Text.new(about).size("xs").ink("muted").wrap()))
     .when(wrong, (row) => row.child(Icon.new("circle-alert").size("sm").ink("danger")));
 
-function rail(/** @type {JobForm} */ form, errors, compact) {
-  const kinds = addable(form.steps);
-  const settings = Object.keys(errors).some((key) => !["name", "steps"].includes(key));
-  const { removed } = form;
-  return Stack.new()
-    .when(compact, (el) => el.w_full())
-    .when(!compact, (el) => el.w(RAIL))
-    .flex_none()
-    .h_full()
-    .child(
-      ScrollArea.new("job-form-steps").child(
-        Stack.new()
-          .spacing("xxs")
-          .inset("sm")
-          .child(entry({ id: "job-form-settings", label: "Settings", about: form.when(), selected: !form.at, wrong: form.tried && settings }, (cx) => form.choose(cx, "")))
-          .child(Divider.new())
-          .child(railTitle("Steps"))
-          .children(
-            form.steps.map(({ key, kind, name, text }, i) => {
-              const [called, line] = [name.value().trim(), firstLine(text.value(), kind === "script")];
-              return entry(
-                { id: `job-form-${key}`, kind, no: String(i + 1), label: called || line || TITLES[kind], about: called || line ? TITLES[kind] : "Empty", selected: form.at === key, wrong: wrongs(form, errors, i).length > 0 },
-                (cx) => form.choose(cx, key),
-              );
-            }),
-          )
-          .child(
-            Row.new()
-              .inset("none", "xs")
-              .child(
-                Button.new("job-form-add")
-                  .label("Add step")
-                  .icon("plus")
-                  .variant("ghost")
-                  .selected(form.adding)
-                  .disabled(kinds.length === 0)
-                  .tooltip(kinds.length > 0 ? "What runs after these" : `A job has at most ${STEPS_MAX} steps`)
-                  .on_click((_, cx) => ((form.adding = !form.adding), cx.notify())),
-              ),
-          )
-          .when(form.adding, (el) =>
-            el.children(DOES.filter(([kind]) => kinds.includes(kind)).map(([kind, does]) => entry({ id: `job-form-add-${kind}`, kind, label: TITLES[kind], about: does, selected: false, wrong: false }, (cx) => form.add(cx, kind)))),
-          )
-          .when(form.tried && form.steps.length === 0, (el) => el.child(railNote("A job needs a Prompt or a Script.")))
-          .when(removed && form.steps.length < STEPS_MAX, (el) =>
-            el.child(
-              Row.new()
-                .inset("sm", "xs")
-                .spacing("xs")
-                .child(Text.new(`${TITLES[removed?.step.kind ?? "prompt"]} removed`).size("sm").ink("muted").flex_1().min_w_0())
-                .child(Button.new("job-form-restore").label("Undo").size("sm").variant("ghost").on_click((_, cx) => form.restore(cx))),
-            ),
-          ),
-      ),
+function workflow(/** @type {JobForm} */ form, errors, compact) {
+  const { steps, removed } = form;
+  const kinds = addable(steps);
+  const wrong = form.tried && Object.keys(errors).some((key) => !["name", "steps"].includes(key));
+  const at = form.chosen();
+  const fields = at < 0 && !form.folded;
+  const list = ScrollArea.new(fields ? "job-form-all" : "job-form-steps");
+  const folder = form.owner.value();
+  const owner = form.projects.find(([value]) => value === folder)?.[1] || ({ none: "Standalone", atlas: "Atlas", chats: "Chats" })[folder] || folder;
+  const configuration = entry({ id: "job-form-settings", label: "Settings", title: "Schedule & settings", about: form.when(), selected: fields, wrong }, (cx) => form.toggle(cx, ""))
+    .when(!!owner, (row) => row.child(Tooltip.new(owner).min_w_0().child(Text.new(owner).size("sm").ink("secondary"))));
+  list.child(Stack.new().inset("sm", "xs").child(configuration.child(Icon.new(fields ? "chevron-down" : "chevron-right").ink("muted"))));
+  if (fields) list.child(settings(form, errors));
+  for (const [i, { key, kind, name, text }] of steps.entries()) {
+    const called = name.value().trim();
+    const line = firstLine(text.value(), kind === "script");
+    const selected = !form.folded && i === at;
+    const content = selected ? step(form, errors, i, compact) : Stack.new().inset("sm", "xs").child(
+      entry({
+        id: `job-form-${key}`, kind, no: String(i + 1), label: called || line || TITLES[kind],
+        title: called ? `${TITLES[kind]} · ${called}` : TITLES[kind], about: line || "Empty", selected, wrong: wrongs(form, errors, i).length > 0,
+      }, (cx) => form.choose(cx, key)).child(Icon.new("chevron-right").ink("muted")),
     );
+    list.child(Stack.new().flex_none().child(Divider.new()).child(content));
+  }
+  const add = Button.new("job-form-add").label("Add step").icon("plus").variant("ghost").selected(form.adding)
+    .disabled(!kinds.length).tooltip(kinds.length ? "What runs after these" : `A job has at most ${STEPS_MAX} steps`)
+    .on_click((_, cx) => ((form.adding = !form.adding), cx.notify()));
+  list.child(Stack.new().inset("md", "sm").spacing("xs")
+    .child(Row.new().flex_wrap().spacing("xs").child(add)
+      .when(removed && steps.length < STEPS_MAX, (el) => el.child(Button.new("job-form-restore").label(`Undo remove ${TITLES[removed.step.kind]}`).size("sm").on_click((_, cx) => form.restore(cx)))))
+    .when(form.adding, (el) => el.children(DOES.filter(([kind]) => kinds.includes(kind)).map(([kind, does]) =>
+      entry({ id: `job-form-add-${kind}`, kind, label: TITLES[kind], about: does, selected: false, wrong: false }, (cx) => form.add(cx, kind)))))
+    .when(form.tried && !steps.length, (el) => el.child(railNote("A job needs a Prompt or a Script."))));
+  return list.reveal(form.adding ? steps.length + (fields ? 2 : 1) : form.folded ? -1 : at + 1);
 }
 
 // ---- a step ----
 
-function step(/** @type {JobForm} */ form, errors, at) {
+function step(/** @type {JobForm} */ form, errors, at, compact) {
   const { kind, name, text } = form.steps[at];
   const wrong = wrongs(form, errors, at);
   const says = fills(form.steps.map((one) => ({ ...one, name: one.name.value(), text: "" })), at);
   const copies = kind !== "handoff" && form.steps.length < STEPS_MAX;
   return Stack.new()
-    .size_full()
+    .flex_none()
     .child(
       Row.new()
         .flex_none()
         .spacing("sm")
         .inset("lg", "sm")
         .flex_wrap()
-        .child(Row.new().spacing("sm").child(Icon.new(STEP_ICONS[kind]).ink(STEP_INK[kind])).child(Text.new(TITLES[kind]).weight("semibold"))
+        .child(Row.new().spacing("xs")
+          .label(`Step ${at + 1}: ${name.value().trim() || TITLES[kind]}${wrong.length ? ", not right yet" : ""}`)
+          .on_click((_, cx) => form.toggle(cx, form.steps[at].key))
+          .child(Icon.new("chevron-down").ink("muted"))
+          .child(Icon.new(STEP_ICONS[kind]).ink(STEP_INK[kind])).child(Text.new(TITLES[kind]).weight("semibold"))
           .child(Text.new(`Step ${at + 1} of ${form.steps.length}`).size("sm").ink("muted")))
         .child(div().flex_1().flex_basis(132).min_w_0().child(Input.new(name).label("Step name").size("sm").invalid(wrong.some(({ part }) => part === "name"))))
         .child(Row.new().spacing("xs")
@@ -133,7 +116,7 @@ function step(/** @type {JobForm} */ form, errors, at) {
     )
     .when(!wrong.length, (el) => el.child(Stack.new().flex_none().inset("lg", "xs").child(Text.new(GUIDE[kind]).size("sm").ink("secondary").wrap())))
     .when(wrong.length > 0, (el) => el.child(Stack.new().flex_none().inset("lg", "xs").children(wrong.map(({ why }) => Text.new(why).size("sm").ink("danger").wrap()))))
-    .child(Stack.new().flex_1().min_h_0().inset("lg", "xs").child(CodeEditor.new(text).label(`${TITLES[kind]}, step ${at + 1}`).fill()))
+    .child(Stack.new().inset("lg", "xs").child(CodeEditor.new(text).label(`${TITLES[kind]}, step ${at + 1}`).height(compact ? 154 : 224)))
     .when(says.length > 0, (el) => el.child(Row.new().flex_none().flex_wrap().inset("lg", "sm").spacing("md").children(says.map(([word, what]) => Text.new(`{${word}} ${what}`).size("sm").ink("muted").wrap()))));
 }
 
@@ -153,11 +136,7 @@ function settings(/** @type {JobForm} */ form, errors) {
   const select = (key, label, state, about = "", width = FIELD) => row(key, label, Select.new(state).label(label).on_change((_, cx) => form.changed(cx)).w_full(), about, width);
   const has = (...kinds) => form.steps.some(({ kind }) => kinds.includes(kind));
   const used = (...keys) => keys.some((key) => typed[key].value() || errors[key]);
-  return ScrollArea.new("job-form-all").child(
-    Stack.new()
-      .spacing("lg")
-      .inset("lg")
-      .child(
+  const groups = [
         SettingsGroup.new("When it runs")
           .child(row("time", "Schedule", Select.new(form.time).label("Schedule").on_change((value, cx) => form.schedule(cx, value)).w_full(), form.custom ? "Enter the schedule below." : "", FIELD, form.custom ? "" : errors.schedule))
           .when(form.custom, (el) => el.child(field("schedule", "Interval, date or cron", "Example: every 30m, at 2027-01-31 09:00 or 15 8 * * *")))
@@ -165,8 +144,6 @@ function settings(/** @type {JobForm} */ form, errors) {
           .when(form.note && !form.note.made, (el) =>
             el.child(row("enabled", "Enabled", Switch.new("job-form-enabled").checked(form.enabled === "true").on_change((on, cx) => ((form.enabled = String(on)), form.changed(cx))), "When off, only Run now can start this job.", SHORT)),
           ),
-      )
-      .child(
         SettingsGroup.new("Where it runs")
           .child(select("for_project", "Belongs to", form.owner, "Choose where to list this job."))
           .child(row("folder", "Runs in", Row.new().spacing("sm").flex_wrap()
@@ -174,38 +151,36 @@ function settings(/** @type {JobForm} */ form, errors) {
             .child(browseButton("job-form-browse", (path) => typed.folder.set_value(path))), "", FIELD + 100))
           .child(field("touches", "Touches", "Paths it changes, separated by commas"))
           .when(used("worktree"), (el) => el.child(field("worktree", "Fresh worktree", "", SHORT))),
-      )
-      .child(
         SettingsGroup.new("Access and notifications")
           .child(select("access", "Access", form.access, "What pi may change", 160))
           .child(select("notify", "Notify", form.notify, "When to send a notification", 160))
           .child(field("model", "Model", "provider/model"))
           .when(has("handoff") || used("handoff_model"), (el) => el.child(field("handoff_model", "Handoff model", "provider/model, for the sessions it opens")))
           .when(has("script") || used("script_env"), (el) => el.child(field("script_env", "Script environment", "Names of variables it is given, separated by commas"))),
-      )
-      .child(
         SettingsGroup.new("Limits")
           .child(field("timeout", "Timeout", "20m, 2h", SHORT))
           .child(field("max_turns", "Max turns", "", SHORT))
           .child(field("max_cost", "Max cost", "US dollars per run, e.g. 0.50", SHORT))
           .when(has("script") || used("script_timeout"), (el) => el.child(field("script_timeout", "Script timeout", "5m", SHORT)))
           .when(has("handoff") || used("max_sessions"), (el) => el.child(field("max_sessions", "Handoff sessions", "How many it opens at most, 1 to 20", SHORT))),
-      ),
-  );
+  ];
+  return Row.new().flex_none().inset("md", "sm").spacing("md").flex_wrap().align("start")
+    .children(groups.map((group) => Stack.new().flex_1().flex_basis(340).min_w_0().child(group)));
 }
 
 // ---- all of it ----
 
 /** `title`: what the page around it does not say. */
-function editor(/** @type {JobForm} */ form, /** @type {{ title?: string, save: string, cancel: (cx: any) => void, more?: any[], compact?: boolean }} */ { title = "", save, cancel, more = [], compact = false }) {
+function editor(/** @type {JobForm} */ form, /** @type {{ title?: string, save: string, cancel: (cx: any) => void, more?: any[], compact?: boolean, context?: any, history?: any }} */ { title = "", save, cancel, more = [], compact = false, context, history }) {
   const { primary, surface } = form.cx.theme().colors;
   const errors = formErrors(form.values());
-  const at = form.chosen();
   const nameless = form.tried && errors.name;
-  const choosing = compact && form.showSteps;
   const keys = div().size_full().track_focus(form.keys);
   // Escape in the dialog is the dialog's own
-  keys.on_key_down((event, cx) => (event.keystroke === "escape" && !title ? (cx.stop_propagation(), cancel(cx)) : form.key(event, cx)));
+  keys.on_key_down((event, cx) => {
+    if (event.keystroke === "escape" && !title) return cx.stop_propagation(), cancel(cx);
+    form.key(event, cx);
+  });
   return keys.child(
     Stack.new()
       .size_full()
@@ -225,30 +200,20 @@ function editor(/** @type {JobForm} */ form, /** @type {{ title?: string, save: 
       )
       .when(form.refusal || nameless, (el) => el.child(Row.new().flex_none().inset("lg", "xs").child(Text.new(form.refusal || errors.name).size("sm").ink("danger").wrap())))
       .child(Divider.new())
-      .when(compact, (el) => el.child(Row.new().flex_none().inset("md", "xs")
-        .child(Button.new("job-form-choose").label(choosing ? "Back to editor" : "Steps and settings").icon(choosing ? "arrow-left" : "sliders-horizontal").variant("ghost")
-          .on_click((_, cx) => ((form.showSteps = !form.showSteps), cx.notify())))))
-      .child(
-        div()
-          .flex()
-          .flex_1()
-          .min_h_0()
-          .when(!compact || choosing, (el) => el.child(rail(form, errors, compact)))
-          .when(!compact, (el) => el.child(Divider.new().vertical()))
-          .when(!choosing, (el) => el.child(div().flex_1().min_w_0().h_full().child(at < 0 ? settings(form, errors) : step(form, errors, at)))),
-      ),
+      .when(context, (el) => el.child(context))
+      .child(history || workflow(form, errors, compact)),
   );
 }
 
 /** The dialog of a new job. @param {(cx: any) => void} closed */
 export const dialog = (/** @type {JobForm} */ form, closed) => {
   const name = form.note ? "Edit job" : "New job";
-  return frame(form.overlay, name, "settings")
+  return frame(form.overlay, name, "feed").height(560)
     .on_submit((cx) => form.submit(cx))
     .on_close((_, cx) => void closed(cx))
     .child(editor(form, { title: name, save: form.note ? "Save" : "Create job", cancel: () => form.overlay.close() }));
 };
 
-/** The job that is edited, in the room of the page. */
-export const inline = (/** @type {JobForm} */ form, /** @type {(cx: any) => void} */ cancel, /** @type {(cx: any) => void} */ asNote, compact = false) =>
-  editor(form, { save: "Save", cancel, compact, more: [press("job-form-note", "file-text", "Edit as note", asNote)] });
+/** The selected job's own pane, not a separate page. */
+export const inline = (/** @type {JobForm} */ form, /** @type {(cx: any) => void} */ cancel, /** @type {(cx: any) => void} */ asNote, context) =>
+  editor(form, { save: "Save", cancel, ...context, more: [press("job-form-note", "file-text", "Edit as note", asNote)] });

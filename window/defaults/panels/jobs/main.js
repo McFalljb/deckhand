@@ -12,7 +12,7 @@ import { ask, unlisted } from "./ask.js";
 import { STEP_ICONS, STEP_INK } from "./editor.js";
 import { JobForm } from "./form.js";
 import { readNote } from "./note.js";
-import { TITLES } from "./steps.js";
+import { STEPS_MAX, TITLES } from "./steps.js";
 import { ACTIVITIES, SCOPES, alone, count, duration, firstLine, keyOf, machines, moment, needsYou, owner, plural, result, schedule, sentence, status, unnamed } from "./words.js";
 
 const TABS = ["Overview", "Runs"];
@@ -86,6 +86,7 @@ export default class Jobs extends View {
         this.leaving = null;
         if (this.discard.is_open()) this.discard.dismiss(); // there is nothing left to ask about
       },
+      () => { this.tab = 0; },
     );
     this.discard = OverlayState.new("modal");
     this.leaving = null; // what waits for the answer to it
@@ -420,10 +421,8 @@ export default class Jobs extends View {
         .size_full()
         .spacing("none")
         .child(
-          (this.form.editing
-            ? WorkspacePage.new("jobs-page", ["Jobs", "Edit job"]).on_crumb((at, cx) => at === 0 && this.leave(cx, () => {})).action(this.closeButton())
-            : WorkspacePage.new("jobs-page", ["Jobs"]).top_bar(this.header(jobs)))
-            .child(this.form.editing ? this.editor(this.form.editing) : all.length === 0 ? this.first() : this.list()),
+          WorkspacePage.new("jobs-page", ["Jobs"]).top_bar(this.header(jobs))
+            .child(!all.length && !this.form.editing ? this.first() : this.list()),
         )
         .when(this.form.overlay.is_open(), (el) => el.child(this.form.render()))
         .when(this.reassign.is_open(), (el) => el.child(this.ownerForm()))
@@ -441,6 +440,12 @@ export default class Jobs extends View {
 
   header(jobs) {
     const { primary, surface } = this.cx.theme().colors;
+    if (this.compact && (this.form.editing || (this.showDetail && this.chosen && keyOf(this.current() ?? {}) === this.chosen))) {
+      return HeaderBar.new().child(Row.new().flex_1().inset("md", "xs").justify("between")
+        .child(Button.new("jobs-back").icon("arrow-left").label("Back to jobs").variant("ghost").on_click((_, cx) => this.leave(cx, (cx) => this.set(cx, { showDetail: false }))))
+        .when(jobs.paused, (el) => el.child(StatusPill.new("warning", "All jobs paused")))
+        .child(this.closeButton()));
+    }
     const summary = Row.new().spacing("sm").flex_wrap()
       .child(Icon.new("calendar").ink("warning"))
       .child(Text.new("Jobs").size("lg").weight("semibold"))
@@ -500,14 +505,13 @@ export default class Jobs extends View {
   list() {
     const listed = this.listed();
     const shown = listed.flatMap((one) => one.jobs);
-    const current = this.current(listed);
+    // A filter or a refresh can remove the selected row. Never replace a draft with the next match.
+    const editing = this.form.editing;
+    const current = editing ? shown.find((job) => keyOf(job) === editing) : this.current(listed);
     const filtered = this.search.value() !== "" || this.scope.value() !== "all" || this.activity > 0;
-    const detail = () => current.machine ? this.remote(current, listed) : unnamed(current) ? this.broken(current) : this.detail(current);
-    if (this.compact && this.showDetail && current && keyOf(current) === this.chosen) {
-      return Stack.new().size_full()
-        .child(Row.new().flex_none().inset("md", "xs").child(Button.new("jobs-back").icon("arrow-left").label("Back to jobs").variant("ghost").on_click((_, cx) => this.set(cx, { showDetail: false }))))
-        .child(Divider.new())
-        .child(Stack.new().flex_1().min_h_0().child(detail()));
+    const detail = () => editing ? this.editor(editing) : current.machine ? this.remote(current, listed) : unnamed(current) ? this.broken(current) : this.detail(current);
+    if (this.compact && (editing || (this.showDetail && current && keyOf(current) === this.chosen))) {
+      return detail();
     }
     const several = listed.length > 1;
     const rows = listed.flatMap((machine) => {
@@ -520,7 +524,7 @@ export default class Jobs extends View {
         .child(Icon.new(folded ? "chevron-right" : "chevron-down").size("sm").ink("muted"))
         .child(Tooltip.new(machine.name).flex_1().min_w_0().child(Text.new(machine.name).size("sm").weight("medium").ink("secondary")))
         .child(Text.new(String(machine.jobs.length)).size("sm").ink("muted"));
-      return [...(several ? [head] : []), ...(folded ? [] : machine.jobs.map((job) => this.row(job, keyOf(job) === keyOf(current))))];
+      return [...(several ? [head] : []), ...(folded ? [] : machine.jobs.map((job) => this.row(job, current && keyOf(job) === keyOf(current))))];
     });
     const filters = [
       SegmentedControl.new("jobs-activity", ACTIVITIES).index(this.activity).on_select((activity, cx) => this.set(cx, { activity })),
@@ -535,19 +539,38 @@ export default class Jobs extends View {
         .child(Divider.new())
         .child(rows.length ? ScrollArea.new("jobs-list").child(Stack.new().inset("xs").spacing("xxs").children(rows)) : EmptyState.new("No jobs match").description("Clear the filters to see every job."));
     }
-    const shell = ListDetailShell.new("jobs-list", "All jobs", this.search).count(shown.length).list_width(312, 296, 520)
+    const shell = ListDetailShell.new("jobs-list", "All jobs", this.search).count(shown.length).list_width(300, 296, 420)
       .empty_list("No jobs match", "Clear the filters to see every job.")
       .empty_detail("No job selected", "Choose one to see its runs.")
-      .when(current, (el) => el.detail(detail()));
+      .when(editing || current, (el) => el.detail(detail()));
     for (const filter of filters) shell.filter(filter);
     for (const row of rows) shell.row(row);
     return shell;
   }
 
-  /** The form of the job that is edited: it has the room of the page, whatever the filters leave. */
+  /** Keep the original job's run context even when a filter hides its row. */
   editor(key) {
     const asNote = (cx) => ask(cx, { type: "job_open", job: key.slice(2), what: "note" }, () => this.close());
-    return this.form.inline((cx) => this.leave(cx, () => {}), (cx) => this.leave(cx, asNote), this.compact);
+    const matches = (this.jobs.value.items ?? []).filter((job) => keyOf(job) === key);
+    const job = matches.length === 1 && !unnamed(matches[0]) ? matches[0] : null;
+    const runs = job && this.tab === 1;
+    const context = job && Row.new().flex_none().inset("md", "xs").spacing("sm").flex_wrap().justify("between")
+      .child(this.tabs())
+      .child(Row.new().spacing("xs").flex_wrap()
+        .child(StatusPill.new(...status(job)))
+        .when(job.last_at, (el) => el.child(Text.new(`Last run ${moment(job.last_at)}`).size("xs").ink("muted"))));
+    return this.form.inline((cx) => this.leave(cx, () => {}), (cx) => this.leave(cx, asNote), {
+      context, compact: this.compact,
+      history: runs && ScrollArea.new("job-form-runs").child(Stack.new().inset("md").child(this.history(job))),
+    });
+  }
+
+  tabs() {
+    return Tabs.new("job-tabs", TABS).index(this.tab).on_select((tab, cx) => {
+      // The field that held the keyboard may leave the tree when a tab changes.
+      if (this.form.editing && tab !== this.tab) this.form.keys.focus();
+      this.set(cx, { tab });
+    });
   }
 
   question() {
@@ -660,7 +683,9 @@ export default class Jobs extends View {
     return Button.new("job-stop").label("Stop run").icon("square").variant("danger").on_click((_, cx) => ask(cx, { type: "job_stop", job: job.id }));
   }
 
-  edit(cx, job, step = 0) {
+  edit(cx, job, /** @type {number | "settings" | "add"} */ step = 0) {
+    this.chosen = keyOf(job);
+    this.showDetail = true;
     this.form.edit(cx, job, this.projects(), step);
   }
 
@@ -677,7 +702,7 @@ export default class Jobs extends View {
             .disabled(paused)
             .tooltip(paused ? "All jobs are paused. Resume them first." : "Run it at once")
             .on_click((_, cx) => ask(cx, { type: "job_run_now", job: job.id })),
-      Button.new("job-edit").label("Edit").icon("pencil").on_click((_, cx) => this.edit(cx, job)),
+      Button.new("job-edit").label("Edit").icon("pencil").tooltip("Edit this job’s name and steps").on_click((_, cx) => this.edit(cx, job)),
       job.paused ? press("job-resume", "play", "Resume this job", { type: "jobs_resume", job: job.id }) : press("job-pause", "pause", `Pause this job. ${PAUSING}`, { type: "jobs_pause", job: job.id }),
       IconButton.new("job-note", "file-text", "Edit as note").on_click((_, cx) => ask(cx, { type: "job_open", job: job.id, what: "note" }, () => this.close())),
       IconButton.new("job-owner", "folder-input", "Change owner").on_click((_, cx) => this.askOwner(cx, job)),
@@ -686,9 +711,10 @@ export default class Jobs extends View {
     ];
     return ScrollArea.new(`jobs-detail-${job.id}`).child(
       Stack.new()
-        .spacing("lg")
-        .inset("lg")
+        .spacing("md")
+        .inset("md")
         .child(this.heading(job, ...bar))
+        .child(this.tabs())
         .when(this.tab === 0 && needsYou(job), (el) =>
           el.child(
             this.needs(
@@ -702,7 +728,6 @@ export default class Jobs extends View {
         .when(job.progress, (el) => el.child(Text.new(job.progress).ink("accent").wrap()))
         .when(job.paused_why, (el) => el.child(Text.new(job.paused_why).ink("warning").wrap()))
         .children((job.warnings ?? []).map((line) => Text.new(line).ink("warning").wrap()))
-        .child(Tabs.new("job-tabs", TABS).index(this.tab).on_select((tab, cx) => this.set(cx, { tab })))
         .child(this.tab === 0 ? this.overview(job) : this.history(job)),
     );
   }
@@ -719,33 +744,18 @@ export default class Jobs extends View {
       ["Max turns", String(job.max_turns || limits?.max_turns || "No limit")],
       ["Timeout", took(job.timeout || limits?.timeout)],
     ];
-    return Stack.new()
-      .spacing("lg")
-      .child(
-        Card.new().child(
-          Row.new()
-            .align("start")
-            .flex_wrap()
-            .spacing("md")
-            .child(
-              part("Next run", Text.new(next).weight("medium").wrap(), Row.new().inset("none", "xs").child(Switch.new("job-enabled").label("Enabled").checked(!!job.enabled).on_change((on, cx) => ask(cx, { type: "job_set_enabled", job: job.id, on }))))
-                .flex_1().flex_basis(152)
-                .min_w_0(),
-            )
-            .child(
-              part(
-                "Last run",
-                Text.new(job.last_at ? moment(job.last_at) : "Not run yet").weight("medium"),
-                ...(job.last_headline ? [Text.new(job.last_headline).size("sm").ink("secondary").wrap()] : []),
-                ...(job.last_run && !needsYou(job) ? [Row.new().inset("none", "xs").child(Button.new("job-last").label("View output").size("sm").on_click((_, cx) => this.open(cx, job, job.last_run)))] : []),
-              )
-                .flex_1().flex_basis(152)
-                .min_w_0(),
-            ),
-        ),
-      )
-      .child(this.steps(job))
-      .child(Card.new().child(Row.new().align("start").spacing("xl").flex_wrap().children(facts.filter(([, value]) => value).map(([name, value]) => part(name, Text.new(value).wrap())))));
+    const settings = Card.new().spacing("sm")
+      .child(Row.new().justify("between").flex_wrap().spacing("xs")
+        .child(Button.new("job-settings").label("Schedule & settings").icon("sliders-horizontal").size("sm").variant("ghost").on_click((_, cx) => this.edit(cx, job, "settings")))
+        .child(Switch.new("job-enabled").label("Enabled").checked(!!job.enabled).on_change((on, cx) => ask(cx, { type: "job_set_enabled", job: job.id, on }))))
+      .child(Row.new().align("start").spacing("md").flex_wrap()
+        .child(part("Next run", Text.new(next).weight("medium").wrap()).flex_1().flex_basis(130).min_w_0())
+        .child(part("Last run", Text.new(job.last_at ? moment(job.last_at) : "Not run yet").weight("medium").wrap()).flex_1().flex_basis(130).min_w_0())
+        .when(job.last_run && !needsYou(job), (el) => el.child(Button.new("job-last").label("View output").size("sm").on_click((_, cx) => this.open(cx, job, job.last_run)))))
+      .when(job.last_headline && !needsYou(job), (el) => el.child(Text.new(job.last_headline).size("sm").ink("secondary").wrap()))
+      .child(Divider.new())
+      .child(Row.new().align("start").spacing("md").flex_wrap().justify("between").children(facts.filter(([, value]) => value).map(([name, value]) => part(name, Text.new(value).wrap()))));
+    return Stack.new().spacing("md").child(settings).child(this.steps(job));
   }
 
   /** What it does, from the first step to the last. One is pressed to edit it. */
@@ -757,6 +767,7 @@ export default class Jobs extends View {
     const steps = waits ? [] : read ?? (job.prompt ? [{ kind: "prompt", name: "", text: job.prompt }] : []);
     return Section.new("Steps")
       .count(job.steps || steps.length)
+      .action(Button.new("job-add-step").label("Add step").icon("plus").size("sm").variant("ghost").disabled(job.steps >= STEPS_MAX).on_click((_, cx) => this.edit(cx, job, "add")))
       .children(
         steps.map(({ kind, name, text }, i) =>
           Row.new()
@@ -774,7 +785,8 @@ export default class Jobs extends View {
                 .spacing("xxs")
                 .child(Row.new().spacing("sm").child(Icon.new(STEP_ICONS[kind]).ink(STEP_INK[kind])).child(Text.new(name ? `${TITLES[kind]} · ${name}` : TITLES[kind]).weight("medium").min_w_0()))
                 .child(Text.new(read ? firstLine(text, kind === "script") || "Empty" : text).size("sm").ink("secondary").mono(kind === "script").wrap(!read)),
-            ),
+            )
+            .child(Icon.new("chevron-right").size("sm").ink("muted")),
         ),
       )
       .when(waits, (el) => el.child(Text.new("Reading them…").size("sm").ink("muted")))

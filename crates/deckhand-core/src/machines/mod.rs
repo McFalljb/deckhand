@@ -243,12 +243,7 @@ impl Domain for Machines {
 
     fn next(model: &Model, _: Now) -> Option<Moment> {
         let state = &model[Machines];
-        state
-            .links
-            .iter()
-            .filter_map(|(id, link)| link.next_deadline(link.retry_at.is_some() && outbound_peer(model, *id).is_some()))
-            .chain(state.consent.get(&()).map(|q| q.until))
-            .min()
+        state.links.iter().filter_map(|(id, link)| link.next_deadline(link.retry_at.is_some() && outbound_peer(model, *id).is_some())).chain(state.consent.get(&()).map(|q| q.until)).min()
     }
 
     fn due(cx: &mut Cx<'_>) {

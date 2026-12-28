@@ -22,10 +22,11 @@ function find(view) {
 export function detail(view, cx) {
   const found = view.details.is_open() ? find(view) : undefined;
   const title = !found ? "No longer listed" : found.kind === "crew" ? nameOf(found.entry.row) : "Background shell";
-  const writing = Boolean(found) && view.writing?.key.startsWith(writingKey(view));
+  const writing = found && view.mayAct.value && view.writing && actionsOf(found.entry.row).some((action) => action.prompt && view.writing.key === `${writingKey(view)}${action.id}`);
   const modal = FormModal.new(view.details, title)
     .width(found ? 560 : 400)
     .submit_label(writing ? "Send" : "Done")
+    .submit_disabled(Boolean(writing) && (view.sending || !view.field.value().trim()))
     // Enter in the field of a reply is the form's
     .on_submit((cx) => void (writing ? view.submit(cx) : view.details.commit()))
     .on_close((_, cx) => {

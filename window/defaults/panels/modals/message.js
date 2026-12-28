@@ -2,6 +2,7 @@
 // asked for without one, or for a session with several, the agent is chosen first. What is typed is kept for
 // that agent until the core has taken it.
 
+import { div } from "gpui-kit";
 import { Button, Divider, Icon, IconButton, Input, InputState, Kbd, OverlayState, Row, Stack, StatusPill, Text, TextArea, TextAreaState } from "deckhand-ui";
 import { command, run, store, toast, watch } from "deckhand";
 import { matches } from "../sidebar/model.js";
@@ -43,6 +44,7 @@ export class Message {
       this.limit = PAGE;
       cx.notify();
     });
+    this.fieldHeight = 160;
     this.field = TextAreaState.new("Write a message");
     this.field.on("change", (_, cx) => {
       if (this.to) this.drafts.set(this.to, this.field.value());
@@ -144,7 +146,16 @@ export class Message {
           others && IconButton.new("message-other", "users", "Choose another agent").on_click((_, cx) => (this.choose(), cx.notify())),
           stop !== GONE && IconButton.new("message-tab", "arrow-right", "Show its tab").on_click(() => this.host.leave("message", () => showTab(session, tab))),
         ),
-        Stack.new().flex_1().min_h_0().inset("lg", "md").child(TextArea.new(this.field).label(`Message to ${name}`).height(230).disabled(sending)),
+        Stack.new().flex_1().min_h_0().inset("lg", "md").child(
+          div().id("message-space").size_full().on_size_change(({ height }, cx) => {
+            // The recipient, delivery note and any refusal can all wrap. Use only the space between them.
+            const room = Math.max(1, Math.floor(height));
+            if (room !== this.fieldHeight) {
+              this.fieldHeight = room;
+              cx.notify();
+            }
+          }).child(TextArea.new(this.field).label(`Message to ${name}`).height(this.fieldHeight).disabled(sending)),
+        ),
         Divider.new(),
         Row.new()
           .flex_none()

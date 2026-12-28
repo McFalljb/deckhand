@@ -163,7 +163,7 @@ const DECKHAND = {
 };
 
 const [{ messageTo, refusalOf, sessionRefusal, takersOf }, { default: Modals, FOCUS }, { WIDTHS }, { groupOf }, { spanOf, until }] = await load(
-  { "gpui-kit": { Background, View: class {} }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
+  { "gpui-kit": { Background, View: class {}, div: () => ({ id: (id: string) => element("div", [id]) }) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
   "panels/modals/agents.js", "panels/modals/main.js", "panels/modals/chrome.js", "panels/modals/fleet.js", "panels/modals/usage.js",
 );
 

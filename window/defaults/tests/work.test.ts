@@ -1261,6 +1261,7 @@ describe("the notices", () => {
   test("messages that wait are sent or dropped", async () => {
     putTab(70, { held_texts: { count: 2, who: "Atlas" } });
     expect(says("2 messages from Atlas waiting")).toBe(true);
+    expect(last(button("held-drop"), "label")).toBe("Drop all 2");
     await press("held-send");
     await press("held-drop");
     expect(took()).toEqual([{ type: "claude_held", tab_id: 70, op: "send" }, { type: "claude_held", tab_id: 70, op: "drop" }]);

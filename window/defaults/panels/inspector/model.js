@@ -283,7 +283,8 @@ export function shellsOf(panel) {
     } else if (row.id && row.id === last?.row.id) {
       last.lines.push((row.text ?? "").trim());
     } else {
-      last = { key: `${panel.id}:${i}:${row.id ?? ""}`, row, notes: [], lines: [] };
+      // Background shells can move when another one starts. Their replies belong to the shell, not its position.
+      last = { key: row.id ? `${panel.id}:shell:${row.id}` : `${panel.id}:${i}:`, row, notes: [], lines: [] };
       if (row.id || MARK.test(row.text ?? "")) shells.push(last);
       else {
         rest.push(last);

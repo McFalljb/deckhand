@@ -31,6 +31,9 @@ export default class Inspector extends View {
     this.chosen = new Map();
     this.field = InputState.new("Write, then press Enter");
     this.field.on("submit", (_, cx) => this.submit(cx));
+    this.field.on("change", (_, cx) => {
+      if (this.details.is_open()) cx.notify();
+    });
     /**
      * What the field is for: its key, the command of what is written, the text it began with, and
      * whether it is sent without any.
@@ -102,7 +105,7 @@ export default class Inspector extends View {
       .w_full()
       .spacing("xs")
       .child(Input.new(this.field).label(label).disabled(this.sending).flex_1().min_w_0())
-      .child(Button.new(`send-${key}`).label("Send").variant("primary").loading(this.sending).on_click((_, cx) => this.submit(cx)))
+      .when(!key.startsWith("detail-"), (row) => row.child(Button.new(`send-${key}`).label("Send").variant("primary").loading(this.sending).on_click((_, cx) => this.submit(cx))))
       .child(IconButton.new(`cancel-${key}`, "close", "Close").disabled(this.sending).on_click((_, cx) => this.write(cx)));
   }
 
@@ -120,6 +123,7 @@ export default class Inspector extends View {
   submit(cx) {
     const text = this.field.value().trim();
     const writing = this.writing;
+    if (writing?.key.startsWith("detail-") && !this.mayAct.value) return;
     if (writing && (text !== "" || writing.blank())) this.deliver(cx, writing.key, writing.make(text));
   }
 

@@ -447,6 +447,22 @@ describe("the session on screen", () => {
     expect(Object.fromEntries(named("KeyValueRow").map((one) => one.args))).toMatchObject({ Status: "Running", "Running for": "45s", Output: "Watching ready|error", Shell: "sh1" });
   });
 
+  test("a shell reply has one Send action and follows its shell through reordering", async () => {
+    const shell = { id: "sh1", text: "sh1 running", title: "run checks", actions: [{ id: "write", label: "Write", prompt: "Reply" }] };
+    const agents = (rows: any[]) => ({ items: [{ ...AGENT, panels: [{ id: "background", title: "Background shells", rows }] }] });
+    open(Inspector, { desk: { allowed: { "panel.action": true } }, agents: agents([shell]) });
+    pick("Details for run checks");
+    await press(ids().find((id) => id.startsWith("write-detail-"))!);
+    expect(last(modal(), "submit_disabled")).toBe(true);
+    panel.field.set_value("continue");
+    change({ agents: agents([{ id: "sh2", text: "sh2 running" }, shell]) });
+    expect([last(modal(), "submit_label"), last(modal(), "submit_disabled")]).toEqual(["Send", false]);
+    expect(named("Button").filter((one) => last(one, "label") === "Send")).toHaveLength(0);
+    last(modal(), "on_submit")(cx);
+    await settle();
+    expect(told.filter(({ what }) => what === "command").map(({ args }) => args[0])).toEqual([{ type: "panel.action", tab_id: 70, panel: "background", row: "sh1", action: "write", text: "continue" }]);
+  });
+
   const form = () => named("FormModal").find((one) => one.calls.some((call) => call.name === "submit_label" && /Submit|answer/.test(call.args[0])))!;
 
   test("Answer… shows all of a question, and sends nothing before Submit", async () => {

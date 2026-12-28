@@ -2002,9 +2002,9 @@ running Claude tabs that need it: see [Hot reload](#claude-tabs-claude-code-sett
 **Messages from Atlas and scripts never land in what you are typing.** Text Deckhand sends to a
 Claude tab (`claude_prompt`) waits until Claude has finished its turn and you have typed nothing
 since your last message; a bar over the tab says so: "1 message from Atlas waits: you are typing
-a message", the start of the text, **Drop** and **Send now** (it goes into the prompt as is, once
-Claude has finished its turn; not while it is starting or asking you something: answer Claude
-first). Text starting with `!`, `/`, `#` or `&` is never sent this way: Claude Code would run it
+a message", the start of the text, **Drop** and **Send now**. **Send now** sends the first waiting
+message as is once Claude has finished its turn, not while it is starting or asking you something.
+If several are waiting, **Drop all** shows the count and immediately removes them all. Text starting with `!`, `/`, `#` or `&` is never sent this way: Claude Code would run it
 as a command. When an agent resumes a Claude session, your extra flags are not used; only your
 own Resume brings them back. The palette has the
 same: **Claude: send the waiting message now** and **Claude: drop the waiting messages**, which asks

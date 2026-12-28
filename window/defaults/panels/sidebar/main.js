@@ -968,13 +968,11 @@ export default class Sidebar extends View {
     /** @type {(icon: string, label: string, go: (cx: any) => void, ink?: any, on?: boolean) => any} */
     const item = (icon, label, go, ink = "secondary", on = false) =>
       Tooltip.new(label).child(Row.new().justify("center").inset("sm").label(label).selected(on).on_click((_, cx) => go(cx)).child(Icon.new(icon).ink(ink)));
-    return Stack.new()
+    const icons = Stack.new()
       .flex_1()
       .spacing("xs")
       .inset("xs", "sm")
-      .when(!!this.lights.value, (rail) => rail.child(Stack.new().h(36).flex_none()))
-      .when(!this.lights.value, (rail) => rail.child(item("panel-left", "Show Bridge, ⌘B", () => run("toggle_left"))))
-      .child(Divider.new())
+      .when(!this.lights.value, (rail) => rail.child(item("panel-left", "Show Bridge, ⌘B", () => run("toggle_left"))).child(Divider.new()))
       .child(item("plus", "New…", (cx) => this.openMenu(cx, newMenu(this, at)), "accent"))
       .when(!this.noPi.value, (el) => el.child(Area.new("atlas").child(item("bot", inbox > 0 ? `${agent}, ${inbox} for you` : agent, () => run("toggle_agent"), "accent", this.homeOpen.value))))
       .when(!this.lights.value, (rail) => rail.child(item("search", "Search sessions, projects and chats", (cx) => this.openSearch(cx))))
@@ -984,6 +982,8 @@ export default class Sidebar extends View {
       .when(!this.lights.value, (rail) => rail.child(item("bell", bellTip(this.numbers.value), () => run("notifications"), approvals > 0 ? "warning" : unread > 0 ? "accent" : "secondary")))
       .child(item("settings", "Global settings, ⌘,", () => run("settings")))
       .child(Stack.new().flex_none().inset("sm")); // keep the last action above the host's override label
+    // Continue the workspace border across the full rail, outside the icons' padding.
+    return this.lights.value ? [Stack.new().h(44).flex_none(), Divider.new(), icons] : [icons];
   }
 
   bridge(at) {
@@ -1007,7 +1007,7 @@ export default class Sidebar extends View {
       .child(
         DropArea.new("sidebar-drop")
           .on_outside((folders, files) => void this.dropped(folders, files))
-          .child(sidebarGround(cx.theme().colors).children(this.open.value ? this.bridge(at) : [this.rail(at)])),
+          .child(sidebarGround(cx.theme().colors).children(this.open.value ? this.bridge(at) : this.rail(at))),
       )
       .child(this.searchDialog(found))
       .child(CommandPalette.new(this.menu).on_run((id, cx) => this.choose(id, cx)))

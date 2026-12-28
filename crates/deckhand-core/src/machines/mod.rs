@@ -310,6 +310,13 @@ impl Domain for Machines {
             }
         }
         pairing::check(model, &state.pending, &state.records);
+        for (key, pair) in state.pending.iter() {
+            if pair.stage == PairStage::NeedsPairing {
+                assert!(state.links.get(&key.peer).is_none(), "awaiting-pairing machine must never have a live link");
+                assert!(state.pending_effects.get(&key.peer).is_none(), "awaiting-pairing machine must never queue link effects");
+                assert!(state.ssh.get(&key.peer).is_none(), "awaiting-pairing machine must not queue ssh before explicit pairing");
+            }
+        }
         for (tab, screens) in state.screens.iter() {
             screens.check(model, *tab);
         }
@@ -391,6 +398,116 @@ pub fn local_public_key(model: &Model) -> Option<PublicKey> {
 /// Returns the stored record for a paired machine.
 pub fn record_of(model: &Model, machine: MachineId) -> Option<&Record> {
     model[Machines].records.get(&machine)
+}
+
+/// Number of genuinely paired machine records currently stored.
+pub fn paired_count(model: &Model) -> usize {
+    model[Machines].records.len()
+}
+
+/// Native description of a machine waiting to be paired over SSH (holds no key or trust).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AwaitingPairing {
+    pub name: String,
+    pub target: String,
+    pub os: Option<Line>,
+    pub arch: Option<Line>,
+}
+
+/// Snapshot of one machine currently awaiting pairing in `machines_pending`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AwaitingPairingRow {
+    pub machine: MachineId,
+    pub name: Line,
+    pub target: Line,
+    pub os: Option<Line>,
+    pub arch: Option<Line>,
+}
+
+/// Stages a machine in [`PairStage::NeedsPairing`] without a public key, link, or queued SSH work.
+/// Refuses invalid targets, unknown OS/arch values, duplicates, and capacity overflow.
+pub fn add_awaiting_pairing(cx: &mut Cx<'_>, spec: AwaitingPairing) -> Result<AwaitingPairingRow, Refusal> {
+    let cleaned_target = clean_target(&spec.target);
+    let target = validate_target(&cleaned_target)?;
+    if let Some(os) = &spec.os
+        && !is_known_os(os.as_str())
+    {
+        return Err(Refusal::new(ErrorCode::BadArguments, "Unknown machine OS."));
+    }
+    if let Some(arch) = &spec.arch
+        && !is_known_arch(arch.as_str())
+    {
+        return Err(Refusal::new(ErrorCode::BadArguments, "Unknown machine architecture."));
+    }
+    let name = {
+        let state = &cx.model[Machines];
+        if let Some(existing) = pairing::target_taken(&state.records, &state.pending, target.as_str()) {
+            return Err(Refusal::new(ErrorCode::AlreadyExists, format!("{target} is already in your machines, as {existing}.")));
+        }
+        let awaiting = state.pending.iter().filter(|(_, p)| p.stage == PairStage::NeedsPairing).count();
+        if state.records.len() + awaiting >= MACHINES_MAX {
+            return Err(Refusal::new(ErrorCode::TooLarge, format!("There are {MACHINES_MAX} machines already, and no more.")));
+        }
+        let explicit = clean_name(&spec.name);
+        let base = if explicit.is_empty() || explicit == spec.target.trim() || explicit == target.as_str() { default_name(target.as_str()) } else { explicit };
+        pairing::disambiguate_name(&state.records, &state.pending, &base, None)
+    };
+
+    let self_id = cx.model.engine.machine();
+    let peer = {
+        let mut candidate = MachineId([0; 8]);
+        let mut found = false;
+        for _ in 0..64 {
+            let id = MachineId(random_u64(cx).to_be_bytes());
+            let state = &cx.model[Machines];
+            if id != self_id && state.records.find(&id).is_none() && !state.pending.iter().any(|(k, _)| k.peer == id) {
+                candidate = id;
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "failed to allocate unique placeholder machine id");
+        candidate
+    };
+    let key = PairKey { local: self_id, peer };
+    let rev = pairing::removal_rev(&cx.model[Machines].removed, peer);
+    let started_removal_clock = current_removal_clock(cx);
+    let pending = PendingPair {
+        key: key.clone(),
+        attempt: 0,
+        initiator_attempt: 0,
+        side: PairSide::Initiator,
+        stage: PairStage::NeedsPairing,
+        name: name.clone(),
+        how: PairedHow::Ssh { target: target.clone() },
+        peer_key: None,
+        addresses: vec![],
+        os: spec.os.clone(),
+        arch: spec.arch.clone(),
+        version: None,
+        managed: false,
+        runs_without_login: None,
+        removal_rev: rev,
+        started_removal_clock,
+        created: cx.now().wall,
+    };
+    cx.model[Machines].pending.insert(key, pending);
+    Ok(AwaitingPairingRow { machine: peer, name, target, os: spec.os, arch: spec.arch })
+}
+
+/// Deterministic snapshot of all machines currently in [`PairStage::NeedsPairing`].
+pub fn awaiting_pairings(model: &Model) -> Vec<AwaitingPairingRow> {
+    let mut rows: Vec<AwaitingPairingRow> = model[Machines]
+        .pending
+        .iter()
+        .filter(|(_, pair)| pair.stage == PairStage::NeedsPairing)
+        .filter_map(|(key, pair)| {
+            let target = pair.how.target()?.clone();
+            Some(AwaitingPairingRow { machine: key.peer, name: pair.name.clone(), target, os: pair.os.clone(), arch: pair.arch.clone() })
+        })
+        .collect();
+    rows.sort_by(|a, b| name_key(a.name.as_str()).cmp(&name_key(b.name.as_str())).then_with(|| a.machine.cmp(&b.machine)));
+    rows
 }
 
 /// Resolve an incoming authenticated key only against enabled, committed peers. The edge
@@ -1172,7 +1289,7 @@ pub fn ssh_current(model: &Model, handle: &PairHandle) -> Result<(), Refusal> {
     let state = &model[Machines];
     if state.is_enabled()
         && state.ssh.get(&handle.key.peer) == Some(&SshStatus::Running(handle.attempt))
-        && state.pending.get(&handle.key).is_some_and(|p| p.side == PairSide::Initiator && p.attempt == handle.attempt)
+        && state.pending.get(&handle.key).is_some_and(|p| p.side == PairSide::Initiator && p.stage == PairStage::Started && p.attempt == handle.attempt)
     {
         return Ok(());
     }
@@ -1277,6 +1394,10 @@ impl Handle<Machines> for MachineRepair {
             return Err(Refusal::new(ErrorCode::AlreadyExists, "Pairing or repair is already under way."));
         }
         if let Some(mut pair) = pending {
+            if pair.stage == PairStage::NeedsPairing {
+                pairing::check_pending_capacity(&cx.model[Machines].pending, &key)?;
+                pair.stage = PairStage::Started;
+            }
             pair.initiator_attempt = next_pair_attempt(cx);
             pair.attempt = pair.initiator_attempt;
             cx.model[Machines].pending.insert(key, pair);
@@ -1525,6 +1646,10 @@ impl Handle<Machines> for MachineConnect {
             return Err(machines_off(cx));
         }
         let Some(rec) = cx.model[Machines].records.get(&self.machine) else {
+            let key = PairKey { local: cx.model.engine.machine(), peer: self.machine };
+            if cx.model[Machines].pending.get(&key).is_some_and(|p| p.stage == PairStage::NeedsPairing) {
+                return Err(Refusal::new(ErrorCode::NotAccepting, "Pair this machine again before connecting."));
+            }
             return Err(no_such_machine(self.machine));
         };
         if !rec.enabled {

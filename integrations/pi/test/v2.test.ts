@@ -180,6 +180,150 @@ test("native tools use catalogue arguments, comments wait for evidence, screensh
 	}
 });
 
+test("v2 peer sends pin the conversation, approvals and refusals reach Pi, and agent_start opens a project session", async (t) => {
+	const { server, mount, calls } = standIn(t), f = await mount();
+	await f.begin();
+	const peer = { agent: "agt_8", conversation: "conv_work", text: "ship?", wake: true, expects_reply: true };
+	server.reply = (c) => c.type === "agent.send" ? { mail: "mail_4", state: "awaiting_approval" }
+		: c.type === "ask_user" ? { ask: "ask_2", chosen: ["Yes"] } : { agent: "agt_9", session: "ses_4" };
+	assert.match((await f.tool("agent_send", peer)).content[0].text, /awaiting_approval/);
+	assert.deepEqual(calls("agent.send")[0], { type: "agent.send", to: "agt_8", conversation: "conv_work", text: "ship?", wake: true, expects_reply: true });
+	const ask = { question: "Release?", options: ["Yes", "No"], only_options: true };
+	assert.match((await f.tool("ask_user", ask)).content[0].text, /"chosen":\["Yes"\]/);
+	assert.deepEqual(calls("ask_user")[0].options, [{ label: "Yes" }, { label: "No" }]);
+	server.refuse = (c) => c.type === "agent.send" ? { code: "stale", message: "Conversation changed." }
+		: c.type === "ask_user" ? { code: "declined", message: "Not approved." } : undefined;
+	await assert.rejects(f.tool("agent_send", peer), /Conversation changed\. Read it again/);
+	await assert.rejects(f.tool("ask_user", ask), /Not approved\..*Go on without it/);
+	assert.equal(calls("agent.send").length, 2);
+	assert.equal(calls("ask_user").length, 2);
+	const start = { harness: "pi", place: "session", project: "prj_3" };
+	await assert.rejects(f.tool("agent_start", { ...start, session: "ses_2" }), /require a tab/);
+	assert.match((await f.tool("agent_start", start)).content[0].text, /ses_4/);
+	assert.deepEqual(calls("agent.start"), [{ type: "agent.start", harness: "pi", place: { kind: "session", project: "prj_3" } }]);
+});
+
+test("v2 memory SQL query and description, session open and session state keep jobs separate", async (t) => {
+	const { server, mount, calls } = standIn(t);
+	server.offers = [...commands, "memory.sql", "session.open", "job.list"];
+	const f = await mount();
+	await f.begin();
+	// CLI-only operations share the v2 command protocol, not v1 memory_* or desk_* native tools.
+	const link = agentOf(t.name)!;
+	const rows = { columns: ["title"], rows: [["one"]], truncated: false, chats_left_out: true };
+	const schema = { columns: [], rows: [], tables: { notes: ["title"] }, truncated: false, chats_left_out: false };
+	const state = { session: "ses_4", projects: [], sessions: [], tabs: [], agents: [], asks: [], machines: [] };
+	server.reply = (c) => c.type === "memory.sql" ? c.query ? rows : schema
+		: c.type === "session.open" ? { session: "ses_4" } : c.type === "state.get" ? state : {};
+	const query = { query: "SELECT title FROM notes", limit: 1, conversation: "conv_work" } as const;
+	const [result, description] = await Promise.all([link.run("memory.sql", query), link.run("memory.sql", { limit: 50 })]);
+	assert.deepEqual(result, { end: "ok", reply: rows });
+	assert.deepEqual(description, { end: "ok", reply: schema });
+	assert.deepEqual(calls("memory.sql"), [{ type: "memory.sql", ...query }, { type: "memory.sql", limit: 50 }]);
+	assert.deepEqual(await link.run("session.open", { conversation: "conv_work", project: "prj_3" }), { end: "ok", reply: { session: "ses_4" } });
+	assert.deepEqual(await link.run("state.get", { select: { kind: "session", session: "ses_4" } }), { end: "ok", reply: state });
+	assert.deepEqual(calls("state.get"), [{ type: "state.get", select: { kind: "session", session: "ses_4" } }]);
+	assert.deepEqual(calls("job.list"), []);
+});
+
+test("v2 stalled answers and shell notices coalesce after compaction, settle retries once and Esc holds", async (t) => {
+	const { server, mount, heard, facts } = standIn(t), f = await mount();
+	await f.begin();
+	const answer = { seq: 1, at: 1, news: { kind: "action_item", item: { rev: 1, asked: { item: "ship", question: "Ship?" }, free_text: true, state: { state: "answered", rev: 1, chosen: [], text: "Ship it" } } } };
+	const task = (seq) => ({ seq, at: 1, news: { kind: "task", task: { task: `task_${seq}`, title: `command ${seq}`, kind: "command", started: 0, ended: 1, exit: { code: 0 } } } });
+	server.says({ type: "news", news: [answer] });
+	await waitUntil(() => f.sent.length === 1);
+	await f.fire("session_before_compact");
+	server.says({ type: "news", news: [task(2)] });
+	server.says({ type: "call", call: 8, what: prompt(8) });
+	await waitUntil(() => heard().some((it) => it.type === "answer" && it.call === 8 && it.answer.refusal?.code === "not_now"));
+	await f.fire("agent_settled", { aborted: false });
+	assert.equal(f.sent.length, 1);
+	server.reply = (c) => c.facts?.some((it) => it.fact === "compacted") ? { context: "After compaction" } : {};
+	await f.fire("session_compact");
+	await waitUntil(() => facts("compacted").length === 1);
+	assert.equal(f.sent.length, 2);
+	assert.match(f.sent[1].content, /Ship it.*command 2/);
+	f.ctx.hasPendingMessages = () => true;
+	await f.fire("agent_settled", { aborted: false });
+	assert.equal(f.sent.length, 2, "a queued notice has not stalled");
+	f.ctx.hasPendingMessages = () => false;
+	await f.fire("agent_settled", { aborted: false });
+	assert.equal(f.sent.length, 3);
+	const start = await f.fire("before_agent_start", { message: f.sent[2], systemPrompt: "base" });
+	assert.match(start.find((r) => r?.systemPrompt).systemPrompt, /After compaction/);
+	assert.ok(!start.some((r) => r?.message));
+	const { messages } = (await f.fire("context", { messages: f.sent.map((m) => ({ ...m, role: "custom" })) }))[0];
+	assert.equal(messages.length, 1);
+	assert.match(messages[0].content, /Ship it.*command 2/);
+	await waitUntil(() => heard().some((it) => it.type === "news.seen" && it.seq === 2));
+	await f.fire("agent_end", { messages: [] });
+	server.says({ type: "news", news: [answer, task(2), task(3)] });
+	await waitUntil(() => f.sent.length === 4);
+	assert.doesNotMatch(f.sent[3].content, /Ship it|command 2/);
+	await f.fire("agent_settled", { aborted: true });
+	await f.fire("session_before_compact");
+	await f.fire("session_compact");
+	await f.fire("agent_settled", { aborted: false });
+	assert.equal(f.sent.length, 4);
+	assert.match((await f.fire("before_agent_start")).find((r) => r?.message).message.content, /command 3/);
+});
+
+for (const queued of [true, false]) test(`v2 deferred notices join the ${queued ? "queued prompt" : "next steer"} in order after compaction`, async (t) => {
+	const { server, mount, heard } = standIn(t), f = await mount();
+	await f.begin();
+	if (queued) f.ctx.hasPendingMessages = () => true;
+	else await f.fire("before_agent_start");
+	const notice = (seq) => server.says({ type: "news", news: [{ seq, at: 1, news: { kind: "left_out", count: seq } }] });
+	await f.fire("session_before_compact");
+	notice(1);
+	server.says({ type: "call", call: 8, what: prompt(8) });
+	await waitUntil(() => heard().some((it) => it.type === "answer" && it.call === 8 && it.answer.refusal?.code === "not_now"));
+	assert.equal(f.sent.length, 0);
+	await f.fire(queued ? "session_compact" : "session_compact_failed");
+	if (queued) {
+		const start = await f.fire("before_agent_start");
+		assert.match(start.find((r) => r?.message)?.message.content ?? "", /"seq":1/);
+		assert.equal(f.sent.length, 0);
+	} else {
+		notice(2);
+		await waitUntil(() => f.sent.length);
+		assert.match(f.sent[0].content, /"seq":1.*"seq":2/);
+	}
+});
+
+test("v2 idle wait keeps its answer through settle and a compaction starting its notice cannot wake Pi twice", async (t) => {
+	const { server, mount, heard } = standIn(t), f = await mount();
+	await f.begin();
+	const piece = { seq: 1, at: 1, news: { kind: "mail", mail: "mail_1", from: { agent: "agt_2", harness: "pi", title: "Peer" }, text: "hello", expects_reply: false } };
+	server.reply = (c) => c.type === "wait" ? { running: [], news: [piece] } : {};
+	const result = await f.tool("wait", {}, "idle");
+	await f.fire("agent_settled", { aborted: false });
+	const messages = [{ ...result, role: "toolResult", toolCallId: "idle" }];
+	assert.deepEqual((await f.fire("context", { messages }))[0].messages, messages);
+	await waitUntil(() => heard().some((it) => it.type === "news.seen" && it.seq === 1));
+	server.says({ type: "news", news: [piece, { ...piece, seq: 2, news: { ...piece.news, mail: "mail_2", text: "next" } }] });
+	await waitUntil(() => f.sent.length === 1);
+	f.setIdle(false);
+	await f.fire("session_before_compact");
+	await f.fire("session_compact");
+	const m = { ...f.sent[0], role: "custom" };
+	assert.ok(!(await f.fire("before_agent_start", { message: m })).some((r) => r?.message));
+	assert.deepEqual((await f.fire("context", { messages: [m] }))[0].messages, [m]);
+	assert.equal(f.sent.length, 1);
+	assert.doesNotMatch(m.content, /mail_1/);
+	// A wait result cut out by compaction must be carried into a later turn, not start one itself.
+	server.reply = (c) => c.type === "wait" ? { running: [], news: [{ ...piece, seq: 3, news: { ...piece.news, mail: "mail_3" } }] } : {};
+	await f.tool("wait", {}, "cut");
+	await f.fire("session_before_compact");
+	await f.fire("agent_end", { messages: [] });
+	f.setIdle(true);
+	await f.fire("session_compact");
+	await f.fire("agent_settled", { aborted: false });
+	assert.equal(f.sent.length, 1);
+	assert.match((await f.fire("before_agent_start")).find((r) => r?.message)?.message.content ?? "", /mail_3/);
+});
+
 test("news joins wait and prompt by actual message and revision, Esc and reload restart nothing", async (t) => {
 	const { server, mount, heard, calls } = standIn(t), f = await mount();
 	await f.begin();
@@ -291,6 +435,11 @@ test("forced reviewer keeps restrictions after a claim; approval cannot authoriz
 	mkdirSync(path.join(g.ctx.cwd, ".pi"), { recursive: true });
 	writeFileSync(path.join(g.ctx.cwd, ".pi/guardrails.json"), JSON.stringify({ rules: [{ pattern: "echo", action: "ask" }] }));
 	const input = { command: "echo ok" };
+	const check = () => g.fire("tool_call", { toolName: "bash", toolCallId: "kit", input: { ...input } });
+	assert.ok(!(await check()).some((r) => r?.block));
+	assert.equal(g.asked.length, 1);
+	g.ctx.ui.confirm = async () => false;
+	assert.ok((await check()).some((r) => r?.block));
 	g.ctx.ui.confirm = async () => { input.command = "echo changed"; return true; };
 	await blocked(g, "bash", input);
 	g.ctx.ui.confirm = async () => { await g.shutdown(); return true; };
@@ -390,6 +539,18 @@ test("read-only no-shell agents keep the read tool and Deckhand skill but not th
 	assert.ok(f.api.getActiveTools().includes("deckhand_read"));
 	assert.ok(!f.tools.has("deckhand_run"));
 	assert.ok(pages.skillPaths.some((p) => p.endsWith("/deckhand")));
+});
+
+test("v2 job callers are left out of no-shell CLI tools even if the launch profile says atlas", async (t) => {
+	stubCli(t);
+	const { server, mount } = standIn(t);
+	server.role = "job";
+	const f = await mount({ role: "atlas", shell: false });
+	await f.begin();
+	for (const name of ["deckhand_read", "deckhand_run"]) {
+		assert.equal(f.tools.has(name), false);
+		assert.ok(!server.link.heard[0].client.integration.tools.includes(name));
+	}
 });
 
 test("a changed no-shell offer never drops retained tools or sends a partial hello", async (t) => {

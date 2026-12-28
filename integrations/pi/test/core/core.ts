@@ -123,6 +123,7 @@ export class Broken {
 	role: AgentRole = "tab_agent";
 	pongs = true;
 	reply: (command: any) => object = () => ({});
+	refuse?: (command: any) => Refusal | undefined;
 	constructor(t: TestContext) {
 		const server = createServer((socket) => this.comes(socket)).listen((this.path = folder(t, () => (this.lose(), server.close()))));
 	}
@@ -141,7 +142,11 @@ export class Broken {
 				if (!this.offers) continue;
 				if (heard.length === 1) this.says({ type: "welcome", protocol: 2, core, store_epoch: "00000000000000e1", caller: { kind: "agent", agent: "agt_1", role: this.role }, commands: this.offers }, socket);
 				if (it.type === "ping" && this.pongs) this.says({ type: "pong", n: it.n }, socket);
-				if (it.type === "command") this.says({ type: "result", id: it.id, serial: ++serial, needs: { epoch: 1, rev: 1 }, result: { state: "final", answer: { end: "ok", reply: this.reply(it.command) } } }, socket);
+				if (it.type === "command") {
+					const refusal = this.refuse?.(it.command);
+					const answer = refusal ? { end: "refused", refusal } : { end: "ok", reply: this.reply(it.command) };
+					this.says({ type: "result", id: it.id, serial: ++serial, needs: { epoch: 1, rev: 1 }, result: { state: "final", answer } }, socket);
+				}
 			}
 		});
 	}

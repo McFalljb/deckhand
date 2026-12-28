@@ -294,8 +294,11 @@ export class Agent {
 		let isLate = !takesNews, reply: Reply | null | undefined;
 		this.reports.say(facts, takesNews, (it) => {
 			reply = it;
-			if (it?.news) this.takes(it.news);
-			if (isLate) this.offers();
+			// An empty report reply must not take deferred news away from a queued turn.
+			if (it?.news?.length) {
+				this.takes(it.news);
+				if (isLate) this.offers();
+			}
 			this.stirs();
 		});
 		if (!waitForReply) return { reply: null, news: null };
@@ -328,9 +331,9 @@ export class Agent {
 		this.offers(); // (what came meanwhile)
 		return got;
 	}
-	/** That message never gets to the model: the user stopped the turn, say. Its news begins no turn by itself any more. It goes along
-	 *  with the next that does, with `report` or `wait`, or once this says `offers(true)`. */
-	fails(way: number): void { this.news.fails(way); }
+	/** That message never gets to the model. Unless retrying a stalled notice, its news begins no turn by itself any more.
+	 *  It goes along with the next that does, with `report` or `wait`, or once this says `offers(true)`. */
+	fails(way: number, retry = false): void { this.news.fails(way, retry); }
 	/** Hears of these events from now on, in place of those before. `null`: of none. */
 	listen(asks: Asks | null, hears?: Hears): void { this.events.listen(asks, hears); }
 

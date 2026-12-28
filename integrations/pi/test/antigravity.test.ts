@@ -2384,6 +2384,22 @@ test("pi's summaries: fresh session & usage, error/empty/tool/question/decline f
 		killFakes(rEsc.f);
 		await rEsc.ag.closeAll();
 	}
+	// Esc after the summary prompt has actually reached agy, even without Pi's optional SDK.
+	const stalled = rig({ FAKE_AGY_SUMMARY: "stall" }, QUICK_CLOSE);
+	try {
+		const ac = new AbortController();
+		const pending = summaryOf(stalled, { signal: ac.signal });
+		const pid = await summaryAgy(stalled.f);
+		ac.abort();
+		const outcome = await settlesWithin(pending, HANG_MS);
+		assert.ok(outcome !== "hung" && "ok" in outcome);
+		assert.equal((await pending).msg.stopReason, "aborted");
+		assert.ok(await untilGone(pid));
+		assert.ok(methods(stalled.f.read()).includes("session/cancel"));
+	} finally {
+		killFakes(stalled.f);
+		await stalled.ag.closeAll();
+	}
 	W.hit("summary_esc");
 
 	// 9b2. Silence timeout resets on each update within 4x overall cap (trickle:2 succeeds, trickle:5:stall hits overall cap)
@@ -2509,7 +2525,7 @@ test("pi's summaries: fresh session & usage, error/empty/tool/question/decline f
 });
 
 test("pi's real compact(): fails fast on tool/question/refused, honors Esc abort, and bounds large conversation prompts", { skip: NO_PI }, async () => {
-	for (const how of ["tool", "question"]) {
+	for (const how of ["tool", "question", "refused-cancel", "refused-text"]) {
 		const r = rig({ FAKE_AGY_SUMMARY: how }, QUICK_CLOSE);
 		try {
 			await assert.rejects(() => piCompact(r.ag, PI_CONVERSATION()));

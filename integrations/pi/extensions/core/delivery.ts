@@ -15,10 +15,10 @@ const newsText = (way: Way) => data(way.news.map(({ seq, news }) => ({ seq, ...n
  * show the same piece. Only the first actual copy reaching the model wins. */
 export function delivery(pi: ExtensionAPI, loaded: Loaded, current: () => boolean) {
 	const generation = randomUUID();
-	const pending = new Set<number>();
-	const message = (way: Way, id?: string) => {
+	const pending = new Map<number, "deferred" | "notice" | "message">();
+	const message = (way: Way, id?: string, kind: "notice" | "message" = "message") => {
 		const content = newsText(way);
-		pending.add(way.way);
+		pending.set(way.way, kind);
 		loaded.delivery(way.way, { generation, id });
 		return { customType: NEWS, content, display: true, details: { generation, way: way.way } };
 	};
@@ -46,14 +46,29 @@ export function delivery(pi: ExtensionAPI, loaded: Loaded, current: () => boolea
 			const m = message({ way, news }, id);
 			return { content: [text(data(rest)), text(m.content)], details: m.details };
 		},
-		send(way: Way, steer: boolean) {
+		send(way: Way, steer: boolean, compacting: boolean) {
+			if (compacting) { pending.set(way.way, "deferred"); return; }
+			const m = message(way, undefined, "notice");
 			if (steer) pi.events.emit(EXT_STEER_EVENT, {});
-			const result = pi.sendMessage(message(way), { triggerTurn: true, deliverAs: steer ? "steer" : "followUp" });
-			void Promise.resolve(result).catch(() => loaded.fails(way.way));
+			const result = pi.sendMessage(m, { triggerTurn: true, deliverAs: steer ? "steer" : "followUp" });
+			void Promise.resolve(result).catch(() => {
+				pending.delete(way.way);
+				loaded.fails(way.way);
+			});
 		},
-		abandon() {
-			for (const way of pending) loaded.fails(way);
-			pending.clear();
+		retryNotices(idle: boolean) {
+			// Deferred copies never reached Pi. Only sent notices need an empty queue to prove they stalled.
+			for (const [way, kind] of pending) if (kind === "deferred" || (idle && kind === "notice")) {
+				loaded.fails(way, true);
+				pending.delete(way);
+			}
+			if (idle) loaded.offers();
+		},
+		abandon({ keepNotices = false } = {}) {
+			for (const [way, kind] of pending) if (!keepNotices || kind === "message") {
+				loaded.fails(way);
+				pending.delete(way);
+			}
 		},
 	};
 }

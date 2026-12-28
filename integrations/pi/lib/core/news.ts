@@ -86,10 +86,10 @@ export class News {
 		}
 		return it.got;
 	}
-	/** Its message never gets to the model. */
-	fails(way: number): void {
+	/** Its message never gets to the model. A stalled notice can still wake Pi; Esc cannot. */
+	fails(way: number, retry = false): void {
 		const it = this.ways.get(way);
-		for (const { seq } of it && !it.got ? it.news : []) if (this.held.has(seq)) this.rests.add(seq);
+		if (!retry && it && !it.got) for (const { seq } of it.news) if (this.held.has(seq)) this.rests.add(seq);
 		if (it) it.got ??= [];
 	}
 	/** Whoever took any of it there is gone, and their messages with them. */

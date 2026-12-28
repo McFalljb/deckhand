@@ -1,10 +1,10 @@
 // Inbox: everything that waits for the user's word, and how Atlas is set.
 
 import { div } from "gpui-kit";
-import { Badge, Card, Divider, EmptyState, Kbd, Row, ScrollArea, Section, Stack, StatusPill, Text } from "deckhand-ui";
+import { Badge, Card, ConfirmModal, Divider, EmptyState, Kbd, OverlayState, Row, ScrollArea, Section, Stack, StatusPill, Text } from "deckhand-ui";
 import { store, watch } from "deckhand";
 import { ask } from "./ask.js";
-import { facts, line, note, plural, press, sentence } from "./words.js";
+import { facts, line, note, plural, press, sentence, withBack } from "./words.js";
 
 /** What waits, each kind by itself. Only what is drawn is counted: a native skill, or a mod that was turned off, waits for nobody. */
 export function waiting(atlas, settings, ignored = {}) {
@@ -26,6 +26,9 @@ export class Inbox {
     this.state = watch((s) => s.atlas);
     this.settings = watch((s) => s.settings);
     this.keys = cx.focus_handle();
+    this.showDetail = false;
+    this.confirm = OverlayState.new("modal");
+    this.reject = null;
     this.open = ""; // the proposal that is read
     this.inspected = ""; // the skill whose files are
     this.ignored = {}; // name: version, until Atlas is closed
@@ -60,7 +63,32 @@ export class Inbox {
     ask(cx, /** @type {import("deckhand").Command} */ (request), free, (why) => (free(), this.atlas.refused(why)));
   }
 
+  busy() {
+    return this.confirm.is_open();
+  }
+
+  overlays() {
+    if (!this.reject) return [];
+    const { id, name, hash, approved_hash } = this.reject;
+    const target = name && name !== id ? `${name} (${id})` : id;
+    return [
+      ConfirmModal.new(this.confirm, "Reject and turn off this mod?", `${target} will be disabled, including its panes, actions and commands. Its files stay in place. Turning it on again requires your approval in Deckhand.`)
+        .confirm_label("Reject and turn off")
+        .danger()
+        .on_confirm((cx) => {
+          const current = this.waiting().mods.find((one) => one.id === id);
+          if (!current || current.hash !== hash || current.approved_hash !== approved_hash) return this.atlas.refused("The mod changed. Review it again.");
+          ask(cx, { type: "mod_disable", id });
+        })
+        .on_close((_, cx) => {
+          this.reject = null;
+          this.atlas.settled(cx);
+        }),
+    ];
+  }
+
   render() {
+    if (this.atlas.compact && this.showDetail) return withBack("inbox", "Back to inbox", this, this.rail());
     const atlas = this.state.value;
     const found = this.waiting();
     const undo = atlas.undo?.change_id;
@@ -69,19 +97,17 @@ export class Inbox {
     return page.child(
       ScrollArea.new("atlas-inbox").child(
         Stack.new()
-          .inset("lg")
-          .spacing("lg")
+          .inset("lg", this.atlas.compact ? "xs" : "lg")
+          .spacing(this.atlas.compact ? "sm" : "lg")
           .max_w(860)
-          .when(undo, (el) =>
-            el.child(
-              Card.new().child(
-                Row.new()
-                  .justify("between")
-                  .child(Text.new("Your last approval can be taken back."))
-                  .child(press("inbox-undo", "Undo last approval", (cx) => ask(cx, { type: "ledger_undo", change_id: undo })).icon("undo-2")),
-              ),
-            ),
-          )
+          .when(this.atlas.compact || undo, (el) => {
+            const actions = Row.new().spacing("sm").flex_wrap().justify("between")
+              .child(this.atlas.compact
+                ? press("inbox-status", "Status and safety", (cx) => ((this.showDetail = true), cx.notify())).icon("chevron-right").variant("ghost")
+                : line("Your last approval can be taken back."))
+              .when(undo, (row) => row.child(press("inbox-undo", "Undo last approval", (cx) => ask(cx, { type: "ledger_undo", change_id: undo })).icon("undo-2")));
+            return el.child(this.atlas.compact ? actions : Card.new().child(actions));
+          })
           .when(atlas.inbox?.error, (el) => el.child(line(`Couldn’t load proposals: ${atlas.inbox.error}`, "danger")))
           .when(found.count === 0 && !atlas.inbox?.error, (el) => el.child(EmptyState.new("No pending reviews").icon("circle-check").description("Changes that need your approval appear here.")))
           .children(this.groups(found)),
@@ -101,14 +127,19 @@ export class Inbox {
         ]),
       ),
       ...group("Skill files", files, (one) => this.files(one)),
-      ...group("Mods", mods, ({ id, name, pending_caps: caps = [] }) =>
-        this.review(name || id, `${id} · Asks for: ${caps.join(", ") || "nothing"}${caps.includes("exec") ? " · Can run any command on this Mac" : ""}`, [
-          press(`mod-off-${id}`, "Reject and turn off", (cx) => ask(cx, { type: "mod_disable", id })),
-          this.link(`mod-link-${id}`, "Open in Mods", "settings_mods"),
+      ...group("Mods", mods, (mod) => {
+        const { id, name, pending_caps: caps = [] } = mod;
+        return this.review(name || id, `${id} · Asks for: ${caps.join(", ") || "nothing"}${caps.includes("exec") ? " · Can run any command on this Mac" : ""}`, [
+          press(`mod-off-${id}`, "Reject and turn off…", (cx) => {
+            this.reject = mod;
+            this.confirm.open();
+            cx.notify();
+          }),
+          this.link(`mod-link-${id}`, "Mods in Settings", "settings_mods"),
           // only the window's own prompt may approve one
           note("Approve it in the prompt Deckhand shows for it."),
-        ]),
-      ),
+        ]);
+      }),
       ...group("Harness install rules", overlays, ({ id, harness, row_id: row, content }) =>
         this.review(
           `${harness} · ${row}`,
@@ -138,6 +169,7 @@ export class Inbox {
     const { id } = one;
     const open = this.open === id;
     const answer = (kind) => (cx) => this.answer(cx, one, kind);
+    const keyed = (button, key) => open ? Row.new().spacing("xs").child(button).child(Kbd.new(key)) : button;
     const read = (cx) => {
       this.open = open ? "" : id;
       this.keys.focus();
@@ -148,7 +180,7 @@ export class Inbox {
         Row.new()
           .spacing("sm")
           .child(Badge.new(one.provenance || "atlas"))
-          .child(Text.new([one.scope || "Every project", one.target || "Customization"].join(" · ")).size("sm").ink("muted").flex_1().min_w_0()),
+          .child(Text.new([one.scope || "Every project", one.target || "Customization"].join(" · ")).size("sm").ink("muted").wrap().flex_1().min_w_0()),
       )
       .child(Text.new(one.summary || id).weight("medium").wrap())
       .when(open, (el) =>
@@ -167,9 +199,9 @@ export class Inbox {
           .spacing("sm")
           .flex_wrap()
           .child(press(`proposal-read-${id}`, open ? "Hide change" : "Review change", read).icon(open ? "chevron-down" : "chevron-right").variant("ghost"))
-          .when(open, (el) => el.child(press(`proposal-approve-${id}`, "Approve", answer("approve")).variant("primary")).child(Kbd.new("a")))
-          .child(press(`proposal-dismiss-${id}`, "Dismiss", answer("dismiss")).tooltip("Atlas will not ask for this again"))
-          .when(open, (el) => el.child(Kbd.new("d")).child(press(`proposal-later-${id}`, "Not now", answer("later"))).child(Kbd.new("x")))
+          .when(open, (el) => el.child(keyed(press(`proposal-approve-${id}`, "Approve", answer("approve")).variant("primary"), "a")))
+          .child(keyed(press(`proposal-dismiss-${id}`, "Dismiss", answer("dismiss")).tooltip("Atlas will not ask for this again"), "d"))
+          .when(open, (el) => el.child(keyed(press(`proposal-later-${id}`, "Not now", answer("later")), "x")))
           .child(this.link(`proposal-link-${id}`, "Safety", "settings:safety")),
       );
   }

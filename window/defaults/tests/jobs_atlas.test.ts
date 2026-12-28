@@ -2150,7 +2150,46 @@ describe("Jobs, Services and Atlas over the same window", () => {
   });
 });
 
+const atlasWidth = (width: number) => last(draw().find((one) => last(one, "id") === "atlas-bar")!, "on_size_change")({ width }, cx);
+
 describe("Inbox", () => {
+  test("compact Inbox keeps the review open across status and resize", async () => {
+    await atlas("inbox");
+    atlasWidth(366);
+    expect([!!control("inbox-undo"), !!control("atlas-restart")]).toEqual([true, false]);
+    await press("proposal-read-p1");
+    await press("inbox-status");
+    expect([!!control("inbox-undo"), !!control("atlas-restart")]).toEqual([false, true]);
+    await press("inbox-back");
+    expect(texts()).toContain("+ lint");
+    atlasWidth(825);
+    expect([!!control("inbox-undo"), !!control("atlas-restart")]).toEqual([true, true]);
+    expect(take()).toEqual([]);
+  });
+
+  test("reject names the mod and confirms before disabling it; Cancel changes nothing", async () => {
+    await atlas("inbox");
+    await press("mod-off-tidy");
+    expect(take()).toEqual([]);
+    const question = named("ConfirmModal").find((one) => one.args[0].shown)!;
+    expect(question.args[2]).toContain("Tidy (tidy)");
+    expect(question.args[2]).toContain("approval");
+    question.args[0].close();
+    last(question, "on_close")(false, cx);
+    await settle();
+    expect(take()).toEqual([]);
+    await press("mod-off-tidy");
+    slice("atlas", { mods: { items: [{ ...VIEWS().atlas.mods.items[0], hash: "replacement" }] } });
+    await modal("ConfirmModal", "on_confirm");
+    expect(take()).toEqual([]);
+    expect(toasts).toContain("The mod changed. Review it again.");
+    question.args[0].close();
+    last(question, "on_close")(true, cx);
+    expect(last(control("mod-link-tidy"), "label")).toContain("Settings");
+    await press("mod-link-tidy");
+    expect([isClosed(), everything.at(-1)]).toEqual([true, { type: "set_focus", widget: "settings_mods" }]);
+  });
+
   test("Atlas's status and safety, and each thing that waits", async () => {
     await atlas("inbox");
     expect(texts()).toEqual(expect.arrayContaining(["Its chat is open", "opus", "Balanced", "Run the linter", "notes", "bench", "Tidy", "codex · install"]));
@@ -2161,6 +2200,7 @@ describe("Inbox", () => {
     await press("draft-use-notes");
     await press("draft-archive-notes");
     await press("mod-off-tidy");
+    await modal("ConfirmModal", "on_confirm");
     await press("rule-use-o1");
     await press("rule-remove-o1");
     expect(take()).toEqual([
@@ -2210,6 +2250,55 @@ describe("Inbox", () => {
 });
 
 describe("Memory", () => {
+  test("compact Memory returns to the same filtered selection without losing a draft", async () => {
+    await atlas("memory");
+    atlasWidth(366);
+    const { memory } = panel.pages;
+    memory.search.set_value("clang");
+    await choose("memory-tier", 2);
+    expect(control("memory-remember")).toBeUndefined();
+    await row("Wants clang");
+    expect(rows()).toEqual([]);
+    expect(last(control("note-move"), "disabled")).toBe(false);
+    await press("note-edit");
+    memory.text.set_value("Use clang.");
+    atlasWidth(825);
+    expect(rows()).toEqual(["About Atlas’s memory", "Wants clang"]);
+    atlasWidth(366);
+    await press("memory-back");
+    expect([memory.search.value(), last(control("memory-tier"), "index"), last(named("Row").find((one) => last(one, "label") === "Wants clang")!, "selected")]).toEqual(["clang", 2, true]);
+    await row("About Atlas’s memory");
+    memory.remember.set_value("Tea");
+    await press("memory-back");
+    await row("Wants clang");
+    expect(named("CodeEditor")[0].args[0].value()).toBe("Use clang.");
+    await press("memory-back");
+    await row("About Atlas’s memory");
+    expect(named("Input", memory.remember)[0].args[0].value()).toBe("Tea");
+    expect(take()).toEqual([]);
+  });
+
+  test("compact search names the selected scope and returns from Read around to its results", async () => {
+    await atlas("memory");
+    atlasWidth(366);
+    const { search, within } = panel.pages.memory;
+    search.set_value("release");
+    for (const [kind, scope, count] of [["timeline", "timelines", 0], ["skill", "skills", 1], ["transcript", "conversations", 2]] as const) {
+      within.set_value(kind);
+      answers.memory_search = { total: count, partial: count > 1, hits: Array.from({ length: count }, (_, i) => ({ id: kind + i, kind, title: `Release ${i}`, excerpt: "…" })) };
+      expect(last(control("memory-find"), "label")).toContain(scope);
+      await press("memory-find");
+      expect(texts()).toContain(`${count} result${count === 1 ? "" : "s"} in ${scope}${count > 1 ? ", still indexing" : ""}`);
+      if (!count) continue;
+      answers.memory_open = { id: kind + 0, content: "Release notes" };
+      await row("Release 0");
+      await press("hit-open");
+      expect(texts()).toContain("Release notes");
+      await press("memory-back");
+      expect(rows()).toContain("Release 0");
+    }
+  });
+
   test("notes with their project, and what can be done with one", async () => {
     await atlas("memory");
     expect(texts()).toEqual(expect.arrayContaining(["Indexing", "Preference · Every project", "Lesson · deckhand"]));
@@ -2490,6 +2579,31 @@ describe("Services", () => {
     expect(take()).toEqual([{ type: "service_start", id: "u/db" }, { type: "service_restart", id: "u/web" }, { type: "service_stop", id: "u/web" }, { type: "set_left_tab", tab: "sessions", keep_layout: true }, { type: "browser_open", url: "http://127.0.0.1:5173/" }]);
   });
 
+  test("a narrow Services page keeps the search, selection and open log across resizes", async () => {
+    await services();
+    const resize = (width: number) => last(draw().find((one) => last(one, "on_size_change"))!, "on_size_change")({ width }, cx);
+    resize(366);
+    expect(control("service-start")).toBeUndefined();
+    panel.search.set_value("web");
+    await row("Web");
+    answers = { service_logs: { text: "Serving requests" } };
+    await press("service-logs");
+    expect(rows()).toEqual([]);
+    resize(900);
+    expect([rows(), texts().includes("Serving requests")]).toEqual([["Web"], true]);
+    resize(366);
+    await press("services-back");
+    expect(rows()).toEqual(["Web"]);
+    panel.search.set_value("");
+    resize(900);
+    expect(control("service-stop")).toBeDefined();
+    expect(control("service-copy")).toBeUndefined();
+    panel.search.set_value("database");
+    await press("service-logs");
+    resize(366);
+    expect(texts()).toContain("Serving requests");
+  });
+
   test("a log is followed while it is shown, and no longer", async () => {
     let n = 0;
     answers = { service_logs: () => ({ text: `line ${++n}\n`, from: 0 }) };
@@ -2511,6 +2625,9 @@ describe("Services", () => {
     await services();
     await press("service-logs");
     expect([texts().includes("Logs are on your Mac"), timers.length]).toEqual([true, 0]);
+    answers.service_logs = { text: "Ready" };
+    await press("service-retry");
+    expect([texts().includes("Ready"), timers.length]).toEqual([true, 1]);
   });
 
   test("its text: a new one, a changed one, a refusal that keeps the draft", async () => {
@@ -2525,6 +2642,7 @@ describe("Services", () => {
     expect(page.editor.shown && named("FormModal", page.editor).length).toBe(1);
     await modal("FormModal", "on_submit");
     expect([page.editor.shown, page.text.value(), texts().includes("argv is missing")]).toEqual([true, 'name = "New"', true]);
+    expect(last(named("FormModal", page.editor)[0], "footer_action").drawn.args[0]).toBe("argv is missing");
     answers.service_save = { id: "u/new" };
     const form = named("FormModal", page.editor)[0];
     await modal("FormModal", "on_submit");
@@ -2611,6 +2729,25 @@ describe("Services", () => {
 });
 
 describe("Activity & Audit", () => {
+  test("compact Activity returns from an adoption or dismissal and compares tools in Tool Library", async () => {
+    await atlas("log");
+    atlasWidth(366);
+    expect(control("log-since")).toBeUndefined();
+    await choose("log-kind", 2);
+    await row("Adopted bench");
+    expect(control("log-restore")).toBeDefined();
+    expect(rows()).toEqual([]);
+    await press("log-back");
+    expect(rows()).toEqual(["Adopted bench"]);
+    await press("log-dismissed");
+    await row("Use spaces");
+    expect(texts()).toContain("No");
+    await press("log-back");
+    expect(rows()).toEqual(["Use spaces"]);
+    await press("log-tools");
+    expect([isClosed(), everything.at(-1)]).toEqual([true, { type: "set_focus", widget: "settings_tools" }]);
+  });
+
   test("newest first, filtered by kind and words, with who did it", async () => {
     await atlas("log");
     expect(rows()).toEqual(["Added the lint rule", "Small commits", "Adopted bench"]);
@@ -2631,6 +2768,9 @@ describe("Activity & Audit", () => {
     await press("log-undo");
     await press("log-since");
     expect(take()).toEqual([{ type: "ledger_undo", change_id: 12 }]);
+    const warning = named("ConfirmModal")[0].args[2];
+    expect(warning).toContain("2025-12-20 · 03:06 UTC");
+    expect(warning).toContain("skipped");
     await modal("ConfirmModal", "on_confirm");
     expect([take(), toasts]).toEqual([[{ type: "ledger_undo", since_ts: NOW }], ["2 changes undone."]]);
     await row("Small commits");

@@ -1,7 +1,8 @@
 // The bar at the top of Atlas: the same over its chat, which is in the work area (`../work`), and over its
 // pages, so that nothing of it moves on the way from one to the other.
 
-import { HeaderBar, HeaderTabs, Icon, IconButton, Row, Text } from "deckhand-ui";
+import { div } from "gpui-kit";
+import { HeaderBar, HeaderTabs, Icon, IconButton, Row, Stack, Text } from "deckhand-ui";
 import { waiting } from "./inbox.js";
 
 /** As high as any session's. */
@@ -23,15 +24,29 @@ export const waitsOf = (s) => waiting(s.atlas, s.settings).count;
 
 /**
  * `on`: which of `IDS` is on screen, "" for a tab that Atlas has open. `go` takes one of them, `back` leaves Atlas.
+ * @param {{ atlasWidth?: number }} view
  * @param {{ name?: string, on: string, waits: number, go: (id: string) => void, back: () => void }} what
  */
-export const bar = ({ name, on, waits, go, back }, ...actions) =>
-  HeaderBar.new()
-    .h(HEIGHT)
-    .inset("xs", "none")
+export function bar(view, { name, on, waits, go, back }, ...actions) {
+  // Home and the pages occupy the same work slot. Measure it here, including on Home without a page.
+  const compact = view.atlasWidth < 540;
+  const tabs = HeaderTabs.new("atlas-tabs", ["Chat", ...TABS.map(([, label]) => label)], IDS.map((id) => (id === "inbox" ? waits : 0))).index(IDS.indexOf(on)).on_select((index) => go(IDS[index]));
+  const row = Row.new()
     .spacing("xs")
+    .h(compact ? 36 : HEIGHT)
+    .w_full()
     .child(IconButton.new("atlas-back", "arrow-left", "Back to your work").variant("ghost").on_click(() => back()))
     .child(Icon.new("bot").ink("accent").flex_none())
     .child(Text.new(name || "Atlas").weight("semibold").min_w_0())
-    .child(HeaderTabs.new("atlas-tabs", ["Chat", ...TABS.map(([, label]) => label)], IDS.map((id) => (id === "inbox" ? waits : 0))).index(IDS.indexOf(on)).on_select((index) => go(IDS[index])))
+    .when(!compact, (el) => el.child(tabs))
     .child(Row.new().spacing("none").flex_1().justify("end").children(actions));
+  return div().id("atlas-bar").flex_none().w_full()
+    .on_size_change(({ width }, cx) => {
+      if (view.atlasWidth === width) return;
+      view.atlasWidth = width;
+      cx.notify();
+    })
+    .child(HeaderBar.new().inset("xs", "none").child(compact
+      ? Stack.new().spacing("none").w_full().child(row).child(Row.new().h(36).child(tabs))
+      : row));
+}

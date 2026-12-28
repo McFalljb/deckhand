@@ -49,7 +49,7 @@ function assertCommand({ type, ...given }: any) {
 // ---- the window ----
 
 /** Those of the library's icons (gpui-kit-assets' `default-icons.txt`) that are used here: another name draws nothing. */
-const ICONS = ["bell", "circle-check", "close", "copy", "external-link", "folder-open", "layout-dashboard", "play", "plus", "refresh-cw", "rotate-cw", ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""))];
+const ICONS = ["arrow-left", "bell", "circle-check", "close", "copy", "external-link", "folder-open", "layout-dashboard", "play", "plus", "refresh-cw", "rotate-cw", ...readdirSync(`${ROOT}assets/icons`).map((file) => file.replace(".svg", ""))];
 const assertIcon = (name: string) => {
   if (!ICONS.includes(name)) throw new Error(`no icon ${name} is built in`);
 };
@@ -359,6 +359,28 @@ describe("the list", () => {
     expect(rows()).toEqual(["Off One", "Updated", "Bad One", "Git Tools", "New Thing", "Old One"]);
   });
 
+  test("a narrow Mods page preserves filters and selection, and follows a requested mod", async () => {
+    await open();
+    const resize = (width: number) => last(draw().find((one) => last(one, "on_size_change")), "on_size_change")({ width }, cx);
+    resize(366);
+    expect(button("mod-reload")).toBeUndefined();
+    view.filter.set_value("pending");
+    view.search.set_value("updated");
+    choose("Updated");
+    expect(rows()).toEqual([]);
+    expect(button("mod-review")).toBeDefined();
+    press("mods-back");
+    expect(rows()).toEqual(["Updated"]);
+    expect(view.filter.value()).toBe("pending");
+    press("mods-clear");
+    resize(900);
+    expect(last(row("Updated"), "selected")).toBe(true);
+    resize(366);
+    change({ navigation: { page_detail: { page: "mods", id: "git" } } });
+    expect(button("mod-revert")).toBeDefined();
+    expect(rows()).toEqual([]);
+  });
+
   test("each filter leaves its own, and every mod is under one of them", async () => {
     await open();
     const under = (filter: string) => (view.filter.set_value(filter), rows());
@@ -504,6 +526,9 @@ describe("a mod", () => {
     expect(said()).toContain("the version you approved goes on running");
     expect(named("StatusPill").filter((one) => one.args[1] === "New")).toHaveLength(1); // send_text; it has display already
     expect(button("mod-reject")).toBeUndefined();
+    change({ atlas: { mods: { enabled: true, paused: true, items: [UPDATE] } } });
+    expect(said()).not.toContain("goes on running");
+    expect(button("mods-resume")).toBeDefined();
   });
 
   test("the core's own choice of a mod is followed, and the user's after it", async () => {
@@ -762,7 +787,7 @@ describe("answers that come late", () => {
     waiting.atlas_overview({ ok: true, data: { paths: { mods_dir: FOLDER } } });
     await settle(); // and nothing here draws it, nor does the store change
     expect(has("mods-folder")).toBe(true);
-    expect(shown.some((one) => one.args[1] === "Could not read the mods: it is busy")).toBe(true);
+    expect(last(shown.find((one) => one.component === "Text" && one.args[0] === "Could not read the mods: it is busy"), "ink")).toBe("danger");
   });
 
   /** `mod_list` is answered by hand, in any order. */

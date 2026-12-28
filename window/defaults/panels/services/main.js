@@ -2,7 +2,7 @@
 // A page over the work area, while the core has it in the left column or gives it the focus.
 
 import { View, div } from "gpui-kit";
-import { Badge, Card, CodeEditor, CodeEditorState, ConfirmModal, Divider, EmptyState, FormModal, IconButton, InputState, ListDetailShell, OverlayState, Row, ScrollArea, Stack, StatusPill, Text, WorkspacePage } from "deckhand-ui";
+import { Badge, Card, CodeEditor, CodeEditorState, ConfirmModal, Divider, EmptyState, FormModal, IconButton, InputState, ListDetailShell, OverlayState, Row, ScrollArea, SearchInput, Stack, StatusPill, Text, WorkspacePage } from "deckhand-ui";
 import { store, toast, watch } from "deckhand";
 import { ask, unlisted } from "../atlas/ask.js";
 import { entry, facts, line, matches, note, plural, press } from "../atlas/words.js";
@@ -67,6 +67,8 @@ export default class Services extends View {
     this.search = InputState.new("Search services");
     this.search.on("change", (_, cx) => cx.notify());
     this.order = []; // the rows as they were at the first press, by id
+    this.compact = false;
+    this.showDetail = false;
     this.chosen = "";
     this.log = null; // {id, text, part, error} of the one that is followed
 
@@ -124,6 +126,8 @@ export default class Services extends View {
   /** Reads the end of a log again and again, until it is closed or the page is left. */
   follow(cx, id) {
     const log = { id, text: null, part: false, error: "" };
+    this.chosen = id;
+    this.showDetail = true;
     this.log = log;
     const read = (cx) => {
       if (this.log !== log) return;
@@ -169,6 +173,8 @@ export default class Services extends View {
         if (turn !== this.turn) return;
         this.sending = false;
         this.chosen = said.id ?? id;
+        if (this.log && this.log.id !== this.chosen) this.log = null;
+        this.showDetail = true;
         const more = this.text.value() !== toml;
         this.editor.set_dirty(more);
         // it was typed on meanwhile: what was saved is what the rest is a change of
@@ -199,14 +205,7 @@ export default class Services extends View {
             .when(!!this.state.value, (empty) => empty
               .description("Keep a program running on this Mac. Deckhand restarts it after a failure and saves its log.")
               .action(add("services-first")))
-        : items.reduce(
-            (shell, one) => shell.row(this.row(one, one === chosen)),
-            ListDetailShell.new("services-list", "", this.search)
-              .list_width(320, 260, 480)
-              .empty_list("No services match", "Clear the search to see all services.")
-              .empty_detail("No service selected")
-              .when(chosen, (el) => el.detail(this.detail(chosen, state))),
-          );
+        : this.list(items, chosen, state);
     const keep = (_, cx) => cx.stop_propagation(); // what is under the page hears nothing of the mouse
     const content = Stack.new()
       .size_full()
@@ -216,12 +215,20 @@ export default class Services extends View {
           Row.new()
             .inset("lg", "sm")
             .justify("between")
-            .child(line("Services need Keep sessions running: while it is off, none starts.", "warning"))
+            .child(line("Services need Keep sessions running: while it is off, none starts.", "warning").flex_1().min_w_0())
             .child(press("services-keep", "Turn on", (cx) => ask(cx, { type: "set_keep_sessions", on: true })).size("sm")),
         ),
       )
       .child(Stack.new().flex_1().min_h_0().child(page));
     return div()
+      .id("services-area")
+      .on_size_change(({ width }, cx) => {
+        const compact = width < 640;
+        if (compact !== this.compact) {
+          this.compact = compact;
+          cx.notify();
+        }
+      })
       .size_full()
       .on_mouse_down("left", keep)
       .on_mouse_down("right", keep)
@@ -235,11 +242,40 @@ export default class Services extends View {
       .children(this.overlays());
   }
 
+  list(items, chosen, state) {
+    if (this.compact && this.showDetail && chosen?.id === this.chosen) {
+      return Stack.new().size_full().spacing("none")
+        .child(Row.new().flex_none().inset("md", "xs").child(press("services-back", "Back to services", (cx) => {
+          this.showDetail = false;
+          this.log = null;
+          cx.notify();
+        }).icon("arrow-left").variant("ghost")))
+        .child(Divider.new())
+        .child(Stack.new().flex_1().min_h_0().child(this.detail(chosen, state)));
+    }
+    const rows = items.map((one) => this.row(one, one === chosen));
+    const empty = "Clear the search to see all services.";
+    if (this.compact) {
+      return Stack.new().size_full().spacing("none")
+        .child(Stack.new().flex_none().inset("md").child(SearchInput.new(this.search).label("Search services").clearable()))
+        .child(Divider.new())
+        .child(rows.length ? ScrollArea.new("services-list").child(Stack.new().inset("xs").spacing("xxs").children(rows)) : EmptyState.new("No services match").description(empty));
+    }
+    const shell = ListDetailShell.new("services-list", "", this.search)
+      .list_width(320, 260, 480)
+      .empty_list("No services match", empty)
+      .empty_detail("No service selected")
+      .when(chosen, (el) => el.detail(this.detail(chosen, state)));
+    for (const row of rows) shell.row(row);
+    return shell;
+  }
+
   row(one, selected) {
     const [tone, word] = statusOf(one);
     const choose = (cx) => {
       this.hold();
       this.chosen = one.id;
+      this.showDetail = true;
       if (this.log && this.log.id !== one.id) this.log = null;
       cx.notify();
     };
@@ -266,7 +302,7 @@ export default class Services extends View {
       Stack.new()
         .inset("lg")
         .spacing("lg")
-        .child(Row.new().spacing("sm").child(Text.new(nameOf(one)).size("lg").weight("semibold")).child(StatusPill.new(tone, word)))
+        .child(Row.new().spacing("sm").flex_wrap().child(Text.new(nameOf(one)).size("lg").weight("semibold").wrap()).child(StatusPill.new(tone, word)))
         .child(
           Row.new()
             .spacing("sm")
@@ -296,20 +332,21 @@ export default class Services extends View {
         .when(one.note, (el) => el.child(line(one.note, bad ? "danger" : "secondary")))
         .when(can.why && (can.start || can.restart), (el) => el.child(line(can.why, "warning")))
         .when(one.wildcard, (el) => el.child(line("Your network can reach it: it listens on every address.", "warning")))
-        .child(Card.new().children(known))
-        .when(following, (el) => el.child(this.tail())),
+        .when(following, (el) => el.child(this.tail()))
+        .child(Card.new().children(known)),
     );
   }
 
   tail() {
-    const { text, part, error } = this.log;
+    const { id, text, part, error } = this.log;
     const lines = (text ?? "").trimEnd().split("\n");
     const cut = part || lines.length > LINES;
     return Card.new()
       .child(
         Row.new()
           .justify("between")
-          .child(Row.new().spacing("sm").child(Text.new("Log").weight("medium")).child(note(cut ? "Its end, followed while this is open" : "Followed while this is open")))
+          .child(Row.new().flex_1().min_w_0().flex_wrap().spacing("sm").child(Text.new("Log").weight("medium")).when(!error, (el) => el.child(note(cut ? "Following the latest lines" : "Following this log"))))
+          .when(error, (el) => el.child(press("service-retry", "Retry", (cx) => this.follow(cx, id)).size("sm")))
           .child(IconButton.new("service-copy", "copy", "Copy the log").disabled(!text).on_click((_, cx) => (cx.write_to_clipboard(text), toast("Copied")))),
       )
       .child(Divider.new())
@@ -336,9 +373,9 @@ export default class Services extends View {
           Object.assign(this, { edited: null, sending: false });
           this.settled(cx);
         })
-        .when(changed, (el) => el.child(line("Its file changed outside Deckhand, and this is the new text. What you approved before runs until you save.", "warning")))
+        .when(changed, (el) => el.child(line("The file changed outside Deckhand. Review the new text below. Only the previous text is approved until you save.", "warning")))
         .child(CodeEditor.new(this.text).label("service.toml").height(360))
-        .when(this.refusal, (el) => el.child(line(this.refusal, "danger"))),
+        .when(this.refusal, (el) => el.footer_action(line(this.refusal, "danger").size("sm").flex_1().min_w_0())),
       ConfirmModal.new(this.confirm, `Delete ${doomed ? nameOf(doomed) : ""}?`, "It stops, and its text, its logs and its record are removed.")
         .confirm_label("Delete service")
         .cancel_label("Keep it")

@@ -1060,6 +1060,20 @@ describe("Atlas's chat", () => {
   const bar = () => named("HeaderTabs", "atlas-tabs")[0];
   const go = async (page: string) => (last(bar(), "on_select")(bar().args[1].indexOf(page), cx), settle());
 
+  test("narrow Home keeps all four tabs, the count, and the chat actions on separate rows", async () => {
+    start(home());
+    const resize = (width: number) => last(box("atlas-bar"), "on_size_change")({ width }, cx);
+    resize(366);
+    const tabRow = named("Row").find((drawn) => all({ drawn }).some((one) => one.component === "HeaderTabs"));
+    expect(tabRow).toBeDefined();
+    expect(all({ drawn: tabRow! }).some((one) => one.component === "IconButton")).toBe(false);
+    expect([bar().args[1].length, bar().args[2], ["atlas-back", "atlas-new-tab", "session-menu", "inspect-ui"].every(has)]).toEqual([4, [0, 2, 0, 0], true]);
+    await go("Memory");
+    expect((store.getState() as any).ui.atlas_tab).toBe("memory");
+    resize(846);
+    expect(bar().args[1]).toEqual(["Chat", "Inbox", "Memory", "Activity & Audit"]);
+  });
+
   test("its pages are in its bar, with what waits, and not in the strip", async () => {
     start(home());
     expect([bar().args.slice(1), last(bar(), "index")]).toEqual([[["Chat", "Inbox", "Memory", "Activity & Audit"], [0, 2, 0, 0]], 0]);

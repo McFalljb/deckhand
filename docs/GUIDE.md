@@ -643,6 +643,9 @@ settings. The Developer ID will close that gap.
 
 ## Services
 
+In a narrow work area, select a service to see its controls and logs. **Back to services**
+returns to the filtered list. Save errors appear beside **Save** without clearing the draft.
+
 A service is a program of yours that Deckhand keeps running on this Mac: a dev server, a
 documentation site, a local model's server. Deckhand starts it when its core starts (or when you
 say), restarts it when it crashes, keeps its output in a log, and stops it only when you ask or
@@ -3801,7 +3804,9 @@ retry it. Restore write access and retry **Enable** to run that mod again.
 ### The Mods page
 
 Click **Mods** in the Bridge, or choose **Show mods** in the palette (`set_left_tab` `mods`). The mods
-are in a list on the left, and the chosen one's details beside it. A row has the mod's name and
+are in a list on the left, and the chosen one's details beside it. In a narrow work area,
+choose a mod to see its details and **Back to mods** to return to your filtered list.
+A row has the mod's name and
 status, its id, version and the start of its hash, what it may do (amber for what to be careful
 with) and its errors. The header counts the mods that are running, pending, disabled and quarantined,
 and has **Refresh** (looks for mods that changed on disk), **Reload every mod**, **Open the mods
@@ -4023,7 +4028,12 @@ when the build session finishes").
   Atlas's terminal says so and its next start resumes the old conversation where it was.
 
 ### The Atlas tabs
-What is in each, in the order of the bar.
+
+In a narrow work area, the tabs move below the toolbar. **Status and safety** opens the
+Inbox side panel. Memory and Activity show one pane at a time; use **Back** to return
+without losing your filters. Inbox asks before rejecting and turning off a mod. Bulk undo
+covers eligible changes across projects, including those hidden by filters; it skips
+changes that cannot be undone.
 
 Every Atlas section loads its sections from a separate core without blocking the window, showing **Loading…** while waiting for a reply and a short error (keeping any rows already loaded) with **Refresh** (or **Search** / clicking a hit in Memory Search) to retry if a load fails or times out. After you change a row (approve, dismiss, restore, turn on or off, undo), its buttons show **Updating…** and take no further clicks until the refreshed data arrives.
 

@@ -39,6 +39,7 @@ function frontOf(s) {
 export default class Atlas extends View {
   init(_, cx) {
     this.cx = cx;
+    this.atlasWidth = Infinity;
     this.tab = "inbox"; // the one that was asked for last
     this.on = ""; // the one that is shown, "" while this is closed
     this.was = {}; // what `follow` read last
@@ -187,12 +188,17 @@ export default class Atlas extends View {
 
   // ---- drawing ----
 
+  get compact() {
+    return this.atlasWidth < 720;
+  }
+
   render() {
     if (!this.on) return div().hidden();
     const { name, notes_warning: warning } = this.state.value;
     const page = this.pages[this.on];
     const keep = (_, cx) => cx.stop_propagation(); // what is under the page hears nothing of the mouse
     const top = bar(
+      this,
       { name, on: this.on, waits: this.pages.inbox.waiting().count, go: (id) => this.pick(id), back: () => this.close() },
       IconButton.new("atlas-inspect-ui", "inspector", "Inspect UI").variant("ghost").on_click(() => run("inspect_ui")),
     );
@@ -207,7 +213,7 @@ export default class Atlas extends View {
           .child(
             WorkspacePage.new("atlas-page", [])
               .top_bar(top)
-              .when(this.on === "inbox", (el) => el.right_rail(this.pages.inbox.rail(), 280))
+              .when(this.on === "inbox" && !this.compact, (el) => el.right_rail(this.pages.inbox.rail(), 280))
               .child(
                 Stack.new()
                   .size_full()

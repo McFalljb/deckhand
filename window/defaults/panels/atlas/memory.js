@@ -1,14 +1,14 @@
 // Memory: the notes Atlas keeps, the conversations it can search, and the timelines it writes.
 
-import { Badge, Card, CodeEditor, CodeEditorState, Divider, Icon, Input, InputState, ListDetailShell, Row, ScrollArea, Section, SegmentedControl, Select, SelectState, Stack, StatusPill, Switch, Text } from "deckhand-ui";
+import { Badge, Card, CodeEditor, CodeEditorState, Divider, Icon, Input, InputState, Row, ScrollArea, Section, SegmentedControl, Select, SelectState, Stack, StatusPill, Switch, Text } from "deckhand-ui";
 import { store, toast, watch } from "deckhand";
 import { ask } from "./ask.js";
-import { entry, facts, line, matches, note, plural, press, sentence } from "./words.js";
+import { entry, facts, line, listDetail, matches, note, plural, press, sentence } from "./words.js";
 
 const TIERS = ["all", "loaded", "recall"];
 const KINDS = ["all", "user", "memory", "fact", "preference", "lesson", "project"];
 /** What a search can be kept to, by the core's names: what was found has other kinds than a note. */
-const FOUND = [["", "Search everything"], ["transcript", "Search conversations"], ["memory", "Search notes"], ["skill", "Search skills"], ["timeline", "Search timelines"]];
+const FOUND = [["", "everything"], ["transcript", "conversations"], ["memory", "notes"], ["skill", "skills"], ["timeline", "timelines"]];
 const ABOUT = "about";
 const HITS = 30;
 
@@ -22,13 +22,14 @@ export class Memory {
     this.state = watch((s) => s.atlas.memory);
     this.indexing = watch((s) => s.atlas.memory_indexing === true);
     this.chosen = ABOUT;
+    this.showDetail = false;
 
-    this.search = InputState.new("Search notes and conversations");
+    this.search = InputState.new("Search memory");
     this.search.on("change", (_, cx) => cx.notify());
     this.search.on("submit", (_, cx) => this.find(cx));
     this.tier = 0;
     this.kind = SelectState.new(KINDS, ["Every kind", ...KINDS.slice(1).map(sentence)], "all");
-    this.within = SelectState.new(FOUND.map(([value]) => value), FOUND.map(([, label]) => label), "");
+    this.within = SelectState.new(FOUND.map(([value]) => value), FOUND.map(([, scope]) => `Search ${scope}`), "");
 
     this.pages = []; // of notes, after the ones the core shows by itself
     this.next = null; // where the page after those starts
@@ -133,26 +134,31 @@ export class Memory {
     const hits = asked ? (this.found?.hits ?? []) : [];
     const chosen = notes.find((one) => one.id === this.chosen) ?? hits.find((one) => one.id === this.chosen);
     const cursor = this.next ?? state;
-    const choose = (id) => (cx) => ((this.chosen = id), cx.notify());
+    const choose = (id) => (cx) => ((this.chosen = id), (this.showDetail = true), cx.notify());
     const filtered = query || this.tier > 0 || (this.kind.value() ?? "all") !== "all";
 
-    const shell = ListDetailShell.new("atlas-memory", "Memory", this.search)
-      .count(notes.length)
-      .list_width(340, 280, 520)
-      .filter(SegmentedControl.new("memory-tier", TIERS.map(sentence)).index(this.tier).on_select((tier, cx) => ((this.tier = tier), cx.notify())))
-      .filter(Select.new(this.kind).label("Kind").size("sm").on_change((_, cx) => cx.notify()))
-      .when(query, (el) => el.filter(Select.new(this.within).label("Search in").size("sm").on_change((_, cx) => (this.asked?.query === query ? this.find(cx) : cx.notify()))))
-      .when(filtered, (el) => el.filter(press("memory-clear", "Clear filters", (cx) => this.clear(cx)).size("sm").variant("ghost")));
-    shell.row(entry("About Atlas’s memory", !chosen, choose(ABOUT), note("Switches, a new note, timelines")));
-    for (const one of notes) shell.row(this.row(one, one === chosen, choose(one.id)));
-    if (notes.length === 0) shell.row(Row.new().inset("sm").child(note(filtered ? "No note matches." : "No notes yet.")));
-    if (cursor.has_more && cursor.next_cursor) shell.row(Row.new().inset("sm").child(press("memory-more", "Load more notes", (cx) => this.more(cx, cursor.next_cursor)).size("sm")));
-    if (query && !asked) shell.row(Row.new().inset("sm").child(press("memory-find", "Search conversations too", (cx) => this.find(cx)).icon("search").size("sm")));
+    const scope = FOUND.find(([value]) => value === this.within.value())?.[1] ?? "everything";
+    /** @type {import("gpui-kit").Element[]} */
+    const filters = [
+      SegmentedControl.new("memory-tier", TIERS.map(sentence)).index(this.tier).on_select((tier, cx) => ((this.tier = tier), cx.notify())),
+      Select.new(this.kind).label("Kind").size("sm").on_change((_, cx) => cx.notify()),
+    ];
+    if (query) filters.push(Select.new(this.within).label("Search in").size("sm").on_change((_, cx) => (this.asked?.query === query ? this.find(cx) : cx.notify())));
+    if (filtered) filters.push(press("memory-clear", "Clear filters", (cx) => this.clear(cx)).size("sm").variant("ghost"));
+    const rows = [entry("About Atlas’s memory", !chosen, choose(ABOUT), note("Switches, a new note, timelines"))];
+    for (const one of notes) rows.push(this.row(one, one === chosen, choose(one.id)));
+    if (notes.length === 0) rows.push(Row.new().inset("sm").child(note(filtered ? "No note matches." : "No notes yet.")));
+    if (cursor.has_more && cursor.next_cursor) rows.push(Row.new().inset("sm").child(press("memory-more", "Load more notes", (cx) => this.more(cx, cursor.next_cursor)).size("sm")));
+    if (query && !asked) rows.push(Row.new().inset("sm").child(press("memory-find", `Search ${scope}`, (cx) => this.find(cx)).icon("search").size("sm")));
     if (asked) {
-      shell.row(Row.new().inset("sm").child(note(this.found ? `${plural(this.found.total ?? hits.length, "result")} in conversations and notes${this.found.partial || this.found.indexing ? ", still indexing" : ""}` : "Searching…")));
-      for (const hit of hits) shell.row(entry(hit.title || sentence(hit.kind), hit === chosen, choose(hit.id), note(hit.excerpt.slice(0, 120)), note([sentence(hit.kind), hit.harness, hit.project, hit.date].filter(Boolean).join(" · "))));
+      rows.push(Row.new().inset("sm").child(note(this.found ? `${plural(this.found.total ?? hits.length, "result")} in ${scope === "everything" ? "all sources" : scope}${this.found.partial || this.found.indexing ? ", still indexing" : ""}` : "Searching…")));
+      for (const hit of hits) rows.push(entry(hit.title || sentence(hit.kind), hit === chosen, choose(hit.id), note(hit.excerpt.slice(0, 120)), note([sentence(hit.kind), hit.harness, hit.project, hit.date].filter(Boolean).join(" · "))));
     }
-    return shell.detail(!chosen ? this.about(state) : chosen.excerpt === undefined ? this.detail(chosen) : this.hit(chosen));
+    return listDetail(this, {
+      id: "memory", title: "Notes", count: notes.length, width: 340, min: 280, max: 520, filters, rows, back: "Back to memory",
+      selected: chosen?.id ?? ABOUT,
+      detail: () => !chosen ? this.about(state) : chosen.excerpt === undefined ? this.detail(chosen) : this.hit(chosen),
+    });
   }
 
   clear(cx) {
@@ -182,7 +188,7 @@ export class Memory {
     const body = bodyOf(one);
     const secret = redacted(body);
     const editing = this.edited?.id === id;
-    const fixed = one.locked || one.archived;
+    const fixed = !!(one.locked || one.archived);
     const text = this.text.value();
     const stale = editing && this.edited.version !== one.version;
     const act = (key, label, op, to) => press(`note-${key}`, label, (cx) => this.curate(cx, op, one, to));
@@ -193,6 +199,7 @@ export class Memory {
         .child(
           Row.new()
             .justify("between")
+            .flex_wrap()
             .align("start")
             .child(
               Row.new()
@@ -203,7 +210,7 @@ export class Memory {
             )
             .child(act("lock", one.locked ? "Unpin" : "Pin", one.locked ? "unlock" : "lock").icon(one.locked ? "star-off" : "star").tooltip("A pinned note is locked: nobody changes or removes it").disabled(!!one.archived)),
         )
-        .child(editing ? CodeEditor.new(this.text).label("Note").height(260) : Text.new(body || one.preview || "").wrap())
+        .child(editing ? CodeEditor.new(this.text).label("Note").height(this.atlas.compact ? 188 : 260) : Text.new(body || one.preview || "").wrap())
         .when(secret, (el) => el.child(line("A secret was taken out of what is shown. Edit the note in its file.", "warning")))
         .when(stale, (el) => el.child(line("The note changed since you began. Cancel to see it as it is now.", "warning")))
         .child(
@@ -309,7 +316,7 @@ export class Memory {
     }
     const { scope, lines = [] } = said;
     return section
-      .child(Text.new(scope).size("sm").mono())
+      .child(Text.new(scope).size("sm").mono().wrap())
       .when(said.omitted_entries, (el) => el.child(note(`${plural(said.omitted_entries, "older entry")} not shown`)))
       .when(lines.length === 0, (el) => el.child(note("No entries yet")))
       .children(

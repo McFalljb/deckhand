@@ -47,6 +47,7 @@ export default class Work extends View {
     this.modes = watch(modesOf, shallow);
     this.machine = watch(machineOf, shallow);
     this.sessions = watch(deckOf, sameRows); // while none of them is on screen
+    this.atlasWidth = Infinity;
     this.atlas = watch((s) => (s.desk.home_open ? { name: s.atlas.name, waits: waitsOf(s) } : null), shallow); // while it is on screen
     this.ideCommit = watch((s) => /** @type {any} */ (s.ui.ide_commit) ?? null); // what a commit did to a file (ide/history.js)
     this.ideNote = watch((s) => /** @type {any} */ (s.ui.ide_note) ?? null); // why the IDE cannot show a change here
@@ -124,6 +125,7 @@ export default class Work extends View {
     const chat = this.mainTab.value;
     const pane = this.focusedPane();
     return bar(
+      this,
       {
         name,
         waits,

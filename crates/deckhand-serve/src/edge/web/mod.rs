@@ -49,6 +49,7 @@ struct Bridge {
 }
 impl Bridge {
     async fn ask(&self, cookie: Secret, action: Action) -> Reply {
+        let connecting = matches!(action, Action::Connect { .. });
         let (answer, receive) = oneshot::channel();
         if self.to_core.try_send(Query { cookie, action, answer }).is_ok() {
             self.waker.wake();
@@ -56,7 +57,8 @@ impl Bridge {
                 return reply;
             }
         }
-        Reply::status(503)
+        // A busy writer isn't a Web shutdown. Only a retired listener can report one here.
+        Reply::status(if connecting && self.stop.borrow().is_none() { 500 } else { 503 })
     }
 }
 
@@ -73,6 +75,11 @@ struct Live {
     thread: thread::JoinHandle<()>,
 }
 
+fn switched_off() -> Refusal {
+    let setting = SettingRef::Switch(SwitchSetting { command: CommandName::WebSetAccess });
+    Refusal::liftable(Liftable::SwitchedOff, "Web access was turned off.", Lift { setting, also: vec![], capability: None })
+}
+
 impl Runner {
     pub(crate) fn sync(&mut self, core: &mut Core, links: &Links) -> Result<(), Broken> {
         let address = web::is_on(core.model()).then(|| web::effective_listen_address(core.model()));
@@ -80,12 +87,7 @@ impl Runner {
             self.address.clone_from(&address);
             if let Some(live) = self.live.take() {
                 // NotAccepting would instruct the page to erase the pairing.
-                let why = if address.is_some() {
-                    Refusal::new(ErrorCode::Interrupted, "The Web access address changed.")
-                } else {
-                    let setting = SettingRef::Switch(SwitchSetting { command: CommandName::WebSetAccess });
-                    Refusal::liftable(Liftable::SwitchedOff, "Web access was turned off.", Lift { setting, also: vec![], capability: None })
-                };
+                let why = if address.is_some() { Refusal::new(ErrorCode::Interrupted, "The Web access address changed.") } else { switched_off() };
                 live.stop(why.clone());
                 // The old links may have bytes buffered in the engine even after their sockets close.
                 let _ = core.try_unit(|cx| {

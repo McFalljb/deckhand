@@ -16,7 +16,7 @@ fn main() {
             }
         }
     }
-    assert!(env::var_os("DECKHAND_WEB_REQUIRED").is_none() || files.iter().any(|name| name == "index.html"), "build web/dist before building the core");
+    assert!(env::var("DECKHAND_WEB_REQUIRED").as_deref() != Ok("1") || files.iter().any(|name| name == "index.html"), "build web/dist before building the core");
     files.sort();
     let mut table = String::from("&[\n");
     for name in files {

@@ -230,7 +230,7 @@ impl Request {
             (false, "/api/push/config") | (true, "/api/push/subscribe" | "/api/push/unsubscribe" | "/api/push/test") => {
                 Action::Push { key: self.key.clone(), path: path.into(), body: json_body(&self.body) }
             }
-            (_, "/api/pair" | "/api/whoami" | "/api/unpair" | ImageRoute::PATH) | (true, _) => return Reply::status(405),
+            (_, "/api/pair" | "/api/whoami" | "/api/unpair" | "/api/push/subscribe" | "/api/push/unsubscribe" | "/api/push/test" | ImageRoute::PATH) | (true, _) => return Reply::status(405),
             _ => return assets::get(path, &self.etag, &self.encoding).unwrap_or_else(|| Reply::status(404)),
         };
         bridge.ask(self.cookie.clone(), action).await

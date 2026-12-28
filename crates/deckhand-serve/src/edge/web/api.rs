@@ -52,7 +52,7 @@ fn refused(why: Refusal) -> Reply {
     Reply::status(match why.code() {
         ErrorCode::TooLarge => 413,
         ErrorCode::NotFound | ErrorCode::NotInDocument | ErrorCode::NotAnImage | ErrorCode::NotReadable => 404,
-        ErrorCode::OutsideProject => 403,
+        ErrorCode::OutsideProject | ErrorCode::CredentialsFile | ErrorCode::NoAccess => 403,
         _ => 500,
     })
 }
@@ -89,8 +89,9 @@ impl Query {
                 })?;
                 let status = match device {
                     Ok(Ok(dev)) if links.door().open(stream, Peer::Browser { device: dev.device.clone() }) => 200,
-                    Ok(Err(_)) => 403,
-                    _ => 503,
+                    Ok(Err(_)) if web::is_on(core.model()) => 403,
+                    Ok(Err(_)) => 503,
+                    _ => 500,
                 };
                 let _ = answer.send(Reply::status(status));
             }

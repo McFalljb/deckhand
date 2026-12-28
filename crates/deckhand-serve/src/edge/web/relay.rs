@@ -5,6 +5,7 @@ use super::{Bridge, api::Action, http::WAIT};
 use crate::link::ByteStream;
 use deckhand_os::sock;
 use deckhand_protocol::{
+    error::{ErrorCode, Refusal},
     frame::{Frame, HEADER_BYTES},
     hello::{Client, FirstMessage, Refused, read_hello},
     limits::{FRAME_BYTES_MAX, HELLO_BYTES_MAX},
@@ -125,9 +126,15 @@ async fn hello(ws: &mut Ws, bridge: &Bridge, cookie: Secret) -> Option<CoreLink>
     let stream = ByteStream::Socket(there);
     let status = bridge.ask(cookie, Action::Connect { key, stream }).await.status;
     if status != 200 {
-        if status == 403 {
-            let _ = send(ws, Message::Close(Some(CloseFrame { code: 4401.into(), reason: "Not this browser's key".into() }))).await;
-        }
+        // The v2 page reads the refusal; older pages use close code 4401 to forget the key.
+        let (why, close) = match status {
+            403 => (Refusal::new(ErrorCode::NotAccepting, "This browser isn't paired with this Deckhand."), Some(CloseFrame { code: 4401.into(), reason: "Not this browser's key".into() })),
+            // The listener can retire before the writer sees Connect. Preserve its stop reason.
+            503 => (bridge.stop.borrow().clone().unwrap_or_else(super::switched_off), None),
+            _ => return None,
+        };
+        send(ws, refusal(Refused { protocol: PROTOCOL, refusal: why })).await.ok()?;
+        let _ = send(ws, Message::Close(close)).await;
         return None;
     }
     write_all(&here, &bytes).await.ok()?;

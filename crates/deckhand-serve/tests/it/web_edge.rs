@@ -245,14 +245,21 @@ fn binary(frame: Frame<'_>) -> Message {
     Message::binary(bytes)
 }
 type Ws = WebSocket<TcpStream>;
-fn ws(addr: SocketAddr, cookie: &str, key: &str, run: u64) -> Ws {
+fn upgrade(addr: SocketAddr, cookie: &str) -> Ws {
     let mut request = format!("ws://{addr}/ws").into_client_request().unwrap();
     request.headers_mut().insert("origin", format!("http://{addr}").parse().unwrap());
     request.headers_mut().insert("cookie", cookie.parse().unwrap());
-    let (mut ws, response) = tungstenite::client(request, connect(addr)).unwrap();
+    let (ws, response) = tungstenite::client(request, connect(addr)).unwrap();
     assert!(response.headers().contains_key("content-security-policy"));
+    ws
+}
+fn browser_hello(ws: &mut Ws, key: &str, run: u64) {
     let msg = hello(Client::Browser(BrowserHello { key: Secret::new(key) }), run);
     ws.send(binary(Frame::Message(&msg))).unwrap();
+}
+fn ws(addr: SocketAddr, cookie: &str, key: &str, run: u64) -> Ws {
+    let mut ws = upgrade(addr, cookie);
+    browser_hello(&mut ws, key, run);
     ws
 }
 fn tell(ws: &mut Ws, msg: ClientMessage) {
@@ -268,6 +275,21 @@ fn next(ws: &mut Ws) -> CoreMessage {
     let Frame::Message(msg) = Frame::split(&bytes, FRAME_BYTES_MAX).unwrap().unwrap().0 else { panic!("expected a message") };
     let FromCore::Message(msg) = read_core(msg).unwrap() else { panic!("unknown message") };
     msg
+}
+
+#[test]
+fn switched_off_between_upgrade_and_hello_keeps_pairing() {
+    let root = tempfile::tempdir().unwrap();
+    let (_server, mut win) = start(root.path());
+    let addr = win.listen();
+    win.ask(WebSetAccess { on: true });
+    let (cookie, key) = pair(addr, &mut win);
+    let mut page = upgrade(addr, &cookie);
+    win.ask(WebSetAccess { on: false });
+    browser_hello(&mut page, &key, 2);
+    assert!(matches!(next(&mut page), CoreMessage::Refused(why) if why.protocol == PROTOCOL && why.refusal.code() == deckhand_protocol::error::ErrorCode::SwitchedOff));
+    let Message::Close(close) = page.read().unwrap() else { panic!("expected close after refusal") };
+    assert!(close.is_none_or(|frame| u16::from(frame.code) != 4401));
 }
 
 #[test]
@@ -293,7 +315,8 @@ fn guard_pairing_and_live_rebind_keep_devices_not_old_links() {
     http(addr, "GET", "/api/push/config", &headers, "", 403);
     http(addr, "GET", "/api/push/config", &format!("{headers}X-Deckhand-Key: {key}\r\n"), "", 200);
     let mut wrong = ws(addr, &cookie, "wrong", 2);
-    assert!(matches!(wrong.read(),Ok(Message::Close(Some(close))) if u16::from(close.code)==4401));
+    assert!(matches!(next(&mut wrong), CoreMessage::Refused(why) if why.protocol == PROTOCOL && why.refusal.code() == deckhand_protocol::error::ErrorCode::NotAccepting));
+    assert!(matches!(wrong.read(), Ok(Message::Close(Some(close))) if u16::from(close.code) == 4401));
     let mut first = ws(addr, &cookie, &key, 2);
     assert!(matches!(next(&mut first), CoreMessage::Welcome(_)));
     let rebound = win.listen();

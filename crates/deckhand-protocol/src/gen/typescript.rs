@@ -6,7 +6,7 @@ use ts_rs::{Config, TS, TypeVisitor};
 
 use crate::{
     authority::{self, Asker, Is},
-    command::{CommandArgs, CommandName, EachCommand, Wire, each_command},
+    command::{CommandArgs, CommandName, EachCommand, Wire, automation::PluginAdds, desk::UiLookSet, each_command},
     frame::HEADER_BYTES,
     hello::FirstWords,
     limits,
@@ -128,6 +128,9 @@ pub fn plugin_sdk() -> String {
     types.visit::<PluginCall>();
     types.visit::<PluginManifest>();
     types.visit::<PluginShown>();
+    // Shapes for documenting contributions and pinned selections, not a command grant.
+    types.visit::<PluginAdds>();
+    types.visit::<UiLookSet>();
     types.visit::<StoredValue>();
     types.visit::<LocalApproved>();
     types.visit::<RemoteUiApproved>();
@@ -135,14 +138,14 @@ pub fn plugin_sdk() -> String {
     each_view(&mut views);
     let views = views.out;
     format!(
-        "{MADE}declare module \"deckhand\" {{\n{PANEL}\n  /** What the desk shows, for a plugin with the capability `read_state`. */\n  export interface PluginViews {{\n{views}  }}\n\n{}}}\n",
+        "{MADE}declare module \"deckhand\" {{\n{PANEL}\n  /** Protocol view types for reference. A pane gets only its own store, even with `read_state`. */\n  export interface PluginViews {{\n{views}  }}\n\n{}}}\n",
         types.write("  ")
     )
 }
 
-// Only the views the window forwards to a plugin (deckhand-shell/src/views.rs), and that plugin's own data.
-const PANEL: &str = r#"  export type DeckhandState = Pick<import("../../window/defaults/lib/store.js").DeckhandState, "ui" | "mods"> & {
-    readonly views: Pick<PluginViews, "projects" | "sessions" | "tabs" | "panes" | "docs" | "jobs" | "desk" | "navigation"> & {
+// Both ordinary and replacement panes receive the same projection (deckhand-shell/src/views.rs).
+const PANEL: &str = r#"  export type DeckhandState = {
+    readonly views: {
       readonly plugins?: Readonly<Partial<Record<PluginId, { readonly data: Readonly<Record<string, StoredValue>> }>>>;
     };
   };

@@ -2,8 +2,8 @@
 // cargo run -p deckhand-protocol --features export --bin deckhand-gen
 
 declare module "deckhand" {
-  export type DeckhandState = Pick<import("../../window/defaults/lib/store.js").DeckhandState, "ui" | "mods"> & {
-    readonly views: Pick<PluginViews, "projects" | "sessions" | "tabs" | "panes" | "docs" | "jobs" | "desk" | "navigation"> & {
+  export type DeckhandState = {
+    readonly views: {
       readonly plugins?: Readonly<Partial<Record<PluginId, { readonly data: Readonly<Record<string, StoredValue>> }>>>;
     };
   };
@@ -12,7 +12,7 @@ declare module "deckhand" {
   /** One of this plugin's actions, in a click, key or submit handler before the first await. */
   export function action(id: string): Promise<import("../../window/defaults/lib/store.js").Ended<"plugin.action">>;
 
-  /** What the desk shows, for a plugin with the capability `read_state`. */
+  /** Protocol view types for reference. A pane gets only its own store, even with `read_state`. */
   export interface PluginViews {
     /** The projects. */
     readonly projects?: { readonly [key in ProjectId]?: ProjectRow };
@@ -470,6 +470,7 @@ declare module "deckhand" {
    * The user reviewed a plugin installed here: it may run here, with these capabilities.
    */
   export type LocalApproved = { plugin: PluginId, package: Sha256, capabilities: Array<PluginCapability>, at: Wall, };
+  export type LookChange = { "theme": ThemeSource } | { "layout": LayoutSource } | { "panel": PanelChoice } | { "emergency_reset": Yes };
   export type Lost = Record<symbol, never>;
   export type MachineId = string;
   /**
@@ -619,6 +620,7 @@ declare module "deckhand" {
    */
   export type PaneSplitNode = { split: SplitId, side_by_side: boolean, per_mille: number, within?: SplitId, };
   export type PanelChip = { label: Line, tone?: Tone, };
+  export type PanelChoice = { panel: Line, source: PanelSource, };
   /**
    * What a subagent's card shows when it is opened. The folders only at this machine.
    */
@@ -640,6 +642,10 @@ declare module "deckhand" {
    */
   export type Placement = "host" | { "sandbox": SandboxId };
   export type PluginActionEvent = { plugin: PluginId, action: Line, args?: Json, session?: SessionId, project?: ProjectId, };
+  /**
+   * What of Deckhand's a version adds to, as its manifest has it.
+   */
+  export type PluginAdds = { actions: Array<ManifestAction>, events: Array<ManifestEvent>, panes: Array<ManifestPane>, link_handlers: Array<ManifestLinkHandler>, services: Array<ServiceSpec>, themes?: Array<ManifestTheme>, layouts?: Array<ManifestLayout>, panel_overrides?: Array<ManifestPanelOverride>, };
   /**
    * `on`: the sessions it is shown in. The same `id` in one session and in all of them is two bars. `action`: the plugin's own
    * that a click runs; the bar of anybody else has none.
@@ -1032,6 +1038,10 @@ declare module "deckhand" {
   export type TurnFinished = { agent: AgentId, harness: HarnessId, how?: TurnEnd, tab?: TabId, session?: SessionId, message?: Line, };
   export type Typed = unknown;
   export type UiLook = { theme: ThemeSource, layout: LayoutSource, panels: { [key in Line]: PanelSource }, reset_epoch: Count, };
+  /**
+   * From a local window gesture. The epoch of the displayed look must still be current.
+   */
+  export type UiLookSet = { reset_epoch: Count, change: LookChange, };
   /**
    * Who reports for it is gone or silent, so nothing is claimed.
    */

@@ -311,6 +311,63 @@ impl Folder {
     }
 }
 
+/// The local recovery latch lives beside `ui/`, never in the tree of editable panels.
+/// `epoch` is the minimum reset epoch that could acknowledge this request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResetMarker {
+    pub epoch: deckhand_protocol::number::Count,
+    pub pending: bool,
+}
+
+impl ResetMarker {
+    const NAME: &str = "ui-reset.json";
+
+    pub fn read(data: &Path) -> io::Result<Option<Self>> {
+        match Folder::open(data) {
+            Ok(dir) => Self::from_dir(&dir),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn from_dir(dir: &Folder) -> io::Result<Option<Self>> {
+        if !dir.has(Self::NAME)? {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        dir.read(Self::NAME)?.take(129).read_to_end(&mut bytes)?;
+        let marker: Self = serde_json::from_slice(&bytes)?;
+        if bytes.len() > 128 || marker.epoch.get() == 0 {
+            return Err(io::Error::other("invalid UI reset marker"));
+        }
+        Ok(Some(marker))
+    }
+
+    /// Atomic across a process crash, not a power cut. Never write through a link or
+    /// replace an unrecognized file, or roll back a newer window's reset.
+    pub fn save(self, data: &Path) -> io::Result<()> {
+        debug_assert!(self.epoch.get() > 0);
+        let mut folders = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut folders, 0o700);
+        folders.recursive(true).create(data)?;
+        let dir = Folder::open(data)?;
+        // Lock the stable directory, not the file whose inode changes at rename. A
+        // competing window must retry, never block the UI or overwrite a newer epoch.
+        #[cfg(unix)]
+        let lock = fs::File::from(dir.dir.try_clone()?);
+        #[cfg(unix)]
+        lock.try_lock()?;
+        if let Some(old) = Self::from_dir(&dir)?
+            && (old.epoch > self.epoch || old.epoch == self.epoch && !old.pending && self.pending)
+        {
+            return Err(io::Error::other("a newer UI reset was saved"));
+        }
+        dir.put(Self::NAME, &serde_json::to_vec(&self)?)
+    }
+}
+
 /// Writes, or clears, `<name>.error` in the user's folder: what is wrong with the file beside it.
 pub(crate) fn report(root: &Path, name: &str, error: Option<&str>) {
     let name = format!("{name}.error");
@@ -352,6 +409,38 @@ pub fn install_guides(defaults: &Path, user: &Path) -> io::Result<()> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_marker_distinguishes_a_fresh_folder_from_a_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("new/data");
+        assert_eq!(ResetMarker::read(&data).unwrap(), None);
+        assert!(!data.exists());
+        let first = ResetMarker { epoch: 1.into(), pending: true };
+        first.save(&data).unwrap();
+        assert_eq!(ResetMarker::read(&data).unwrap(), Some(first));
+        let link = temp.path().join("alias");
+        std::os::unix::fs::symlink(&data, &link).unwrap();
+        assert!(ResetMarker::read(&link).is_err() && first.save(&link).is_err());
+    }
+
+    #[test]
+    fn reset_marker_checks_the_epoch_under_the_same_lock_as_the_rename() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path();
+        let older = ResetMarker { epoch: 4.into(), pending: true };
+        let newer = ResetMarker { epoch: 5.into(), pending: false };
+        // Another window has checked the epoch but not yet renamed its replacement.
+        let other = fs::File::open(data).unwrap();
+        other.try_lock().unwrap();
+        assert!(older.save(data).is_err());
+        assert_eq!(ResetMarker::read(data).unwrap(), None);
+        drop(other);
+        newer.save(data).unwrap();
+        assert!(older.save(data).is_err());
+        assert!(ResetMarker { pending: true, ..newer }.save(data).is_err());
+        assert_eq!(ResetMarker::read(data).unwrap(), Some(newer));
+    }
 
     #[test]
     fn a_folder_that_is_swapped_for_a_link_is_still_the_one_that_was_opened() {

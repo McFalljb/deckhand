@@ -110,9 +110,6 @@ fn layout_keys_and_themes_keep_their_last_good_version() {
     assert_eq!((keys(&mut rig).as_deref(), layout(&mut rig)), (Some("cmd-y"), json!("mine")), "the last good ones");
     assert!(rig.user_file("keys.error").unwrap().contains("is typed") && rig.user_file("layouts/main.error").unwrap().contains("root"));
 
-    rig.update(|shell, _, cx| shell.reset_to_shipped(cx));
-    assert_eq!((keys(&mut rig).as_deref(), layout(&mut rig)), (Some("cmd-k"), json!("main")), "the way out");
-
     rig.edit(&[("keys.json", ""), ("layouts/main.json", "")]);
     assert_eq!((rig.user_file("keys.error"), rig.user_file("layouts/main.error"), rig.problems()), (None, None, json!({})));
 
@@ -128,6 +125,9 @@ fn layout_keys_and_themes_keep_their_last_good_version() {
     rig.edit(&[("themes/mine.json", "")]);
     assert_eq!(shown(&mut rig).0, deckhand_kit::DEFAULT_THEME, "same appearance, no stale theme");
     assert_eq!((rig.user_file("themes/mine.error"), rig.problems()), (None, json!({})));
+    rig.edit(&[("layouts/main.json", r#"{"name":"mine","root":{"slot":"work"}}"#), ("keys.json", r#"{"palette":"cmd-y"}"#)]);
+    rig.update(Shell::reset_to_shipped);
+    assert_eq!((keys(&mut rig).as_deref(), layout(&mut rig)), (Some("cmd-k"), json!("main")), "the way out");
 }
 
 #[test]
@@ -358,13 +358,13 @@ fn the_way_out_does_not_need_the_files_that_are_being_edited() {
             if let Some(source) = broken { write(&own, &[(name, source)]) } else { fs::remove_file(own.join(name)).unwrap() }
         }
         rig.update(Shell::reload);
-        rig.update(|shell, _, cx| shell.reset_to_shipped(cx));
+        rig.update(Shell::reset_to_shipped);
         assert_eq!(shown(&mut rig), shipped, "{broken:?}");
     }
     // what is valid is taken over
     write(&own, &[("layouts/main.json", r#"{"name": "newer", "root": {"slot": "work"}}"#)]);
     rig.update(Shell::reload);
-    rig.update(|shell, _, cx| shell.reset_to_shipped(cx));
+    rig.update(Shell::reset_to_shipped);
     assert_eq!(shown(&mut rig).0, json!("newer"));
 }
 
@@ -611,4 +611,53 @@ fn a_theme_must_read_in_both_appearances() {
         theme[appearance]["text"]["primary"] = theme[appearance]["bg"]["base"].clone();
         assert!(crate::shell::check_theme("themes/deckhand", &theme.to_string()).unwrap_err().contains(appearance));
     }
+}
+
+#[test]
+fn recovery_ignores_personal_shadows_and_refreshes_without_retiring_drafts() {
+    let theme = include_str!("../../../../defaults/themes/deckhand.json").replace("\"Deckhand\"", "\"Personal\"");
+    let personal = panel("cx.timer.every(20, () => void command({ type: 'setup.open', open: true }));", "text('personal')");
+    let mut rig = Rig::new(&[own_panel(), in_slot("jobs", "work", &text("draft"))].concat(), &in_slot("work", "work", &personal));
+    rig.cx.advance_clock(Duration::from_millis(100));
+    rig.settle();
+    let sent = rig.sent();
+    assert!(!sent.is_empty());
+    rig.edit(&[("themes/deckhand.json", &theme), ("layouts/main.json", r#"{"name":"tiny","root":{"slot":"sidebar"}}"#)]);
+    rig.full(json!({"settings":look("deckhand", "light")}));
+    let label = |rig: &mut Rig| rig.update(|_, _, cx| cx.kit().theme.label.to_string());
+    assert_eq!(label(&mut rig), "Personal");
+    let jobs = rig.update(|shell, window, cx| {
+        shell.set_ui(Map::from_iter([("job_form".into(), "new unsaved".into())]), cx);
+        let jobs = shell.panel_view("jobs").unwrap();
+        shell.reset_to_shipped(window, cx);
+        jobs
+    });
+    assert_eq!(label(&mut rig), "Deckhand");
+    assert!(rig.tree("work").contains("shipped"));
+    rig.cx.advance_clock(Duration::from_millis(100));
+    rig.settle();
+    assert_eq!(rig.sent(), sent, "no timer runs behind recovery");
+    rig.edit(&[("panels/work/main.js", &text("changed"))]);
+    rig.full(json!({"settings":look("warm", "dark")}));
+    rig.mods(vec![a_mod("tidy", "h", &[("main.js", &text("ordinary"))])]);
+    assert!(rig.tree("work").contains("shipped"));
+    assert_eq!(label(&mut rig), "Deckhand");
+    rig.update(|shell, _, _| {
+        assert_eq!(shell.panel_view("jobs").unwrap(), jobs);
+        assert_eq!(shell.ui("job_form"), Some(json!("new unsaved")));
+        assert_eq!(shell.state()["layout"], "main");
+    });
+    assert_eq!(rig.user_file("themes/deckhand.json").unwrap(), theme);
+}
+
+#[test]
+fn recovery_frees_the_keyboard_from_hidden_layers_but_not_the_host_draft() {
+    let modal = panel("this.dialog = ui.OverlayState.new('modal'); this.dialog.open(); this.dialog.set_dirty(true);", "ui.FormModal.new(this.dialog, 'Draft')");
+    let inline = panel("this.edit = ui.InlineEditState.new('Name', 'mine'); this.edit.edit();", "div()");
+    let mut rig = Rig::new(&in_slot("jobs", "work", &modal), &[in_slot("mine", "work", &modal), in_slot("other", "work", &inline)].concat());
+    let layers = |rig: &mut Rig| rig.update(|shell, _, cx| shell.overlays().read(cx).stack().layers().iter().map(|l| l.id).collect::<Vec<_>>());
+    let before = layers(&mut rig);
+    assert_eq!(before.len(), 3);
+    rig.update(Shell::reset_to_shipped);
+    assert_eq!(layers(&mut rig), [before[0]]);
 }

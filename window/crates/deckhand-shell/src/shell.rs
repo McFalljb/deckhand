@@ -103,6 +103,7 @@ struct Mod {
     // A failed integrity check leaves a diagnostic in the slot, never an advertised destination.
     verified: bool,
     themes: BTreeMap<String, Arc<DeckhandTheme>>,
+    layouts: BTreeMap<String, Layout>,
     /// `None`: no script panes, it failed, or was stopped too often.
     provider: Option<Provider>,
 }
@@ -163,6 +164,8 @@ pub struct Shell {
     /// Made with the user's first panel.
     local: Option<Provider>,
     panels: BTreeMap<String, Panel>,
+    /// During recovery personal views keep their drafts, but no longer draw or receive updates.
+    parked: Option<BTreeMap<String, Panel>>,
     mods: BTreeMap<String, Mod>,
     /// What is wrong now, by file or script.
     problems: BTreeMap<String, String>,
@@ -217,6 +220,7 @@ impl Shell {
                 bundled,
                 local: None,
                 panels: BTreeMap::new(),
+                parked: None,
                 mods: BTreeMap::new(),
                 problems: BTreeMap::new(),
                 generation: 0,
@@ -288,12 +292,17 @@ impl Shell {
     }
 
     /// Verified resources are not in the registry addressable by a setting or personal file.
-    pub fn plugin_theme(&self, look: &settings::PluginLook) -> Option<&Arc<DeckhandTheme>> {
+    fn resources(&self, look: &settings::PluginLook) -> Option<&Mod> {
         let one = self.mods.get(&look.plugin.to_string())?;
-        if one.bundle.package != look.package || !approved(&one.bundle, self.views()) {
-            return None;
-        }
-        one.themes.get(&format!("plugin:{}/{}", look.plugin, look.id))
+        (self.parked.is_none() && one.bundle.package == look.package && approved(&one.bundle, self.views())).then_some(one)
+    }
+
+    pub fn plugin_theme(&self, look: &settings::PluginLook) -> Option<&Arc<DeckhandTheme>> {
+        self.resources(look)?.themes.get(&format!("plugin:{}/{}", look.plugin, look.id))
+    }
+
+    pub fn plugin_layout(&self, look: &settings::PluginLook) -> Option<&Layout> {
+        self.resources(look)?.layouts.get(look.id.as_str())
     }
 
     /// The one end of what [`HostApi::send`] had as `id`. The script hears of it once it has been told of every step before.
@@ -398,7 +407,7 @@ impl Shell {
     }
 
     fn fields(&self) -> Vec<Option<Value>> {
-        self.layout.fields().into_iter().map(|path| self.look(path)).collect()
+        self.layout.fields().into_iter().chain(self.host_gallery().then_some("ui.kit_gallery")).map(|path| self.look(path)).collect()
     }
 
     /// Everything a new context has missed.
@@ -421,7 +430,7 @@ impl Shell {
         let (mut name, mut wanted, mut sizes, mut still) = (deckhand_kit::DEFAULT_THEME, Appearance::System, (TextSize::default(), 0.), false);
         for setting in &settings.settings.0 {
             match setting {
-                Setting::Theme(theme) => name = theme.as_str(),
+                Setting::Theme(theme) if self.parked.is_none() => name = theme.as_str(),
                 Setting::Appearance(appearance) => wanted = *appearance,
                 Setting::TextSize(size) => {
                     sizes.0 = match size {
@@ -461,6 +470,9 @@ impl Shell {
 
     /// `from` has it already.
     pub(crate) fn merge_ui(&mut self, partial: Map<String, Value>, from: Option<Trust>, cx: &mut Context<Self>) {
+        if from == Some(Trust::User) && self.parked.is_some() {
+            return;
+        }
         let text = Value::Object(partial.clone()).to_string();
         {
             let mut ui = self.link.ui.borrow_mut();
@@ -792,10 +804,30 @@ impl Shell {
         Ok(())
     }
 
-    /// Back to the shipped layout and keys, until the user's files change: the way out of a layout
-    /// that shows nothing and keys that do nothing (`ctrl-alt-shift-escape`).
-    pub fn reset_to_shipped(&mut self, cx: &mut Context<Self>) {
+    /// Recovery is independent of the core, file watchers and the mutable theme registry.
+    /// Keep the bundled controllers (notably Jobs) in place. Don't replace or retire a draft.
+    pub fn reset_to_shipped(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.options.user_dir = None;
+        self._watcher = None;
+        self.dragged = None;
+        self.user.clear();
+        self.themes.clear();
+        if let Some(local) = self.local.take() {
+            local.runtime().park(&["OverlayState", "MenuState", "PaletteState", "InlineEditState"]);
+        }
+        let parked = self.parked.get_or_insert_default();
+        let mut restore = BTreeSet::new();
+        for (name, panel) in self.panels.extract_if(.., |_, panel| panel.origin == Origin::UserOverride) {
+            restore.insert(name.clone());
+            parked.insert(name, panel);
+        }
         (self.layout, self.keys) = self.shipped.clone();
+        cx.set_global(ThemeRegistry::builtin());
+        apply_theme(deckhand_kit::DEFAULT_THEME, cx.kit().appearance, cx);
+        self.set_ui(Map::from_iter([("kit_gallery".into(), Value::Null)]), cx);
+        self.load_panels(&restore, window, cx);
+        self.replaced = true;
+        self.count_generation();
         cx.emit(ShellEvent::KeysChanged);
         cx.notify();
     }
@@ -822,12 +854,13 @@ impl Shell {
             {
                 continue;
             }
-            self.replaced |= self.mods.remove(&id).is_some_and(|one| one.provider.is_some() || !one.themes.is_empty());
+            self.replaced |= self.mods.remove(&id).is_some_and(|one| one.provider.is_some() || !one.themes.is_empty() || !one.layouts.is_empty());
             self.link.packages.borrow_mut().remove(&id);
             self.link.panes.borrow_mut().retain(|(own, _), _| *own != id);
             self.problems.remove(&format!("mod:{id}"));
             let Some((bundle, sources)) = checked else { continue };
             let mut themes = BTreeMap::new();
+            let mut layouts = BTreeMap::new();
             let verified = sources.is_ok();
             if let Ok(files) = &sources {
                 for item in bundle.manifest.themes.iter().flatten() {
@@ -843,11 +876,22 @@ impl Shell {
                         }
                     }
                 }
+                for item in bundle.manifest.layouts.iter().flatten() {
+                    let path = item.file.as_str().strip_prefix("ui/").expect("mod_sources checked the resource path");
+                    match Layout::plugin(&files[path]) {
+                        Ok(layout) => {
+                            layouts.insert(item.id.to_string(), layout);
+                        }
+                        Err(why) => {
+                            self.problems.insert(format!("mod:{id}"), format!("{}: {why}", item.id));
+                        }
+                    }
+                }
                 self.link.packages.borrow_mut().insert(id.clone(), (bundle.package, bundle.generation));
             }
             let provider = self.run_mod(&id, &bundle, sources, window, cx);
-            self.replaced |= provider.is_some() || !themes.is_empty();
-            self.mods.insert(id, Mod { bundle, verified, themes, provider });
+            self.replaced |= provider.is_some() || !themes.is_empty() || !layouts.is_empty();
+            self.mods.insert(id, Mod { bundle, verified, themes, layouts, provider });
         }
         self.mods_slice = views::mods_slice(self.mods.values().filter(|one| one.verified).map(|one| &one.bundle));
         let slice = self.mods_slice.to_string();
@@ -976,6 +1020,9 @@ impl Shell {
 
     /// Whether the layout has `slot` over the whole window now, with a panel in it.
     pub fn slot_covers(&self, slot: &str) -> bool {
+        if slot == "kit_gallery" && self.host_gallery() {
+            return self.is_on("ui.kit_gallery");
+        }
         self.panels.values().any(|panel| panel.manifest.slot == slot) && self.layout.covers(slot, &|path| self.look(path))
     }
 
@@ -1195,9 +1242,21 @@ impl Shell {
         })
     }
 
+    /// The shipped layout already anchors these. No other layout controls their position
+    /// or visibility, even if it has no work area, or puts a tiny one under another layer.
+    fn host_layer(&self, name: &str, panel: &Panel) -> bool {
+        panel.origin == Origin::Bundled
+            && (matches!(name, "plugins" | "services" | "atlas") || matches!(panel.manifest.slot.as_str(), "overlays" | "kit_gallery" | "update_bar"))
+            && self.layout != self.shipped.0
+    }
+
+    fn host_gallery(&self) -> bool {
+        self.panels.get("kit_gallery").is_some_and(|panel| self.host_layer("kit_gallery", panel))
+    }
+
     /// The panels of a slot, in their order.
     fn panels_in(&self, slot: &str) -> Vec<(&String, &Panel)> {
-        let mut panels: Vec<_> = self.panels.iter().filter(|(_, panel)| panel.manifest.slot == slot).collect();
+        let mut panels: Vec<_> = self.panels.iter().filter(|(name, panel)| panel.manifest.slot == slot && !self.host_layer(name, panel)).collect();
         panels.sort_by_key(|(name, panel)| (panel.manifest.order, *name));
         panels
     }
@@ -1283,7 +1342,20 @@ impl Render for Shell {
             Kind::Slot(slot) => self.stacked(slot, cx).map(|each| div().absolute().inset_0().children(each).into_any_element()),
             _ => self.content(node, true, cx).map(|content| div().absolute().inset_0().child(content).into_any_element()),
         });
-        let root = div().relative().size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)).children(self.content(&self.layout.root, true, cx)).children(layers);
+        let mut host: Vec<_> = self.panels.iter().filter(|(name, panel)| self.host_layer(name, panel)).collect();
+        host.sort_by_key(|(name, panel)| (panel.manifest.order, *name));
+        let at = |slot: &str| host.iter().filter(|(_, panel)| panel.manifest.slot == slot).map(|(name, panel)| div().absolute().inset_0().child(self.panel(name, panel, true, cx))).collect::<Vec<_>>();
+        let mut root = div().relative().size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md));
+        let content = self.content(&self.layout.root, true, cx);
+        if host.is_empty() {
+            root = root.children(content).children(layers);
+        } else {
+            // Reserve real space for reconnect and update controls. Management pages
+            // cover the content, not that bar. The gallery and dialogs go over both.
+            let bars = host.iter().filter(|(_, p)| p.manifest.slot == "update_bar").map(|(name, p)| div().flex_none().w_full().child(self.panel(name, p, false, cx)));
+            let body = div().relative().flex_1().min_h_0().w_full().overflow_hidden().children(content).children(layers).children(at("work"));
+            root = root.flex().flex_col().children(bars).child(body).when(self.is_on("ui.kit_gallery"), |r| r.children(at("kit_gallery"))).children(at("overlays"));
+        }
         // (what is in it hears of a drop first, and what is over it, as a dialog, lets none through)
         let root = root.on_drop(cx.listener(|_, dropped: &ExternalPaths, _, cx| cx.emit(ShellEvent::Dropped(dropped.paths().to_vec()))));
         let root = root.into_any_element();

@@ -185,6 +185,11 @@ impl RetainedStateStore {
             .is_some_and(|entry| entry.owner.as_ref().is_none_or(|owner| owner.is_active()))
     }
 
+    // DECKHAND: a parked provider gives up its overlays, not its inputs.
+    pub fn release_kinds(&mut self, kinds: &[&str]) {
+        self.values.retain(|_, entry| !kinds.contains(&entry.kind));
+    }
+
     pub fn release_application(&mut self, application: &Rc<crate::runtime::ApplicationGeneration>) {
         self.values.retain(|_, entry| {
             !entry

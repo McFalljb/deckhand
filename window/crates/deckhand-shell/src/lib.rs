@@ -38,7 +38,7 @@ mod views;
 
 pub use assets::DeckhandAssets;
 pub use check::Report;
-pub use files::install_guides;
+pub use files::{ResetMarker, install_guides};
 pub use gpui_shell::observe_named_elements;
 pub use inspect::{InspectRecorder, InspectedNode, PanelMeta};
 pub use keys::Keys;

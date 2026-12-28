@@ -29,14 +29,18 @@ fn open_app_with(launch: Launch, user: Option<&Path>, size: (f32, f32)) -> (Head
 }
 
 /// `defaults`: the window's own UI files.
-pub(super) fn open_app_from(defaults: &Path, launch: Launch, user: Option<&Path>, (width, height): (f32, f32)) -> (HeadlessAppContext, AnyWindowHandle, Entity<DeckhandApp>) {
+pub(super) fn open_app_from(defaults: &Path, launch: Launch, user: Option<&Path>, size: (f32, f32)) -> (HeadlessAppContext, AnyWindowHandle, Entity<DeckhandApp>) {
+    open_with_data(defaults, launch, user, size, None)
+}
+
+fn open_with_data(defaults: &Path, launch: Launch, user: Option<&Path>, (width, height): (f32, f32), data_dir: Option<PathBuf>) -> (HeadlessAppContext, AnyWindowHandle, Entity<DeckhandApp>) {
     let mut cx = HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem::new()), Arc::new(DeckhandAssets));
     cx.update(init);
     let opening = cx.update(|cx| {
         let bounds = Bounds { origin: Default::default(), size: size(px(width), px(height)) };
         let opts = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: false, show: false, ..Default::default() };
         let shell = ShellOptions { defaults_dir: defaults.to_owned(), user_dir: user.map(Path::to_owned), watch: Watch::Nothing };
-        open_desk(opts, launch, Setup { shell, data_dir: None }, cx, |_, _, _| {})
+        open_desk(opts, launch, Setup { shell, data_dir, shot: false }, cx, |_, _, _| {})
     });
     cx.run_until_parked();
     let (handle, view) = ready(opening).unwrap();
@@ -202,7 +206,12 @@ impl Desk {
     }
 
     fn open(tabs: Value, defaults: &Path, user: tempfile::TempDir, size: (f32, f32)) -> Self {
-        let (mut window, desk) = Window::with(open_app_from(defaults, Launch::None, Some(user.path()), size), "");
+        let app = open_app_from(defaults, Launch::None, Some(user.path()), size);
+        Self::from_window(tabs, user, app)
+    }
+
+    fn from_window(tabs: Value, user: tempfile::TempDir, app: (HeadlessAppContext, AnyWindowHandle, Entity<DeckhandApp>)) -> Self {
+        let (mut window, desk) = Window::with(app, "");
         let (surfaces, dir) = with_surfaces(&mut window.cx, window.handle, &window.view);
         window.cx.update(|cx| window.view.update(cx, |v, cx| v.start_menus(cx)));
         window.cx.update_window(window.handle, |_, window, _| window.activate_window()).unwrap();
@@ -1193,7 +1202,7 @@ pub(super) fn defaults_with(has: impl Fn(&str) -> bool) -> tempfile::TempDir {
 
 fn shot(args: ShotArgs, user: Option<&Path>) -> anyhow::Result<image::RgbaImage> {
     let shell = ShellOptions { defaults_dir: host::defaults_dir().0, user_dir: user.map(Path::to_owned), watch: Watch::Nothing };
-    draw_shot(&args, shell, |_, _| {}).map(|(image, _)| image)
+    draw_shot(&args, shell, None, |_, _| {}).map(|(image, _)| image)
 }
 
 /// The Finder's files over a terminal are the pane's round it (`takesFiles`, panels/work/main.js): the
@@ -1754,7 +1763,10 @@ fn the_chord_resets_to_the_shipped_ui() {
     draw(&mut cx, handle);
     assert_eq!(shortcut(&cx).as_deref(), Some("cmd-k"));
     assert!(bound(&mut cx, "cmd-k") && !bound(&mut cx, "cmd-y"), "the menus' keys follow");
-    cx.read_entity(&view, |v, cx| assert!(!v.gallery_open(cx)));
+    cx.read_entity(&view, |v, cx| {
+        assert!(!v.gallery_open(cx));
+        assert!(v.shell.read(cx).state()["panels"].get("mine").is_none());
+    });
 }
 
 // One that got it wrote over the accounts of the Deckhand that was running.
@@ -2077,4 +2089,21 @@ fn a_secret_does_not_stay_on_the_clipboard_after_deckhand() {
             assert_eq!(seen.as_deref(), left, "quits: {quits}");
         }
     }
+}
+
+#[test]
+fn an_attached_shot_obeys_recovery_before_reading_personal_files() {
+    let data = tempfile::tempdir().unwrap();
+    let user = data.path().join("ui");
+    fixture_view(&user, "mine", "work", "deckhand.setUi({ ran:true });", "div()");
+    std::fs::write(user.join("keys.json"), "{").unwrap();
+    std::fs::write(data.path().join("ui-reset.json"), r#"{"epoch":7,"pending":true}"#).unwrap();
+    let defaults = defaults_with(|_| false);
+    let shell = ShellOptions { defaults_dir: defaults.path().into(), user_dir: Some(user.clone()), watch: Watch::Nothing };
+    let args = ShotArgs { attach: true, size: Some((320, 200)), ..Default::default() };
+    draw_shot(&args, shell, Some(data.path().to_owned()), |cx, app| {
+        cx.read_entity(app, |v, cx| assert!(v.shell.read(cx).ui("ran").is_none()));
+    })
+    .unwrap();
+    assert!(!user.join("keys.error").exists());
 }

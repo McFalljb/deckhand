@@ -74,8 +74,15 @@ impl TerminalOutcome {
         if !crate::engine::reply_is_secret(command) {
             return self.clone();
         }
-        let answer = Box::new(Replied::Untold(command.as_str().into()));
-        Self::Reconciled(RequestOutcomeReply::Done(AnsweredRequest { answer }))
+        match self {
+            Self::Final(Final::Ok(_)) | Self::Reconciled(RequestOutcomeReply::Done(_)) => {
+                let answer = Box::new(Replied::Untold(command.as_str().into()));
+                Self::Reconciled(RequestOutcomeReply::Done(AnsweredRequest { answer }))
+            }
+            Self::Final(Final::Refused(no)) => Self::Final(no.refusal.only_code().into()),
+            Self::Reconciled(RequestOutcomeReply::Refused(no)) => Self::Final(no.refusal.only_code().into()),
+            Self::Reconciled(RequestOutcomeReply::Unknown(_) | RequestOutcomeReply::NotRun(_) | RequestOutcomeReply::Running(_)) => self.clone(),
+        }
     }
 }
 

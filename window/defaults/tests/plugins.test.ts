@@ -219,7 +219,7 @@ describe("the list", () => {
     press("mods-resume");
     show({ settings: { plugins_on: false }, plugins: seen({ ...GIT, state: "approved" }) });
     await settle();
-    expect([said().includes("Mods are off: none of them runs."), said().includes("Mods are paused"), last(row("Git Tools"), "label")]).toEqual([true, false, "Git Tools, Mods are off"]);
+    expect([said().includes("Mods are off."), said().includes("Mods are paused"), last(row("Git Tools"), "label")]).toEqual([true, false, "Git Tools, Mods are off"]);
     press("mods-enable");
     expect(changes()).toEqual([{ type: "plugin.pause_all", paused: false }, { type: "plugin.set_enabled", on: true }]);
   });
@@ -316,6 +316,9 @@ describe("a mod", () => {
     expect(said()).toContain("the version you approved goes on running");
     expect(named("StatusPill").filter((one) => one.args[1] === "New")).toHaveLength(1); // send_text; it has display already
     expect(button("mod-reject")).toBeUndefined();
+    show({ settings: { plugins_paused: true } });
+    await settle();
+    expect(said()).not.toContain("the version you approved goes on running");
     await open({ plugins: seen({ ...UPDATE,
       adds: { ...NOTHING, themes: [{ id: "sea", title: "Ocean", file: "ui/sea.json" }] },
       would_add: { ...NOTHING, layouts: [{ id: "tiny", title: "Minimal", file: "ui/tiny.json" }], panel_overrides: [{ panel: "status_bar", pane: "bar", title: "Compact" }] },

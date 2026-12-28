@@ -248,6 +248,22 @@ describe("the Dry Docks", () => {
     expect(view.adding).toBeNull();
   });
 
+  test("switching docks or using a template leaves a partial addition until discard", async () => {
+    await click("Checkout, 2 folders");
+    await press("add-dock_checkout");
+    await typed(view.adding.alias, "work");
+    for (const switchTo of [() => click("Idle, 0 folders"), use]) {
+      await switchTo();
+      expect([question(), view.modal.dirty]).toEqual([true, true]);
+      view.question.close();
+      await settle();
+      expect([view.opened, view.adding.alias.value()]).toEqual(["dock_checkout", "work"]);
+    }
+    await use();
+    await agree();
+    expect([view.modal.is_open(), view.name.value(), view.adding]).toEqual([true, "Full stack", null]);
+  });
+
   test("a live folder is asked about, and its draft ends when it is there", async () => {
     core.on("dock.add_resource", () => LATER); // Deckhand's own prompt is up
     await click("Checkout, 2 folders");
@@ -282,6 +298,8 @@ describe("the Dry Docks", () => {
     await click("Checkout, 2 folders");
     const first = await add("first");
     await click("Idle, 0 folders"); // before the core answered
+    expect(question()).toBe(true);
+    await agree();
     await press("add-dock_idle");
     const second = view.adding;
     second.alias.set_value("second");
@@ -336,6 +354,8 @@ describe("the Dry Docks", () => {
     await click("Checkout, 2 folders");
     expect(await press("template-dock_checkout")).toEqual([{ type: "dock.recipe_save", name: "Checkout", resources: CHECKOUT.resources.map((one: any) => one.resource) }]);
     await press("duplicate-dock_checkout");
+    expect([question(), view.name.value()]).toEqual([true, "Full stack"]);
+    await agree();
     expect([view.opened, view.name.value(), view.folders[0].branch.value()]).toEqual(["", "Checkout copy", "feature/pay"]);
   });
 
@@ -350,6 +370,7 @@ describe("the Dry Docks", () => {
     await press("forget-recipe_full");
     expect([view.name.value(), view.folders.length, await from()]).toEqual(["Full stack", 2, undefined]); // the draft stays
     await use();
+    await agree();
     await spaces({ recipes: [] }); // by the CLI
     expect(await from()).toBeUndefined();
   });
@@ -404,6 +425,7 @@ describe("the Dry Docks", () => {
     expect([view.modal.is_open(), view.name.value(), last(form(), "submitting"), toasts]).toEqual([true, "Mine", false, ["no such folder"]]);
     // that one is sent, too, before the first is answered: it still waits for its own answer
     await use();
+    await agree();
     await submit();
     const first = core.running("dock.create");
     await press("docks-close");

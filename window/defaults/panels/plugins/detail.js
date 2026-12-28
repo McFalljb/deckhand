@@ -25,7 +25,7 @@ export function detail(view, mod) {
       .inset("lg")
       .child(heading(view, mod, power, far))
       .when(!!mod.description, (el) => el.child(Text.new(mod.description).wrap()))
-      .children([state(mod), ...waiting(mod, far)].filter(Boolean))
+      .children([state(mod, power), ...waiting(mod, far, power)].filter(Boolean))
       .child(overview(view, mod))
       .child(capabilities("What it may do", far, mod.capabilities, mod.approved ? "It asks for nothing." : "Nothing: no version of it is approved."))
       .children(!mod.approved ? [] : adds ? added(view, mod, adds, runs(mod, power)) : [Section.new("What it adds").child(note("Deckhand did not say."))]),
@@ -75,14 +75,14 @@ function heading(view, mod, power, far) {
       Stack.new()
         .spacing("xs")
         .min_w_0()
-        .child(Text.new(name).size("lg").weight("semibold"))
-        .child(Row.new().spacing("sm").child(StatusPill.new(...statusOf(mod, power))).child(note([mod.version && `v${mod.version}`, mod.by_agent ? "Made by an agent" : "Made by you", far && `On ${far}`].filter(Boolean).join(" · ")))),
+        .child(Text.new(name).size("lg").weight("semibold").wrap())
+        .child(Row.new().spacing("sm").flex_wrap().child(StatusPill.new(...statusOf(mod, power))).child(note([mod.version && `v${mod.version}`, mod.by_agent ? "Made by an agent" : "Made by you", far && `On ${far}`].filter(Boolean).join(" · ")))),
     )
     .child(Row.new().spacing("xs").flex_wrap().children(bar.filter(Boolean)));
 }
 
 /** Why it does not run as it is, when that takes a word. @param {Mod} mod */
-function state(mod) {
+function state(mod, power) {
   if (mod.archived) return null;
   if (mod.state === "quarantined") {
     return card(
@@ -99,13 +99,13 @@ function state(mod) {
       note("Turning it on is an approval: only Deckhand itself can ask you for one, never a panel. Review & enable opens its prompt."),
     );
   }
-  if (mod.state === "changed") return card(Row.new().child(StatusPill.new("danger", "Changed on disk")), Text.new("Its files are not the ones you approved. What runs is Deckhand's own copy of those. Reload to have the new version reviewed.").wrap());
+  if (mod.state === "changed") return card(Row.new().child(StatusPill.new("danger", "Changed on disk")), Text.new(runs(mod, power) ? "Its files are not the ones you approved. What runs is Deckhand's own copy of those. Reload to have the new version reviewed." : "Its files are not the ones you approved. Reload to have the new version reviewed.").wrap());
   if (mod.state === "broken") return card(Row.new().child(StatusPill.new("danger", "It could not be loaded")), Text.new(mod.last_error || "Its folder is gone or its plugin.toml is wrong.").ink("danger").wrap());
   return null;
 }
 
 /** A version the user has not approved: what it asks for, and where to answer. @param {Mod} mod */
-function waiting(mod, far) {
+function waiting(mod, far, power) {
   if (!isCandidate(mod) || mod.archived) return [];
   const held = isHeld(mod);
   const adds = mod.would_add;
@@ -119,7 +119,7 @@ function waiting(mod, far) {
               ? "The mod is off, so Deckhand does not ask about this version."
               : "Deckhand asks about it in its own prompt, over the window, with the exact version and what it may do. Only you can answer there: no panel or mod can approve one.",
           ).wrap(),
-          mod.approved && !held && note("Until you answer, the version you approved goes on running."),
+          runs(mod, power) && note("Until you answer, the version you approved goes on running."),
         ),
       )
       .child(capabilities("It asks for", far, mod.asks_for, mod.asks_for ? "It asks for nothing." : "Deckhand did not say.", (cap) => !!mod.approved && !mod.capabilities.includes(cap)))

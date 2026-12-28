@@ -8,6 +8,7 @@ import { command, run, setUi, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { isOffline, may, send, shows } from "../modals/parts.js";
 import { whyNot, went } from "../settings/model.js";
+import { watchTitle } from "../sidebar/title.js";
 import { TABS, bar, waitsOf } from "./bar.js";
 import { Inbox } from "./inbox.js";
 import { Log } from "./log.js";
@@ -25,7 +26,7 @@ const CHAT = "atlas:chat";
 const PAGES = ["jobs", "all_jobs", "services"]; // the left columns that are a page under this one
 
 // (not `agents` and `projects`, which move all the time: their names are looked up as something is drawn)
-const read = shows("atlas", "attention", "library", "plugins", "tools", "start", "settings", "actions");
+const read = shows("atlas", "attention", "library", "plugins", "workspaces", "tools", "start", "settings", "actions");
 /** @typedef {ReturnType<typeof read>} Read */
 
 const focusOf = (/** @type {State} */ { views }) => views.navigation?.focus ?? "";
@@ -64,6 +65,8 @@ const newsOf = (s) => [isOffline(s), s.views.atlas?.last_change, s.views.atlas?.
 
 export default class Atlas extends View {
   init(_, cx) {
+    this.titleHere = watchTitle();
+    this.atlasWidth = Infinity;
     this.cx = cx;
     this.tab = "inbox"; // the one that was asked for last
     this.on = ""; // the one that is shown, "" while this is closed
@@ -262,12 +265,17 @@ export default class Atlas extends View {
 
   // ---- drawing ----
 
+  get compact() {
+    return this.atlasWidth < 720;
+  }
+
   render() {
     if (!this.on) return div().hidden();
     const { atlas, offline } = this.views;
     const page = this.pages[this.on];
     const keep = (_, cx) => cx.stop_propagation(); // what is under the page hears nothing of the mouse
     const top = bar(
+      this,
       { name: atlas?.name, on: this.on, waits: this.pages.inbox.count(), go: (id) => this.pick(id), back: () => this.close() },
       IconButton.new("atlas-inspect-ui", "inspector", "Inspect UI").variant("ghost").on_click(() => run("inspect_ui")),
     );
@@ -283,7 +291,7 @@ export default class Atlas extends View {
           .child(
             WorkspacePage.new("atlas-page", [])
               .top_bar(top)
-              .when(this.on === "inbox", (el) => el.right_rail(this.pages.inbox.rail(), 280))
+              .when(this.on === "inbox" && !this.compact, (el) => el.right_rail(this.pages.inbox.rail(), 280))
               .child(
                 Stack.new()
                   .size_full()

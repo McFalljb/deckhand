@@ -194,6 +194,9 @@ describe("Services", () => {
     await press("service-logs");
     expect(of("service.logs").at(-1)).toEqual({ type: "service.logs", service: "u/db" }); // another visit begins anew
     expect([said().includes("Logs are on your Mac"), timers]).toEqual([true, []]);
+    core.on("service.logs", log({ text: "recovered\n", next: at(10) }));
+    await press("service-retry");
+    expect(said()).toContain("recovered");
   });
 
   test("a cursor is of one service and visit: what comes late for another is dropped", async () => {
@@ -206,7 +209,7 @@ describe("Services", () => {
     const second = core.runningAll("service.logs").find((id) => id !== first)!;
     core.finish(first, log({ text: "the database's\n", next: at(99) })());
     await show({});
-    expect([said().includes("the database's"), said().includes("Reading its log…")]).toEqual([false, true]);
+    expect([said().includes("the database's"), said().includes("Loading service log…")]).toEqual([false, true]);
     await press("service-logs"); // hidden, and shown again: it is another reading of the same log
     await press("service-logs");
     core.finish(second, log({ text: "of before\n", next: at(50) })());
@@ -272,7 +275,7 @@ describe("Services", () => {
     for (const [reply, shown, hash] of [[text("mine", "changed"), "changed", undefined], [text("mine"), "mine", HASH]] as const) {
       core.on("service.list", () => reply);
       expect(await press("service-edit")).toEqual([{ type: "service.list", service: "u/web" }]);
-      expect([view.text.value(), said().some((one) => one.startsWith("Its file changed outside"))]).toEqual([shown, hash === undefined]);
+      expect([view.text.value(), said().some((one) => one.startsWith("The file changed outside"))]).toEqual([shown, hash === undefined]);
       expect(await submit()).toEqual([{ type: "service.save", toml: shown, service: "u/web", ...(hash && { hash }) }]); // (of the text it was made from)
     }
   });

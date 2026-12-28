@@ -468,11 +468,60 @@ fn remote_panel_approval_belongs_to_the_local_window() {
     let mut c = connected();
     let mut plugin = PluginId::named("example").unwrap();
     plugin.machine = Some(c.id_b);
-    c.a.asks(&mut c.win_a, PluginApproveRemotePanel { machine: c.id_b, plugin, package: Sha256([1; 32]) });
-    // The local plugin handler is not built yet. It must be reached rather than refusing at the forwarding gate.
-    assert_eq!(c.a.answer(&mut c.win_a), Heard::Refused(ErrorCode::Unsupported));
+    let approved = PluginApproveRemotePanel { machine: c.id_b, plugin: plugin.clone(), package: Sha256([1; 32]) };
+    let mut browser = c.a.browser();
+    c.a.watch(&mut c.win_a, &[ViewName::Settings, ViewName::Confirmations]);
+    c.a.asks(&mut c.win_a, approved.clone());
+    assert_eq!(c.a.answer(&mut c.win_a), Heard::Refused(ErrorCode::Stale));
     assert_eq!(remote(CommandName::PluginApproveRemotePanel), Remote::Here);
     assert!(take(&mut c).is_empty());
+    let snapshot = |hash: &str| Views {
+        plugins: Some(
+            serde_json::from_value(serde_json::json!({"example": {
+                "about":{"plugin":"example", "name":"Example", "version":"1", "package":"01".repeat(32), "approved":hash.repeat(32),"state":"running", "capabilities":["display"], "errors":0},
+                "shown":{"bars":[],"styles":[],"actions":[]}, "data":{}
+            }}))
+            .unwrap(),
+        ),
+        ..Views::default()
+    };
+    show(&mut c, 1, snapshot("02"));
+    c.a.asks(&mut c.win_a, approved.clone());
+    assert_eq!(c.a.answer(&mut c.win_a), Heard::Refused(ErrorCode::Stale));
+    show(&mut c, 2, snapshot("01"));
+    c.a.asks(&mut browser, approved.clone());
+    assert!(matches!(c.a.answer(&mut browser), Heard::Refused(_)));
+    let panels = |c: &TwoCores| c.win_a.views.views().settings.as_ref().unwrap().remote_panels.clone();
+    assert!(panels(&c).is_empty());
+    c.a.asks(&mut c.win_a, approved.clone());
+    assert_eq!(c.a.answer(&mut c.win_a), Heard::Done);
+    let kept = panels(&c);
+    c.a.asks(&mut browser, deckhand_protocol::command::automation::PluginRevokeRemotePanel { package: approved.package });
+    assert!(matches!(c.a.answer(&mut browser), Heard::Refused(_)));
+    c.a.asks(&mut c.win_a, deckhand_protocol::command::automation::PluginRevokeRemotePanel { package: Sha256([2; 32]) });
+    assert_eq!(c.a.answer(&mut c.win_a), Heard::Refused(ErrorCode::Stale));
+    assert_eq!(panels(&c), kept);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].plugin, plugin);
+    assert_eq!(kept[0].machine, c.id_b);
+    assert_eq!(kept[0].package, approved.package);
+    assert_eq!(crate::plugins::approved_count(c.a.model()), 0);
+    c.cut_a_to_b();
+    c.a.restart(Ends::Killed);
+    c.win_a = c.a.window();
+    c.a.watch(&mut c.win_a, &[ViewName::Settings, ViewName::Confirmations]);
+    assert_eq!(panels(&c), kept);
+    let revoke = deckhand_protocol::command::automation::PluginRevokeRemotePanel { package: approved.package };
+    c.a.asks(&mut c.win_a, revoke);
+    assert_eq!(c.a.answer(&mut c.win_a), Heard::Done);
+    assert!(panels(&c).is_empty());
+    c.connect_a_to_b();
+    show(&mut c, 3, snapshot("01"));
+    c.a.asks(&mut c.win_a, approved);
+    assert_eq!(c.a.answer(&mut c.win_a), Heard::Done);
+    c.a.asks(&mut c.win_a, deckhand_protocol::command::desk::MachineRemove { machine: c.id_b });
+    super::confirm_ok(&mut c.a, &mut c.win_a);
+    assert!(panels(&c).is_empty());
 }
 
 #[test]
@@ -659,4 +708,303 @@ fn mark_all_read_adds_peer_counts_after_clamping_each_one() {
     let [CoreMessage::Finished(done)] = &c.a.hears(&mut c.win_a)[..] else { panic!("one total") };
     let total = done.answer.clone().read::<SessionMarkAllRead>().unwrap();
     assert_eq!((total.count.get(), total.failures), ((1 << 20) + 7, None));
+}
+
+#[test]
+fn archive_never_downgrades_and_a_cancel_stops_only_its_own_attempt() {
+    use crate::machines::{record_of, switch_update, take_update, update_current, update_stopped};
+    use deckhand_protocol::{command::desk::MachineUpdate, error::ErrorCode};
+    for (version, managed) in [("1.10.0", true), ("1.11.0", true), ("1.9.0", false), ("dev", true), ("1.9.0", true)] {
+        let mut c = TwoCores::with(Some(line("1.10.0")), Some(line(version)), managed, &crate::engine::testing::ALL);
+        c.pair_both_and_reach();
+        let machine = c.id_b;
+        let start = MachineUpdate { machine, cancel: None };
+        let cancel = MachineUpdate { machine, cancel: Some(true) };
+        c.a.asks(&mut c.win_a, start.clone());
+        assert_eq!(c.a.answer(&mut c.win_a), Heard::Refused(ErrorCode::MachineOffline));
+        c.connect_a_to_b();
+        let mut browser = c.a.browser();
+        c.a.asks(&mut browser, start.clone());
+        assert!(matches!(c.a.answer(&mut browser), Heard::Refused(_)));
+        assert!(record_of(c.a.model(), machine).unwrap().update.is_none());
+        c.a.asks(&mut c.win_a, start.clone());
+        if version != "1.9.0" || !managed {
+            assert_eq!(c.a.answer(&mut c.win_a), Heard::Refused(ErrorCode::NotNow));
+            assert!(c.a.tries(|cx| Ok(take_update(cx))).unwrap().is_none());
+            assert!(record_of(c.a.model(), machine).unwrap().update.is_none());
+            continue;
+        }
+        assert_eq!(c.a.answer(&mut c.win_a), Heard::Done);
+        c.a.asks(&mut c.win_a, cancel.clone());
+        assert_eq!(c.a.answer(&mut c.win_a), Heard::Done);
+        assert!(c.a.tries(|cx| Ok(take_update(cx))).unwrap().is_none());
+        c.a.asks(&mut c.win_a, start.clone());
+        assert_eq!(c.a.answer(&mut c.win_a), Heard::Done);
+        let job = c.a.tries(|cx| Ok(take_update(cx).unwrap())).unwrap();
+        assert!(update_current(c.a.model(), &job));
+        c.a.asks(&mut c.win_a, start.clone());
+        assert_eq!(c.a.answer(&mut c.win_a), Heard::Refused(ErrorCode::Busy));
+        c.a.asks(&mut c.win_a, cancel.clone());
+        assert_eq!(c.a.answer(&mut c.win_a), Heard::Done);
+        assert!(!update_current(c.a.model(), &job));
+        let peer = crate::machines::UpdatePeer { key: c.key_b, managed: true, os: job.os.clone(), arch: job.arch.clone(), version: Some(job.running) };
+        assert!(c.a.tries(|cx| switch_update(cx, &job, &peer)).is_err());
+        assert!(c.a.tries(|cx| Ok(update_stopped(cx, &job))).unwrap());
+        c.a.asks(&mut c.win_a, start);
+        assert_eq!(c.a.answer(&mut c.win_a), Heard::Done);
+        let next = c.a.tries(|cx| Ok(take_update(cx).unwrap())).unwrap();
+        assert!(!c.a.tries(|cx| Ok(update_stopped(cx, &job))).unwrap());
+        for changed in [
+            crate::machines::UpdatePeer { version: Some(next.version), ..peer.clone() },
+            crate::machines::UpdatePeer { managed: false, ..peer.clone() },
+            crate::machines::UpdatePeer { key: c.key_a, ..peer.clone() },
+            crate::machines::UpdatePeer { arch: line("arm64"), ..peer.clone() },
+        ] {
+            assert!(c.a.tries(|cx| switch_update(cx, &next, &changed)).is_err());
+        }
+        assert!(update_current(c.a.model(), &next));
+        c.a.tries(|cx| switch_update(cx, &next, &peer)).unwrap();
+        c.a.asks(&mut c.win_a, cancel);
+        assert_eq!(c.a.answer(&mut c.win_a), Heard::Refused(ErrorCode::NotNow));
+        c.cut_a_to_b();
+        c.a.restart(Ends::Killed);
+        assert_eq!(record_of(c.a.model(), machine).unwrap().update.as_ref().unwrap().version, line("1.10.0"));
+        assert!(c.a.tries(|cx| Ok(take_update(cx))).unwrap().is_none());
+        c.connect_a_to_b();
+        assert_eq!(record_of(c.a.model(), machine).unwrap().version, Some(line("1.9.0")));
+        assert!(record_of(c.a.model(), machine).unwrap().update.is_none());
+    }
+}
+
+#[test]
+fn page_leases_are_loopback_only_and_close_with_their_generation() {
+    use crate::machines::{page_bound, page_current, page_ended, take_page};
+    use deckhand_protocol::{
+        command::{
+            desk::{MachineOpenPage, TabReply},
+            pages::BrowserOpen,
+        },
+        error::ErrorCode,
+        message::{CallWhat, Final},
+    };
+    let mut c = connected();
+    let machine = c.id_b;
+    let page = |path: &str| MachineOpenPage { machine, port: 8080.try_into().unwrap(), path: Some(line(path)) };
+    let mut browser = c.a.browser();
+    c.a.asks(&mut browser, page("a"));
+    assert!(matches!(c.a.answer(&mut browser), Heard::Refused(_)));
+    for invalid in ["//evil", "http://host", "a b", "user@example", "a\\b", "javascript:hello"] {
+        c.a.asks(&mut c.win_a, page(invalid));
+        assert_eq!(c.a.answer(&mut c.win_a), Heard::Refused(ErrorCode::BadArguments));
+    }
+    assert!(c.a.tries(|cx| Ok(take_page(cx))).unwrap().is_none());
+    c.a.watch(&mut c.win_a, &[ViewName::Tabs]);
+    let mut jobs = vec![];
+    for _ in 0..16 {
+        c.a.asks(&mut c.win_a, page("admin?q=only-here#menu"));
+        assert_eq!(c.a.answer(&mut c.win_a), Heard::Pending);
+        jobs.push(c.a.tries(|cx| Ok(take_page(cx).unwrap())).unwrap());
+    }
+    c.a.asks(&mut c.win_a, page("other"));
+    assert_eq!(c.a.answer(&mut c.win_a), Heard::Refused(ErrorCode::QueueFull));
+    let first = jobs[0];
+    let port = 54321.try_into().unwrap();
+    c.a.tries(|cx| page_bound(cx, first, port)).unwrap();
+    let [CoreMessage::Call(call)] = &c.a.hears(&mut c.win_a)[..] else { panic!("one window call") };
+    let CallWhat::Tab(open) = &call.what else { panic!() };
+    let Command::BrowserOpen(ask) = &open.command else { panic!() };
+    assert_eq!(ask.url.as_str(), "http://127.0.0.1:54321/admin?q=only-here#menu");
+    assert_eq!(open.tab, first.tab);
+    c.a.answers(&c.win_a, call.call, Final::ok::<BrowserOpen>(&TabReply { tab: first.tab, session: SessionId::here(1) }));
+    assert_eq!(c.a.answer(&mut c.win_a), Heard::Finished(Box::new(Heard::Done)));
+    assert!(page_current(c.a.model(), first));
+    let tabs = &c.win_a.views.views().tabs.as_ref().unwrap().0;
+    assert!(tabs.contains_key(&first.tab));
+    assert!(!serde_json::to_string(tabs).unwrap().contains("only-here"));
+    assert!(!format!("{:?}", c.a.there.0.borrow().store).contains("only-here"));
+    c.cut_a_to_b();
+    c.a.hears(&mut c.win_a);
+    assert!(!c.win_a.views.views().tabs.as_ref().unwrap().0.contains_key(&first.tab));
+    c.a.asks(&mut c.win_a, page(""));
+    assert_eq!(c.a.answer(&mut c.win_a), Heard::Refused(ErrorCode::MachineOffline));
+    c.connect_a_to_b();
+    for job in jobs {
+        assert!(!page_current(c.a.model(), job));
+        assert!(c.a.tries(|cx| page_bound(cx, job, port)).is_err());
+        c.a.does(|cx| page_ended(cx, job));
+    }
+}
+
+#[test]
+fn a_whole_pi_copy_is_private_and_retries_reuse_the_dormant_session() {
+    use crate::{
+        model::place::Place,
+        sessions::{self, ConversationsIn},
+        workspace::testing::{adds, files, looks},
+    };
+    use deckhand_protocol::{
+        command::desk::{ConversationReceiveCopy, ConversationResumeCopy},
+        id::ProjectId,
+    };
+    let mut c = TwoCores::pi();
+    c.pair_both_and_reach();
+    files(&c.a).folder("/work/site");
+    adds(&mut c.a, &mut c.win_a, "/work/site").unwrap();
+    files(&c.b).folder("/else/site");
+    let local = adds(&mut c.b, &mut c.win_b, "/else/site").unwrap();
+    let file = "/accounts/main/sessions/site/one.jsonl";
+    let header = "{\"type\":\"session\",\"id\":\"one\",\"cwd\":\"/work/site\",\"timestamp\":\"2026-02-03T01:02:03Z\"}\n";
+    let text = format!("{header}{{\"type\":\"message\",\"text\":\"private-transcript-{}\"}}\n", "z".repeat(1 << 20));
+    files(&c.a).put(file, format!("{text}partial"));
+    let root = ConversationsIn { harness: "pi".parse().unwrap(), account: None, folder: Place::new("/accounts/main/sessions").unwrap(), format: deckhand_files::transcript::Harness::Pi };
+    c.a.does(|cx| sessions::conversations_in(cx, vec![root]));
+    c.a.works("Discover(");
+    while c.a.is_at_work("ReadChats(") {
+        c.a.works("ReadChats(");
+    }
+    looks(&mut c.a);
+    c.connect_a_to_b();
+    c.a.watch(&mut c.win_a, &[ViewName::Projects, ViewName::Sessions]);
+    let project = ProjectId::on(c.id_b, local.local);
+    let folder = c.win_a.views.views().projects.as_ref().unwrap().0[&project].folder.clone();
+    let args = ConversationResumeCopy { conversation: ConversationId::named("one").unwrap(), project, to: c.id_b, folder: Some(folder), core: Some(line(&c.b.model().engine.run().get().to_string())) };
+    let mut browser = c.a.browser();
+    c.a.asks(&mut browser, args.clone());
+    assert!(matches!(c.a.answer(&mut browser), Heard::Refused(_)));
+    for wrong in [ConversationResumeCopy { core: None, ..args.clone() }, ConversationResumeCopy { folder: None, ..args.clone() }, ConversationResumeCopy { project: local, ..args.clone() }] {
+        c.a.asks(&mut c.win_a, wrong);
+        assert!(matches!(c.a.answer(&mut c.win_a), Heard::Refused(_)));
+        assert!(take(&mut c).is_empty());
+    }
+    let mut previous = None;
+    for _ in 0..2 {
+        c.a.hears(&mut c.win_a);
+        let args = ConversationResumeCopy {
+            core: Some(line(&c.b.model().engine.run().get().to_string())),
+            folder: Some(c.win_a.views.views().projects.as_ref().unwrap().0[&project].folder.clone()),
+            ..args.clone()
+        };
+        c.a.asks(&mut c.win_a, args);
+        assert_eq!(c.a.answer(&mut c.win_a), Heard::Pending);
+        c.a.works("ReadPi");
+        let mut sent = Vec::new();
+        for last in [false, true] {
+            use base64::{Engine as _, prelude::BASE64_STANDARD};
+            let [msg @ ClientMessage::Command(req)] = &take(&mut c)[..] else { panic!("one piece") };
+            let Command::ConversationReceiveCopy(part) = &req.command else { panic!() };
+            assert_eq!(part.project, local);
+            assert_eq!(part.offset.get(), sent.len() as u64);
+            assert_eq!(part.last, Some(last));
+            sent.extend(BASE64_STANDARD.decode(&part.data).unwrap());
+            if !last {
+                c.b.asks(&mut c.win_b, part.clone());
+                assert!(matches!(c.b.answer(&mut c.win_b), Heard::Refused(_)));
+            }
+            c.b.turn(Event::Said { link: c.b_link_for_a.unwrap(), bytes: write(msg) });
+            if last {
+                c.b.works("SavePi");
+            }
+            c.pump_b_to_a();
+            let reply = c.delivered_on_a.last().unwrap().answer.clone().read::<ConversationReceiveCopy>().unwrap();
+            assert_eq!(reply.session.is_some(), last);
+        }
+        assert_eq!(sent.len(), text.len());
+        assert!(sent == text.as_bytes());
+        let [CoreMessage::Finished(done)] = &c.a.hears(&mut c.win_a)[..] else { panic!("one final answer") };
+        let id = done.answer.clone().read::<ConversationResumeCopy>().unwrap().session;
+        assert_eq!(id.machine, Some(c.id_b));
+        let row = &c.win_a.views.views().sessions.as_ref().unwrap().0[&id];
+        assert_eq!(row.project, Some(project));
+        assert!(row.conversation.is_some());
+        if let Some(first) = previous {
+            assert_eq!(id, first);
+        }
+        previous = Some(id);
+        for desk in [&c.a, &c.b] {
+            assert!(!format!("{:?}", desk.there.0.borrow().store).contains("private-transcript"));
+        }
+        c.cut_a_to_b();
+        c.b.restart(Ends::Killed);
+        c.win_b = c.b.window();
+        looks(&mut c.b);
+        assert!(crate::workspace::is_here(c.b.model(), local));
+        c.connect_a_to_b();
+    }
+}
+
+#[test]
+fn a_rejected_piece_preserves_the_receivers_prefix_and_idle_copies_expire() {
+    use crate::workspace::testing::{adds, files};
+    use base64::{Engine as _, prelude::BASE64_STANDARD};
+    use deckhand_protocol::{command::desk::ConversationReceiveCopy, error::ErrorCode};
+    let mut c = TwoCores::pi();
+    c.pair_both_and_reach();
+    c.connect_a_to_b();
+    files(&c.b).folder("/work/site");
+    let project = adds(&mut c.b, &mut c.win_b, "/work/site").unwrap();
+    c.pump_b_to_a();
+    let header = "{\"type\":\"session\",\"id\":\"one\",\"cwd\":\"/work/site\"}\n";
+    let start = ConversationReceiveCopy { project, harness: "pi".parse().unwrap(), conversation: line("one"), offset: 0.into(), data: BASE64_STANDARD.encode(header), last: Some(false) };
+    let end = ConversationReceiveCopy { offset: (header.len() as u32).into(), data: BASE64_STANDARD.encode("{\"type\":\"message\"}\n"), last: Some(true), ..start.clone() };
+    let submit = |c: &mut TwoCores, piece: ConversationReceiveCopy| {
+        let id = c.send_a_to_b(piece.into());
+        if c.b.is_at_work("SavePi") {
+            c.b.works("SavePi");
+        }
+        c.pump_b_to_a();
+        let got = c.delivered_on_a.last().unwrap();
+        assert_eq!(got.id, id);
+        got.answer.clone().read::<ConversationReceiveCopy>().map(|r| r.session).map_err(|why| why.code())
+    };
+    for invalid in [ConversationReceiveCopy { data: "???".into(), ..start.clone() }, ConversationReceiveCopy { harness: "claude".parse().unwrap(), ..start.clone() }, end.clone()] {
+        assert_eq!(submit(&mut c, invalid), Err(ErrorCode::BadArguments));
+    }
+    assert_eq!(submit(&mut c, ConversationReceiveCopy { data: BASE64_STANDARD.encode(vec![b'x'; (1 << 20) + 1]), ..start.clone() }), Err(ErrorCode::TooLarge));
+    assert_eq!(submit(&mut c, ConversationReceiveCopy { offset: (256u32 << 20).into(), ..start.clone() }), Err(ErrorCode::TooLarge));
+    assert_eq!(submit(&mut c, start.clone()), Ok(None));
+    assert_eq!(submit(&mut c, start.clone()), Ok(None));
+    assert_eq!(submit(&mut c, ConversationReceiveCopy { offset: 1.into(), ..end.clone() }), Err(ErrorCode::BadArguments));
+    assert_eq!(submit(&mut c, ConversationReceiveCopy { data: BASE64_STANDARD.encode("other"), ..start.clone() }), Err(ErrorCode::BadArguments));
+    assert_eq!(submit(&mut c, ConversationReceiveCopy { data: BASE64_STANDARD.encode("{bad json}\n"), ..end.clone() }), Err(ErrorCode::BadArguments));
+    let session = submit(&mut c, end.clone()).unwrap().unwrap();
+    assert_eq!(submit(&mut c, end.clone()), Ok(Some(session)));
+    let mut second = start.clone();
+    second.conversation = line("two");
+    assert_eq!(submit(&mut c, second), Ok(None));
+    assert_eq!(submit(&mut c, start.clone()), Err(ErrorCode::Busy));
+    c.b.later(std::time::Duration::from_secs(61));
+    assert_eq!(submit(&mut c, start.clone()), Ok(None));
+    c.cut_a_to_b();
+    c.connect_a_to_b();
+    assert_eq!(submit(&mut c, end), Err(ErrorCode::BadArguments));
+}
+
+#[test]
+fn the_pinned_update_door_accepts_only_a_newer_archive_and_never_commands() {
+    use crate::machines::{UpdatePeer, adopt_connection, dispatch_on_link, record_of, switch_update, take_update, update_current, update_hello};
+    use deckhand_protocol::command::desk::MachineUpdate;
+    let mut c = TwoCores::with(Some(line("1.1.0")), None, false, &crate::engine::testing::ALL);
+    c.pair_both();
+    let machine = c.id_b;
+    let (generation, _) = c.a.tries(|cx| adopt_connection(cx, machine)).unwrap();
+    let mut peer = UpdatePeer { key: c.key_a, version: Some("1.0.0".parse().unwrap()), managed: true, os: line("linux"), arch: line("x86_64") };
+    assert!(c.a.tries(|cx| update_hello(cx, machine, generation, peer.clone())).is_err());
+    peer.key = c.key_b;
+    c.a.tries(|cx| update_hello(cx, machine, generation, peer.clone())).unwrap();
+    assert!(c.a.tries(|cx| dispatch_on_link(cx, machine, generation, SessionMarkAllRead {}.into())).is_err());
+    let welcome = CoreMessage::Welcome(super::r3::make_welcome(machine, 1, 1, None));
+    assert!(c.a.tries(|cx| on_core_message(cx, machine, generation, welcome, 256).map_err(|e| e.0)).unwrap().ignored);
+    c.a.asks(&mut c.win_a, MachineUpdate { machine, cancel: None });
+    assert_eq!(c.a.answer(&mut c.win_a), Heard::Done);
+    let job = c.a.tries(|cx| Ok(take_update(cx).unwrap())).unwrap();
+    c.a.tries(|cx| switch_update(cx, &job, &peer)).unwrap();
+    let (next, _) = c.a.tries(|cx| adopt_connection(cx, machine)).unwrap();
+    assert!(!update_current(c.a.model(), &job));
+    peer.version = Some(job.version);
+    assert!(c.a.tries(|cx| update_hello(cx, machine, generation, peer.clone())).is_err());
+    assert!(record_of(c.a.model(), machine).unwrap().update.is_some());
+    c.a.tries(|cx| update_hello(cx, machine, next, peer)).unwrap();
+    let record = record_of(c.a.model(), machine).unwrap();
+    assert!(record.update.is_none());
+    assert_eq!(record.version, Some(line("1.1.0")));
 }

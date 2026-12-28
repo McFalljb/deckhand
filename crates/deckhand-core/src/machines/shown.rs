@@ -150,7 +150,7 @@ fn record_row(see: &See<'_>, record: &Record, link: Option<&super::link::LiveLin
     let said = link.and_then(|l| l.said.clone()).and_then(|text| see.here(text));
     let doing = link.and_then(|l| l.doing.clone()).or_else(|| record.update.as_ref().map(|u| u.stage.clone()).filter(|s| !s.as_str().is_empty()));
     let seen = link.and_then(|l| l.since);
-    let can_update = (state == MachineState::NeedsUpdate).then_some(record.managed);
+    let can_update = matches!(state, MachineState::Online | MachineState::NeedsUpdate).then(|| record.update.is_none() && super::update::versions(see.model, record.machine).is_some());
 
     MachineRow { machine: record.machine, name: record.name.clone(), state, os, arch, version, problem, said, address, doing, core, can_update, starts_at_login, seen }
 }

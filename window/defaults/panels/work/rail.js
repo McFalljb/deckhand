@@ -5,6 +5,7 @@
 import { Icon, Panel, Row, Stack, Text, Tooltip } from "deckhand-ui";
 import { run } from "deckhand";
 import { agentRowsOf, agentTabsOf, clock, crewOf, crewState, inFront, shellState, shellsOf } from "../inspector/model.js";
+import { sidebarGround } from "../sidebar/ground.js";
 import { sessionOf, shownId } from "./model.js";
 import { may, send } from "./send.js";
 
@@ -71,7 +72,7 @@ export function railNotices(s) {
 }
 
 /** @param {NonNullable<ReturnType<typeof railOf>>} at @param {() => void} bell */
-export function rail(at, bell) {
+export function rail(at, colors, bell) {
   const open = () => run("toggle_right");
   /** @param {string} id @param {string} icon @param {string} label @param {string | number} count @param {"accent" | "info" | "secondary" | "warning"} ink @param {() => void} go */
   const item = (id, icon, label, count, ink, go) =>
@@ -85,8 +86,7 @@ export function rail(at, bell) {
         .child(Stack.new().spacing("xxs").align("center").child(Icon.new(icon).ink(ink)).when(Boolean(count), (el) => el.child(Text.new(String(count)).size("xs").ink(ink)))),
     );
   const crew = [at.working > 0 && `${at.working} working`, at.waiting > 0 && `${at.waiting} waiting`].filter(Boolean).join(", ") || (at.crew > 0 ? `${at.crew} finished` : "none");
-  const icons = Stack.new()
-    .flex_1()
+  const icons = sidebarGround(colors, true)
     .spacing("xs")
     .inset("xs", "sm")
     .child(item("rail-open", "panel-right", "Show the agent sidebar, ⌥⌘B", "", "secondary", open))

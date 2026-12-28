@@ -86,14 +86,12 @@ const nothing = () =>
     .child(
       EmptyState.new("Nothing is open")
         .h("auto")
-        .description("Start a session with an agent, or choose one on the left.")
+        .description("Start with an agent.")
         .action(
-          Row.new()
+          Stack.new()
             .spacing("sm")
-            .flex_wrap()
-            .justify("center")
             .child(Button.new("home-chat").label("New session").icon("plus").variant("primary").on_click(newSession))
             .child(Button.new("home-project").label("Open project").icon("folder-open").on_click(() => run("add_project")))
-            .child(Button.new("home-palette").label("Command palette").icon("search").on_click(() => setUi({ palette_open: true }))),
+            .child(Button.new("home-palette").label("Command palette").icon("search").variant("ghost").on_click(() => setUi({ palette_open: true }))),
         ),
     );

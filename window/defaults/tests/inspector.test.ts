@@ -77,7 +77,7 @@ describe("the inspector", () => {
   });
 
   test("empty isn't unknown: what was not read is named, and nothing says that there is none", async () => {
-    const quiet = "Todos, subagents and action items of this session show up here.";
+    const quiet = "No activity yet. Tasks, subagents and questions will appear here.";
     await start();
     expect(said()).toContain(quiet);
     await start({ agents: undefined, plugins: undefined, workspaces: undefined });
@@ -119,7 +119,7 @@ describe("the session on screen", () => {
     expect(said()).toContain("Write");
     await show({ workspaces: workspaces({ machines: [machine(FAR, { state: "offline" })] }) });
     expect(said()).not.toContain("Write");
-    expect(said()).toContain("Studio is offline. Connect it again to see what runs now.");
+    expect(said()).toContain("Studio is offline. Reconnect in Machines to see live activity.");
   });
 
   test("continues on another machine, where that can take it", async () => {

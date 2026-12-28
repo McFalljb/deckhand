@@ -115,7 +115,7 @@ export const projectsFilter = ({ hidden, may }, by) => [
 
 /** A copy goes to this folder of this run of the other core. */
 function handoffs(v, s) {
-  if (!s.conversation || s.tool !== "pi") return [];
+  if (!s.conversation || s.gone || s.tool !== "pi") return [];
   const targets = (s.place?.elsewhere ?? []).flatMap((id) => {
     const row = v.projects?.[id];
     const machine = machineOf(id) ? v.workspaces?.machines.find((one) => one.machine === machineOf(id)) : v.workspaces?.here;

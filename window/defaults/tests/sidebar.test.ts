@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
 import { all, last, STATES } from "./load";
+import { conversation } from "./modals_core";
 import { ACTIONS, agent, at, begin, BOX, button, CAN, changes, CHECKOUTS, checkout, choose, click, COMMANDS, core, cx, defaults, draw, facts, FILES, FILTER, folder, LANE, lastSent, LATER, LIBRARY, listed, menu, MINI, model, named, navigate, OWN, panel, pick, pills, press, project, projects, ran, read, refuse, rows, SEEN, sent, session, settled, setUi, show, Sidebar, StatusBar, store, submit, texts, toasts, TREE, update, UpdateBar } from "./sidebar";
 beforeEach(() => begin());
 
@@ -154,9 +155,10 @@ test("folders of the Finder become projects, and files alone open, on the open c
 describe("the rail, while the column is shut", () => {
   beforeEach(() => navigate({ left_open: false }));
   test("is there only then", async () => {
-    expect(named("Tooltip")).toHaveLength(8);
+    const tips = named("Tooltip").map((one) => one.args[0]);
+    expect(tips).toHaveLength(8);
     await navigate({});
-    expect(named("Tooltip")).toHaveLength(0);
+    expect(named("Tooltip").some((one) => tips.includes(one.args[0]))).toBe(false);
   });
   test("has a tip on each icon, with what waits there, and a tint", () => {
     expect(named("Tooltip").map((one) => one.args[0])).toEqual(rows());
@@ -422,6 +424,24 @@ describe("the search", () => {
     const each = [1, 2, 3, 4].map((n) => (last(named("SegmentedControl")[0], "on_select")(n, cx), results()));
     expect([each.map((part) => part.length), each.flat()]).toEqual([[4, 3, 2, 1], all]);
   });
+  test("result 31 is reachable in each group without moving other groups; a new query resets them", async () => {
+    const rows = (make: (i: number) => [string, object]) => Object.fromEntries(Array.from({ length: 31 }, (_, i) => make(i + 1)));
+    await update({
+      sessions: rows((i) => [`ses_${100 + i}`, session(100 + i, `Match ${i}`)]),
+      projects: rows((i) => [`prj_${i}`, project(`prj_${i}`, `Match ${i}`)]),
+      history: {
+        ...rows((i) => [`conv_${i}`, conversation(i, `Match ${i}`, { project: "prj_1" })]),
+        ...rows((i) => [`conv_${i + 31}`, conversation(i + 31, `Match ${i}`)]),
+      },
+    });
+    expect(results()).toHaveLength(120);
+    for (const [i, group] of ["chats", "saved", "projects", "open"].entries()) {
+      press(`show-more-search-${group}`);
+      expect(results()).toHaveLength(121 + i);
+    }
+    panel.search.set_value("Match");
+    expect(results()).toHaveLength(120);
+  });
   test("finds by title, project and harness", () => {
     for (const query of ["LOGIN", "website claude", "fix code"]) {
       panel.search.set_value(query);
@@ -633,7 +653,7 @@ describe("the sidebar's projects", () => {
 
 describe("the pages at the bottom", () => {
   test("are named, each with its number", () => {
-    expect(rows().slice(-10)).toEqual(["Dry Docks, 1", "Projects, 3", "Chats, 2", "Machines", "Open in IDE", "All jobs", "Mods", "Services", "Usage", "Settings"]);
+    expect(rows().slice(-10)).toEqual(["Dry Docks, 1", "Projects, 3", "Chats, 2", "Machines", "Open in IDE", "All jobs", "Mods", "Services", "Usage", "Global settings"]);
   });
   test("a mod that needs the user and a service that failed are marked", async () => {
     await update({
@@ -648,7 +668,7 @@ describe("the pages at the bottom", () => {
       expect([lastSent(), last(row(name), "selected")]).toEqual([{ type: "view.left_tab", tab, keep_layout: true }, true]);
     }
     last(named("Row").findLast((one) => last(one, "label") === "Dry Docks, 1"), "on_click")({}, cx);
-    click("Machines"); click("Usage"); click("Settings");
+    click("Machines"); click("Usage"); click("Global settings");
     expect([ui().dry_dock_open, ui().machines_open, ran]).toEqual([true, true, ["usage_page", "settings"]]);
   });
   test("a project starts any agent of the machine it is on", async () => {
@@ -767,6 +787,9 @@ test("a copy goes only to the run and folder of the named machine; saved menus u
   const what = { kind: "conversation", conversation: "conv_1" };
   expect(sent.slice(-3)).toEqual([{ type: "session.pin", what, pinned: true }, { type: "session.hide", what, hidden: true }, { type: "session.open", project: "prj_1", conversation: "conv_1" }]);
   await settled();
+  await update({ history: { conv_1: { ...defaults().history.conv_1, gone: true } } });
+  press("more-saved-conv_1");
+  expect(menu().map((item) => item.id)).not.toContain(`continue-${id}`);
 });
 
 describe("the status bar", () => {

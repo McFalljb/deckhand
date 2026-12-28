@@ -137,7 +137,7 @@ describe("the status bar", () => {
   });
 
   test("says what is wrong with the link, and why, until it is well again", () => {
-    for (const [state, tone, word] of [["connecting", "accent", "Connecting"], ["reconnecting", "warning", "Reconnecting"], ["offline", "danger", "Disconnected"], ["viewed_elsewhere", "info", "Viewed elsewhere"], ["new_one", "neutral", "New_one"]]) {
+    for (const [state, tone, word] of [["connecting", "accent", "Connecting"], ["reconnecting", "warning", "Reconnecting"], ["offline", "danger", "Disconnected"], ["viewed_elsewhere", "info", "Viewed elsewhere"], ["new_one", "neutral", "New one"]]) {
       open(StatusBar, { ui: { core: { state, detail: "why" } }});
       expect(pills()).toEqual([[tone, word]]);
       expect(said()).toContain("why");

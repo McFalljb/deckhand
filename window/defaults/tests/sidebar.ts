@@ -5,7 +5,7 @@
 
 import type { Views } from "../../../schema/v2/protocol.gen.js";
 import { readFileSync, readdirSync } from "node:fs";
-import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
+import { all, Background, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
 import { standIn } from "./core";
 import { SEEN, TREE, checkout, conversation, project, session } from "./modals_core";
 export { LATER, refuse } from "./core";
@@ -99,6 +99,7 @@ export let ran: string[] = [];
 export let toasts: string[] = [];
 export let tasks: Promise<unknown>[] = [];
 export const cx: any = {
+  theme: () => ({ colors: { primary: "primary", surface: "surface" } }),
   notify() {},
   stop_propagation() {},
   sleep: async () => {},
@@ -131,7 +132,7 @@ export const DECKHAND = {
 const asks = (request: object) => (sent.push(request), rig.deckhand.command(request));
 
 export const [{ default: Sidebar }, { default: StatusBar, CORE }, { default: UpdateBar }, model] = await load(
-  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND },
+  { "gpui-kit": { Background, View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND },
   "panels/sidebar/main.js", "panels/status_bar/main.js", "panels/update_bar/main.js", "panels/sidebar/model.js",
 );
 

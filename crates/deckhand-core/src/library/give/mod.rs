@@ -446,10 +446,14 @@ pub struct LaunchDelivery {
 
 // ---- Live session tracking & agent-reported Loaded state ----
 
+/// Opaque, writer-minted monotonic identifier for a single in-flight staging reservation.
+/// Never supplied by callers and never reused within a core lifetime (checked overflow refuses).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StageReservationId(u64);
+
 /// In-flight reservation held between [`stage_for_launch`] and [`pin_delivery`] / [`release_stage`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingMount {
-    pub reservation_id: u64,
     pub harness: HarnessId,
     pub stage_name: String,
     pub fallback_name: String,
@@ -500,10 +504,11 @@ fn current_revision(model: &Model) -> u64 {
     model[Library].give_revision.get(&()).copied().unwrap_or(0)
 }
 
-fn next_reservation_id(cx: &mut Cx<'_>) -> u64 {
-    let next = cx.model[Library].give_reservation_seq.get(&()).copied().unwrap_or(0).saturating_add(1);
+fn next_reservation_id(cx: &mut Cx<'_>) -> Result<StageReservationId, Refusal> {
+    let cur = cx.model[Library].give_reservation_seq.get(&()).copied().unwrap_or(0);
+    let next = cur.checked_add(1).ok_or_else(|| Refusal::new(ErrorCode::NotNow, "Staging reservation sequence exhausted."))?;
     cx.model[Library].give_reservation_seq.insert((), next);
-    next
+    Ok(StageReservationId(next))
 }
 
 fn profile_dir_held(model: &Model, dir: Option<&Place>, raw: Option<&RawProfile>, slug: &str) -> bool {
@@ -1942,60 +1947,68 @@ fn compute_stage_key(scope_key: Sha256, tree_hash: Sha256) -> String {
 /// file by reading it back by hash and executable bit, and runs crash-safe GC on expired untracked dirs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StageGive {
-    reservation_id: u64,
+    reservation_id: StageReservationId,
     data_dir: Place,
     harness: HarnessId,
     stage_key: String,
+    fallback_name: String,
     tree_hash: Sha256,
     given_digest: Sha256,
     input_revision: Sha256,
     files: Vec<ExportFile>,
     keep_dirs: BTreeSet<String>,
     now: Wall,
-    nonce: u64,
     grace_secs: u64,
     tmp_grace_secs: u64,
+}
+impl StageGive {
+    pub fn reservation_id(&self) -> StageReservationId {
+        self.reservation_id
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedGive {
-    reservation_id: u64,
+    reservation_id: StageReservationId,
     pub stage_dir: Place,
     pub stage_name: String,
     pub tree_hash: Sha256,
     pub given_digest: Sha256,
     pub input_revision: Sha256,
-    pub nonce: u64,
     pub verified_files: usize,
     pub gc_removed: usize,
 }
+impl StagedGive {
+    pub fn reservation_id(&self) -> StageReservationId {
+        self.reservation_id
+    }
+}
 
-/// Reserve the target stage directory in `pending_mounts` and prepare the worker job that writes
-/// and verifies a staged session delivery. Call [`verify_for_handoff`] + [`pin_delivery`] on handoff
-/// or [`release_stage`] on abort.
-pub fn stage_for_launch(cx: &mut Cx<'_>, plan: &ExportPlan, now: Wall, nonce: u64) -> Result<StageGive, Refusal> {
-    stage_for_launch_with_grace(cx, plan, now, nonce, UNTRACKED_GRACE_SECS)
+/// Reserve the target stage directory in `pending_mounts` under a fresh writer-minted
+/// [`StageReservationId`] and prepare the worker job that writes and verifies a staged session
+/// delivery. Call [`verify_for_handoff`] + [`pin_delivery`] on handoff or [`release_stage`] on abort.
+pub fn stage_for_launch(cx: &mut Cx<'_>, plan: &ExportPlan, now: Wall) -> Result<StageGive, Refusal> {
+    stage_for_launch_with_grace(cx, plan, now, UNTRACKED_GRACE_SECS)
 }
 
 /// Release an in-flight staging reservation when a launch fails or is cancelled before [`pin_delivery`].
-pub fn release_stage(cx: &mut Cx<'_>, nonce: u64) {
-    cx.model[Library].pending_mounts.remove(&nonce);
+pub fn release_stage(cx: &mut Cx<'_>, reservation_id: StageReservationId) {
+    cx.model[Library].pending_mounts.remove(&reservation_id);
 }
 
 /// Same as [`stage_for_launch`], with an explicit untracked GC grace window (useful for deterministic proofs).
-pub(super) fn stage_for_launch_with_grace(cx: &mut Cx<'_>, plan: &ExportPlan, now: Wall, nonce: u64, grace_secs: u64) -> Result<StageGive, Refusal> {
-    if cx.model[Library].pending_mounts.get(&nonce).is_some() {
-        return Err(Refusal::new(ErrorCode::NotNow, "Staging reservation nonce is already active."));
-    }
-    let reservation_id = next_reservation_id(cx);
-    let fallback_name = format!("{}-{nonce:016x}", plan.stage_key);
+pub(super) fn stage_for_launch_with_grace(cx: &mut Cx<'_>, plan: &ExportPlan, now: Wall, grace_secs: u64) -> Result<StageGive, Refusal> {
+    let reservation_id = next_reservation_id(cx)?;
+    // Use `cx.nonce()` (16 lowercase hex chars from the core's RNG) strictly for the collision-fallback
+    // directory name so fallback publishes remain unique across core restarts while `StageReservationId`
+    // stays the sole reservation identity.
+    let fallback_name = format!("{}-{}", plan.stage_key, cx.nonce());
     cx.model[Library].pending_mounts.insert(
-        nonce,
+        reservation_id,
         PendingMount {
-            reservation_id,
             harness: plan.harness.clone(),
             stage_name: plan.stage_key.clone(),
-            fallback_name,
+            fallback_name: fallback_name.clone(),
             scope_key: plan.scope_key,
             tree_hash: plan.tree_hash,
             given_digest: plan.given_digest,
@@ -2015,13 +2028,13 @@ pub(super) fn stage_for_launch_with_grace(cx: &mut Cx<'_>, plan: &ExportPlan, no
         data_dir: plan.data_dir.clone(),
         harness: plan.harness.clone(),
         stage_key: plan.stage_key.clone(),
+        fallback_name,
         tree_hash: plan.tree_hash,
         given_digest: plan.given_digest,
         input_revision: plan.input_revision,
         files: plan.files.clone(),
         keep_dirs,
         now,
-        nonce,
         grace_secs,
         tmp_grace_secs: TMP_GRACE_SECS,
     })
@@ -2044,10 +2057,9 @@ impl Work for StageGive {
                 (requested_dir.clone(), self.stage_key.clone(), true)
             } else {
                 // Existing entry is tampered, corrupted, a symlink, or colliding -> NEVER mutate in place!
-                let fallback_name = format!("{}-{:016x}", self.stage_key, self.nonce);
-                let fallback_dir = harness_dir.inside(&fallback_name).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Fallback stage path is too long."))?;
+                let fallback_dir = harness_dir.inside(&self.fallback_name).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Fallback stage path is too long."))?;
                 publish_new_tree(files, &fallback_dir, &self.files)?;
-                (fallback_dir, fallback_name, false)
+                (fallback_dir, self.fallback_name, false)
             }
         } else {
             match publish_new_tree(files, &requested_dir, &self.files) {
@@ -2056,10 +2068,9 @@ impl Work for StageGive {
                     if verify_staged_tree(files, &requested_dir, &self.files).is_ok() {
                         (requested_dir.clone(), self.stage_key.clone(), true)
                     } else {
-                        let fallback_name = format!("{}-{:016x}", self.stage_key, self.nonce);
-                        let fallback_dir = harness_dir.inside(&fallback_name).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Fallback stage path is too long."))?;
+                        let fallback_dir = harness_dir.inside(&self.fallback_name).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Fallback stage path is too long."))?;
                         publish_new_tree(files, &fallback_dir, &self.files)?;
-                        (fallback_dir, fallback_name, false)
+                        (fallback_dir, self.fallback_name, false)
                     }
                 }
                 Err(PublishError::Refusal(err)) => return Err(err),
@@ -2088,7 +2099,6 @@ impl Work for StageGive {
             tree_hash: self.tree_hash,
             given_digest: self.given_digest,
             input_revision: self.input_revision,
-            nonce: self.nonce,
             verified_files: self.files.len(),
             gc_removed,
         })
@@ -2100,7 +2110,7 @@ impl Work for StageGive {
 /// Consume the resulting opaque [`VerifiedDelivery`] once in [`pin_delivery`].
 #[derive(Debug, PartialEq)]
 pub struct VerifyDelivery {
-    reservation_id: u64,
+    reservation_id: StageReservationId,
     gather: GatherGive,
     harness: HarnessId,
     scope_key: Sha256,
@@ -2110,7 +2120,6 @@ pub struct VerifyDelivery {
     stage_name: String,
     tree_hash: Sha256,
     expected_files: Vec<ExportFile>,
-    nonce: u64,
 }
 
 /// Opaque, single-use, unforgeable post-publish verification proof consumed by [`pin_delivery`].
@@ -2118,7 +2127,7 @@ pub struct VerifyDelivery {
 /// and redeemed once against its matching live reservation in `pending_mounts`.
 #[derive(Debug, PartialEq)]
 pub struct VerifiedDelivery {
-    reservation_id: u64,
+    reservation_id: StageReservationId,
     gathered: GatheredGive,
     harness: HarnessId,
     scope_key: Sha256,
@@ -2127,14 +2136,13 @@ pub struct VerifiedDelivery {
     stage_dir: Place,
     stage_name: String,
     tree_hash: Sha256,
-    nonce: u64,
 }
 impl VerifiedDelivery {
     pub fn stage_dir(&self) -> &Place {
         &self.stage_dir
     }
-    pub fn nonce(&self) -> u64 {
-        self.nonce
+    pub fn reservation_id(&self) -> StageReservationId {
+        self.reservation_id
     }
 }
 
@@ -2143,11 +2151,10 @@ pub fn verify_for_handoff(model: &Model, req: &GiveRequest, staged: &StagedGive,
     if plan.request != *req || staged.tree_hash != plan.tree_hash || staged.given_digest != plan.given_digest || staged.input_revision != plan.input_revision {
         return Err(Refusal::new(ErrorCode::Stale, "Staged delivery does not match the launch request or export plan."));
     }
-    let Some(pending) = model[Library].pending_mounts.get(&staged.nonce) else {
+    let Some(pending) = model[Library].pending_mounts.get(&staged.reservation_id) else {
         return Err(Refusal::new(ErrorCode::Stale, "Staging reservation is missing or was cancelled."));
     };
-    let matches_pending = pending.reservation_id == staged.reservation_id
-        && pending.harness == plan.harness
+    let matches_pending = pending.harness == plan.harness
         && pending.scope_key == plan.scope_key
         && pending.tree_hash == plan.tree_hash
         && pending.given_digest == plan.given_digest
@@ -2168,7 +2175,6 @@ pub fn verify_for_handoff(model: &Model, req: &GiveRequest, staged: &StagedGive,
         stage_name: staged.stage_name.clone(),
         tree_hash: staged.tree_hash,
         expected_files: plan.files.clone(),
-        nonce: staged.nonce,
     })
 }
 
@@ -2191,7 +2197,6 @@ impl Work for VerifyDelivery {
             stage_dir: self.stage_dir,
             stage_name: self.stage_name,
             tree_hash: self.tree_hash,
-            nonce: self.nonce,
         })
     }
 }
@@ -2506,12 +2511,11 @@ fn is_stage_dir_name(name: &str) -> bool {
 /// directory to the launching agent. NEVER sets `Loaded`.
 pub fn pin_delivery(cx: &mut Cx<'_>, agent: AgentId, req: &GiveRequest, given: Given, plan: ExportPlan, verified: VerifiedDelivery) -> Result<LaunchDelivery, Refusal> {
     // Validate the live reservation BEFORE removing anything so a stale/cancelled verification
-    // can never disrupt another launch's reservation even if the numeric nonce was reused.
-    let Some(pending) = cx.model[Library].pending_mounts.get(&verified.nonce) else {
+    // can never disturb another launch's reservation.
+    let Some(pending) = cx.model[Library].pending_mounts.get(&verified.reservation_id) else {
         return Err(Refusal::new(ErrorCode::Stale, "Staging reservation is missing, already consumed, or was cancelled."));
     };
-    let matches_pending = pending.reservation_id == verified.reservation_id
-        && pending.harness == verified.harness
+    let matches_pending = pending.harness == verified.harness
         && pending.scope_key == verified.scope_key
         && pending.tree_hash == verified.tree_hash
         && pending.given_digest == verified.given_digest
@@ -2521,7 +2525,7 @@ pub fn pin_delivery(cx: &mut Cx<'_>, agent: AgentId, req: &GiveRequest, given: G
         return Err(Refusal::new(ErrorCode::Stale, "Verified delivery does not match the active staging reservation."));
     }
     // Consume the proven matching reservation at most once.
-    cx.model[Library].pending_mounts.remove(&verified.nonce);
+    cx.model[Library].pending_mounts.remove(&verified.reservation_id);
 
     if given.request != *req || plan.request != *req {
         return Err(Refusal::new(ErrorCode::Stale, "Launch request does not match prepared delivery."));
@@ -2725,10 +2729,10 @@ pub(super) fn check(model: &Model) {
             }
         }
     }
-    // 4. Every PendingMount has a valid stage directory name and monotonic reservation_id.
+    // 4. Every PendingMount has a valid stage directory name and monotonic StageReservationId key.
     let max_seq = lib.give_reservation_seq.get(&()).copied().unwrap_or(0);
-    for (_, p) in lib.pending_mounts.iter() {
-        assert!(p.reservation_id > 0 && p.reservation_id <= max_seq, "invalid pending reservation_id: {} (max {})", p.reservation_id, max_seq);
+    for (id, p) in lib.pending_mounts.iter() {
+        assert!(id.0 > 0 && id.0 <= max_seq, "invalid pending reservation_id: {} (max {})", id.0, max_seq);
         assert!(is_stage_dir_name(&p.stage_name), "invalid pending stage_name: {}", p.stage_name);
         assert!(is_stage_dir_name(&p.fallback_name), "invalid pending fallback_name: {}", p.fallback_name);
     }

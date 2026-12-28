@@ -138,17 +138,18 @@ fn run_give_plan(desk: &Desk, req: &GiveRequest) -> Result<(Given, ExportPlan), 
     Ok((given, plan))
 }
 
-fn run_stage(desk: &mut Desk, plan: &ExportPlan, now: Wall, nonce: u64) -> Result<StagedGive, Refusal> {
+fn run_stage(desk: &mut Desk, plan: &ExportPlan, now: Wall) -> Result<StagedGive, Refusal> {
     let mut job_res = None;
     desk.does(|cx| {
-        job_res = Some(stage_for_launch(cx, plan, now, nonce));
+        job_res = Some(stage_for_launch(cx, plan, now));
     });
     let job = job_res.expect("stage job")?;
+    let reservation_id = job.reservation_id();
     let mut disk_files = files(desk).files();
     let mut out = TestOutside(&mut disk_files);
     let res = job.work(&mut out);
     if res.is_err() {
-        desk.does(|cx| release_stage(cx, nonce));
+        desk.does(|cx| release_stage(cx, reservation_id));
     }
     res
 }
@@ -160,13 +161,14 @@ fn run_verify(desk: &Desk, req: &GiveRequest, staged: &StagedGive, plan: &Export
     job.work(&mut out)
 }
 
-fn run_full_launch(desk: &mut Desk, agent: AgentId, req: &GiveRequest, now: Wall, nonce: u64) -> Result<LaunchDelivery, Refusal> {
+fn run_full_launch(desk: &mut Desk, agent: AgentId, req: &GiveRequest, now: Wall) -> Result<LaunchDelivery, Refusal> {
     let (given, plan) = run_give_plan(desk, req)?;
-    let staged = run_stage(desk, &plan, now, nonce)?;
+    let staged = run_stage(desk, &plan, now)?;
+    let reservation_id = staged.reservation_id();
     let verified = match run_verify(desk, req, &staged, &plan) {
         Ok(v) => v,
         Err(err) => {
-            desk.does(|cx| release_stage(cx, nonce));
+            desk.does(|cx| release_stage(cx, reservation_id));
             return Err(err);
         }
     };
@@ -988,9 +990,9 @@ fn trust_frontmatter_ledger_holds_nested_git_and_tamper_detection() {
     assert!(!agent_md.contains("hooks"), "agent-authored hooks leaked:\n{agent_md}");
 
     // Stage and verify all 5 harnesses touch ZERO user-owned harness folders!
-    for (idx, h) in ALL_HARNESSES.iter().enumerate() {
+    for h in ALL_HARNESSES.iter() {
         let (_, p) = run_give_plan(&desk, &req_for(h, Some(site), Some(SITE))).unwrap();
-        let staged = run_stage(&mut desk, &p, Wall::at(10_000), idx as u64 + 1).unwrap();
+        let staged = run_stage(&mut desk, &p, Wall::at(10_000)).unwrap();
         assert_eq!(staged.verified_files, p.files.len());
     }
     for p in &native_paths {
@@ -1007,7 +1009,7 @@ fn trust_frontmatter_ledger_holds_nested_git_and_tamper_detection() {
     // Restore asset, verify `pin_delivery` rejects if stored trust changes between verify and pin!
     disk.put(main_folder("skills/user-sk/scripts/run.sh"), "#!/bin/sh\necho ok\n");
     let (given_ok, plan_ok) = run_give_plan(&desk, &req).unwrap();
-    let staged_ok = run_stage(&mut desk, &plan_ok, Wall::at(20_000), 99).unwrap();
+    let staged_ok = run_stage(&mut desk, &plan_ok, Wall::at(20_000)).unwrap();
     let verified_ok = run_verify(&desk, &req, &staged_ok, &plan_ok).unwrap();
     desk.does(|cx| {
         cx.model[Library].skill_trust.remove(&skill_id("user-sk"));
@@ -1023,7 +1025,7 @@ fn trust_frontmatter_ledger_holds_nested_git_and_tamper_detection() {
     disk.put(tampered_file.path(), "TAMPERED BYTES");
     let mut disk_ref = files(&desk).files();
     assert_eq!(verify_staged_tree(&mut disk_ref, &staged_ok.stage_dir, &plan_ok.files).unwrap_err().code(), ErrorCode::Stale);
-    let fallback_staged = run_stage(&mut desk, &plan_ok, Wall::at(20_000), 777).unwrap();
+    let fallback_staged = run_stage(&mut desk, &plan_ok, Wall::at(20_000)).unwrap();
     assert_ne!(fallback_staged.stage_dir, staged_ok.stage_dir, "corrupted dir must trigger fallback without mutating in place");
     assert_eq!(disk.get(tampered_file.path()).as_deref(), Some(b"TAMPERED BYTES".as_slice()), "corrupted dir must not be mutated");
 
@@ -1079,7 +1081,7 @@ fn distinct_scopes_gc_protection_and_crash_grace() {
 
     // Launch & pin agent 1 on `r_site` at t = 0 (fake Disk writes timestamps starting at epoch 0).
     let t0 = Wall::at(0);
-    let del1 = run_full_launch(&mut desk, AgentId::here(1), &r_site, t0, 1).unwrap();
+    let del1 = run_full_launch(&mut desk, AgentId::here(1), &r_site, t0).unwrap();
     assert!(disk.get(del1.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_some());
 
     // Create an untracked staged dir (32-hex) and a leftover `.tmp-*` dir (simulate crash!).
@@ -1095,7 +1097,7 @@ fn distinct_scopes_gc_protection_and_crash_grace() {
     // - leftover `.tmp-*` (>= 1h) MUST be cleaned up!
     let t_3d = Wall::at(3 * 24 * 3600 * 1_000);
     let (_, plan_other) = run_give_plan(&desk, &r_other).unwrap();
-    let st_3d = run_stage(&mut desk, &plan_other, t_3d, 2).unwrap();
+    let st_3d = run_stage(&mut desk, &plan_other, t_3d).unwrap();
     assert_eq!(st_3d.gc_removed, 1, "only expired .tmp-* should be removed at 3 days");
     assert!(disk.get(del1.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_some(), "live mount removed!");
     assert!(disk.get(untracked_dir.inside("marker.txt").unwrap().path()).is_some(), "untracked dir removed before 7-day grace!");
@@ -1106,7 +1108,7 @@ fn distinct_scopes_gc_protection_and_crash_grace() {
     // - untracked dir (>= 7d) MUST be removed!
     let t_10d = Wall::at(10 * 24 * 3600 * 1_000);
     let (_, plan_wt) = run_give_plan(&desk, &r_wt).unwrap();
-    let st_10d = run_stage(&mut desk, &plan_wt, t_10d, 3).unwrap();
+    let st_10d = run_stage(&mut desk, &plan_wt, t_10d).unwrap();
     assert!(st_10d.gc_removed >= 1, "expired untracked dir should be removed after 7 days");
     assert!(disk.get(del1.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_some(), "live mount MUST survive past 7 days!");
     assert!(disk.get(untracked_dir.inside("marker.txt").unwrap().path()).is_none(), "expired untracked dir must be cleaned after 7 days");
@@ -1114,7 +1116,7 @@ fn distinct_scopes_gc_protection_and_crash_grace() {
     // Once agent 1 is forgotten, after > 7 days its old staged dir CAN be GC'd!
     desk.does(|cx| forget_session(cx, AgentId::here(1)));
     let t_20d = Wall::at(20 * 24 * 3600 * 1_000);
-    let st_20d = run_stage(&mut desk, &plan_wt, t_20d, 4).unwrap();
+    let st_20d = run_stage(&mut desk, &plan_wt, t_20d).unwrap();
     assert!(st_20d.gc_removed >= 1);
     assert!(disk.get(del1.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_none(), "unpinned dir should be GC'd after grace");
 
@@ -1122,7 +1124,7 @@ fn distinct_scopes_gc_protection_and_crash_grace() {
     let claude_root = data_dir(&desk).inside("v2/library-give/claude").unwrap();
     disk.link(claude_root.path(), "/tmp/evil");
     let (_, plan_cl) = run_give_plan(&desk, &r_claude).unwrap();
-    assert_eq!(run_stage(&mut desk, &plan_cl, t0, 5).unwrap_err().code(), ErrorCode::NotReadable, "symlink staging root must be refused");
+    assert_eq!(run_stage(&mut desk, &plan_cl, t0).unwrap_err().code(), ErrorCode::NotReadable, "symlink staging root must be refused");
 }
 
 // =========================================================================
@@ -1161,7 +1163,7 @@ fn loaded_requires_matching_agent_report_and_clears_on_exit() {
 
     // 3. Stage & pin launch for agent 1 -> STILL Configured (pinning alone NEVER marks Loaded!).
     let req = req_for("pi", Some(site), Some(SITE));
-    let del1 = run_full_launch(&mut desk, AgentId::here(1), &req, Wall::at(10_000), 1).unwrap();
+    let del1 = run_full_launch(&mut desk, AgentId::here(1), &req, Wall::at(10_000)).unwrap();
     assert_eq!(list_state(&mut desk, &mut user), ToolState::Configured);
     assert_eq!(list_state(&mut desk, &mut agent1), ToolState::Configured);
 
@@ -1182,7 +1184,7 @@ fn loaded_requires_matching_agent_report_and_clears_on_exit() {
 
     // 6. Second live tab in the same scope without report prevents window from claiming `Loaded`!
     let _agent2 = an_agent(&mut desk, 2, Some(site), &PI);
-    let del2 = run_full_launch(&mut desk, AgentId::here(2), &req, Wall::at(20_000), 2).unwrap();
+    let del2 = run_full_launch(&mut desk, AgentId::here(2), &req, Wall::at(20_000)).unwrap();
     assert_eq!(list_state(&mut desk, &mut user), ToolState::Configured, "unreported sibling tab must block Loaded");
     // Once agent 2 also reports matching digest -> Loaded again!
     desk.does(|cx| {
@@ -1267,13 +1269,15 @@ fn give_real_disk_permissions_symlinks_readback_and_gc() {
     let now_wall = Wall::at((now_secs as i64) * 1_000);
     let mut job = None;
     desk.does(|cx| {
-        job = Some(give::stage_for_launch_with_grace(cx, &plan, now_wall, 42, UNTRACKED_GRACE_SECS).unwrap());
+        job = Some(give::stage_for_launch_with_grace(cx, &plan, now_wall, UNTRACKED_GRACE_SECS).unwrap());
     });
+    let job = job.unwrap();
+    let job_id = job.reservation_id();
     let staged = {
         let mut out = TestOutside(&mut files);
-        job.unwrap().work(&mut out).unwrap()
+        job.work(&mut out).unwrap()
     };
-    desk.does(|cx| release_stage(cx, 42));
+    desk.does(|cx| release_stage(cx, job_id));
     assert_eq!(staged.verified_files, plan.files.len());
 
     // Check real POSIX permissions: dir 0o700, SKILL.md 0o600, scripts/run.sh 0o700!
@@ -1321,11 +1325,13 @@ fn give_real_disk_permissions_symlinks_readback_and_gc() {
         let codex_plan = export_given(&codex_given, &data_place, &codex_req).unwrap();
         let mut codex_job = None;
         desk.does(|cx| {
-            codex_job = Some(give::stage_for_launch_with_grace(cx, &codex_plan, now_wall, 43, UNTRACKED_GRACE_SECS).unwrap());
+            codex_job = Some(give::stage_for_launch_with_grace(cx, &codex_plan, now_wall, UNTRACKED_GRACE_SECS).unwrap());
         });
+        let codex_job = codex_job.unwrap();
+        let codex_id = codex_job.reservation_id();
         let mut out = TestOutside(&mut files);
-        assert_eq!(codex_job.unwrap().work(&mut out).unwrap_err().code(), ErrorCode::NotReadable);
-        desk.does(|cx| release_stage(cx, 43));
+        assert_eq!(codex_job.work(&mut out).unwrap_err().code(), ErrorCode::NotReadable);
+        desk.does(|cx| release_stage(cx, codex_id));
     }
 
     // Real GC cleans an expired untracked dir while preserving the newly staged dir!
@@ -1335,13 +1341,15 @@ fn give_real_disk_permissions_symlinks_readback_and_gc() {
     let future_wall = Wall::at(((now_secs + 120) as i64) * 1_000);
     let mut gc_job = None;
     desk.does(|cx| {
-        gc_job = Some(give::stage_for_launch_with_grace(cx, &plan, future_wall, 44, 1).unwrap());
+        gc_job = Some(give::stage_for_launch_with_grace(cx, &plan, future_wall, 1).unwrap());
     });
+    let gc_job = gc_job.unwrap();
+    let gc_id = gc_job.reservation_id();
     let gc_res = {
         let mut out = TestOutside(&mut files);
-        gc_job.unwrap().work(&mut out).unwrap()
+        gc_job.work(&mut out).unwrap()
     };
-    desk.does(|cx| release_stage(cx, 44));
+    desk.does(|cx| release_stage(cx, gc_id));
     assert!(gc_res.gc_removed >= 1);
     assert!(!stale_dir.exists(), "expired real untracked dir should have been removed");
     assert!(staged.stage_dir.path().exists(), "current staged dir must be preserved");
@@ -1375,7 +1383,7 @@ fn r1_1_request_and_handoff_stale_binding() {
 
     // 2. Gather + resolve + stage, then mutate source SKILL.md on disk BEFORE verify+pin -> MUST refuse `Stale`!
     let (given1, plan) = run_give_plan(&desk, &req).unwrap();
-    let staged1 = run_stage(&mut desk, &plan, Wall::at(10_000), 1).unwrap();
+    let staged1 = run_stage(&mut desk, &plan, Wall::at(10_000)).unwrap();
     disk.put(skill_file("alpha"), a_skill("alpha", "description: edited after gather\n"));
     let verified1 = run_verify(&desk, &req, &staged1, &plan).unwrap();
     let mut pin_after_edit = Ok(());
@@ -1386,7 +1394,7 @@ fn r1_1_request_and_handoff_stale_binding() {
 
     // 3. Gather + resolve + stage + verify cleanly, then mutate folders/model before `pin_delivery` -> MUST refuse `Stale`!
     let (given2, plan2) = run_give_plan(&desk, &req).unwrap();
-    let staged2 = run_stage(&mut desk, &plan2, Wall::at(20_000), 2).unwrap();
+    let staged2 = run_stage(&mut desk, &plan2, Wall::at(20_000)).unwrap();
     let verified2 = run_verify(&desk, &req, &staged2, &plan2).unwrap();
     desk.does(|cx| {
         let mut next = all_five_folders();
@@ -1401,7 +1409,7 @@ fn r1_1_request_and_handoff_stale_binding() {
 
     // 4. `pin_delivery` with mismatched `req` (different model/args than `given`) -> MUST refuse `Stale`!
     let (given3, plan3) = run_give_plan(&desk, &req).unwrap();
-    let staged3 = run_stage(&mut desk, &plan3, Wall::at(30_000), 3).unwrap();
+    let staged3 = run_stage(&mut desk, &plan3, Wall::at(30_000)).unwrap();
     let verified3 = run_verify(&desk, &req, &staged3, &plan3).unwrap();
     let mut pin_mismatch = Ok(());
     desk.does(|cx| {
@@ -1449,7 +1457,7 @@ fn r1_3_gc_reuse_race_and_backdated_mtime() {
     let r_other = req_for("pi", Some(other), Some(OTHER));
 
     // Stage & pin `r_site` at t = 0, then forget agent 1 so its dir sits untracked past the 7-day grace window.
-    let del1 = run_full_launch(&mut desk, AgentId::here(1), &r_site, Wall::at(0), 1).unwrap();
+    let del1 = run_full_launch(&mut desk, AgentId::here(1), &r_site, Wall::at(0)).unwrap();
     desk.does(|cx| forget_session(cx, AgentId::here(1)));
 
     // At t = 10 days (> 7d grace):
@@ -1463,18 +1471,20 @@ fn r1_3_gc_reuse_race_and_backdated_mtime() {
     // Prepare B's GC job BEFORE A stages (worst-case concurrent worker queue!), then A reuses at t_10d, then B runs GC at t_10d.
     let mut job_b = None;
     desk.does(|cx| {
-        job_b = Some(stage_for_launch(cx, &plan_b, t_10d, 20).unwrap());
+        job_b = Some(stage_for_launch(cx, &plan_b, t_10d).unwrap());
     });
-    let staged_a = run_stage(&mut desk, &plan_a, t_10d, 10).unwrap();
+    let job_b = job_b.unwrap();
+    let id_b = job_b.reservation_id();
+    let staged_a = run_stage(&mut desk, &plan_a, t_10d).unwrap();
     assert_eq!(staged_a.stage_dir, del1.stage_dir, "A reused existing verified dir");
 
     // Now B runs its already-queued GC worker!
     let mut disk_files = files(&desk).files();
     let mut out = TestOutside(&mut disk_files);
-    let _staged_b = job_b.unwrap().work(&mut out).unwrap();
+    let _staged_b = job_b.work(&mut out).unwrap();
     desk.does(|cx| {
-        release_stage(cx, 10);
-        release_stage(cx, 20);
+        release_stage(cx, staged_a.reservation_id());
+        release_stage(cx, id_b);
     });
 
     assert!(disk.get(staged_a.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_some(), "concurrent GC deleted A's freshly reused staged directory!");
@@ -1555,7 +1565,7 @@ fn r1_7_disabled_stays_configured_and_content_edit_invalidates_loaded() {
 
     let _agent1 = an_agent(&mut desk, 1, Some(site), &PI);
     let req = req_for("pi", Some(site), Some(SITE));
-    let del1 = run_full_launch(&mut desk, AgentId::here(1), &req, Wall::at(10_000), 1).unwrap();
+    let del1 = run_full_launch(&mut desk, AgentId::here(1), &req, Wall::at(10_000)).unwrap();
     desk.does(|cx| {
         note_loaded(cx, AgentId::here(1), del1.delivery_digest).unwrap();
     });
@@ -1588,7 +1598,7 @@ fn r1_8_staging_uses_batched_new_folder_single_sync() {
     assert!(plan.files.len() >= 6, "expected multi-file delivery, got {}", plan.files.len());
 
     let _ = disk.syncs();
-    let _staged = run_stage(&mut desk, &plan, Wall::at(10_000), 1).unwrap();
+    let _staged = run_stage(&mut desk, &plan, Wall::at(10_000)).unwrap();
     let kept_delta = disk.syncs().into_iter().filter(|s| matches!(s, deckhand_files::acts::Sync::Kept)).count();
     assert!(kept_delta <= 1, "batched NewFolder staging must issue at most 1 Sync::Kept for {} files, issued {kept_delta}", plan.files.len());
 }
@@ -1681,7 +1691,7 @@ fn r1_6_chats_override_and_isolation() {
 
     // Loaded report for a chat session applies ONLY to `ToolPlace::Chats`, NEVER to `ToolPlace::Default`!
     let _agent = an_agent(&mut desk, 1, None, &PI);
-    let del = run_full_launch(&mut desk, AgentId::here(1), &req_chat, Wall::at(10_000), 1).unwrap();
+    let del = run_full_launch(&mut desk, AgentId::here(1), &req_chat, Wall::at(10_000)).unwrap();
     desk.does(|cx| {
         note_loaded(cx, AgentId::here(1), del.delivery_digest).unwrap();
     });
@@ -1723,7 +1733,7 @@ fn r1_11_competing_publish_race_and_trusted_root_aliases() {
     steps.meanwhile(1, move || {
         disk_racer.put(competing_dir.inside("skills/race-sk/SKILL.md").unwrap().path(), "COMPETING PUBLISHER BYTES");
     });
-    let staged_fallback = run_stage(&mut desk, &plan, Wall::at(10_000), 101).unwrap();
+    let staged_fallback = run_stage(&mut desk, &plan, Wall::at(10_000)).unwrap();
     assert!(steps.all_happened(), "competing publish hook must have fired mid-make");
     assert_ne!(staged_fallback.stage_dir, plan.stage_dir, "corrupt competing publish must trigger unique fallback stage_dir");
     assert_eq!(disk.get(plan.stage_dir.inside("skills/race-sk/SKILL.md").unwrap().path()).as_deref(), Some(b"COMPETING PUBLISHER BYTES".as_slice()), "competing dir must not be mutated in place");
@@ -1743,7 +1753,7 @@ fn r1_11_competing_publish_race_and_trusted_root_aliases() {
             disk_racer2.put(at.path(), f.bytes.as_ref());
         }
     });
-    let staged_reused = run_stage(&mut desk, &plan_pi, Wall::at(10_000), 102).unwrap();
+    let staged_reused = run_stage(&mut desk, &plan_pi, Wall::at(10_000)).unwrap();
     assert!(steps.all_happened(), "identical competing publish hook must have fired mid-make");
     assert_eq!(staged_reused.stage_dir, plan_pi.stage_dir, "identical verified competing publish should reuse requested_dir");
 
@@ -1759,14 +1769,14 @@ fn r1_11_competing_publish_race_and_trusted_root_aliases() {
     });
     let (given_alias, plan_alias) = run_give_plan(&desk, &req_for("codex", Some(site), Some(SITE))).unwrap();
     assert!(given_alias.skills.iter().any(|s| s.name == "aliased-sk"), "symlinked trusted skills root should be allowed");
-    let staged_alias = run_stage(&mut desk, &plan_alias, Wall::at(20_000), 103).unwrap();
+    let staged_alias = run_stage(&mut desk, &plan_alias, Wall::at(20_000)).unwrap();
     assert_eq!(staged_alias.verified_files, plan_alias.files.len());
 
     // Inner symlink inside `v2/library-give/copilot` MUST still be refused!
     let copilot_root = data_dir(&desk).inside("v2/library-give/copilot").unwrap();
     disk.link(copilot_root.path(), "/tmp/evil-copilot");
     let (_, plan_cop) = run_give_plan(&desk, &req_for("copilot", Some(site), Some(SITE))).unwrap();
-    assert_eq!(run_stage(&mut desk, &plan_cop, Wall::at(20_000), 104).unwrap_err().code(), ErrorCode::NotReadable);
+    assert_eq!(run_stage(&mut desk, &plan_cop, Wall::at(20_000)).unwrap_err().code(), ErrorCode::NotReadable);
 }
 
 #[test]
@@ -1780,7 +1790,7 @@ fn handoff_refuses_late_restrictive_override_and_post_stage_tamper() {
     let req = req_for("pi", Some(site), Some(SITE));
     let (given, plan) = run_give_plan(&desk, &req).unwrap();
     assert_eq!(given.profiles.iter().find(|p| p.role == "helper").unwrap().mode, "writer");
-    let staged = run_stage(&mut desk, &plan, Wall::at(10_000), 1).unwrap();
+    let staged = run_stage(&mut desk, &plan, Wall::at(10_000)).unwrap();
 
     // Now create a restrictive project override on disk AFTER staging finished, BEFORE handoff!
     disk.put(format!("{SITE}/.deckhand/agents/helper.md"), "---\ndescription: Late restrictive project override\nmode: read-only\n---\nRead-only override.\n");
@@ -1800,11 +1810,11 @@ fn handoff_refuses_late_restrictive_override_and_post_stage_tamper() {
     disk2.put(main_folder("instructions/agents/helper.md"), "---\ndescription: Global writer helper\nmode: writer\n---\nGlobal writer body.\n");
     let req2 = req_for("pi", Some(site2), Some(SITE));
     let (_, plan2) = run_give_plan(&desk2, &req2).unwrap();
-    let staged2 = run_stage(&mut desk2, &plan2, Wall::at(10_000), 2).unwrap();
+    let staged2 = run_stage(&mut desk2, &plan2, Wall::at(10_000)).unwrap();
     let staged_prof = staged2.stage_dir.inside("agents/helper.md").unwrap();
     disk2.put(staged_prof.path(), "TAMPERED POST-STAGE BYTES\n");
     assert_eq!(run_verify(&desk2, &req2, &staged2, &plan2).unwrap_err().code(), ErrorCode::Stale, "post-stage staged file tamper must be refused by VerifyDelivery");
-    desk2.does(|cx| release_stage(cx, 2));
+    desk2.does(|cx| release_stage(cx, staged2.reservation_id()));
 }
 
 #[test]
@@ -1818,7 +1828,7 @@ fn lease_refreshes_monotonically_on_reuse_fails_closed_and_skips_corrupt_gc() {
     let day = |d: i64| Wall::at(d * 24 * 3600 * 1_000);
 
     // Day 0: stage & pin `r_site`, then forget agent 1 so its dir sits unpinned.
-    let del1 = run_full_launch(&mut desk, AgentId::here(1), &r_site, day(0), 1).unwrap();
+    let del1 = run_full_launch(&mut desk, AgentId::here(1), &r_site, day(0)).unwrap();
     desk.does(|cx| forget_session(cx, AgentId::here(1)));
     let harness_root = data_dir(&desk).inside("v2/library-give/pi").unwrap();
     let stage_name = del1.stage_dir.path().file_name().unwrap().to_string_lossy().into_owned();
@@ -1826,33 +1836,33 @@ fn lease_refreshes_monotonically_on_reuse_fails_closed_and_skips_corrupt_gc() {
 
     // Day 10: reuse `r_site` -> lease written with day 10 timestamp.
     let (_, plan_site) = run_give_plan(&desk, &r_site).unwrap();
-    let st_10 = run_stage(&mut desk, &plan_site, day(10), 2).unwrap();
+    let st_10 = run_stage(&mut desk, &plan_site, day(10)).unwrap();
     assert_eq!(st_10.stage_dir, del1.stage_dir);
     assert_eq!(disk.get(lease_file.path()).as_deref(), Some(format!("{}\n", 10 * 86_400).as_bytes()));
-    desk.does(|cx| release_stage(cx, 2));
+    desk.does(|cx| release_stage(cx, st_10.reservation_id()));
 
     // Day 13 (only 3 days later, inside the old grace/2 window): reuse `r_site` ->
     // lease MUST refresh monotonically to day 13!
-    let st_13 = run_stage(&mut desk, &plan_site, day(13), 3).unwrap();
+    let st_13 = run_stage(&mut desk, &plan_site, day(13)).unwrap();
     assert_eq!(st_13.stage_dir, del1.stage_dir);
     assert_eq!(disk.get(lease_file.path()).as_deref(), Some(format!("{}\n", 13 * 86_400).as_bytes()));
-    desk.does(|cx| release_stage(cx, 3));
+    desk.does(|cx| release_stage(cx, st_13.reservation_id()));
 
     // Day 17 (4 days after day-13 reuse; would have been >= 7 days from day 10!):
     // GC MUST preserve `del1.stage_dir`!
     let (_, plan_other) = run_give_plan(&desk, &r_other).unwrap();
-    let st_17 = run_stage(&mut desk, &plan_other, day(17), 4).unwrap();
-    desk.does(|cx| release_stage(cx, 4));
+    let st_17 = run_stage(&mut desk, &plan_other, day(17)).unwrap();
+    desk.does(|cx| release_stage(cx, st_17.reservation_id()));
     assert!(disk.get(del1.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_some(), "day-13 lease refresh must protect dir from day-17 GC");
 
     // Day 20 (7 days after day-13 reuse): GC MUST now clean `del1.stage_dir`!
-    let _st_20 = run_stage(&mut desk, &plan_other, day(20), 5).unwrap();
-    desk.does(|cx| release_stage(cx, 5));
+    let st_20 = run_stage(&mut desk, &plan_other, day(20)).unwrap();
+    desk.does(|cx| release_stage(cx, st_20.reservation_id()));
     assert!(disk.get(del1.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_none(), "dir should be GC'd 7 days after day-13 lease");
 
     // Failed `save_private` on reuse (read-only harness root) MUST fail closed (`NotReadable`)!
     disk.mode(harness_root.path(), 0o500);
-    assert_eq!(run_stage(&mut desk, &plan_other, day(25), 6).unwrap_err().code(), ErrorCode::NotReadable, "failed save_private on lease refresh must fail closed");
+    assert_eq!(run_stage(&mut desk, &plan_other, day(25)).unwrap_err().code(), ErrorCode::NotReadable, "failed save_private on lease refresh must fail closed");
     disk.mode(harness_root.path(), 0o700);
 
     // Unsafe symlinked lease file on reuse MUST also fail closed (`NotReadable`)!
@@ -1860,7 +1870,7 @@ fn lease_refreshes_monotonically_on_reuse_fails_closed_and_skips_corrupt_gc() {
     let other_lease = harness_root.inside(&format!(".lease-{other_stage_name}")).unwrap();
     disk.delete(other_lease.path());
     disk.link(other_lease.path(), "/tmp/evil-lease-target");
-    assert_eq!(run_stage(&mut desk, &plan_other, day(26), 7).unwrap_err().code(), ErrorCode::NotReadable, "unsafe/symlinked lease file on reuse must fail closed");
+    assert_eq!(run_stage(&mut desk, &plan_other, day(26)).unwrap_err().code(), ErrorCode::NotReadable, "unsafe/symlinked lease file on reuse must fail closed");
 
     // Corrupt/uncertain lease file MUST cause GC to skip deleting the stage directory!
     let corrupt_name = "fedcba9876543210fedcba9876543210";
@@ -1868,8 +1878,8 @@ fn lease_refreshes_monotonically_on_reuse_fails_closed_and_skips_corrupt_gc() {
     let corrupt_lease = harness_root.inside(&format!(".lease-{corrupt_name}")).unwrap();
     disk.put(corrupt_dir.inside("marker.txt").unwrap().path(), "keep-when-uncertain");
     disk.put(corrupt_lease.path(), "not-a-timestamp\n");
-    let _st_30 = run_stage(&mut desk, &plan_site, day(30), 8).unwrap();
-    desk.does(|cx| release_stage(cx, 8));
+    let st_30 = run_stage(&mut desk, &plan_site, day(30)).unwrap();
+    desk.does(|cx| release_stage(cx, st_30.reservation_id()));
     assert_eq!(disk.get(corrupt_dir.inside("marker.txt").unwrap().path()).as_deref(), Some(b"keep-when-uncertain".as_slice()), "GC must skip staged dir whose lease cannot be parsed");
 }
 
@@ -1884,13 +1894,13 @@ fn trusted_1_5_mib_companion_asset_succeeds_and_catches_post_stage_tamper() {
     trust_skill_dir(&mut desk, "big-asset-sk");
 
     let req = req_for("claude", Some(site), Some(SITE));
-    let del = run_full_launch(&mut desk, AgentId::here(1), &req, Wall::at(10_000), 1).unwrap();
+    let del = run_full_launch(&mut desk, AgentId::here(1), &req, Wall::at(10_000)).unwrap();
     let staged_bin = del.stage_dir.inside("skills/big-asset-sk/assets/weights.bin").unwrap();
     assert_eq!(disk.get(staged_bin.path()).map(|b| b.len()), Some(1_572_864), "1.5 MiB trusted companion asset must stage and verify cleanly");
 
     // Mutate 1 byte of the 1.5 MiB source asset between stage and verify_for_handoff -> MUST refuse `Stale`!
     let (given2, plan2) = run_give_plan(&desk, &req).unwrap();
-    let staged2 = run_stage(&mut desk, &plan2, Wall::at(20_000), 2).unwrap();
+    let staged2 = run_stage(&mut desk, &plan2, Wall::at(20_000)).unwrap();
     payload[1_200_000] ^= 0xFF;
     disk.put(main_folder("skills/big-asset-sk/assets/weights.bin"), payload.as_slice());
     let verified2 = run_verify(&desk, &req, &staged2, &plan2).unwrap();
@@ -2016,7 +2026,24 @@ fn gated_delivery_marks_loaded_only_for_emitted_tools_and_bound_digest() {
     assert_ne!(d_base, d_ids_only, "mutating ONLY emitted_tools with fixed given.digest + tree_hash must change delivery_digest");
     assert_ne!(d_tree_only, d_ids_only);
 
-    let del1 = run_full_launch(&mut desk, AgentId::here(1), &req_disabled, Wall::at(10_000), 1).unwrap();
+    // Same-cardinality AND same-byte-length ID replacement (kills count-only and length-only digest mutants):
+    let ids_same_card_same_len = BTreeSet::from([line("skill:bravo")]);
+    assert_eq!(ids_same_card_same_len.len(), plan_disabled.emitted_tools.len());
+    assert_eq!("skill:bravo".len(), "skill:alpha".len());
+    let d_same_card = give::compute_delivery_digest(fixed_given, tree_a, &ids_same_card_same_len);
+    assert_ne!(d_base, d_same_card, "replacing one tool ID at fixed cardinality and byte length must change delivery_digest");
+
+    // Same-cardinality AND same concatenated bytes across boundary (kills per-ID length-prefix removal mutant):
+    let ids_split_a = BTreeSet::from([line("a"), line("bc")]);
+    let ids_split_b = BTreeSet::from([line("ab"), line("c")]);
+    assert_eq!(ids_split_a.len(), ids_split_b.len());
+    assert_ne!(
+        give::compute_delivery_digest(fixed_given, tree_a, &ids_split_a),
+        give::compute_delivery_digest(fixed_given, tree_a, &ids_split_b),
+        "per-ID length prefixing must separate identical concatenations at fixed cardinality"
+    );
+
+    let del1 = run_full_launch(&mut desk, AgentId::here(1), &req_disabled, Wall::at(10_000)).unwrap();
     assert!(del1.emitted_tools.contains(&line("skill:alpha")), "skill:alpha was emitted");
     assert!(!del1.emitted_tools.contains(&line("subagent:worker")), "subagent:worker was gated out by -c agents.enabled=false");
     assert_eq!(del1.delivery_digest, plan_disabled.delivery_digest);
@@ -2047,7 +2074,7 @@ fn gated_delivery_marks_loaded_only_for_emitted_tools_and_bound_digest() {
     let _agent2 = an_agent(&mut desk, 2, Some(site), &codex_is);
     let mut req_old = req_for("codex", Some(site), Some(SITE));
     req_old.codex_version = Some(Release::parse("0.162.9").unwrap());
-    let del2 = run_full_launch(&mut desk, AgentId::here(2), &req_old, Wall::at(20_000), 2).unwrap();
+    let del2 = run_full_launch(&mut desk, AgentId::here(2), &req_old, Wall::at(20_000)).unwrap();
     assert!(del2.emitted_tools.contains(&line("skill:alpha")));
     assert!(!del2.emitted_tools.contains(&line("subagent:worker")));
     desk.does(|cx| {
@@ -2169,9 +2196,11 @@ fn verified_delivery_requires_live_matching_reservation_and_never_clobbers_other
 
     // 1. Cancelled reservation cannot be pinned after `release_stage`.
     let (given1, plan1) = run_give_plan(&desk, &req).unwrap();
-    let staged1 = run_stage(&mut desk, &plan1, Wall::at(10_000), 1).unwrap();
+    let staged1 = run_stage(&mut desk, &plan1, Wall::at(10_000)).unwrap();
+    let id1 = staged1.reservation_id();
     let verified1 = run_verify(&desk, &req, &staged1, &plan1).unwrap();
-    desk.does(|cx| release_stage(cx, 1));
+    assert_eq!(verified1.reservation_id(), id1);
+    desk.does(|cx| release_stage(cx, id1));
     let mut res1 = Ok(());
     desk.does(|cx| {
         res1 = pin_delivery(cx, AgentId::here(1), &req, given1.clone(), plan1.clone(), verified1).map(|_| ());
@@ -2179,36 +2208,46 @@ fn verified_delivery_requires_live_matching_reservation_and_never_clobbers_other
     assert_eq!(res1.unwrap_err().code(), ErrorCode::Stale, "pin_delivery must refuse after reservation was cancelled");
     assert!(desk.model()[Library].live_mounts.is_empty());
 
-    // 2. Stale verification from a cancelled launch reusing the SAME nonce MUST refuse
-    //    WITHOUT disrupting the active launch's reservation!
+    // 2. Late duplicate `release_stage(id_a)` AND stale `pin_delivery(verified_a)` from cancelled
+    //    launch A MUST NOT disturb successor launch B's live reservation!
     let (given_a, plan_a) = run_give_plan(&desk, &req).unwrap();
-    let staged_a = run_stage(&mut desk, &plan_a, Wall::at(20_000), 7).unwrap();
+    let staged_a = run_stage(&mut desk, &plan_a, Wall::at(20_000)).unwrap();
+    let id_a = staged_a.reservation_id();
     let verified_a = run_verify(&desk, &req, &staged_a, &plan_a).unwrap();
-    desk.does(|cx| release_stage(cx, 7));
+    desk.does(|cx| release_stage(cx, id_a));
 
-    // Launch B starts with the SAME nonce=7 and identical plan!
     let (given_b, plan_b) = run_give_plan(&desk, &req).unwrap();
-    let staged_b = run_stage(&mut desk, &plan_b, Wall::at(30_000), 7).unwrap();
+    let staged_b = run_stage(&mut desk, &plan_b, Wall::at(30_000)).unwrap();
+    let id_b = staged_b.reservation_id();
+    assert!(id_b > id_a, "writer-minted StageReservationId must be strictly monotone");
     let verified_b = run_verify(&desk, &req, &staged_b, &plan_b).unwrap();
+    assert!(desk.model()[Library].pending_mounts.get(&id_b).is_some());
 
+    // Late duplicate cleanup of cancelled launch A must NOT cancel successor B!
+    desk.does(|cx| release_stage(cx, id_a));
+    assert!(desk.model()[Library].pending_mounts.get(&id_b).is_some(), "late release_stage(id_a) must NOT disturb successor launch B");
+
+    // Stale pin of cancelled launch A must refuse without disturbing B!
     let mut stale_res = Ok(());
     desk.does(|cx| {
         stale_res = pin_delivery(cx, AgentId::here(1), &req, given_a.clone(), plan_a.clone(), verified_a).map(|_| ());
     });
-    assert_eq!(stale_res.unwrap_err().code(), ErrorCode::Stale, "stale verification from earlier cancelled launch must be refused even on same nonce");
-    assert!(desk.model()[Library].pending_mounts.get(&7).is_some(), "refused stale pin must NOT remove active launch B's reservation");
+    assert_eq!(stale_res.unwrap_err().code(), ErrorCode::Stale, "stale verification from cancelled launch A must be refused");
+    assert!(desk.model()[Library].pending_mounts.get(&id_b).is_some(), "refused stale pin must NOT remove successor launch B's reservation");
 
     // Launch B's own verification MUST still pin cleanly!
     let mut b_res = Ok(());
     desk.does(|cx| {
         b_res = pin_delivery(cx, AgentId::here(2), &req, given_b.clone(), plan_b.clone(), verified_b).map(|_| ());
     });
-    assert!(b_res.is_ok(), "active launch B must still pin cleanly after stale A was refused");
-    assert!(desk.model()[Library].pending_mounts.get(&7).is_none(), "successful pin must consume reservation");
+    assert!(b_res.is_ok(), "successor launch B must still pin cleanly after stale A release and pin");
+    assert!(desk.model()[Library].pending_mounts.get(&id_b).is_none(), "successful pin must consume reservation");
 
-    // 3. Running `verify_for_handoff` twice for one reservation: first pin consumes it, second MUST refuse!
+    // 3. Running `verify_for_handoff` twice for one reservation: first pin consumes it, second MUST refuse,
+    //    and late `release_stage(id_c)` after consumption is a harmless no-op.
     let (given_c, plan_c) = run_give_plan(&desk, &req).unwrap();
-    let staged_c = run_stage(&mut desk, &plan_c, Wall::at(40_000), 8).unwrap();
+    let staged_c = run_stage(&mut desk, &plan_c, Wall::at(40_000)).unwrap();
+    let id_c = staged_c.reservation_id();
     let v_c1 = run_verify(&desk, &req, &staged_c, &plan_c).unwrap();
     let v_c2 = run_verify(&desk, &req, &staged_c, &plan_c).unwrap();
     let mut c1_res = Ok(());
@@ -2216,9 +2255,41 @@ fn verified_delivery_requires_live_matching_reservation_and_never_clobbers_other
     desk.does(|cx| {
         c1_res = pin_delivery(cx, AgentId::here(3), &req, given_c.clone(), plan_c.clone(), v_c1).map(|_| ());
         c2_res = pin_delivery(cx, AgentId::here(4), &req, given_c.clone(), plan_c.clone(), v_c2).map(|_| ());
+        release_stage(cx, id_c);
     });
     assert!(c1_res.is_ok());
     assert_eq!(c2_res.unwrap_err().code(), ErrorCode::Stale, "second pin using the same consumed reservation must refuse");
+
+    // 4. Restart-safe fallback disk naming: corrupt primary dir, publish fallback #1, simulate core
+    //    restart resetting Live state (`give_reservation_seq = 0`), then publish fallback #2 ->
+    //    must succeed on the very first post-restart attempt with a distinct valid fallback dir!
+    let tampered = plan_a.stage_dir.inside("skills/alpha/SKILL.md").unwrap();
+    disk.put(tampered.path(), "CORRUPTED PRIMARY\n");
+    let fb1 = run_stage(&mut desk, &plan_a, Wall::at(45_000)).unwrap();
+    assert_ne!(fb1.stage_dir, plan_a.stage_dir);
+    desk.does(|cx| {
+        cx.model[Library].pending_mounts.remove(&fb1.reservation_id());
+        cx.model[Library].give_reservation_seq.insert((), 0);
+    });
+    let fb2 = run_stage(&mut desk, &plan_a, Wall::at(46_000)).unwrap();
+    assert_ne!(fb2.stage_dir, plan_a.stage_dir);
+    assert_ne!(fb2.stage_dir, fb1.stage_dir, "post-restart fallback must use a fresh unique disk name");
+    desk.does(|cx| release_stage(cx, fb2.reservation_id()));
+
+    // 5. Checked sequence exhaustion (`u64::MAX`): MUST refuse `NotNow` without reusing IDs or
+    //    disturbing any active reservation!
+    let live_staged = run_stage(&mut desk, &plan_b, Wall::at(48_000)).unwrap();
+    let id_live = live_staged.reservation_id();
+    let mut exhaust_res = Ok(());
+    desk.does(|cx| {
+        cx.model[Library].give_reservation_seq.insert((), u64::MAX);
+        exhaust_res = stage_for_launch(cx, &plan_b, Wall::at(50_000)).map(|_| ());
+    });
+    assert_eq!(exhaust_res.unwrap_err().code(), ErrorCode::NotNow, "sequence exhaustion at u64::MAX must refuse NotNow instead of saturating/reusing");
+    assert_eq!(desk.model()[Library].give_reservation_seq.get(&()), Some(&u64::MAX));
+    assert!(desk.model()[Library].pending_mounts.get(&id_live).is_some(), "exhaustion refusal must leave active reservations untouched");
+    assert_eq!(desk.model()[Library].pending_mounts.iter().count(), 1);
+    desk.does(|cx| release_stage(cx, id_live));
 }
 
 #[test]
@@ -2230,7 +2301,7 @@ fn concurrent_lease_refresh_never_regresses_and_fails_closed_on_persistent_confl
     let day = |d: i64| Wall::at(d * 24 * 3600 * 1_000);
 
     // Publish at day 0 and seed lease at day 5.
-    let del0 = run_full_launch(&mut desk, AgentId::here(1), &req, day(0), 1).unwrap();
+    let del0 = run_full_launch(&mut desk, AgentId::here(1), &req, day(0)).unwrap();
     desk.does(|cx| forget_session(cx, AgentId::here(1)));
     let harness_root = data_dir(&desk).inside("v2/library-give/pi").unwrap();
     let stage_name = del0.stage_dir.path().file_name().unwrap().to_string_lossy().into_owned();
@@ -2242,8 +2313,10 @@ fn concurrent_lease_refresh_never_regresses_and_fails_closed_on_persistent_confl
     let (_, plan) = run_give_plan(&desk, &req).unwrap();
     let mut job_a = None;
     desk.does(|cx| {
-        job_a = Some(stage_for_launch(cx, &plan, day(10), 2).unwrap());
+        job_a = Some(stage_for_launch(cx, &plan, day(10)).unwrap());
     });
+    let job_a = job_a.unwrap();
+    let id_a = job_a.reservation_id();
     let disk_b = disk.clone();
     let lease_b = lease_file.clone();
     let mut injected = false;
@@ -2261,9 +2334,9 @@ fn concurrent_lease_refresh_never_regresses_and_fails_closed_on_persistent_confl
             on_save: None,
         };
         let mut out = TestOutside(&mut raced);
-        job_a.unwrap().work(&mut out).unwrap();
+        job_a.work(&mut out).unwrap();
     }
-    desk.does(|cx| release_stage(cx, 2));
+    desk.does(|cx| release_stage(cx, id_a));
     assert_eq!(disk.get(lease_file.path()).as_deref(), Some(format!("{}\n", 13 * 86_400).as_bytes()), "older worker A must NEVER regress concurrent newer worker B's day-13 lease back to day 10");
 
     // Persistent conflict on every `save_private` attempt (concurrent writer bumps 6 -> 7 -> 8 < 10)
@@ -2271,8 +2344,10 @@ fn concurrent_lease_refresh_never_regresses_and_fails_closed_on_persistent_confl
     disk.put(lease_file.path(), format!("{}\n", 5 * 86_400));
     let mut job_conflict = None;
     desk.does(|cx| {
-        job_conflict = Some(stage_for_launch(cx, &plan, day(10), 3).unwrap());
+        job_conflict = Some(stage_for_launch(cx, &plan, day(10)).unwrap());
     });
+    let job_conflict = job_conflict.unwrap();
+    let id_conflict = job_conflict.reservation_id();
     let disk_c = disk.clone();
     let lease_c = lease_file.clone();
     let mut bumped = 6u64;
@@ -2288,9 +2363,9 @@ fn concurrent_lease_refresh_never_regresses_and_fails_closed_on_persistent_confl
             })),
         };
         let mut out = TestOutside(&mut raced);
-        job_conflict.unwrap().work(&mut out)
+        job_conflict.work(&mut out)
     };
-    desk.does(|cx| release_stage(cx, 3));
+    desk.does(|cx| release_stage(cx, id_conflict));
     assert_eq!(conflict_res.unwrap_err().code(), ErrorCode::NotReadable, "persistent CAS conflict on lease refresh must fail closed");
 }
 

@@ -55,8 +55,8 @@ use crate::{
 };
 pub use give::{
     ExportFile, ExportPlan, GatherGive, GatheredGive, GiveRequest, GiveScope, Given, GivenInstructions, GivenProfile, GivenPrompt, GivenSkill, HARNESS_DIFFERENCES, HarnessDiffRow, LaunchDelivery,
-    LiveMount, LoadedReport, Omission, PendingMount, ProfileOrigin, StageGive, StagedGive, TMP_GRACE_SECS, UNTRACKED_GRACE_SECS, VerifiedDelivery, VerifyDelivery, export_given, forget_session,
-    gather_for_launch, note_loaded, pin_delivery, preview_profile_export, release_stage, resolve_given, stage_for_launch, verify_for_handoff,
+    LiveMount, LoadedReport, Omission, PendingMount, ProfileOrigin, StageGive, StageReservationId, StagedGive, TMP_GRACE_SECS, UNTRACKED_GRACE_SECS, VerifiedDelivery, VerifyDelivery, export_given,
+    forget_session, gather_for_launch, note_loaded, pin_delivery, preview_profile_export, release_stage, resolve_given, stage_for_launch, verify_for_handoff,
 };
 pub use list::{Searchable, for_search, library};
 use profile::{ROLES, role};
@@ -86,7 +86,7 @@ state! {
         /// Monotonic reservation sequence binding each staged launch reservation to a single `VerifiedDelivery` handoff.
         give_reservation_seq: Live<(), u64>,
         /// In-flight staged directories reserved between `stage_for_launch` and `pin_delivery`/`release_stage`.
-        pending_mounts: Live<u64, give::PendingMount>,
+        pending_mounts: Live<give::StageReservationId, give::PendingMount>,
         /// Active staged mounts pinned by live sessions so GC never removes an in-use folder.
         live_mounts: Live<AgentId, give::LiveMount>,
         /// Verified agent reports matching a live mount's exact digest (`ToolState::Loaded`).

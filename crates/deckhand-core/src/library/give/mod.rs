@@ -390,6 +390,12 @@ pub struct Given {
     expected_trust: BTreeMap<SkillId, Option<Trusted>>,
 }
 impl Given {
+    /// The plain adapter may supply all shipped defaults. A missing role is a
+    /// choice too: even an empty selection can require a prepared launch.
+    pub(crate) fn has_default_profiles(&self) -> bool {
+        let mut defaults = ROLES.iter().filter(|role| role.is_on);
+        self.profiles.len() == defaults.clone().count() && defaults.all(|role| self.profiles.iter().any(|p| p.role == role.name && p.is_builtin && p.source_at.is_none()))
+    }
     /// Explanation rows for this launch (the exact same `ToolRow`s that drove delivery).
     pub fn explain(&self) -> &[ToolRow] {
         &self.tools
@@ -496,6 +502,20 @@ impl<S> Reserved<S> {
         &self.1
     }
 }
+impl<S: Step<Came = StagedGive>> Reserved<S> {
+    /// A running write must settle before its reservation can be released. The
+    /// engine returns the writer's result then, so remember why this start ended.
+    pub(crate) fn end_stage_with(cx: &mut Cx<'_>, why: &Refusal, which: impl Fn(&S) -> bool) {
+        let matches = |step: &Self| which(step.step());
+        let ids: Vec<_> = cx.waiting().filter(|step| matches(step)).map(|step| step.0).collect();
+        for id in ids {
+            if let Some(pending) = cx.model[Library].pending_mounts.change(&id) {
+                pending.dropped.get_or_insert_with(|| why.clone());
+            }
+        }
+        cx.end_with(why, matches);
+    }
+}
 impl<S: Step> Step for Reserved<S> {
     type Came = S::Came;
     type Reply = S::Reply;
@@ -503,6 +523,9 @@ impl<S: Step> Step for Reserved<S> {
         let Some(pending) = cx.model[Library].pending_mounts.change(&self.0) else {
             return Err(Refusal::new(ErrorCode::Cancelled, "This launch was cancelled."));
         };
+        if let Some(why) = pending.dropped.take() {
+            return Err(why);
+        }
         pending.queued = false;
         let result = self.1.go_on(cx, came);
         if cx.model[Library].pending_mounts.get(&self.0).is_some_and(|p| !p.queued) {
@@ -529,7 +552,7 @@ impl<S: Unasked> Unasked for Reserved<S> {
 }
 
 /// In-flight reservation held between [`stage_for_launch`] and [`pin_delivery`] / [`release_stage`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PendingMount {
     pub harness: HarnessId,
     pub stage_name: String,
@@ -540,6 +563,7 @@ pub struct PendingMount {
     pub delivery_digest: Sha256,
     pub reserved_at: Wall,
     queued: bool,
+    dropped: Option<Refusal>,
 }
 
 /// Pinned staged directory held alive for a running session (`Library::live_mounts`).
@@ -2116,6 +2140,7 @@ pub fn stage_for_launch(cx: &mut Cx<'_>, plan: &ExportPlan, now: Wall) -> Result
             delivery_digest: plan.delivery_digest,
             reserved_at: now,
             queued: false,
+            dropped: None,
         },
     );
     Ok(StageGive {

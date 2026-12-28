@@ -3357,3 +3357,136 @@ fn live_delivery_without_main_stages_project_profiles_but_not_builtins_alone() {
         }
     }
 }
+
+#[test]
+fn live_delivery_tab_close_ends_each_wait_with_its_own_refusal() {
+    use deckhand_protocol::command::{
+        agents::{AgentPlace, AgentStart, AsTab},
+        desk::TabClose,
+    };
+    for phase in ["GatherGive", "VerifyDelivery", "StageGive"] {
+        let (mut desk, mut window, mut start) = live_pi();
+        desk.does(|cx| {
+            let session = crate::sessions::begin(cx, false);
+            crate::sessions::works_in(cx, session, crate::workspace::OpenIn { folder: place("/home/ada/chats"), project: None, alone: true });
+            start.place = AgentPlace::Tab(AsTab { session: Some(session), reason: None });
+        });
+        desk.watch(&mut window, &[ViewName::Tabs]);
+        let request = desk.asks(&mut window, start);
+        desk.works("Looks { harness");
+        if phase != "GatherGive" {
+            desk.works("GatherGive");
+        }
+        if phase == "VerifyDelivery" {
+            desk.works("StageGive");
+        }
+        assert!(desk.is_at_work(phase));
+        desk.hears(&mut window);
+        let tab = *window.views.views().tabs.as_ref().unwrap().0.keys().next().unwrap();
+        desk.asks(&mut window, TabClose { tab, comments: None, unsaved: None });
+        assert!(desk.model()[crate::sessions::Sessions].tab(tab).is_err(), "tab must close");
+        if phase == "StageGive" {
+            // The writer must stop before its pin is released, even on tab close.
+            assert_eq!(desk.model()[Library].pending_mounts.len(), 1);
+            desk.works(phase);
+        }
+        let why = desk
+            .hears(&mut window)
+            .into_iter()
+            .find_map(|m| match m {
+                CoreMessage::Finished(f) if f.id == request => Some(f.answer.read::<AgentStart>().unwrap_err()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{phase}: the caller is still waiting"));
+        assert_eq!((why.code(), why.message()), (ErrorCode::Cancelled, "Its tab was closed."), "{phase}");
+        assert!(desk.model()[Library].pending_mounts.is_empty());
+        assert!(!desk.is_at_work("VerifyDelivery") || phase == "VerifyDelivery");
+        rests(&mut desk);
+        if phase == "GatherGive" {
+            assert!(desk.model()[Library].give_reservation_seq.get(&()).is_none());
+        }
+        desk.holder(|h| h.reads_all());
+        assert!(desk.there.0.borrow().holder.starting().is_empty());
+    }
+}
+
+#[test]
+fn live_delivery_claude_never_reinjects_withheld_builtins() {
+    for count in [0, 1, 4] {
+        let (mut desk, mut window, mut start) = crate::pi::proofs::pi_before_load();
+        let disk = files(&desk);
+        disk.folder("/home/ada/chats");
+        disk.put("/usr/bin/claude", "");
+        disk.mode("/usr/bin/claude", 0o755);
+        let version = desk.model().engine.setup().installed.as_ref().unwrap();
+        let plugin = if cfg!(target_os = "macos") { "Deckhand Core.app/Contents/Resources/integrations/claude-code" } else { "claude-code" };
+        let root = format!("{}/v2/core/{}/{plugin}", data_dir(&desk).told().as_str(), version.as_str());
+        disk.put(format!("{root}/.claude-plugin/plugin.json"), "{}");
+        for (i, name) in ["reviewer", "worker", "researcher", "simplifier"].iter().enumerate() {
+            disk.put(format!("{root}/agents/{name}.md"), "---\ndescription: Shipped\n---\nShipped body");
+            if i < count {
+                disk.put(profile_file(&format!(".archived/{name}")), "archived");
+            }
+        }
+        rests(&mut desk);
+        desk.does(|cx| reads_from(cx, all_five_folders()));
+        start.harness = harness("claude");
+        desk.asks(&mut window, start);
+        rests(&mut desk);
+        desk.holder(|h| h.reads_all());
+        let children = desk.there.0.borrow().holder.starting();
+        assert_eq!(children.len(), 1, "{:?}", desk.hears(&mut window));
+        let child = children[0];
+        let argv = desk.there.0.borrow().holder.launch(child).argv;
+        assert_eq!(argv.windows(2).any(|pair| pair[0] == "--agents" && pair[1].contains("reviewer")), count == 0, "{count} archived");
+        let mount = desk.model()[Library].live_mounts.get(&child);
+        assert_eq!(mount.is_some(), count > 0);
+        if let Some(mount) = mount {
+            assert_eq!(mount.delivered_tools.len(), 4 - count);
+            assert!(!mount.delivered_tools.contains(&line("subagent:reviewer")));
+        }
+    }
+}
+
+#[test]
+fn live_delivery_busy_again_before_lookup_finishes_defers_without_preparing() {
+    use deckhand_protocol::{
+        agent::{AgentRef, NowFact},
+        command::agents::{AgentRestart, AgentSet, OneAgent},
+    };
+    let (mut desk, mut window, start) = live_pi();
+    desk.asks(&mut window, start);
+    rests(&mut desk);
+    desk.holder(|h| h.reads_all());
+    let child = desk.there.0.borrow().holder.starting()[0];
+    desk.holder(|h| vec![h.starts(child)]);
+    let agent = desk.model()[Library].live_mounts.get(&child).unwrap().agent.unwrap();
+    let turn = |desk: &mut Desk, turn| {
+        let facts = vec![Fact::Now(NowFact { turn, running: vec![], dialogs: vec![] })];
+        desk.does(|cx| drop(activity::saw(cx, agent, child, Seen { began: None, conversation: None, facts }).unwrap()));
+    };
+    let id = &crate::harness::started(desk.model(), agent).unwrap().conversation.as_ref().unwrap().local;
+    files(&desk).put(format!("{HOME}/.pi/agent/sessions/--chats--/2026-01-02T03-04-05-000Z_{id}.jsonl"), format!("{{\"type\":\"session\",\"id\":\"{id}\",\"cwd\":\"/home/ada/chats\"}}\n"));
+    turn(&mut desk, true);
+    turn(&mut desk, false);
+    desk.hears(&mut window);
+    desk.asks(&mut window, AgentRestart { which: AgentSet::One(OneAgent { agent: AgentRef::Agent(agent) }), losing_work: None });
+    assert_eq!(desk.reply::<AgentRestart>(&mut window).now, [agent]);
+    turn(&mut desk, true);
+    desk.works("Looks { harness");
+    assert!(!desk.is_at_work("GatherGive"), "a new turn wins before any library preparation");
+    turn(&mut desk, false);
+    desk.later(Duration::ZERO);
+    desk.works("Looks { harness");
+    assert!(desk.is_at_work("GatherGive"), "the same restart proceeds once idle");
+    // A second turn wins during gather, even if its snapshot is now stale.
+    turn(&mut desk, true);
+    desk.does(|cx| changed(cx, &[]));
+    desk.works("GatherGive");
+    assert!(!desk.is_at_work("StageGive"));
+    turn(&mut desk, false);
+    desk.later(Duration::ZERO);
+    desk.works("Looks { harness");
+    desk.works("GatherGive");
+    assert!(desk.is_at_work("StageGive"));
+}

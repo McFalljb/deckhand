@@ -7,7 +7,7 @@ use deckhand_protocol::{
 };
 
 use crate::library::{
-    self, ExportPlan, GatheredGive, GiveRequest, Given, StageReservationId, StagedGive, VerifiedDelivery, export_given, gather_for_launch, pin_delivery, resolve_given, stage_for_launch,
+    self, ExportPlan, GatheredGive, GiveRequest, Given, Reserved, StageReservationId, StagedGive, VerifiedDelivery, export_given, gather_for_launch, pin_delivery, resolve_given, stage_for_launch,
     verify_for_handoff,
 };
 use crate::{
@@ -98,12 +98,17 @@ impl AgentLaunch {
 
 pub(crate) trait Agent: Unasked<Came = Saw, Reply: Queue> {
     fn launch(self, cx: &mut Cx<'_>, launch: AgentLaunch) -> Outcome<Self::Reply>;
+    fn lookup_failed(self, _: &mut Cx<'_>, why: Refusal) -> Outcome<Self::Reply> {
+        Err(why)
+    }
     fn prepare(self, cx: &mut Cx<'_>, wish: &Wish, saw: Saw) -> Outcome<Self::Reply> {
         if !library::managed(cx.model, wish.project, &wish.harness) {
             return self.launch(cx, AgentLaunch { saw, delivery: None });
         }
-        let facts = harness::effective_launch(cx, wish, &saw)?;
-        prepare(cx, request(&facts), Ready(self, saw, facts))
+        match harness::effective_launch(cx, wish, &saw) {
+            Ok(facts) => prepare(cx, request(&facts), Ready(self, saw, facts)),
+            Err(why) => self.lookup_failed(cx, why),
+        }
     }
 }
 
@@ -178,11 +183,23 @@ struct Export {
 #[derive(Debug, Clone, PartialEq)]
 struct Verify(Box<Export>);
 
+pub(super) fn drops<S: Agent>(cx: &mut Cx<'_>, why: &Refusal, which: impl Fn(&S) -> bool) {
+    cx.end_with(why, |step: &Preparing<Ready<S>, GiveRequest>| which(&step.0.0));
+    Reserved::end_stage_with(cx, why, |step: &Preparing<Ready<S>, Box<Export>>| which(&step.0.0));
+    cx.end_with(why, |step: &Reserved<Preparing<Ready<S>, Verify>>| which(&step.step().0.0));
+}
+
 impl<S: Unasked<Came = Option<Prepared>, Reply: Queue>> Step for Preparing<S, GiveRequest> {
     type Came = GatheredGive;
     type Reply = S::Reply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Self::Reply> {
-        let given = resolve_given(cx.model, &self.1, &came?)?;
+        let gathered = came?;
+        // A request's authority check does not know whether this start still owns its tab.
+        if !self.0.still(cx) {
+            return Err(super::start::cancelled());
+        }
+        let given = resolve_given(cx.model, &self.1, &gathered)?;
+        let defaults = given.has_default_profiles();
         // The bundled prompts and unmodified built-in profiles already belong to
         // the plain adapter. They alone must not require a plugin or a pin.
         if !given.managed_only.on
@@ -191,13 +208,13 @@ impl<S: Unasked<Came = Option<Prepared>, Reply: Queue>> Step for Preparing<S, Gi
             && given.instructions.text.is_empty()
             && given.off_tool_ids.is_empty()
             && given.suppressed_bundled_prompts.is_empty()
-            && given.profiles.iter().all(|profile| profile.is_builtin && profile.source_at.is_none())
+            && defaults
             && given.prompts.iter().all(|prompt| prompt.is_bundled)
         {
             return self.0.go_on(cx, Ok(None));
         }
         let plan = export_given(&given, cx.model.engine.data(), &self.1)?;
-        if plan.args.is_empty() && plan.env.is_empty() && plan.codex_skills_catalog.is_none() && plan.emitted_tools.is_empty() {
+        if defaults && plan.args.is_empty() && plan.env.is_empty() && plan.codex_skills_catalog.is_none() && plan.emitted_tools.is_empty() {
             return self.0.go_on(cx, Ok(None));
         }
         let stage = stage_for_launch(cx, &plan, cx.now().wall)?;

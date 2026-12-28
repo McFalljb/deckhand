@@ -2094,7 +2094,7 @@ pub fn stage_for_launch(cx: &mut Cx<'_>, plan: &ExportPlan, now: Wall) -> Result
     let boot = boot_tag(cx.model)?;
     if plan.stage_key != compute_stage_key(&boot, plan.scope_key, plan.tree_hash)
         || plan.data_dir != *cx.model.engine.data()
-        || plan.harness != plan.request.harness
+        || supported_harness(&plan.request.harness).ok().as_ref() != Some(&plan.harness)
         || stage_harness_root(&plan.data_dir, &plan.harness)?.inside(&plan.stage_key).as_ref() != Some(&plan.stage_dir)
     {
         return Err(Refusal::new(ErrorCode::Stale, "Library staging location changed. Prepare a new launch."));

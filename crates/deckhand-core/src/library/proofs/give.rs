@@ -3204,3 +3204,17 @@ fn an_unknown_boot_refuses_staging_without_reserving_or_mutating() {
     assert!(desk.model()[Library].pending_mounts.is_empty());
     assert_eq!(files(&desk).all(), before);
 }
+
+#[test]
+fn agy_alias_launch_stages_under_antigravity_and_rejects_mismatched_plan() {
+    let (mut desk, _) = a_full_desk();
+    let req = req_for("agy", None, None);
+    let (_, plan) = run_give_plan(&desk, &req).unwrap();
+    assert_eq!(plan.harness.as_str(), "antigravity");
+    let staged = run_stage(&mut desk, &plan, Wall::at(0)).unwrap();
+    assert_eq!(staged.stage_dir, plan.stage_dir);
+
+    let mut wrong = plan;
+    wrong.harness = HarnessId::new("codex").unwrap();
+    assert_eq!(run_stage(&mut desk, &wrong, Wall::at(1000)).unwrap_err().code(), ErrorCode::Stale);
+}

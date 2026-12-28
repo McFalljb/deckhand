@@ -483,7 +483,7 @@ impl Note {
     }
 
     /// Only `every` depends on the last run. Keep the stored schedule hash for all other times.
-    pub(super) fn when(&self, last: Option<&RunId>) -> Sha256 {
+    pub fn when(&self, last: Option<&RunId>) -> Sha256 {
         match (&self.schedule, last) {
             (Some(Schedule::Every(_)), Some(last)) => hash_of(&format!("{}\0{last}", self.schedule_text)),
             _ => hash_of(&self.schedule_text),

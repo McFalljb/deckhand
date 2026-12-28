@@ -140,10 +140,19 @@ pub struct Run {
 
 /// Every folder in `jobs/`, by its name, which is the job's id.
 pub fn read(data: &Path) -> Found<Vec<Entry<Job>>> {
-    each_folder(&data.join("jobs"), |folder, at| {
-        folder_names(folder, at)?; // (one that can't be listed isn't a job without anything)
-        Ok(Job { state: state(&folder.join("state.json")), runs: each_folder(&folder.join("runs"), run) })
-    })
+    let jobs = data.join("jobs");
+    each(
+        &jobs,
+        |name| valid_id(name) && (super::is_real(&jobs.join(name)) || jobs.join(name).metadata().map_or(true, |m| m.is_dir())),
+        |folder, at| {
+            folder_names(folder, at)?; // (one that can't be listed isn't a job without anything)
+            Ok(Job { state: state(&folder.join("state.json")), runs: each_folder(&folder.join("runs"), run) })
+        },
+    )
+}
+
+pub(crate) fn valid_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && !id.starts_with(['-', '_']) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
 
 fn state(file: &Path) -> Found<State> {

@@ -192,7 +192,7 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
     assert!(report.workspace.deferred.iter().any(|d| d.contains("sidebar.pinned_projects")));
     assert!(report.workspace.deferred.iter().any(|d| d.contains("dry_docks.json")));
     assert!(report.settings.deferred.iter().any(|d| d.contains("agent_name")));
-    assert!(report.settings.deferred.iter().any(|d| d.contains("job_limits")));
+    assert_eq!((report.jobs.jobs, report.jobs.runs, report.jobs.retired), (5, 6, 2));
 
     // Verify ordinary `Store::at` accepts the sealed image with `may_lack == false` (copied-store detection intact).
     let stage_db = stage.path().join("core.db");
@@ -203,6 +203,15 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
 
     // Reopen committed SQLite store and verify every staged value directly from disk.
     let reopened = open_offline(&places[0], stage_db).unwrap();
+    let jobs = deckhand_core::jobs::stored_history(reopened.model());
+    assert!(!jobs.rules.paused);
+    assert_eq!(jobs.rules.offered.len(), 2);
+    assert_eq!(jobs.rules.limits.day_usd, 10.0);
+    assert_eq!(jobs.spending.values().map(|c| c.usd.unwrap()).sum::<f64>(), expected["spent"].as_f64().unwrap());
+    let harbor = &jobs.jobs[&deckhand_protocol::id::JobId::named("harbor-report").unwrap()];
+    assert!(harbor.handoff_open.contains_key("example-web"));
+    assert!(harbor.script_baselines.contains_key("tides"));
+    assert!(jobs.runs.values().all(|r| !r.runs() && !r.waits() && r.owes.is_empty()));
     let stored = workspace::stored_projects(reopened.model());
     assert_eq!(stored.len(), expected_projects.len());
     for (idx, path) in expected_projects.iter().enumerate() {
@@ -1472,4 +1481,80 @@ fn project_at_main_folder_is_preserved_while_chats_itself_is_refused() {
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].folder, main_place);
     assert_eq!(stored[0].name.as_ref().map(|n| n.as_str()), Some("MainDesk"));
+}
+
+#[test]
+fn ambiguous_jobs_are_named_and_unknown_spending_holds_every_job() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let main = root.join("home/main");
+    let places = write_workspace_pair(&root, json!({"v":1,"settings":{"home_dir":main,"job_limits":{"day":3}}}), None);
+    let notes = main.join("jobs");
+    fs::create_dir_all(&notes).unwrap();
+    for (name, id) in [("a", "first"), ("b", "first"), ("c", "../outside")] {
+        fs::write(notes.join(format!("{name}.md")), format!("---\nid: {id}\nenabled: true\nschedule: manual\nfolder: ~\n---\n## Prompt\n{name}\n")).unwrap();
+    }
+    let run = "jobs/gone/runs/one/meta.json";
+    fs::create_dir_all(root.join("data").join(run).parent().unwrap()).unwrap();
+    fs::write(root.join("data").join(run), r#"{"job":"gone","started":1,"ended":2,"status":"ok"}"#).unwrap();
+    let v1 = read::read(&places[0]);
+    let stage = make_stage(&places, &v1, 1).unwrap();
+    let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else { panic!() };
+    for name in ["b.md", "c.md", run] {
+        assert!(report.all_names().iter().any(|n| n.ends_with(name)), "missing {name}");
+    }
+    assert_eq!(report.settings.held.get("jobs").map(String::as_str), Some(run));
+}
+
+#[test]
+fn a_spent_skip_survives_reload_and_the_second_note_does_not_choose_the_schedule() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let main = root.join("home/main");
+    let places = write_workspace_pair(&root, json!({"v":1,"settings":{"home_dir":main}}), None);
+    let notes = main.join("jobs");
+    fs::create_dir_all(&notes).unwrap();
+    for (name, when) in [("a", "at 2027-01-15 08:00"), ("b", "manual")] {
+        fs::write(notes.join(format!("{name}.md")), format!("---\nid: once\nenabled: true\nschedule: \"{when}\"\nfolder: ~\n---\n## Prompt\n{name}\n")).unwrap();
+    }
+    let dir = root.join("data/jobs/once");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("state.json"), r#"{"last_at":1800000000,"skip_count":3,"skip_reason":"paused","recent":["skipped"]}"#).unwrap();
+    let v1 = read::read(&places[0]);
+    let stage = make_stage(&places, &v1, 1).unwrap();
+    let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else { panic!() };
+    let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
+    let snap = Snapshot::capture(&reopened);
+    assert_eq!(snap.jobs.jobs.len(), 1);
+    let job = snap.jobs.jobs.values().next().unwrap();
+    assert!(job.used.is_some() && job.next.is_none());
+    assert_eq!(job.recent[0].times, 3);
+    let mut corrupt = snap.clone();
+    corrupt.jobs.jobs.values_mut().next().unwrap().used = None;
+    assert!(verify_snapshot(&snap, &corrupt, &report.workspace, &report.settings).is_err());
+}
+
+#[test]
+fn edited_templates_are_kept_and_an_unfinished_dispatch_stays_paused_even_without_limits() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    make_fixture(&root, Some("own-jobs-edited"));
+    let places = places_pair(&root);
+    let file = root.join("data/workspace.json");
+    let mut ws: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    ws["settings"]["job_limits"] = json!({});
+    fs::write(file, ws.to_string()).unwrap();
+    let run = root.join("data/jobs/skipped/runs/unfinished");
+    fs::create_dir_all(&run).unwrap();
+    let v1 = read::read(&places[0]);
+    let stage = make_stage(&places, &v1, 1).unwrap();
+    let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else { panic!() };
+    for id in ["atlas-weekly-curator", "memory-nap-drainer", "skipped"] {
+        assert!(report.jobs.held.contains_key(id), "{id}");
+    }
+    assert_eq!((report.jobs.retired, report.jobs.unknown, report.jobs.paused), (0, 1, false));
+    let stage = make_stage(&places, &v1, 2).unwrap();
+    fs::write(run.join("meta.json"), "{}").unwrap();
+    assert!(import_workspace_and_settings(&stage).is_err());
+    assert!(fs::read_dir(stage.path()).unwrap().next().is_none());
 }

@@ -467,6 +467,7 @@ impl<'a> VerifiedStage<'a> {
         check_no_protected_alias(self.places, &self.stage, self.stage_id)?;
         verify_stage_dir_pristine(&self.stage_dir, allowed_temp)?;
         self.v1.evidence.verify(&self.root)?;
+        self.v1.verify_jobs(&self.root)?;
         if ownership_digest(self.chosen, self.v1, &[])? != self.ownership_digest {
             return Err(io::Error::other("v1 source files changed (account ownership drifted)"));
         }

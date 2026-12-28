@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// Lines of what a job did last.
-const RECENT_MAX: usize = 10;
+pub(super) const RECENT_MAX: usize = 10;
 /// Maximum `Needs you` items retained per run (deduped).
 pub const NEEDS_YOU_MAX: usize = 20;
 /// Maximum handoff items allowed per run.
@@ -498,6 +498,12 @@ pub struct Rules {
     pub paused: bool,
     pub pi: Option<Place>,
     pub limits: Limits,
+    /// Suppress these exact retired definitions when scanning a shared folder.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub retired: BTreeMap<JobId, Sha256>,
+    /// An automatic job already offered or retired must not be seeded again.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub offered: BTreeSet<JobId>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

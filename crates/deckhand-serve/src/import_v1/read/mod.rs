@@ -401,6 +401,14 @@ impl<T: Unread> Unread for Folder<T> {
 }
 
 impl V1 {
+    pub(crate) fn verify_jobs(&self, data: &Path) -> io::Result<()> {
+        let notes = part_of_main_folder(&self.workspace, "jobs", Some(|folders| &folders.jobs)).and_then(|dir| jobs::notes(&dir));
+        if notes != self.job_notes || jobs::read(data) != self.jobs || library::markers(data) != self.library.done_once {
+            return Err(io::Error::other("job notes, state, runs or seed markers changed while staging"));
+        }
+        Ok(())
+    }
+
     /// Everything that is there and can't be read, by its file. Nothing of it is in the values.
     pub fn unread(&self) -> Vec<Lost> {
         let mut to = vec![];

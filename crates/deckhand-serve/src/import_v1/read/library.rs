@@ -81,18 +81,22 @@ pub(super) fn read_with_evidence(data: &Path, skills: Result<PathBuf, Not>, stor
                 seen.map(|(of, skill)| (of.into(), skill.into())).or_else(|| (at.lose("it isn't a conversation and a skill"), None).1)
             })
         }),
-        done_once: here(|at| {
-            let mut is_done = |name: &&str| match bytes(&data.join("metrics").join(name), Links::Refuse, MIB) {
-                Err(Not::Missing) => false,
-                Err(_) => (at.within(name, |at| at.lose("nobody can tell whether v1 wrote it")), false).1,
-                Ok(_) => true,
-            };
-            Ok(DONE_ONCE.into_iter().filter(|name| is_done(name)).map(Into::into).collect())
-        }),
+        done_once: markers(data),
         antigravity,
         others: here(|at| others(data, "", at)),
     };
     (library, accounts_ev, profiles_ev)
+}
+
+pub(super) fn markers(data: &Path) -> Found<Vec<String>> {
+    here(|at| {
+        let mut is_done = |name: &&str| match bytes(&data.join("metrics").join(name), Links::Refuse, MIB) {
+            Err(Not::Missing) => false,
+            Err(_) => (at.within(name, |at| at.lose("nobody can tell whether v1 wrote it")), false).1,
+            Ok(_) => true,
+        };
+        Ok(DONE_ONCE.into_iter().filter(|name| is_done(name)).map(Into::into).collect())
+    })
 }
 
 impl Library {

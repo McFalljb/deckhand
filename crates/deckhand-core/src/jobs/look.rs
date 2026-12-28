@@ -103,6 +103,10 @@ pub(super) fn takes_in(cx: &mut Cx<'_>, began: UnitNo, saw: Saw) -> bool {
     }
     jobs.notes.remove_each(|file, _| !saw.notes.contains_key(file));
     for (file, seen) in saw.notes {
+        if seen.id().is_some_and(|id| jobs.rules.get(&()).and_then(|r| r.retired.get(id)) == Some(&seen.hash())) {
+            jobs.notes.remove(&file);
+            continue;
+        }
         if jobs.notes.get(&file) != Some(&seen) {
             jobs.notes.insert(file, seen);
         }

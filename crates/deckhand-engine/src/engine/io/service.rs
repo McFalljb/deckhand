@@ -6,13 +6,33 @@
 //! a service) from positive signal authority:
 //! - While the recorded leader (`ProcessId { pid, started }`) still lives, its own process and
 //!   verified members of its process group are eligible for signaling.
-//! - Without a generation-bound witness (separate W2-B contract), the reusable `run.lock` proves
+//! - Without a generation-bound witness, the reusable `run.lock` proves
 //!   occupancy ONLY (fence), NEVER signal authorization — an unrelated exclusive reacquirer,
 //!   shared `flock(LOCK_SH)` holder, low-fd reader, unlocked fd-100 opener, or stranger reusing
 //!   a dead leader's group is NEVER eligible for signaling.
 //! - In doubt (`uncertain == true`), nothing is signalled and no second copy is started.
 
+use deckhand_holder_wire::{ChildKey, launch::Attempt};
+
 use super::ProcessId;
+
+/// Stays with a generation even after the holder has released the child.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ServiceReceipt {
+    pub attempt: Attempt,
+    pub child: ChildKey,
+    pub holder: deckhand_holder_wire::Instance,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceControl {
+    Inspect,
+    Signal(ServiceSignal),
+    /// The original holder or this exact pending start is confirmed gone. Race a late child before cleanup.
+    Recover,
+    /// The absence proof has committed and all control workers have drained.
+    Retire,
+}
 
 /// Inherited file descriptor where the session holder places `run.lock` for service children.
 pub const RUN_LOCK_FD: i32 = 100;
@@ -64,7 +84,7 @@ pub struct ObservedProc {
 /// Single shared eligibility decision for service signaling used by production (`deckhand-serve`),
 /// simulation (`deckhand-engine::testing`), and proofs (`deckhand-core::services`).
 ///
-/// Without a generation-bound witness (W2-B), the reusable `run.lock` is an occupancy fence ONLY
+/// Without a generation-bound witness, the reusable `run.lock` is an occupancy fence ONLY
 /// and NEVER authorizes signaling. Only an independently verified live leader and verified members
 /// of its process group may be signalled.
 pub const fn eligible_for_signal(proc: ObservedProc, my_pid: u32, leader: Option<ProcessId>, leader_alive: bool, _lock: LockOccupancy) -> bool {
@@ -79,8 +99,8 @@ pub const fn eligible_for_signal(proc: ObservedProc, my_pid: u32, leader: Option
 }
 
 /// Single shared eligibility decision for daemonization port ownership (`service_port_held`):
-/// returns `true` iff `proc` belongs to this service (non-reused leader group or exclusive fd-100 lock holder).
-pub const fn owns_service_port(proc: ObservedProc, my_pid: u32, leader: Option<ProcessId>, leader_reused: bool, lock: LockOccupancy) -> bool {
+/// returns `true` iff `proc` belongs to this service (non-reused leader group or proven inheritor of both locks).
+pub const fn owns_service_port(proc: ObservedProc, my_pid: u32, leader: Option<ProcessId>, leader_reused: bool, inherited: bool) -> bool {
     if proc.pid <= 1 || proc.pid == my_pid || proc.born == 0 {
         return false;
     }
@@ -89,8 +109,7 @@ pub const fn owns_service_port(proc: ObservedProc, my_pid: u32, leader: Option<P
             Some(l) if l.pid > 1 && l.started != 0 => (proc.pid == l.pid && proc.born == l.started) || (proc.group == l.pid && proc.born >= l.started),
             _ => false,
         };
-    let holds_lock = matches!(lock, LockOccupancy::Exclusive { .. }) && proc.holds_exclusive_lock_100;
-    in_own_group || holds_lock
+    in_own_group || (inherited && proc.holds_exclusive_lock_100)
 }
 
 /// What an inspection or verified signal pass observed for a service instance.
@@ -100,6 +119,8 @@ pub struct ServiceProcess {
     pub leader_alive: bool,
     /// Some process currently holds `flock` (exclusive or shared) on `run.lock`.
     pub lock_held: bool,
+    /// A survivor still holds both inherited locks, including this generation's witness.
+    pub inherited: bool,
     /// True when the system could not prove the leader and lock are both gone (fail closed).
     pub uncertain: bool,
     /// Number of verified owned targets signalled (`0` for inspect-only).
@@ -111,7 +132,7 @@ pub struct ServiceProcess {
 impl ServiceProcess {
     /// True iff a process of this service may still be running (fail closed on uncertainty).
     pub fn may_run(&self) -> bool {
-        self.leader_alive || self.lock_held || self.uncertain
+        self.leader_alive || self.lock_held || self.inherited || self.uncertain
     }
 }
 

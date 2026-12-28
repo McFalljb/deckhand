@@ -11,7 +11,7 @@ use std::time::Duration;
 use deckhand_protocol::error::Refusal;
 
 use crate::{
-    engine::io::{Effect, Outside, Pool, PortBusy, ProcessId, Work},
+    engine::io::{Effect, Outside, Pool, PortBusy, ProcessId, ServiceReceipt, Work},
     model::place::Place,
 };
 
@@ -90,6 +90,7 @@ impl Work for HealthProbeWork {
 /// (its own process group or inherited `run.lock` flock holder) right after an early exit 0 (daemonization check).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExitPortCheckWork {
+    pub receipt: ServiceReceipt,
     pub lock: Place,
     pub leader: Option<ProcessId>,
     pub ports: Vec<u16>,
@@ -102,6 +103,6 @@ impl Work for ExitPortCheckWork {
     const AT_MOST: Duration = Duration::from_secs(5);
 
     fn work(self, outside: &mut dyn Outside) -> Result<bool, Refusal> {
-        Ok(outside.service_port_held(&self.lock, self.leader, &self.ports))
+        Ok(outside.service_port_held(&self.lock, self.leader, &self.receipt, &self.ports))
     }
 }

@@ -19,7 +19,10 @@ use std::{
 };
 
 use deckhand_files::{acts::Gate, system};
-use deckhand_holder_wire::ChildKey;
+use deckhand_holder_wire::{
+    ChildKey,
+    launch::{Attempt, Role},
+};
 use deckhand_protocol::{
     caller::AgentRole,
     command::{
@@ -146,6 +149,11 @@ pub struct ServiceWorld {
     pub ignores_term: BTreeSet<ProcessId>,
     /// Holder service children that explicitly closed fd 100 (`run.lock`) while still running.
     pub closed_lock_fd: BTreeSet<ChildKey>,
+    pub closed_witness_fd: BTreeSet<ChildKey>,
+    /// Independently of the stranger oracle: the generation whose fd 101 this process inherited.
+    pub witnesses: BTreeMap<ProcessId, ChildKey>,
+    pub attempts: BTreeMap<String, Attempt>,
+    pub cancelled: BTreeSet<ChildKey>,
 }
 
 /// Synthetic process group and `run.lock` state for one service.
@@ -618,17 +626,58 @@ impl Outside for Worker {
     fn port_owner(&mut self, port: u16) -> PortBusy {
         self.there.0.borrow().services.port_owners.get(&port).cloned().unwrap_or(PortBusy::Free)
     }
-    fn service_port_held(&mut self, lock: &Place, leader: Option<ProcessId>, ports: &[u16]) -> bool {
+    fn service_port_held(&mut self, lock: &Place, leader: Option<ProcessId>, receipt: &ServiceReceipt, ports: &[u16]) -> bool {
         let world = self.there.0.borrow();
-        synthetic_service_port_held(&world, lock.told().as_str(), leader, ports)
+        synthetic_service_port_held(&world, lock.told().as_str(), leader, receipt, ports)
     }
     fn service_inspect(&mut self, lock: &Place, leader: Option<ProcessId>) -> Result<ServiceProcess, Refusal> {
         let world = self.there.0.borrow();
         Ok(synthetic_service_inspect(&world, lock.told().as_str(), leader))
     }
-    fn service_signal(&mut self, lock: &Place, leader: Option<ProcessId>, signal: ServiceSignal) -> Result<ServiceProcess, Refusal> {
+    fn service_attempt(&mut self, directory: &Place, attempt: u64) -> Result<Attempt, Refusal> {
         let mut world = self.there.0.borrow_mut();
-        Ok(synthetic_service_signal(&mut world, lock.told().as_str(), leader, signal))
+        let directory = directory.told().as_str().to_owned();
+        let record = Attempt { directory: directory.clone(), device: 1, inode: attempt, attempt };
+        assert!(world.services.attempts.insert(directory, record.clone()).is_none());
+        Ok(record)
+    }
+    fn service_control(&mut self, lock: &Place, leader: Option<ProcessId>, receipt: &ServiceReceipt, action: ServiceControl) -> Result<ServiceProcess, Refusal> {
+        let mut world = self.there.0.borrow_mut();
+        let lock = lock.told();
+        let path = lock.as_str();
+        let key = receipt.child;
+        let unknown = ServiceProcess { uncertain: true, ..ServiceProcess::default() };
+        if world.services.attempts.get(&receipt.attempt.directory) != Some(&receipt.attempt) {
+            return Ok(unknown);
+        }
+        let prepared = world.holder.ran.iter().find(|r| r.key == key && matches!(&r.launch.role, Role::ReceiptedService(s,a) if s.run_lock == path && a == &receipt.attempt)).map(holder::Ran::id);
+        if prepared.is_none() && action == ServiceControl::Recover {
+            world.services.cancelled.insert(key);
+        }
+        if leader.is_some() && prepared != leader || prepared.is_none() && !world.services.cancelled.contains(&key) {
+            return Ok(unknown);
+        }
+        let mut result = match action {
+            ServiceControl::Inspect | ServiceControl::Retire => synthetic_service_inspect(&world, path, prepared),
+            ServiceControl::Recover if prepared.is_none() => synthetic_service_inspect(&world, path, None),
+            ServiceControl::Recover => synthetic_service_signal(&mut world, path, prepared, key, ServiceSignal::Kill),
+            ServiceControl::Signal(signal) => synthetic_service_signal(&mut world, path, prepared, key, signal),
+        };
+        if result.leader_alive && !world.services.closed_witness_fd.contains(&key) {
+            result.lock_held = true;
+        }
+        if let Some(entry) = world.services.locks.get(path) {
+            for p in &entry.processes {
+                if world.services.witnesses.get(&p.id) == Some(&key) {
+                    result.lock_held = true;
+                    result.inherited |= p.holds_lock_fd && prepared.is_some();
+                }
+            }
+        }
+        if action == ServiceControl::Retire && !result.may_run() {
+            world.services.attempts.remove(&receipt.attempt.directory);
+        }
+        Ok(result)
     }
     fn midnight(&self, at: Wall) -> Wall {
         let zone = self.there.0.borrow().zone;
@@ -650,19 +699,15 @@ fn synthetic_lock_occupancy(world: &World, lock_path: &str) -> crate::engine::io
         return LockOccupancy::Uncertain;
     }
     let entry = world.services.locks.get(lock_path);
-    let holder_holds_lock = world
-        .holder
-        .ran
-        .iter()
-        .any(|r| r.runs && !world.services.closed_lock_fd.contains(&r.key) && matches!(&r.launch.role, deckhand_holder_wire::launch::Role::Service(s) if s.run_lock == lock_path));
+    let holder_holds_lock =
+        world.holder.ran.iter().any(|r| r.runs && !world.services.closed_lock_fd.contains(&r.key) && matches!(&r.launch.role, Role::ReceiptedService(s, _) if s.run_lock == lock_path));
     let fd_holder = entry.is_some_and(|e| e.processes.iter().any(|p| p.holds_lock_fd));
     let external = entry.is_some_and(|e| e.external_lock_holder.is_some());
     if holder_holds_lock || fd_holder || external { LockOccupancy::Exclusive { dev: 1, ino: 1 } } else { LockOccupancy::Free }
 }
 
-fn synthetic_service_port_held(world: &World, lock_path: &str, leader: Option<ProcessId>, ports: &[u16]) -> bool {
+fn synthetic_service_port_held(world: &World, lock_path: &str, leader: Option<ProcessId>, receipt: &ServiceReceipt, ports: &[u16]) -> bool {
     use crate::engine::io::{ObservedProc, owns_service_port};
-    let lock_state = synthetic_lock_occupancy(world, lock_path);
     let entry = world.services.locks.get(lock_path);
     let leader_reused = leader.is_some_and(|l| entry.is_some_and(|e| e.processes.iter().any(|p| p.id.pid == l.pid && (l.started == 0 || p.id.started != l.started))));
     for &port in ports {
@@ -672,16 +717,27 @@ fn synthetic_service_port_held(world: &World, lock_path: &str, leader: Option<Pr
         let owned_in_entry = entry.is_some_and(|e| {
             e.processes.iter().any(|p| {
                 p.id.pid == *owner_pid
-                    && !p.stranger
-                    && owns_service_port(ObservedProc { pid: p.id.pid, born: p.id.started, group: p.group, holds_exclusive_lock_100: p.holds_lock_fd }, 0, leader, leader_reused, lock_state)
+                    && owns_service_port(
+                        ObservedProc { pid: p.id.pid, born: p.id.started, group: p.group, holds_exclusive_lock_100: p.holds_lock_fd },
+                        0,
+                        leader,
+                        leader_reused,
+                        world.services.witnesses.get(&p.id) == Some(&receipt.child),
+                    )
             })
         });
         let owned_in_holder = world.holder.ran.iter().any(|r| {
             let pid = r.id();
-            let holds_lock = !world.services.closed_lock_fd.contains(&r.key) && matches!(&r.launch.role, deckhand_holder_wire::launch::Role::Service(s) if s.run_lock == lock_path);
+            let holds_lock = !world.services.closed_lock_fd.contains(&r.key) && matches!(&r.launch.role, Role::ReceiptedService(s, _) if s.run_lock == lock_path);
             r.runs
                 && pid.pid == *owner_pid
-                && owns_service_port(ObservedProc { pid: pid.pid, born: pid.started, group: pid.pid, holds_exclusive_lock_100: holds_lock }, 0, leader, leader_reused, lock_state)
+                && owns_service_port(
+                    ObservedProc { pid: pid.pid, born: pid.started, group: pid.pid, holds_exclusive_lock_100: holds_lock },
+                    0,
+                    leader,
+                    leader_reused,
+                    r.key == receipt.child && !world.services.closed_witness_fd.contains(&r.key),
+                )
         });
         if owned_in_entry || owned_in_holder {
             return true;
@@ -693,17 +749,14 @@ fn synthetic_service_port_held(world: &World, lock_path: &str, leader: Option<Pr
 fn synthetic_service_inspect(world: &World, lock_path: &str, leader: Option<ProcessId>) -> ServiceProcess {
     let lock_state = synthetic_lock_occupancy(world, lock_path);
     if lock_state.is_uncertain() {
-        return ServiceProcess { leader_alive: false, lock_held: false, uncertain: true, signaled: 0, held_by: Some("process state could not be verified".into()) };
+        return ServiceProcess { leader_alive: false, lock_held: false, inherited: false, uncertain: true, signaled: 0, held_by: Some("process state could not be verified".into()) };
     }
     let entry = world.services.locks.get(lock_path);
     let leader_in_holder = leader.is_some_and(|l| l.pid > 1 && l.started != 0 && world.holder.is_there(l));
     let leader_in_entry = leader.is_some_and(|l| l.pid > 1 && l.started != 0 && entry.is_some_and(|e| e.processes.iter().any(|p| p.id == l)));
     let leader_alive = leader_in_holder || leader_in_entry;
-    let holder_holds_lock = world
-        .holder
-        .ran
-        .iter()
-        .any(|r| r.runs && !world.services.closed_lock_fd.contains(&r.key) && matches!(&r.launch.role, deckhand_holder_wire::launch::Role::Service(s) if s.run_lock == lock_path));
+    let holder_holds_lock =
+        world.holder.ran.iter().any(|r| r.runs && !world.services.closed_lock_fd.contains(&r.key) && matches!(&r.launch.role, Role::ReceiptedService(s, _) if s.run_lock == lock_path));
     let fd_holder = entry.and_then(|e| e.processes.iter().find(|p| p.holds_lock_fd));
     let external = entry.and_then(|e| e.external_lock_holder.as_ref());
     let lock_held = lock_state.is_held();
@@ -720,14 +773,14 @@ fn synthetic_service_inspect(world: &World, lock_path: &str, leader: Option<Proc
     } else {
         None
     };
-    ServiceProcess { leader_alive, lock_held, uncertain: false, signaled: 0, held_by }
+    ServiceProcess { leader_alive, lock_held, inherited: false, uncertain: false, signaled: 0, held_by }
 }
 
-fn synthetic_service_signal(world: &mut World, lock_path: &str, leader: Option<ProcessId>, signal: ServiceSignal) -> ServiceProcess {
+fn synthetic_service_signal(world: &mut World, lock_path: &str, leader: Option<ProcessId>, key: ChildKey, signal: ServiceSignal) -> ServiceProcess {
     use crate::engine::io::{ObservedProc, eligible_for_signal};
     let lock_state = synthetic_lock_occupancy(world, lock_path);
     if lock_state.is_uncertain() {
-        return ServiceProcess { leader_alive: false, lock_held: false, uncertain: true, signaled: 0, held_by: Some("process state could not be verified".into()) };
+        return ServiceProcess { leader_alive: false, lock_held: false, inherited: false, uncertain: true, signaled: 0, held_by: Some("process state could not be verified".into()) };
     }
     let before = synthetic_service_inspect(world, lock_path, leader);
     let mut signaled = 0;
@@ -746,7 +799,8 @@ fn synthetic_service_signal(world: &mut World, lock_path: &str, leader: Option<P
         let mut to_signal = Vec::new();
         entry.processes.retain(|p| {
             let obs = ObservedProc { pid: p.id.pid, born: p.id.started, group: p.group, holds_exclusive_lock_100: p.holds_lock_fd };
-            if !eligible_for_signal(obs, 0, leader, before.leader_alive, lock_state) {
+            let inherited = p.id.pid > 1 && p.id.started != 0 && p.holds_lock_fd && world.services.witnesses.get(&p.id) == Some(&key);
+            if !inherited && !eligible_for_signal(obs, 0, leader, before.leader_alive, lock_state) {
                 return true;
             }
             assert!(!p.stranger, "stranger process {:?} was signalled", p.id);
@@ -758,7 +812,6 @@ fn synthetic_service_signal(world: &mut World, lock_path: &str, leader: Option<P
             signaled += 1;
         }
     }
-    // Reusable `run.lock` alone is an occupancy fence ONLY (never signal authority without W2-B witness).
     let mut after = synthetic_service_inspect(world, lock_path, leader);
     after.signaled = signaled;
     after

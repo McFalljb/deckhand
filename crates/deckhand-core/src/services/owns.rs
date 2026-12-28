@@ -10,6 +10,7 @@
 use std::time::Duration;
 
 use deckhand_files::acts::{Hitch, Kind};
+use deckhand_holder_wire::launch::Attempt;
 use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     text::Sha256,
@@ -17,7 +18,7 @@ use deckhand_protocol::{
 
 use crate::{
     engine::io::{
-        Effect, Outside, Pool, PortBusy, ProcessId, ServiceProcess, ServiceSignal, Work,
+        Effect, Outside, Pool, PortBusy, ProcessId, ServiceControl, ServiceProcess, ServiceReceipt, Work,
         files::{Found, Item, Last, New, NewFolder, NotDone, Reach, folders_above},
     },
     model::place::{Place, Words},
@@ -31,9 +32,9 @@ use super::{
 pub use crate::engine::io::{LockOccupancy, ObservedProc, eligible_for_signal, owns_service_port};
 
 /// Pure ownership decision rule (plan §3.11): a process belongs to this service iff
-/// either the verified leader still lives OR the process holds `run.lock` at `RUN_LOCK_FD` (100).
-pub const fn member_ours(leader_alive: bool, holds_lock_at_100: bool) -> bool {
-    leader_alive || holds_lock_at_100
+/// either the verified leader still lives or both inherited descriptors prove membership.
+pub const fn member_ours(leader_alive: bool, inherited_both: bool) -> bool {
+    leader_alive || inherited_both
 }
 
 /// Fail-closed check for whether a previous instance may still be running (no second start, no `GroupGone`).
@@ -44,6 +45,7 @@ pub const fn may_run(leader_alive: bool, lock_held: bool, uncertain: bool) -> bo
 /// Inspects `run.lock` and the recorded leader without sending any signal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InspectWork {
+    pub receipt: ServiceReceipt,
     pub lock: Place,
     pub leader: Option<ProcessId>,
 }
@@ -55,7 +57,7 @@ impl Work for InspectWork {
     const AT_MOST: Duration = Duration::from_secs(10);
 
     fn work(self, outside: &mut dyn Outside) -> Result<ServiceProcess, Refusal> {
-        outside.service_inspect(&self.lock, self.leader)
+        outside.service_control(&self.lock, self.leader, &self.receipt, ServiceControl::Inspect)
     }
 }
 
@@ -64,7 +66,8 @@ impl Work for InspectWork {
 pub(crate) struct SignalWork {
     pub lock: Place,
     pub leader: Option<ProcessId>,
-    pub signal: ServiceSignal,
+    pub receipt: ServiceReceipt,
+    pub action: ServiceControl,
 }
 
 impl Work for SignalWork {
@@ -74,7 +77,7 @@ impl Work for SignalWork {
     const AT_MOST: Duration = Duration::from_secs(15);
 
     fn work(self, outside: &mut dyn Outside) -> Result<ServiceProcess, Refusal> {
-        outside.service_signal(&self.lock, self.leader, self.signal)
+        outside.service_control(&self.lock, self.leader, &self.receipt, self.action)
     }
 }
 
@@ -82,7 +85,7 @@ impl Work for SignalWork {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PreSpawn {
     /// Approved bytes, executable, cwd, lock, ports, and private log folder are all ready.
-    Ready,
+    Ready(Attempt),
     /// `service.toml` on disk no longer matches the approved hash (user services only).
     Changed(SpecRead),
     /// An external program occupies one of the declared ports (reported, never reclaimed).
@@ -96,6 +99,8 @@ pub(crate) enum PreSpawn {
 /// Verifies lock, exact approved `service.toml` bytes, cwd, executable, declared ports, and private log dir.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PreSpawnWork {
+    pub generation: u64,
+    pub nonce: String,
     pub data: Place,
     pub slug: String,
     pub owner: Owner,
@@ -166,7 +171,8 @@ impl Work for PreSpawnWork {
             }
         }
 
-        Ok(PreSpawn::Ready)
+        let directory = svc_dir.inside(&format!(".start-{}", self.nonce)).expect("hex nonce");
+        outside.service_attempt(&directory, self.generation).map(PreSpawn::Ready)
     }
 }
 

@@ -2,17 +2,21 @@
 //! `run.lock` ownership inspection, and verified group/lock-holder signaling.
 
 use std::{
+    ffi::CString,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
+    os::unix::fs::MetadataExt,
     path::Path,
     thread::sleep,
     time::Duration,
 };
 
-use deckhand_core::engine::io::{LockOccupancy, ObservedProc, PortBusy, ProcessId, RUN_LOCK_FD, ServiceProcess, ServiceSignal, eligible_for_signal, owns_service_port};
+use deckhand_core::engine::io::{LockOccupancy, ObservedProc, PortBusy, ProcessId, RUN_LOCK_FD, ServiceControl, ServiceProcess, ServiceReceipt, ServiceSignal, eligible_for_signal, owns_service_port};
+use deckhand_holder_wire::launch::Attempt;
 use deckhand_os::process::{self, Life, has_fd_flock, life, process_name, signal_verified, tcp_listen_ports};
-use deckhand_protocol::error::Refusal;
+use deckhand_os::receipt::{self, Decision, Prepared, WITNESS, WITNESS_FD};
+use deckhand_protocol::error::{ErrorCode, Refusal};
 use rustix::{
-    fs::{FlockOperation, Mode, OFlags, flock, fstat, open},
+    fs::{AtFlags, FlockOperation, Mode, OFlags, flock, fstat, open, unlinkat},
     io::Errno,
     process::Pid,
 };
@@ -55,15 +59,15 @@ pub fn port_owner(port: u16) -> PortBusy {
 }
 
 /// Checks whether any declared `port` is currently listened on by a process belonging to this service
-/// (a surviving member of `leader`'s process group or a live `RUN_LOCK_FD` exclusive flock holder).
+/// (a surviving member of `leader`'s process group or a proven inheritor of both locks).
 /// An unrelated program listening on the same port returns `false`.
-pub fn service_port_held(lock: &Path, leader: Option<ProcessId>, ports: &[u16]) -> bool {
+pub fn service_port_held(lock: &Path, leader: Option<ProcessId>, receipt: &ServiceReceipt, ports: &[u16]) -> bool {
     if ports.is_empty() {
         return false;
     }
     let my_pid = std::process::id();
-    let lock_state = check_lock(lock);
-    let lock_id = lock_state.exclusive_id();
+    let Some((dir, attempt)) = gate_at(lock, receipt) else { return false };
+    let Ok(Some(Decision::Prepared(ready))) = attempt.read(receipt.child.get()) else { return false };
     let Ok(all) = process::all() else {
         return false;
     };
@@ -73,9 +77,9 @@ pub fn service_port_held(lock: &Path, leader: Option<ProcessId>, ports: &[u16]) 
         let Some(pid) = i32::try_from(p.pid).ok().and_then(Pid::from_raw) else {
             continue;
         };
-        let holds_exclusive_lock_100 = lock_id.is_some_and(|(dev, ino)| has_fd_flock(pid, RUN_LOCK_FD, lock, dev, ino));
+        let holds_exclusive_lock_100 = ready.inherited_by(pid, p.born, lock, dir);
         let obs = ObservedProc { pid: p.pid, born: p.born, group: p.group, holds_exclusive_lock_100 };
-        if !owns_service_port(obs, my_pid, leader, leader_reused, lock_state) {
+        if !owns_service_port(obs, my_pid, leader, leader_reused, holds_exclusive_lock_100) {
             continue;
         }
         if tcp_listen_ports(pid).iter().any(|(listen_port, _)| ports.contains(listen_port)) {
@@ -141,47 +145,153 @@ pub fn inspect(lock: &Path, leader: Option<ProcessId>) -> Result<ServiceProcess,
     let lock_held = lock_state.is_held();
     let uncertain = l_life == Life::Unknown || lock_state.is_uncertain();
     let held_by = describe_holder(lock, leader_pid, leader_alive, lock_state, uncertain);
-    Ok(ServiceProcess { leader_alive, lock_held, uncertain, signaled: 0, held_by })
+    Ok(ServiceProcess { leader_alive, lock_held, uncertain, inherited: false, signaled: 0, held_by })
 }
 
-/// Rechecks ownership immediately before each identity-bound signal using the single shared
-/// `eligible_for_signal` predicate:
-/// - While `leader` still lives with its exact recorded start time, signals its verified group via `signal_verified`.
-/// - The reusable `run.lock` is retained as an occupancy fence ONLY (`inspect` / `may_run`) and NEVER
-///   authorizes signaling without a generation-bound witness (W2-B).
-/// - Never signals an unrelated exclusive reacquirer, shared (`LOCK_SH`) holder, low-fd reader,
-///   unlocked fd-100 opener, stranger reusing a pgid, PID 1, or this process.
-pub fn signal(lock: &Path, leader: Option<ProcessId>, sig: ServiceSignal) -> Result<ServiceProcess, Refusal> {
-    let raw_sig = match sig {
+pub fn create_attempt(directory: &Path, attempt: u64) -> Result<Attempt, Refusal> {
+    let created = receipt::Attempt::create(directory, attempt).map_err(receipt_error)?;
+    Ok(Attempt { directory: created.directory.into_string().expect("Place is text"), device: created.device, inode: created.inode, attempt })
+}
+
+fn receipt_error(error: Errno) -> Refusal {
+    Refusal::new(ErrorCode::NoAccess, format!("Service launch record unavailable: {error}."))
+}
+
+fn unknown() -> ServiceProcess {
+    ServiceProcess { uncertain: true, held_by: Some("The service launch record could not be verified.".into()), ..ServiceProcess::default() }
+}
+
+fn gate_at<'a>(lock: &Path, gate: &'a ServiceReceipt) -> Option<(&'a Path, receipt::Attempt)> {
+    let Attempt { directory, device, inode, attempt } = &gate.attempt;
+    let dir = Path::new(directory);
+    if dir.parent() != lock.parent() || !dir.file_name().is_some_and(|s| s.as_encoded_bytes().starts_with(b".start-")) {
+        return None;
+    }
+    let directory = CString::new(directory.as_str()).ok()?;
+    let attempt = receipt::Attempt { directory, device: *device, inode: *inode, attempt: *attempt };
+    Some((dir, attempt))
+}
+
+pub fn control(lock: &Path, leader: Option<ProcessId>, gate: &ServiceReceipt, action: ServiceControl) -> Result<ServiceProcess, Refusal> {
+    let Some((dir, attempt)) = gate_at(lock, gate) else { return Ok(unknown()) };
+    let key = gate.child.get();
+    // Only a committed absence proof allows resuming a partially unlinked directory.
+    if action == ServiceControl::Retire && matches!(std::fs::symlink_metadata(dir.join("cancel")), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return retire(lock, dir, &attempt);
+    }
+    let decision = if action == ServiceControl::Recover { attempt.cancel(key).map(Some) } else { attempt.read(key) };
+    let state = match decision {
+        Ok(Some(Decision::Prepared(ready))) => {
+            let owner = ProcessId { pid: ready.pid.as_raw_nonzero().get().unsigned_abs(), started: ready.born };
+            if leader.is_some_and(|p| p != owner) || !std::fs::symlink_metadata(lock).is_ok_and(|s| s.is_file() && (s.dev(), s.ino()) == ready.run) {
+                return Ok(unknown());
+            }
+            let signal = match action {
+                ServiceControl::Signal(sig) => Some(sig),
+                ServiceControl::Recover => Some(ServiceSignal::Kill),
+                ServiceControl::Inspect | ServiceControl::Retire => None,
+            };
+            control_prepared(lock, dir, owner, ready, signal)?
+        }
+        Ok(Some(Decision::Cancelled)) if leader.is_none() => inspect_both(lock, dir, None)?,
+        // None is still undecided. Missing, changed or inaccessible evidence proves nothing.
+        _ => return Ok(unknown()),
+    };
+    if action == ServiceControl::Retire && !state.may_run() {
+        return retire(lock, dir, &attempt);
+    }
+    Ok(state)
+}
+
+fn inspect_both(lock: &Path, dir: &Path, leader: Option<ProcessId>) -> Result<ServiceProcess, Refusal> {
+    let mut state = inspect(lock, leader)?;
+    let witness = check_lock(&dir.join(WITNESS));
+    state.uncertain |= witness.is_uncertain();
+    state.lock_held |= witness.is_held();
+    Ok(state)
+}
+
+fn control_prepared(lock: &Path, dir: &Path, owner: ProcessId, ready: Prepared, signal: Option<ServiceSignal>) -> Result<ServiceProcess, Refusal> {
+    let leader = Some(owner);
+    let mut state = inspect_both(lock, dir, leader)?;
+    if state.uncertain {
+        return Ok(state);
+    }
+    let raw = signal.map(|sig| match sig {
         ServiceSignal::Term => libc::SIGTERM,
         ServiceSignal::Kill => libc::SIGKILL,
-    };
+    });
     let my_pid = std::process::id();
-    let (leader_pid, l_life) = leader_life(leader);
-    let leader_alive = l_life == Life::Runs;
-    let lock_state = check_lock(lock);
-    let mut signaled = 0_usize;
-
-    if leader_alive
-        && let (Some(lpid), Some(leader_id)) = (leader_pid, leader)
-        && eligible_for_signal(ObservedProc { pid: leader_id.pid, born: leader_id.started, group: leader_id.pid, holds_exclusive_lock_100: false }, my_pid, leader, true, lock_state)
-        && signal_verified(lpid, leader_id.started, raw_sig, true).is_ok()
+    let mut sent = 0;
+    let lead = ObservedProc { pid: owner.pid, born: owner.started, group: owner.pid, holds_exclusive_lock_100: false };
+    if let Some(sig) = raw
+        && eligible_for_signal(lead, my_pid, leader, state.leader_alive, check_lock(lock))
+        && signal_verified(ready.pid, owner.started, sig, true).is_ok()
     {
-        signaled += 1;
+        sent += 1;
     }
-
-    if sig == ServiceSignal::Kill && signaled > 0 {
-        for _ in 0..KILL_POLL_ROUNDS {
-            let now = inspect(lock, leader)?;
-            if !now.may_run() {
-                return Ok(ServiceProcess { signaled, ..now });
+    if state.lock_held
+        && let Ok(all) = process::all()
+    {
+        let witness = dir.join(WITNESS);
+        for p in all {
+            if p.pid <= 1 || p.pid == my_pid || p.pid == owner.pid {
+                continue;
             }
-            sleep(KILL_POLL_STEP);
+            let Some(pid) = i32::try_from(p.pid).ok().and_then(Pid::from_raw) else { continue };
+            if !ready.inherited_by(pid, p.born, lock, dir) {
+                continue;
+            }
+            state.inherited = true;
+            // At delivery recheck the unique generation witness under pidfd/audit-token protection.
+            if let Some(sig) = raw
+                && process::signal_fd_flock_holder(pid, p.born, WITNESS_FD, &witness, ready.witness.0, ready.witness.1, sig).is_ok()
+            {
+                sent += 1;
+            }
         }
     }
-    let mut after = inspect(lock, leader)?;
-    after.signaled = signaled;
-    Ok(after)
+    if sent == 0 {
+        return Ok(state);
+    }
+    let rounds = if signal == Some(ServiceSignal::Kill) { KILL_POLL_ROUNDS } else { 1 };
+    for round in 0..rounds {
+        if round != 0 {
+            sleep(KILL_POLL_STEP);
+        }
+        let mut after = inspect_both(lock, dir, leader)?;
+        after.signaled = sent;
+        if !after.may_run() || round + 1 == rounds {
+            after.inherited = state.inherited && after.lock_held;
+            return Ok(after);
+        }
+    }
+    unreachable!()
+}
+
+fn retire(lock: &Path, dir: &Path, attempt: &receipt::Attempt) -> Result<ServiceProcess, Refusal> {
+    let folder = match open(dir, OFlags::DIRECTORY | OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
+        Ok(file) => std::fs::File::from(file),
+        Err(Errno::NOENT) => return Ok(ServiceProcess::default()),
+        Err(_) => return Ok(unknown()),
+    };
+    if !folder.metadata().is_ok_and(|s| s.is_dir() && (s.dev(), s.ino()) == (attempt.device, attempt.inode)) {
+        return Ok(unknown());
+    }
+    let state = inspect_both(lock, dir, None)?;
+    if state.may_run() {
+        return Ok(state);
+    }
+    // A late child needs cancel to reopen the gate, and prepared to publish. Remove both
+    // before removing the decision, even on a retry after a crash between two unlinks.
+    for name in ["cancel", "prepared", "decision", WITNESS] {
+        match unlinkat(&folder, name, AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => (),
+            Err(error) => return Err(receipt_error(error)),
+        }
+    }
+    std::fs::remove_dir(dir).map_err(|e| Refusal::new(ErrorCode::NoAccess, format!("Could not retire service launch record: {e}.")))?;
+    Ok(state)
 }
 
 fn describe_holder(lock: &Path, leader_pid: Option<Pid>, leader_alive: bool, lock_state: LockOccupancy, uncertain: bool) -> Option<String> {
@@ -298,6 +408,68 @@ mod tests {
         }
     }
 
+    fn command(dir: &tempfile::TempDir, program: &str) -> Command {
+        let mut cmd = Command::new(program);
+        cmd.env_clear().env("HOME", dir.path()).env("PATH", "/usr/bin:/bin").current_dir(dir.path());
+        cmd
+    }
+
+    fn gate(dir: &tempfile::TempDir) -> ServiceReceipt {
+        ServiceReceipt { attempt: create_attempt(&dir.path().join(".start-test"), 1).unwrap(), child: deckhand_holder_wire::ChildKey::new(7).unwrap(), holder: deckhand_holder_wire::Instance([1; 16]) }
+    }
+
+    fn prepared(dir: &tempfile::TempDir) -> (ServiceReceipt, std::fs::File, std::fs::File) {
+        use std::os::fd::AsFd;
+        let receipt = gate(dir);
+        let run = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(dir.path().join("run.lock")).unwrap();
+        flock(&run, FlockOperation::NonBlockingLockExclusive).unwrap();
+        let a = &receipt.attempt;
+        let attempt = receipt::Attempt { directory: CString::new(a.directory.as_str()).unwrap(), device: a.device, inode: a.inode, attempt: a.attempt };
+        // The recorded leader's number is reused: this test process has a different birth.
+        let witness = attempt.prepare(receipt.child.get(), u64::MAX, run.as_fd()).unwrap();
+        (receipt, run, witness.into())
+    }
+
+    fn inheritor(dir: &tempfile::TempDir) -> (ServiceReceipt, Guard) {
+        use std::io::{BufRead, BufReader};
+        let (receipt, run, witness) = prepared(dir);
+        // Pass both open file descriptions without pre_exec or any other inheritable descriptors.
+        let script = "import os, time; os.dup2(0,100); os.dup2(2,101); os.close(0); os.close(2); os.setsid(); print('ready',flush=True); time.sleep(15)";
+        let mut daemon = Guard(command(dir, "python3").args(["-I", "-c", script]).stdin(run).stderr(witness).stdout(std::process::Stdio::piped()).spawn().unwrap());
+        let mut line = String::new();
+        BufReader::new(daemon.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "ready");
+        (receipt, daemon)
+    }
+
+    fn kill(lock: &Path, receipt: &ServiceReceipt) -> ServiceProcess {
+        control(lock, None, receipt, ServiceControl::Signal(ServiceSignal::Kill)).unwrap()
+    }
+
+    #[test]
+    fn undecided_is_not_absence_and_cancellation_fences_a_late_exec() {
+        use std::os::fd::AsFd;
+        let dir = tempfile::tempdir().unwrap();
+        let lock = dir.path().join("run.lock");
+        let receipt = gate(&dir);
+        let a = &receipt.attempt;
+        let attempt = receipt::Attempt { directory: CString::new(a.directory.as_str()).unwrap(), device: a.device, inode: a.inode, attempt: a.attempt };
+        assert!(kill(&lock, &receipt).uncertain);
+        assert_eq!(attempt.read(7), Ok(None));
+        assert!(!control(&lock, None, &receipt, ServiceControl::Recover).unwrap().may_run());
+        assert_eq!(attempt.read(7), Ok(Some(Decision::Cancelled)));
+        let run = std::fs::File::create(&lock).unwrap();
+        flock(&run, FlockOperation::NonBlockingLockExclusive).unwrap();
+        assert!(attempt.prepare(7, 10, run.as_fd()).is_err());
+        assert!(control(&lock, None, &receipt, ServiceControl::Retire).unwrap().may_run());
+        assert!(Path::new(&a.directory).join("cancel").exists());
+        drop(run);
+        for _ in 0..2 {
+            assert!(!control(&lock, None, &receipt, ServiceControl::Retire).unwrap().may_run());
+        }
+        assert!(!Path::new(&a.directory).exists());
+    }
+
     #[test]
     fn tcp_probe_and_port_owner_detect_listener_and_free_port() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -313,19 +485,17 @@ mod tests {
     fn ownership_signals_fd100_holder_and_spares_low_fd_reader_and_stranger() {
         let dir = tempfile::tempdir().unwrap();
         let lock_path = dir.path().join("run.lock");
-        let lock_str = lock_path.to_str().unwrap().to_owned();
-
         // Spawn a stranger that does not hold run.lock (self-terminates in 15s max).
-        let mut stranger = Guard(Command::new("/bin/sleep").arg("15").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
+        let mut stranger = Guard(command(&dir, "/bin/sleep").arg("15").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
         let stranger_pid = stranger.0.id();
 
         // Spawn a low-fd reader holding run.lock open on fd 3 (NOT fd 100) without flock: must NEVER be signalled.
         // Print `ready\n` AFTER opening fd 3 so synchronization is deterministic (no wall-clock sleep!).
         // `exec` replaces `sh` directly with `sleep` so killing the child leaves zero grandchild processes.
-        let reader_cmd = format!("exec 3<'{lock_str}'; printf 'ready\\n'; exec /bin/sleep 15");
+        let reader_cmd = "exec 3<run.lock; printf 'ready\\n'; exec /bin/sleep 15";
         let _touch = std::fs::File::create(&lock_path).unwrap();
         let mut reader =
-            Guard(Command::new("/bin/sh").args(["-c", &reader_cmd]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap());
+            Guard(command(&dir, "/bin/sh").args(["-c", reader_cmd]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap());
         let reader_pid = reader.0.id();
         {
             use std::io::{BufRead, BufReader};
@@ -334,28 +504,7 @@ mod tests {
             assert_eq!(line.trim(), "ready");
         }
 
-        // Spawn a process that holds flock on run.lock at fd 100 (inherited lock holder) in its own session!
-        // Uses python3 to open, flock, dup2 to fd 100, and sleep up to 15s (self-terminating).
-        let helper = format!(
-            "import os, fcntl, time, sys\n\
-             fd = os.open({lock_str:?}, os.O_RDWR | os.O_CREAT, 0o600)\n\
-             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n\
-             os.dup2(fd, {RUN_LOCK_FD})\n\
-             if fd != {RUN_LOCK_FD}: os.close(fd)\n\
-             os.setsid()\n\
-             sys.stdout.write('ready\\n'); sys.stdout.flush()\n\
-             time.sleep(15)\n"
-        );
-        let mut daemon =
-            Guard(Command::new("python3").args(["-c", &helper]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap());
-        let daemon_pid = daemon.0.id();
-        {
-            use std::io::{BufRead, BufReader};
-            let mut line = String::new();
-            let mut rdr = BufReader::new(daemon.0.stdout.take().unwrap());
-            rdr.read_line(&mut line).unwrap();
-            assert_eq!(line.trim(), "ready");
-        }
+        let (receipt, mut daemon) = inheritor(&dir);
 
         // Inspect with no leader (leader exited): lock must be reported held!
         let before = inspect(&lock_path, None).unwrap();
@@ -363,8 +512,13 @@ mod tests {
         assert!(before.lock_held);
         assert!(before.may_run());
 
+        // A stale worker carrying the wrong child must not reach the daemon, even with the same two paths.
+        let stale = ServiceReceipt { child: deckhand_holder_wire::ChildKey::new(8).unwrap(), ..receipt.clone() };
+        let refused = kill(&lock_path, &stale);
+        assert!(refused.uncertain && refused.signaled == 0);
+        assert!(daemon.0.try_wait().unwrap().is_none());
         // Signal Kill with no leader: must kill the fd-100 daemon and spare both the low-fd reader and the stranger!
-        let after = signal(&lock_path, None, ServiceSignal::Kill).unwrap();
+        let after = kill(&lock_path, &receipt);
         assert!(after.signaled >= 1, "fd-100 holder must be signalled: {after:?}");
         let _ = daemon.0.wait();
         let check_free = inspect(&lock_path, None).unwrap();
@@ -373,7 +527,6 @@ mod tests {
         // Stranger and low-fd reader must BOTH still be alive!
         assert!(stranger.0.try_wait().unwrap().is_none(), "stranger pid {stranger_pid} must never be signalled");
         assert!(reader.0.try_wait().unwrap().is_none(), "low-fd reader pid {reader_pid} must never be signalled");
-        let _ = daemon_pid;
 
         // External low-fd flock holder (NOT at fd 100): inspect reports lock_held, signal spares it!
         let ext_file = open(&lock_path, OFlags::RDWR | OFlags::CREATE | OFlags::CLOEXEC, Mode::RUSR | Mode::WUSR).unwrap();
@@ -381,7 +534,7 @@ mod tests {
         assert_ne!(ext_file.as_raw_fd(), RUN_LOCK_FD);
         let ext_inspect = inspect(&lock_path, None).unwrap();
         assert!(ext_inspect.lock_held && ext_inspect.may_run());
-        let ext_sig = signal(&lock_path, None, ServiceSignal::Kill).unwrap();
+        let ext_sig = kill(&lock_path, &receipt);
         assert_eq!(ext_sig.signaled, 0, "low-fd flock holder must never be signalled");
         assert!(ext_sig.lock_held);
     }
@@ -394,24 +547,7 @@ mod tests {
         let lock_path = dir.path().join("run.lock");
         let lock_str = lock_path.to_str().unwrap().to_owned();
 
-        // Real daemon holding flock(LOCK_EX) on run.lock at fd 100.
-        let daemon_script = format!(
-            "import os, fcntl, time, sys\n\
-             fd = os.open({lock_str:?}, os.O_RDWR | os.O_CREAT, 0o600)\n\
-             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n\
-             os.dup2(fd, {RUN_LOCK_FD})\n\
-             if fd != {RUN_LOCK_FD}: os.close(fd)\n\
-             os.setsid()\n\
-             sys.stdout.write('ready\\n'); sys.stdout.flush()\n\
-             time.sleep(15)\n"
-        );
-        let mut daemon =
-            Guard(Command::new("python3").args(["-c", &daemon_script]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap());
-        {
-            let mut line = String::new();
-            BufReader::new(daemon.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
-            assert_eq!(line.trim(), "ready");
-        }
+        let (receipt, mut daemon) = inheritor(&dir);
 
         // Unrelated process that opens the EXACT SAME lock inode at fd 100 WITHOUT holding the flock!
         let impostor_script = format!(
@@ -423,7 +559,7 @@ mod tests {
              time.sleep(15)\n"
         );
         let mut impostor =
-            Guard(Command::new("python3").args(["-c", &impostor_script]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap());
+            Guard(command(&dir, "python3").args(["-c", &impostor_script]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap());
         {
             let mut line = String::new();
             BufReader::new(impostor.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
@@ -431,7 +567,7 @@ mod tests {
         }
 
         // Signal Kill: MUST kill ONLY the real flock holder and SPARE the unlocked fd-100 opener!
-        let after = signal(&lock_path, None, ServiceSignal::Kill).unwrap();
+        let after = kill(&lock_path, &receipt);
         assert_eq!(after.signaled, 1, "only the real flock holder may be signalled: {after:?}");
         let _ = daemon.0.wait();
         assert!(impostor.0.try_wait().unwrap().is_none(), "unlocked fd-100 opener must NEVER be signalled");
@@ -443,36 +579,23 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let lock_path = dir.path().join("run.lock");
-        let lock_str = lock_path.to_str().unwrap().to_owned();
-
+        let (receipt, run, witness) = prepared(&dir);
         // 1. An unrelated process (our own test process!) listens on a TCP port -> service_port_held MUST be false!
         let unrelated = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let unrelated_port = unrelated.local_addr().unwrap().port();
-        assert!(!service_port_held(&lock_path, None, &[unrelated_port]), "unrelated TCP listener must not count as owned daemon");
+        assert!(!service_port_held(&lock_path, None, &receipt, &[unrelated_port]), "unrelated TCP listener must not count as owned daemon");
 
-        // 2. A daemon child holding flock at fd 100 listens on a TCP port -> service_port_held MUST be true!
-        let script = format!(
-            "import os, fcntl, socket, sys, time\n\
-             fd = os.open({lock_str:?}, os.O_RDWR | os.O_CREAT, 0o600)\n\
-             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n\
-             os.dup2(fd, {RUN_LOCK_FD})\n\
-             if fd != {RUN_LOCK_FD}: os.close(fd)\n\
-             os.setsid()\n\
-             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n\
-             s.bind(('127.0.0.1', 0))\n\
-             s.listen(1)\n\
-             sys.stdout.write(f'{{s.getsockname()[1]}}\\n'); sys.stdout.flush()\n\
-             time.sleep(15)\n"
-        );
-        let mut daemon =
-            Guard(Command::new("python3").args(["-c", &script]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap());
+        // A detached child listens on an ephemeral port while holding both descriptors.
+        let script =
+            "import os,socket,time; os.dup2(0,100); os.dup2(2,101); os.setsid(); s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen(1); print(s.getsockname()[1],flush=True); time.sleep(15)";
+        let mut daemon = Guard(command(&dir, "python3").args(["-I", "-c", script]).stdin(run).stderr(witness).stdout(std::process::Stdio::piped()).spawn().unwrap());
         let daemon_port: u16 = {
             let mut line = String::new();
             BufReader::new(daemon.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
             line.trim().parse().unwrap()
         };
-        assert!(service_port_held(&lock_path, None, &[daemon_port]), "fd-100 flock holder listening on port must report owned");
-        assert!(!service_port_held(&lock_path, None, &[unrelated_port]), "unrelated listener must remain false even while daemon runs");
+        assert!(service_port_held(&lock_path, None, &receipt, &[daemon_port]), "fd-100 flock holder listening on port must report owned");
+        assert!(!service_port_held(&lock_path, None, &receipt, &[unrelated_port]), "unrelated listener must remain false even while daemon runs");
         drop(unrelated);
     }
 
@@ -484,6 +607,7 @@ mod tests {
         let lock_path = dir.path().join("run.lock");
         let lock_str = lock_path.to_str().unwrap().to_owned();
 
+        let (receipt, _, _) = prepared(&dir);
         // Process opens `run.lock` with `O_RDWR`, dups to fd 100, and acquires a SHARED (`LOCK_SH`) flock.
         // `LOCK_SH` blocks `LOCK_EX` (so `inspect` reports `lock_held = true` / `may_run() = true`),
         // but it is NOT an exclusive service lock and MUST NEVER be signalled!
@@ -497,7 +621,7 @@ mod tests {
              time.sleep(15)\n"
         );
         let mut shared_holder =
-            Guard(Command::new("python3").args(["-c", &shared_script]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap());
+            Guard(command(&dir, "python3").args(["-c", &shared_script]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap());
         {
             let mut line = String::new();
             BufReader::new(shared_holder.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
@@ -507,7 +631,7 @@ mod tests {
         let before = inspect(&lock_path, None).unwrap();
         assert!(before.lock_held && before.may_run(), "shared lock still occupies run.lock as a blocker: {before:?}");
 
-        let after = signal(&lock_path, None, ServiceSignal::Kill).unwrap();
+        let after = kill(&lock_path, &receipt);
         assert_eq!(after.signaled, 0, "shared-lock fd-100 holder MUST NEVER be signalled: {after:?}");
         assert!(shared_holder.0.try_wait().unwrap().is_none(), "shared-lock fd-100 holder must survive signal");
     }
@@ -520,8 +644,9 @@ mod tests {
         let lock_path = dir.path().join("run.lock");
         let lock_str = lock_path.to_str().unwrap().to_owned();
 
+        let (receipt, _, _) = prepared(&dir);
         // An unrelated process acquires `LOCK_EX` on the reusable `run.lock` at fd 100 after the leader exits.
-        // Without a generation-bound witness (W2-B), `run.lock` proves occupancy ONLY (fence), NEVER signal authority!
+        // Even with a valid receipt for that inode, this unrelated occupant lacks the witness.
         let reacquirer_script = format!(
             "import os, fcntl, time, sys\n\
              fd = os.open({lock_str:?}, os.O_RDWR | os.O_CREAT, 0o600)\n\
@@ -533,7 +658,7 @@ mod tests {
              time.sleep(15)\n"
         );
         let mut reacquirer = Guard(
-            Command::new("python3").args(["-c", &reacquirer_script]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap(),
+            command(&dir, "python3").args(["-c", &reacquirer_script]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap(),
         );
         {
             let mut line = String::new();
@@ -547,7 +672,7 @@ mod tests {
         assert!(before.lock_held && before.may_run(), "reusable run.lock must remain an occupancy fence: {before:?}");
 
         // Signal with `leader = None` MUST NOT kill the unrelated exclusive reacquirer!
-        let after = signal(&lock_path, None, ServiceSignal::Kill).unwrap();
+        let after = kill(&lock_path, &receipt);
         assert_eq!(after.signaled, 0, "reusable fd-100 lock alone MUST NEVER authorize signaling: {after:?}");
         assert!(after.lock_held && after.may_run(), "lock remains fenced");
         assert!(reacquirer.0.try_wait().unwrap().is_none(), "unrelated exclusive fd-100 reacquirer MUST survive signal");

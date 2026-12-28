@@ -16,7 +16,7 @@ use std::{
 
 use deckhand_core::{
     engine::io::{
-        Event, Guarded, Job, Lives, Outside, Pool, PortBusy, ProcessId, ServiceProcess, ServiceSignal, Slot,
+        Event, Guarded, Job, Lives, Outside, Pool, PortBusy, ProcessId, ServiceControl, ServiceProcess, ServiceReceipt, Slot,
         files::Files,
         git::{Git, Ran},
     },
@@ -306,14 +306,17 @@ impl Outside for Worker {
     fn port_owner(&mut self, port: u16) -> PortBusy {
         super::service::port_owner(port)
     }
-    fn service_port_held(&mut self, lock: &Place, leader: Option<ProcessId>, ports: &[u16]) -> bool {
-        super::service::service_port_held(lock.path(), leader, ports)
+    fn service_port_held(&mut self, lock: &Place, leader: Option<ProcessId>, receipt: &ServiceReceipt, ports: &[u16]) -> bool {
+        super::service::service_port_held(lock.path(), leader, receipt, ports)
     }
     fn service_inspect(&mut self, lock: &Place, leader: Option<ProcessId>) -> Result<ServiceProcess, Refusal> {
         super::service::inspect(lock.path(), leader)
     }
-    fn service_signal(&mut self, lock: &Place, leader: Option<ProcessId>, signal: ServiceSignal) -> Result<ServiceProcess, Refusal> {
-        super::service::signal(lock.path(), leader, signal)
+    fn service_attempt(&mut self, directory: &Place, attempt: u64) -> Result<deckhand_holder_wire::launch::Attempt, Refusal> {
+        super::service::create_attempt(directory.path(), attempt)
+    }
+    fn service_control(&mut self, lock: &Place, leader: Option<ProcessId>, receipt: &ServiceReceipt, action: ServiceControl) -> Result<ServiceProcess, Refusal> {
+        super::service::control(lock.path(), leader, receipt, action)
     }
     fn midnight(&self, at: Wall) -> Wall {
         midnight(TimeZone::system(), at)

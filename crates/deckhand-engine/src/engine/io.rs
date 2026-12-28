@@ -20,7 +20,7 @@ use deckhand_protocol::{
 use serde_json::{Map, Value};
 
 pub use self::programs::{BeganWith, Look, Looked, Run, UsersGit, UsersOwn};
-pub use self::service::{LockOccupancy, ObservedProc, PortBusy, RUN_LOCK_FD, ServiceProcess, ServiceSignal, eligible_for_signal, owns_service_port};
+pub use self::service::{LockOccupancy, ObservedProc, PortBusy, RUN_LOCK_FD, ServiceControl, ServiceProcess, ServiceReceipt, ServiceSignal, eligible_for_signal, owns_service_port};
 use self::{
     files::Files,
     git::{Git, Ran},
@@ -432,13 +432,14 @@ pub trait Outside {
     /// Checks whether a local TCP `port` is currently held by a listening process (reported, never reclaimed).
     fn port_owner(&mut self, port: u16) -> PortBusy;
     /// Checks whether any declared `port` is currently listened on by a process belonging to this service
-    /// (its own process group or an inherited `RUN_LOCK_FD` flock holder), never an unrelated program.
-    fn service_port_held(&mut self, lock: &Place, leader: Option<ProcessId>, ports: &[u16]) -> bool;
+    /// (its own process group or a proven inheritor of both locks), never an unrelated program.
+    fn service_port_held(&mut self, lock: &Place, leader: Option<ProcessId>, receipt: &ServiceReceipt, ports: &[u16]) -> bool;
     /// Inspects a service's `run.lock` and recorded leader without sending any signal.
     fn service_inspect(&mut self, lock: &Place, leader: Option<ProcessId>) -> Result<ServiceProcess, Refusal>;
-    /// Rechecks ownership right before each signal and signals only verified owned targets (the leader's group
-    /// while `leader` still matches, plus live holders of `RUN_LOCK_FD`).
-    fn service_signal(&mut self, lock: &Place, leader: Option<ProcessId>, signal: ServiceSignal) -> Result<ServiceProcess, Refusal>;
+    /// Creates a fresh, private launch gate. Never reopens an existing attempt for another start.
+    fn service_attempt(&mut self, directory: &Place, attempt: u64) -> Result<deckhand_holder_wire::launch::Attempt, Refusal>;
+    /// Verifies the committed launch gate before any generation-bound inspection, signal or retirement.
+    fn service_control(&mut self, lock: &Place, leader: Option<ProcessId>, receipt: &ServiceReceipt, action: ServiceControl) -> Result<ServiceProcess, Refusal>;
     /// When the day began that this moment is in, where the user is. (Their time zone can change, and a day can have 23 hours or 25.)
     fn midnight(&self, at: Wall) -> Wall;
     /// Whether it should end: ask often.

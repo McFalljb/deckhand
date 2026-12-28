@@ -246,6 +246,7 @@ fn crash_backoff_crash_loop_bell_redaction_and_daemonized_detection() {
     let dleader = desk.model()[Services].lives.get(&daemon_id).unwrap().leader.unwrap();
     {
         let mut world = desk.there.0.borrow_mut();
+        world.services.witnesses.insert(ProcessId { pid: 9090, started: dleader.started + 1 }, dkey);
         // Owned daemonized child in the service's own process group holding port 18790.
         world.services.locks.insert(
             daemon_lock.clone(),
@@ -427,6 +428,7 @@ fn ownership_spares_low_fd_reader_and_stranger_and_delete_waits_for_lock() {
     let daemon = SyntheticProcess { id: ProcessId { pid: 5001, started: 1 }, group: 5001, holds_lock_fd: true, ignores_term: false, stranger: false, name: "daemon-child".into() };
     let low_fd_reader = SyntheticProcess { id: ProcessId { pid: 5002, started: 1 }, group: 5002, holds_lock_fd: false, ignores_term: false, stranger: true, name: "tail".into() };
     let stranger = SyntheticProcess { id: ProcessId { pid: 5003, started: 1 }, group: 5001, holds_lock_fd: false, ignores_term: false, stranger: true, name: "unrelated".into() };
+    desk.there.0.borrow_mut().services.witnesses.insert(daemon.id, key);
     desk.there.0.borrow_mut().services.locks.insert(lock.clone(), SyntheticServiceLock { processes: vec![daemon, low_fd_reader, stranger], external_lock_holder: None });
 
     // Leader exits, leaving fd-100 daemon + strangers -> cleanup kills ONLY fd-100 daemon, spares both strangers!
@@ -885,12 +887,13 @@ fn p0_6_quit_stop_all_stops_detached_descendants_and_enforces_hard_12s_bound() {
         desk.attaches();
         let id = save(&mut desk, &mut window, DECKHAND_SPEC, None, None).unwrap().service;
         let lock = lock_str(&desk, "daemon");
-        let _key = pump_and_start_child(&mut desk).unwrap();
+        let key = pump_and_start_child(&mut desk).unwrap();
         desk.later(Duration::from_secs(3));
         pump(&mut desk);
         let leader = desk.model()[Services].lives.get(&id).unwrap().leader.unwrap();
         desk.there.0.borrow_mut().services.ignores_term.insert(leader);
         let detached = SyntheticProcess { id: ProcessId { pid: 6101, started: 1 }, group: 6101, holds_lock_fd: true, ignores_term: true, stranger: false, name: "detached-child".into() };
+        desk.there.0.borrow_mut().services.witnesses.insert(detached.id, key);
         desk.there.0.borrow_mut().services.locks.insert(lock.clone(), SyntheticServiceLock { processes: vec![detached], external_lock_holder: None });
 
         // Send real Quit with stop_sessions = Some(true).
@@ -1128,6 +1131,70 @@ fn p1_10_daemonization_requires_owned_group_or_lock_holder_not_unrelated_listene
 // ---- R2 pivot regression tests (RED on c14b6a144, GREEN after bounded pivot)
 
 #[test]
+fn receipts_are_required_on_the_current_attachment() {
+    let (mut desk, mut window) = a_desk();
+    let id = save(&mut desk, &mut window, NO_PROBE_SPEC, None, None).unwrap().service;
+    send(&mut desk, &mut window, ServiceStart { service: id.clone() }).unwrap();
+    assert!(pump_and_start_child(&mut desk).is_none());
+    desk.attaches();
+    assert!(desk.is_at_work("PreSpawnWork"));
+    desk.cuts(0);
+    assert!(desk.model()[crate::terminal::Terminals].holder_revision().is_none());
+    desk.there.0.borrow_mut().holder.revision = deckhand_holder_wire::launch::SERVICE_RECEIPT_REVISION - 1;
+    desk.attaches();
+    assert!(pump_and_start_child(&mut desk).is_none());
+    assert!(desk.there.0.borrow().holder.ran.is_empty());
+    desk.cuts(0);
+    desk.there.0.borrow_mut().holder.revision += 1;
+    desk.attaches();
+    let key = pump_and_start_child(&mut desk).unwrap();
+    assert_eq!(desk.model()[Services].lives.get(&id).unwrap().child, Some(key));
+    assert!(matches!(desk.there.0.borrow().holder.ran[0].launch.role, deckhand_holder_wire::launch::Role::ReceiptedService(..)));
+}
+
+#[test]
+fn receipt_recovers_before_runs_only_after_replacement_holder() {
+    for prepared in [false, true] {
+        let (mut desk, mut window) = a_desk();
+        desk.attaches();
+        let id = save(&mut desk, &mut window, DECKHAND_SPEC, None, None).unwrap().service;
+        let life = desk.model()[Services].lives.get(&id).unwrap();
+        let key = life.child.unwrap();
+        let gate = life.receipt.clone().unwrap();
+        assert_eq!(gate.child, key);
+        assert_eq!(life.slot.boot(), Some(desk.model().engine.boot()));
+        assert_eq!(desk.there.0.borrow().services.attempts[&gate.attempt.directory], gate.attempt);
+        desk.holder(|h| {
+            h.reads_all();
+            if prepared {
+                h.begins(key);
+            }
+            vec![]
+        });
+        desk.there.0.borrow_mut().services.closed_lock_fd.insert(key);
+        desk.there.0.borrow_mut().services.closed_witness_fd.insert(key);
+        desk.cuts(0);
+        pump(&mut desk);
+        assert_eq!(row(&mut desk, &mut window, &id).status, ServiceStatus::Away);
+        assert!(desk.there.0.borrow().services.signals.is_empty());
+        assert!(!desk.there.0.borrow().services.cancelled.contains(&key));
+        desk.holder_dies();
+        desk.restart(Ends::Killed);
+        set_env(&mut desk, &[("HOME", HOME), ("PATH", "/usr/bin:/bin")]);
+        desk.attaches();
+        pump(&mut desk);
+        desk.later(Duration::from_secs(1));
+        let next = pump_and_start_child(&mut desk).expect("after cancellation or stopping the verified survivor, policy starts a fresh copy");
+        assert_ne!(key, next);
+        let world = desk.there.0.borrow();
+        assert_eq!(world.holder.ran.iter().filter(|r| r.runs).map(|r| r.key).collect::<Vec<_>>(), [next]);
+        assert_eq!(world.services.signals.len(), usize::from(prepared));
+        assert_eq!(world.services.cancelled.contains(&key), !prepared);
+        assert!(!world.services.attempts.contains_key(&gate.attempt.directory));
+    }
+}
+
+#[test]
 fn r2_1_replacement_holder_with_unknown_pid_and_closed_fd100_stays_away_never_double_spawns() {
     let (mut desk, mut window) = a_desk();
     desk.attaches();
@@ -1144,6 +1211,8 @@ fn r2_1_replacement_holder_with_unknown_pid_and_closed_fd100_stays_away_never_do
         vec![]
     });
     desk.there.0.borrow_mut().services.closed_lock_fd.insert(key1);
+    // The directory was stripped. Neither a free lock nor a missing receipt proves absence.
+    desk.there.0.borrow_mut().services.attempts.clear();
     desk.holder_dies();
     // Replacement holder (different Instance!) attaches on the SAME boot!
     desk.attaches();
@@ -1330,6 +1399,7 @@ fn r2_9_programs_queue_full_retains_cleanup_obligation_for_restart_never() {
     desk.later(Duration::from_secs(3));
     pump(&mut desk);
     let orphan = SyntheticProcess { id: ProcessId { pid: 7201, started: 1 }, group: 7201, holds_lock_fd: true, ignores_term: false, stranger: false, name: "orphan".into() };
+    desk.there.0.borrow_mut().services.witnesses.insert(orphan.id, key);
     desk.there.0.borrow_mut().services.locks.insert(lock.clone(), SyntheticServiceLock { processes: vec![orphan], external_lock_holder: None });
 
     // Fill Pool::Programs completely (4 running + 32 queued = 36) so cleanup receives QueueFull!
@@ -1373,6 +1443,7 @@ fn s2_3_paired_unrelated_exclusive_reacquirer_zero_signals_and_stays_away() {
     // Leader exits cleanly, and an UNRELATED process (`stranger: true`) acquires `LOCK_EX` on the
     // reusable `run.lock` at fd 100 — identical observable lock state to a detached inheritor!
     let reacquirer = SyntheticProcess { id: ProcessId { pid: 8101, started: 10 }, group: 8101, holds_lock_fd: true, ignores_term: false, stranger: true, name: "unrelated-reacquirer".into() };
+    desk.there.0.borrow_mut().services.witnesses.insert(reacquirer.id, ChildKey::new(99).unwrap());
     desk.there.0.borrow_mut().services.locks.insert(lock.clone(), SyntheticServiceLock { processes: vec![reacquirer], external_lock_holder: None });
 
     let signals_before = desk.there.0.borrow().services.signals.len();
@@ -1393,7 +1464,7 @@ fn s2_3_paired_detached_inheritor_stops_before_replacement() {
     // Paired independent-oracle history B (genuine detached inheritor):
     // Identical observable lock state to history A (`holds_lock_fd: true`, `group != leader.pid`),
     // EXCEPT the independent oracle knows this process is a genuine detached inheritor (`stranger: false`).
-    // Positive recovery obligation (blocked on W2-B launch receipt + inherited generation witness):
+    // The witness, not the oracle flag, grants permission:
     // genuine detached inheritor must eventually be stopped before replacement starts.
     let (mut desk, mut window) = a_desk();
     desk.attaches();
@@ -1406,6 +1477,7 @@ fn s2_3_paired_detached_inheritor_stops_before_replacement() {
     assert_eq!(row(&mut desk, &mut window, &id).status, ServiceStatus::Running);
 
     let inheritor = SyntheticProcess { id: ProcessId { pid: 8102, started: 10 }, group: 8102, holds_lock_fd: true, ignores_term: false, stranger: false, name: "detached-inheritor".into() };
+    desk.there.0.borrow_mut().services.witnesses.insert(inheritor.id, key1);
     desk.there.0.borrow_mut().services.locks.insert(lock.clone(), SyntheticServiceLock { processes: vec![inheritor], external_lock_holder: None });
 
     send(&mut desk, &mut window, ServiceRestart { service: id.clone() }).unwrap();

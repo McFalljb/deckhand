@@ -80,6 +80,7 @@ impl Ran {
 #[derive(Debug)]
 pub struct Scripted {
     instance: u8,
+    pub revision: u32,
     pub linked: bool,
     /// The time of the world, in ms.
     pub now: u64,
@@ -107,6 +108,7 @@ impl Default for Scripted {
     fn default() -> Self {
         Self {
             instance: 1,
+            revision: deckhand_holder_wire::launch::SERVICE_RECEIPT_REVISION,
             linked: false,
             now: 0,
             full: false,
@@ -168,7 +170,7 @@ impl Scripted {
     pub fn attaches(&mut self) -> Attached {
         assert!(!self.linked, "the older link ends first");
         (self.linked, self.keeps) = (true, vec![]);
-        let holder = HolderRecord { pid: 2, revision: 1, after: After::Nothing, upgrade_failed: None, keeps_sessions: true };
+        let holder = HolderRecord { pid: 2, revision: self.revision, after: After::Nothing, upgrade_failed: None, keeps_sessions: true };
         let record = |child: &Child| ChildRecord { age_ms: self.now.saturating_sub(child.since), ..child.record.clone() };
         let children = self.children.iter().map(|(key, child)| (*key, child.launch.kind(), record(child))).collect();
         Attached { wire: WIRE.newest, instance: self.instance(), mark: vec![], holder, children, lock: false }

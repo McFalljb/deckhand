@@ -40,7 +40,7 @@ pub(super) struct Forward {
     pub target: Target,
     pub run: Option<plugins::Run>,
     pub sent: bool,
-    viewer: Viewer,
+    pub(super) viewer: Viewer,
 }
 #[derive(Debug, Clone, PartialEq)]
 struct Waiting(Key);
@@ -54,13 +54,13 @@ impl Step for Waiting {
         forget(cx, self.0);
     }
 }
-fn unknown() -> Refusal {
+pub(super) fn unknown() -> Refusal {
     Refusal::new(ErrorCode::Interrupted, "The machine may have acted. Check its state before trying again.")
 }
 fn offline() -> Refusal {
     Refusal::new(ErrorCode::MachineOffline, "That machine is offline.")
 }
-fn forget(cx: &mut Cx<'_>, key: Key) -> Option<Forward> {
+pub(super) fn forget(cx: &mut Cx<'_>, key: Key) -> Option<Forward> {
     cx.model[Machines].questions.remove_each(|_, q| (q.machine, q.request) == key);
     cx.model[Machines].forwards.remove(&key)
 }
@@ -144,7 +144,7 @@ pub(super) fn leaving(cx: &mut Cx<'_>, machine: MachineId, msg: &ClientMessage) 
         sync_journal(cx, machine);
         return false;
     };
-    if !envelope::valid(cx, f, msg) {
+    if !envelope::valid(cx, f, msg) || f.command == CommandName::ConversationReceiveCopy && !super::copy::leaving(cx, machine, id) {
         if let Some(link) = cx.model[Machines].links.change(&machine) {
             link.resume.unsent(id);
         }
@@ -179,6 +179,10 @@ pub(super) fn delivered(cx: &mut Cx<'_>, machine: MachineId, generation: ConnGen
 pub(super) fn finish(cx: &mut Cx<'_>, machine: MachineId, id: RequestId, answer: Result<Typed, Refusal>) {
     let key = (machine, id);
     if let Some(f) = forget(cx, key) {
+        if f.command == CommandName::ConversationReceiveCopy {
+            super::copy::finish(cx, key, answer);
+            return;
+        }
         if f.command == CommandName::ProjectAdd
             && f.caller.is_user()
             && let Ok(reply) = &answer

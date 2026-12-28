@@ -3,7 +3,9 @@
 //! and pumps authenticated control frames to the writer alongside R7 pairing probes.
 
 mod outbound;
+mod pages;
 mod terminals;
+mod updates;
 mod views;
 
 use std::{
@@ -99,6 +101,7 @@ impl AuthSnapshot {
 pub(crate) struct Mailbox {
     key: PublicKey,
     accepted: AuthSnapshot,
+    welcomed: Arc<AtomicBool>,
     pub(crate) input: mpsc::Receiver<Said>,
     output: Option<mpsc::Sender<Vec<u8>>>,
     pub(crate) views: Outbox,
@@ -107,6 +110,7 @@ pub(crate) struct Mailbox {
 }
 
 struct Deliveries {
+    welcomed: Arc<AtomicBool>,
     control: mpsc::Receiver<Vec<u8>>,
     views: mpsc::Receiver<Sending>,
     terminals: mpsc::Sender<terminals::Port>,
@@ -118,7 +122,13 @@ impl Mailbox {
         let (output, control) = mpsc::channel(1);
         let (view_tx, views) = mpsc::channel(1);
         let (terminals, offers) = terminals::Outputs::new();
-        (Self { key, accepted, input, output: Some(output), views: Outbox::default(), view_tx, terminals }, from, Deliveries { control, views, terminals: offers })
+        let welcomed = Arc::new(AtomicBool::new(false));
+        let deliveries = Deliveries { welcomed: welcomed.clone(), control, views, terminals: offers };
+        (Self { key, accepted, welcomed, input, output: Some(output), views: Outbox::default(), view_tx, terminals }, from, deliveries)
+    }
+
+    pub(crate) fn welcome(&self) {
+        self.welcomed.store(true, Ordering::Release);
     }
 
     pub(crate) fn flush_views(&mut self) -> bool {
@@ -232,7 +242,7 @@ impl Pump {
                 // Auxiliary EOF is never control EOF. In particular it must not cancel
                 // a last refusal or the FIN drain if both data queues closed first.
                 _ = async {
-                    let _ = tokio::join!(views::send(&self.link, self.output.views, &self.waker), terminals::send(&self.link, self.output.terminals, &self.waker));
+                    let _ = tokio::join!(views::send(&self.link, self.output.views, &self.waker), terminals::send(&self.link, self.output.terminals, &self.output.welcomed, &self.waker));
                     std::future::pending::<()>().await;
                 } => unreachable!(),
             };
@@ -264,7 +274,7 @@ struct EdgeState {
     shutting_down: bool,
     accepted: u64,
     incoming: Vec<Mailbox>,
-    starts: Option<mpsc::Sender<outbound::Start>>,
+    starts: Option<mpsc::Sender<outbound::Work>>,
     start_failures: u32,
     next_start_retry: Option<Instant>,
     retry_min: Duration,
@@ -274,6 +284,7 @@ struct EdgeState {
 
 /// Shared production edge backing both [`crate::machines::Edge`] (R7 pairing) and [`Runner`] (core loop).
 pub struct MachineEdge {
+    releases: Arc<updates::Releases>,
     identity: Identity,
     origin: Origin,
     goes_on: bool,
@@ -295,19 +306,20 @@ impl MachineEdge {
     /// Load or create the machine identity while the caller already holds the core lock on `data_v2`.
     pub fn open_with_lock(data_v2: &Path, lock: &File, listen: SocketAddr, goes_on: bool) -> io::Result<Arc<Self>> {
         let (identity, origin) = Identity::open_with_lock(data_v2, lock)?;
-        Ok(Self::from_identity(identity, origin, listen, goes_on))
+        Ok(Self::from_identity(identity, origin, listen, goes_on, data_v2))
     }
 
     /// Load or create the machine identity taking the directory lock itself (for isolated tests/callers).
     pub fn open(data_v2: &Path, listen: SocketAddr, goes_on: bool) -> io::Result<Arc<Self>> {
         let (identity, origin) = Identity::open(data_v2)?;
-        Ok(Self::from_identity(identity, origin, listen, goes_on))
+        Ok(Self::from_identity(identity, origin, listen, goes_on, data_v2))
     }
 
-    fn from_identity(identity: Identity, origin: Origin, listen: SocketAddr, goes_on: bool) -> Arc<Self> {
+    fn from_identity(identity: Identity, origin: Origin, listen: SocketAddr, goes_on: bool, data_v2: &Path) -> Arc<Self> {
         let (authorized, _) = watch::channel(AuthSnapshot::default());
         let (accepted_tx, _) = watch::channel(0u64);
         Arc::new(Self {
+            releases: Arc::new(updates::Releases::new(data_v2)),
             identity,
             origin,
             goes_on,
@@ -469,7 +481,7 @@ impl MachineEdge {
         state.worker_gen = epoch;
         state.running = true;
         let edge = self.clone();
-        let (send, starts) = mpsc::channel(records::MACHINES_MAX);
+        let (send, starts) = mpsc::channel(2 * records::MACHINES_MAX);
         match thread::Builder::new().name("machine-edge".into()).spawn(move || {
             let old = prev_for_thread.lock().unwrap().take();
             edge.run_edge(epoch, old, starts);
@@ -532,7 +544,7 @@ impl MachineEdge {
         tokio::runtime::Builder::new_current_thread().enable_all().build()
     }
 
-    fn run_edge(self: Arc<Self>, epoch: u64, prev: Option<thread::JoinHandle<()>>, starts: mpsc::Receiver<outbound::Start>) {
+    fn run_edge(self: Arc<Self>, epoch: u64, prev: Option<thread::JoinHandle<()>>, starts: mpsc::Receiver<outbound::Work>) {
         struct Cleanup<'a>(&'a MachineEdge, u64);
         impl Drop for Cleanup<'_> {
             fn drop(&mut self) {
@@ -674,9 +686,9 @@ impl MachineEdge {
                                     }
                                 }
                                 Incoming::Update(door) => {
-                                    // R8 update door delivery is outside this scope; drop cleanly after epoch-fenced auth check.
-                                    let _ = latest.still_valid(&accepted_auth, &door.peer());
-                                    drop(door);
+                                    if !self.stopped.load(Ordering::Acquire) && latest.still_valid(&accepted_auth, &door.peer()) {
+                                        pumps.spawn(self.releases.clone().receive(door, accepted_auth, rx.clone()));
+                                    }
                                 }
                             }
                         }
@@ -837,6 +849,7 @@ impl Runner {
     /// Reconcile the listener against committed, enabled paired records (preserving revocation epochs)
     /// and perform bounded start retries without blocking the core writer.
     pub fn sync(&mut self, model: &Model) {
+        self.edge.releases.init(model, self.edge.identity.public());
         let auth = AuthSnapshot::from_core(records::authorized_peers(model));
         if auth != self.last {
             self.last = auth.clone();

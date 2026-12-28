@@ -849,6 +849,17 @@ impl Drop for Stop {
 }
 
 fn serving(system: &System, run: &Path, data: &Path, listen: SocketAddr) -> (Stop, Arc<MachineEdge>, WindowClient) {
+    serving_with(system, run, data, listen, None, |_| {})
+}
+
+fn serving_with(
+    system: &System,
+    run: &Path,
+    data: &Path,
+    listen: SocketAddr,
+    version: Option<&'static str>,
+    configure: impl FnOnce(&mut MachineEdge) + Send + 'static,
+) -> (Stop, Arc<MachineEdge>, WindowClient) {
     let (door_tx, door_rx) = mpsc::sync_channel(1);
     let (edge_tx, edge_rx) = mpsc::sync_channel(1);
     let (live_tx, live_rx) = mpsc::sync_channel(1);
@@ -856,7 +867,8 @@ fn serving(system: &System, run: &Path, data: &Path, listen: SocketAddr) -> (Sto
     let (stop_tx, stop_rx) = mpsc::channel();
     let server_thread = thread::spawn(move || {
         let lock = the_lock(&data1, Duration::from_secs(1)).unwrap().unwrap();
-        let edge = MachineEdge::open_with_lock(&places::data_v2(&data1), &lock, listen, false).unwrap();
+        let mut edge = MachineEdge::open_with_lock(&places::data_v2(&data1), &lock, listen, false).unwrap();
+        configure(Arc::get_mut(&mut edge).unwrap());
         edge_tx.send(edge.clone()).unwrap();
         link_serve(&run1, lock, |links| {
             door_tx.send((links.door(), links.waker())).unwrap();
@@ -872,7 +884,7 @@ fn serving(system: &System, run: &Path, data: &Path, listen: SocketAddr) -> (Sto
             let notify_live = std::sync::Mutex::new(Some(live_tx));
             Ok(Parts {
                 io: Box::new(world),
-                setup: Box::new(move |window| make_setup(&d_setup, &r_setup, window)),
+                setup: Box::new(move |window| Setup { version: version.map(Line::cleaned), ..make_setup(&d_setup, &r_setup, window) }),
                 around: Around {
                     now: || Moment(machine::awake()),
                     ended: Box::new(ended),
@@ -1102,17 +1114,8 @@ fn restored_one_way_hub_quic() {
     live_data(Transport::Quic);
 }
 
-fn live_data(via: Transport) {
-    use deckhand_protocol::{
-        command::desk::{FolderProject, NewProject, ProjectAdd},
-        text::FileArg,
-        view::{MachineState, ViewName},
-    };
-    let root = tempfile::tempdir().unwrap();
-    let system = synthetic_system(root.path(), root.path());
-    let here = root.path().join("hub");
-    let there = root.path().join("peer");
-    let (mut hub, mut remote) = (make_core(&here), make_core(&there));
+fn paired(here: &Path, there: &Path) -> (Core, MachineId, PairHandle, PairCommit) {
+    let (mut hub, mut remote) = (make_core(here), make_core(there));
     let key = |core: &mut Core, path: &Path| {
         let edge = MachineEdge::open(&places::data_v2(path), loopback_zero(), false).unwrap();
         let key = PublicKey(edge.public());
@@ -1124,11 +1127,11 @@ fn live_data(via: Transport) {
         .unwrap();
         key
     };
-    key(&mut hub, &here);
-    let peer = key(&mut remote, &there);
+    key(&mut hub, here);
+    let peer = key(&mut remote, there);
     let machine = remote.model().engine.machine();
     let (local, offer) = hub.try_unit(|cx| records::begin_pair_with_identity(cx, machine, peer, "remote", PairedHow::Ssh { target: Line::cleaned("remote.invalid") }, &[])).unwrap().unwrap();
-    let (other, mut commit) = remote
+    let (other, commit) = remote
         .try_unit(|cx| {
             MachineSetReachable { on: true }.run(cx).map(drop)?;
             records::accept_pair_offer(cx, offer, peer, &[])
@@ -1137,6 +1140,284 @@ fn live_data(via: Transport) {
         .unwrap();
     remote.try_unit(|cx| records::commit_pair_remote(cx, &other, commit.responder_removal_rev)).unwrap().unwrap();
     drop(remote);
+    (hub, machine, local, commit)
+}
+
+#[tokio::test]
+async fn update_door_refuses_unmanaged_and_drops_revoked_peers() {
+    use deckhand_release::{Offer, Target, core_name};
+    use deckhand_serve::edge::quic::update::{Info, Reason, Reply};
+    let root = tempfile::tempdir().unwrap();
+    let mut core = make_core(root.path());
+    let edge = MachineEdge::open(&places::data_v2(root.path()), loopback_zero(), false).unwrap();
+    let own = PublicKey(edge.public());
+    core.try_unit(|cx| {
+        records::set_local_public_key(cx, own);
+        MachineSetReachable { on: true }.run(cx).map(drop)
+    })
+    .unwrap()
+    .unwrap();
+    let hub = quic_id();
+    let machine = MachineId([17; 8]);
+    commit_remote_peer(&mut core, own, machine, PublicKey(hub.public()), "hub", 1);
+    commit_remote_peer(&mut core, own, MachineId([18; 8]), PublicKey(quic_id().public()), "other", 2);
+    let mut runner = Runner::new(edge.clone());
+    runner.sync(core.model());
+    let addr = edge.wait_listening(Duration::from_secs(2)).unwrap();
+    let dialer = Dialer::new(loopback_zero(), &hub, edge.public(), addr, addr).unwrap();
+    let target = Target::LinuxX86_64;
+    let here = Info { key: hub.public(), version: Some("2.0.0".parse().unwrap()), target, managed: true };
+    let name = core_name(here.version.unwrap(), target);
+    let offer = Offer { name: &name, bytes: b"test", sig: "test" };
+    let exchange = dialer.update(Transport::Quic).await.unwrap().hello(here).await.unwrap();
+    assert!(!exchange.remote.managed);
+    assert_eq!(exchange.offer(offer).await.unwrap(), Reply::Refused { reason: Reason::Unmanaged });
+    let open = dialer.update(Transport::Tcp).await.unwrap().hello(here).await.unwrap();
+    for enabled in [false, true] {
+        core.try_unit(|cx| records::set_machine_enabled(cx, machine, enabled)).unwrap().unwrap();
+    }
+    runner.sync(core.model());
+    assert!(tokio::time::timeout(Duration::from_secs(2), open.offer(offer)).await.unwrap().is_err());
+    assert_eq!(edge.accepted_count(), 0, "no update entered the command dispatcher");
+}
+
+#[test]
+fn update_door_switches_only_after_verified_handoff_and_honours_cancellation() {
+    use deckhand_protocol::{command::desk::MachineUpdate, message::ViewUnsubscribe, view::ViewName};
+    use deckhand_release::{Asset, Digest, Manifest, Offer, PrivateKey, Target, core_name};
+    use deckhand_serve::edge::quic::update::{Info, Reason, Reply};
+    use flate2::{Compression, write::GzEncoder};
+    let root = tempfile::tempdir().unwrap();
+    let system = synthetic_system(root.path(), root.path());
+    let here = root.path().join("hub");
+    let there = root.path().join("peer");
+    let (mut hub, machine, local, mut commit) = paired(&here, &there);
+    let data = places::data_v2(&here);
+    let identity = QuicIdentity::load_or_create(&data).unwrap();
+    let version = "2.3.4".parse().unwrap();
+    let target = Target::LinuxX86_64;
+    let name = core_name(version, target);
+    let top = name.strip_suffix(".tar.gz").unwrap();
+    let dir = root.path().join(top);
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(dir.join(target.program()), b"fixture only").unwrap();
+    fs::set_permissions(dir.join(target.program()), fs::Permissions::from_mode(0o700)).unwrap();
+    let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    tar.append_dir_all(top, &dir).unwrap();
+    let archive = tar.into_inner().unwrap().finish().unwrap();
+    let signer = PrivateKey::from_seed([29; 32]);
+    let key = signer.public();
+    let sig = signer.sign(&Manifest { version, asset: Asset::Core(target), digest: Digest::of(archive.as_slice()).unwrap() });
+    // The installer acknowledges only when the test allows it. No process is launched.
+    let (installed, received) = mpsc::channel();
+    let (reply, wait) = mpsc::channel::<bool>();
+    let wait = std::sync::Mutex::new(wait);
+    let (_peer, edge, _peer_window) = serving_with(&system, &root.path().join("r"), &there, loopback_zero(), Some("2.0.0"), move |edge| {
+        edge.configure_updates(
+            key,
+            Some(Box::new(move |checked| {
+                installed.send(checked.version()).unwrap();
+                if wait.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap() { Ok(()) } else { Err(io::Error::other("storage failure")) }
+            })),
+        );
+    });
+    let addr = edge.wait_listening(Duration::from_secs(2)).unwrap();
+    commit.responder_addresses = vec![Line::cleaned(&addr.to_string())];
+    hub.try_unit(|cx| records::commit_pair_local(cx, &local, commit)).unwrap().unwrap();
+    drop(hub);
+    let (stop, _, mut win) = serving_with(&system, &root.path().join("h"), &here, loopback_zero(), Some("2.3.4"), move |edge| edge.configure_updates(key, None));
+    let state = |win: &mut WindowClient, switching| {
+        watch(win, ViewName::Workspaces, |v| {
+            v.workspaces.as_ref().is_some_and(|w| {
+                w.machines.iter().any(|m| {
+                    m.machine == machine
+                        && if switching {
+                            m.doing.as_ref().is_some_and(|s| s.as_str() == "Waiting for the updated core…") && m.can_update == Some(false)
+                        } else {
+                            m.can_update == Some(true) && m.doing.is_none()
+                        }
+                })
+            })
+        });
+        win.write_frame(&write_client(&ClientMessage::ViewUnsubscribe(ViewUnsubscribe {})));
+    };
+    state(&mut win, false);
+    let update = MachineUpdate { machine, cancel: None };
+    win.run_ok(update.clone()); // no signed release available
+    state(&mut win, false);
+    fs::write(data.join(&name), &archive).unwrap();
+    let signature = data.join(format!("{name}.sig"));
+    fs::write(&signature, "invalid").unwrap();
+    win.run_ok(update.clone());
+    state(&mut win, false);
+    fs::remove_file(&signature).unwrap();
+    let outside = root.path().join("outside.sig");
+    fs::write(&outside, &sig).unwrap();
+    std::os::unix::fs::symlink(&outside, &signature).unwrap();
+    win.run_ok(update.clone()); // even valid bytes outside the store are not a source
+    state(&mut win, false);
+    fs::remove_file(&signature).unwrap();
+    fs::write(&signature, &sig).unwrap();
+
+    // Direct offers exercise the receiver independently of the sending hub's checks.
+    let refused = |name: &str, reason| {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let dial = Dialer::new(loopback_zero(), &identity, edge.public(), addr, addr).unwrap();
+            let hello = Info { key: identity.public(), version: Some(version), target, managed: true };
+            let exchange = dial.update(Transport::Quic).await.unwrap().hello(hello).await.unwrap();
+            assert_eq!(exchange.remote.version, Some("2.0.0".parse().unwrap()));
+            let offer = Offer { name, bytes: &archive, sig: "invalid" };
+            assert_eq!(exchange.offer(offer).await.unwrap(), Reply::Refused { reason });
+        });
+    };
+    refused(&core_name("2.0.0".parse().unwrap(), target), Reason::NotNewer);
+    refused(&name, Reason::BadOffer);
+    assert!(received.try_recv().is_err());
+    let start = |win: &mut WindowClient| {
+        win.run_ok(update.clone());
+        assert_eq!(received.recv_timeout(Duration::from_secs(2)).unwrap(), version);
+    };
+    start(&mut win);
+    reply.send(false).unwrap(); // installer refused
+    state(&mut win, false);
+    start(&mut win);
+    refused(&name, Reason::Busy);
+    win.run_ok(MachineUpdate { machine, cancel: Some(true) });
+    reply.send(true).unwrap(); // a late acceptance must not switch the cancelled attempt
+    state(&mut win, false);
+    start(&mut win);
+    reply.send(true).unwrap();
+    state(&mut win, true);
+    drop(stop);
+    let restored = make_core(&here);
+    let progress = records::record_of(restored.model(), machine).unwrap().update.as_ref().expect("accepted switch persisted");
+    assert_eq!(progress.version.as_str(), "2.3.4");
+    assert_eq!(progress.stage.as_str(), "Waiting for the updated core…");
+}
+
+#[tokio::test]
+async fn forward_requires_welcome_on_the_same_link() {
+    use deckhand_serve::edge::quic::Stream;
+    let root = tempfile::tempdir().unwrap();
+    let system = synthetic_system(root.path(), root.path());
+    let here = root.path().join("hub");
+    let there = root.path().join("peer");
+    let (hub, ..) = paired(&here, &there);
+    let identity = QuicIdentity::load_or_create(&places::data_v2(&here)).unwrap();
+    let (_remote, edge, _window) = serving(&system, &root.path().join("r"), &there, loopback_zero());
+    let addr = edge.wait_listening(Duration::from_secs(2)).unwrap();
+    let dial = Dialer::new(loopback_zero(), &identity, edge.public(), addr, addr).unwrap();
+    let listener = tokio::net::TcpListener::bind(loopback_zero()).await.unwrap();
+    let forward = Stream::Forward(listener.local_addr().unwrap().port().try_into().unwrap());
+    for via in [Transport::Quic, Transport::Tcp] {
+        let mut link = connect_admitted(&edge, &dial, via).await;
+        let mut control = link.take_control().unwrap();
+        let mut early = link.open(forward).await.unwrap();
+        tokio::select! {
+            _ = listener.accept() => panic!("{via:?} dialed loopback before Welcome"),
+            () = assert_link_closed(&mut early, "provisional forward") => (),
+        }
+        assert!(matches!(exchange(&mut control, &machine_hello(hub.model().engine.machine())).await, CoreMessage::Welcome(_)));
+        let mut pipe = link.open(forward).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            pipe.write_u8(42).await.unwrap();
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert_eq!(socket.read_u8().await.unwrap(), 42);
+        })
+        .await
+        .expect("welcomed link must forward");
+    }
+}
+
+#[test]
+fn page_forwards_only_loopback_and_releases_every_lease() {
+    use deckhand_protocol::{
+        command::{
+            desk::{MachineOpenPage, TabClose, TabReply},
+            pages::BrowserOpen,
+        },
+        id::SessionId,
+        message::{Answer, CallWhat},
+        view::{MachineState, ViewName},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let system = synthetic_system(root.path(), root.path());
+    let here = root.path().join("hub");
+    let there = root.path().join("peer");
+    let (mut hub, machine, local, mut commit) = paired(&here, &there);
+    let (_remote, edge, _window) = serving(&system, &root.path().join("r"), &there, loopback_zero());
+    let quic = QuicOnlyProxy::start(edge.wait_listening(Duration::from_secs(2)).unwrap());
+    commit.responder_addresses = vec![Line::cleaned(&quic.addr().to_string())];
+    hub.try_unit(|cx| records::commit_pair_local(cx, &local, commit)).unwrap().unwrap();
+    drop(hub);
+    let (_hub, _, mut win) = serving(&system, &root.path().join("h"), &here, loopback_zero());
+    watch(&mut win, ViewName::Workspaces, |v| v.workspaces.as_ref().is_some_and(|w| w.machines.iter().any(|m| m.machine == machine && m.state == MachineState::Online)));
+    let server = TcpListener::bind(loopback_zero()).unwrap();
+    let port = server.local_addr().unwrap().port().try_into().unwrap();
+    // More than the domain's sixteen slots: dropping the socket without acknowledging
+    // release to the core would strand the final request.
+    for n in 0..17 {
+        let id = win.next_request_id();
+        let command = MachineOpenPage { machine, port, path: Some(Line::cleaned("/hello")) };
+        win.write_frame(&write_client(&ClientMessage::Command(Request { id, command: command.into() })));
+        let call = loop {
+            if let CoreMessage::Call(call) = win.read_msg() {
+                break call;
+            }
+        };
+        let CallWhat::Tab(open) = call.what else { panic!("expected a tab") };
+        let Command::BrowserOpen(page) = open.command else { panic!("expected browser.open") };
+        let addr: SocketAddr = page.url.as_str().strip_prefix("http://").unwrap().strip_suffix("/hello").unwrap().parse().unwrap();
+        assert_eq!(addr.ip(), loopback_zero().ip());
+        assert_ne!(addr.port(), port.get());
+        let answer = Final::ok::<BrowserOpen>(&TabReply { tab: open.tab, session: SessionId::here(1) });
+        win.write_frame(&write_client(&ClientMessage::Answer(Answer { call: call.call, answer })));
+        win.answer(id);
+        let mut client = TcpStream::connect(addr).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        if n == 0 {
+            let request = b"GET /hello HTTP/1.0\r\n\r\n";
+            let response = b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+            client.write_all(request).unwrap();
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            server.set_nonblocking(true).unwrap();
+            rt.block_on(async {
+                let tcp = tokio::net::TcpListener::from_std(server.try_clone().unwrap()).unwrap();
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    let (mut socket, peer) = tcp.accept().await.unwrap();
+                    assert_eq!(peer.ip(), loopback_zero().ip());
+                    let mut got = vec![0; request.len()];
+                    socket.read_exact(&mut got).await.unwrap();
+                    assert_eq!(&got, request);
+                    socket.write_all(response).await.unwrap();
+                })
+                .await
+                .unwrap();
+            });
+            let mut got = vec![];
+            client.read_to_end(&mut got).unwrap();
+            assert_eq!(&got, response);
+            client = TcpStream::connect(addr).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        }
+        win.run_ok(TabClose { tab: open.tab, comments: None, unsaved: None });
+        assert_peer_closed(client.read(&mut [0]), "page closed");
+        assert!(TcpStream::connect(addr).is_err(), "listener survived tab close");
+    }
+}
+
+fn live_data(via: Transport) {
+    use deckhand_protocol::{
+        command::desk::{FolderProject, NewProject, ProjectAdd},
+        text::FileArg,
+        view::{MachineState, ViewName},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let system = synthetic_system(root.path(), root.path());
+    let here = root.path().join("hub");
+    let there = root.path().join("peer");
+    let (mut hub, machine, local, mut commit) = paired(&here, &there);
     let (remote, mut local_win) = data_peer(&there, &root.path().join("r"));
     let listener = &remote.edge;
     let backend = listener.wait_listening(Duration::from_secs(1)).unwrap();

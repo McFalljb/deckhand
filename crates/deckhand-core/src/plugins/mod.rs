@@ -33,12 +33,13 @@ use crate::{
 use deckhand_protocol::{
     caller::Caller,
     command::{
-        automation::{PluginAdds, PluginList, PluginListReply, PluginRow, PluginState, PluginUse},
+        automation::{PluginAdds, PluginApproveRemotePanel, PluginList, PluginListReply, PluginRevokeRemotePanel, PluginRow, PluginState, PluginUse},
+        desk::Done,
         library::{GrantUndoGroup, UndoReply},
     },
     error::{ErrorCode, Refusal},
-    id::{ExecId, PluginId},
-    plugin::{ManifestAction, PluginManifest, PluginShown},
+    id::{ExecId, MachineId, PluginId},
+    plugin::{ManifestAction, PluginManifest, PluginShown, RemoteUiApproved},
     table::Table,
     text::Sha256,
     view::{PluginView, SettingsView},
@@ -51,6 +52,8 @@ state! {
         records: Kept<PluginId, Record> = "plugins",
         switches: Kept<(), Switches> = "plugins_switches",
         data: Kept<PluginId, store::Data> = "plugin_data",
+        panels: Kept<(PluginId, Sha256), deckhand_protocol::text::Wall> = "plugin_panels",
+        offered: Live<MachineId, std::collections::BTreeMap<PluginId,Sha256>>,
         measures: Live<(), Now>,
         counts: Live<(), worker::Counts>,
         metrics: Kept<PluginId, PluginUse> = "plugin_use",
@@ -128,6 +131,9 @@ impl Domain for Plugins {
         exec::due(cx);
     }
     fn check(model: &Model) {
+        for ((id, _), _) in model[Plugins].panels.iter() {
+            assert!(id.machine.is_some_and(|machine| machine != model.engine.machine()));
+        }
         surfaces::check(model);
         store::check(model);
         exec::check(model);
@@ -379,6 +385,10 @@ pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
     view.plugins_on = switches.on;
     view.plugins_paused = switches.paused;
     view.plugins_hide_rows = switches.hide;
+    if matches!(see.who, Caller::UserHere {}) {
+        view.remote_panels =
+            see.model[Plugins].panels.iter().filter_map(|((plugin, package), at)| Some(RemoteUiApproved { machine: plugin.machine?, plugin: plugin.clone(), package: *package, at: *at })).collect();
+    }
 }
 
 impl Handle<Plugins> for GrantUndoGroup {
@@ -387,7 +397,48 @@ impl Handle<Plugins> for GrantUndoGroup {
     }
 }
 
-stubs! {
-    Plugins;
-    automation: PluginApproveRemotePanel PluginRevokeRemotePanel;
+/// Machines publishes only the currently running packages in its authenticated, live mirror.
+/// These can never be looked up through `current`, even with a matching local id and hash.
+pub(crate) fn remote_offers(cx: &mut Cx<'_>, machine: MachineId, offered: std::collections::BTreeMap<PluginId, Sha256>) {
+    if cx.model[Plugins].offered.get(&machine).map_or(offered.is_empty(), |was| was == &offered) {
+        return;
+    }
+    if offered.is_empty() {
+        cx.model[Plugins].offered.remove(&machine);
+    } else {
+        cx.model[Plugins].offered.insert(machine, offered);
+    }
 }
+pub(crate) fn forget_remote(cx: &mut Cx<'_>, machine: MachineId) {
+    cx.model[Plugins].offered.remove(&machine);
+    cx.model[Plugins].panels.remove_each(|(id, _), _| id.machine == Some(machine));
+}
+impl Handle<Plugins> for PluginApproveRemotePanel {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        look::window(cx)?;
+        if self.plugin.machine != Some(self.machine) || cx.model[Plugins].offered.get(&self.machine).and_then(|offers| offers.get(&self.plugin)) != Some(&self.package) {
+            return Err(stale());
+        }
+        let key = (self.plugin, self.package);
+        if cx.model[Plugins].panels.find(&key).is_some_and(|r| r.is_err()) {
+            return Err(stale());
+        }
+        if cx.model[Plugins].panels.get(&key).is_none() {
+            let at = cx.now().wall;
+            cx.model[Plugins].panels.insert(key, at);
+        }
+        Ok(Done {}.into())
+    }
+}
+impl Handle<Plugins> for PluginRevokeRemotePanel {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        look::window(cx)?;
+        // The revocation wire names only a digest. Withdraw every grant for those exact bytes.
+        if cx.model[Plugins].panels.remove_each(|(_, hash), _| *hash == self.package).is_empty() {
+            return Err(stale());
+        }
+        Ok(Done {}.into())
+    }
+}
+
+stubs! {}

@@ -37,6 +37,8 @@ mod attention;
 mod checkout;
 mod children;
 mod close;
+mod copy;
+pub(crate) use copy::{Contents, PART, ReadPi, export};
 mod delivery;
 mod history;
 mod mark;
@@ -99,7 +101,7 @@ use self::{
 };
 use crate::{
     activity, docs,
-    engine::{Cx, LinkId, Now, UnitNo, above, command::stubs, links},
+    engine::{Cx, LinkId, Now, UnitNo, above, links},
     harness, launch,
     model::{
         self, Domain, Model,
@@ -169,6 +171,8 @@ state! {
         pace: Live<(), notice::Paced>,
         /// Until the answer to an open: its own new tab isn't another agent that it wanted resumed.
         opening: Live<AgentId, RequestId>,
+        incoming: Live<(),copy::Inbox>,
+        receipt: Live<(),copy::Receipt>,
         chats: Kept<ConversationId, history::Chat> = "sessions_history",
         homes: Live<(), Vec<ConversationsIn>>,
         reading: Live<(), workspace::Reading>,
@@ -496,9 +500,14 @@ impl Domain for Sessions {
     fn next(model: &Model, now: Now) -> Option<Moment> {
         let rested = start::rested(model).next().map(|_| now.mono);
         let picker = model[Sessions].pickers.iter().map(|(_, it)| it.next(now.mono)).min();
-        [rested, picker, again::next(model, now), children::next(model), open::next(model), shell::next(model)].into_iter().flatten().min()
+        [model[Sessions].incoming.get(&()).filter(|i| !i.writing).map(|i| i.until), rested, picker, again::next(model, now), children::next(model), open::next(model), shell::next(model)]
+            .into_iter()
+            .flatten()
+            .min()
     }
     fn due(cx: &mut Cx<'_>) {
+        let now = cx.now().mono;
+        cx.model[Sessions].incoming.remove_each(|_, i| !i.writing && now >= i.until);
         let rested = start::rested(cx.model).collect();
         start::has_go_on(cx, rested);
         start::pick_models(cx);
@@ -508,6 +517,7 @@ impl Domain for Sessions {
         shell::due(cx);
     }
     fn check(model: &Model) {
+        copy::check(model);
         Self::check_layouts(model);
         agents::check(model);
         children::check(model);
@@ -522,6 +532,9 @@ impl Domain for Sessions {
         self.looked.get(&client).is_some()
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
+        if let Some(links::News::Went(link)) = news.of() {
+            copy::went(cx, *link);
+        }
         shown::hear(cx, news);
         mark::hear(cx, news);
         notice::hear(cx, news);
@@ -682,6 +695,11 @@ pub fn sessions(see: &See<'_>) -> Option<Table<SessionId, SessionRow>> {
         let its = shown::main_agent(see.model, id).filter(|agent| activity::is_shown(see, *agent)).and_then(|agent| harness::started(see.model, agent));
         let chat = its.and_then(|its| sessions.chats.get(its.conversation.as_ref()?).filter(|it| it.harness == its.harness && activity::Account::same(it.account.as_ref(), its.account.as_ref())));
         let works_in = session.works_in();
+        let main = tabs.iter().copied().find(|tab| sessions.tabs.get(tab).is_some_and(|tab| tab.stays));
+        let copied = main.and_then(|tab| match sessions.dormant.get(&tab)? {
+            Dormant::Agent { conversation, fork_from: Some(_), .. } => conversation.clone(),
+            _ => None,
+        });
         let row = SessionRow {
             session: id,
             title: see.line(&title(see.model, id)),
@@ -690,14 +708,14 @@ pub fn sessions(see: &See<'_>) -> Option<Table<SessionId, SessionRow>> {
             placement: Placement::Host,
             missing: chat.is_some_and(|it| it.gone),
             hidden: sidebar::is_hidden(see.model, id),
-            main: tabs.iter().copied().find(|tab| sessions.tabs.get(tab).is_some_and(|tab| tab.stays)),
+            main,
             active: sessions.sight(id, viewer).ok()?.in_front().filter(is_told),
             tabs,
             created: session.created.unwrap_or(Wall::at(0)),
             unsent_comments: 0,
             pinned: sidebar::pinned(see.model, id),
             project: works_in.and_then(|it| it.project),
-            conversation: its.and_then(|its| its.conversation.clone()),
+            conversation: its.and_then(|its| its.conversation.clone()).or(copied),
             on_disk: chat.map(|it| !it.gone),
             folder: works_in.and_then(|it| see.file_of(&it.folder)),
             used: at.used(id),
@@ -705,9 +723,4 @@ pub fn sessions(see: &See<'_>) -> Option<Table<SessionId, SessionRow>> {
         Some((id, row))
     };
     Some(Table(sessions.sessions.iter().filter(|(id, _)| agents::may_see_session(see, **id)).filter_map(|(id, session)| row(*id, session)).collect()))
-}
-
-stubs! {
-    Sessions;
-    desk: ConversationReceiveCopy;
 }

@@ -117,6 +117,36 @@ fn show_selection(see: &See<'_>, desk: &mut DeskView) {
 
 /// Add only the fields of this view. A hub never sees another hub through us.
 pub fn fill(view: ViewName, see: &See<'_>, into: &mut Views) {
+    if view == ViewName::Tabs
+        && let Some(tabs) = into.tabs.as_mut()
+    {
+        // Forwarded addresses are ephemeral: never persist one in browser history, or project
+        // its path or port to another client. The window was given it once, by BrowserOpen.
+        for (tab, _) in see.model[Machines].page_tabs.iter() {
+            if let Some(row) = tabs.0.get_mut(tab) {
+                row.shows = TabShows::Browser(deckhand_protocol::view::BrowserTab {
+                    url: String::new(),
+                    loading: false,
+                    page: deckhand_protocol::command::pages::PageState::Open,
+                    private_page: true,
+                    per_cent_zoom: 100,
+                    error: None,
+                    can_go_back: None,
+                    can_go_forward: None,
+                    downloads: None,
+                    agent: None,
+                    doing: None,
+                    taken_over: None,
+                    asks: None,
+                    popup: None,
+                    popups_blocked: None,
+                    find: None,
+                    devtools: None,
+                    recording: None,
+                });
+            }
+        }
+    }
     if view != ViewName::Desk && !deckhand_protocol::view::MIRROR.contains(&view) {
         return;
     }
@@ -174,4 +204,20 @@ pub fn fill(view: ViewName, see: &See<'_>, into: &mut Views) {
             _ => {}
         }
     }
+}
+
+/// Frozen pictures remain visible but are not evidence for a new approval.
+pub(super) fn offers(cx: &mut Cx<'_>, machine: MachineId) {
+    let live = cx.model[Machines].links.get(&machine).filter(|l| l.state == deckhand_protocol::view::MachineState::Online && l.gate.has_full_on_current() && !l.gate.wants_full());
+    let offered = live
+        .and_then(|l| l.views()?.plugins.as_ref())
+        .into_iter()
+        .flat_map(|p| p.0.iter())
+        .filter_map(|(id, v)| {
+            let row = &v.about;
+            (row.plugin == *id && id.machine == Some(machine) && row.state == deckhand_protocol::command::automation::PluginState::Running && row.approved == Some(row.package))
+                .then(|| (id.clone(), row.package))
+        })
+        .collect();
+    crate::plugins::remote_offers(cx, machine, offered);
 }

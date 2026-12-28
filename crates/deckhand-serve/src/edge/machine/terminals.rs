@@ -1,7 +1,7 @@
 //! Only an attached viewer opens a terminal pipe. Each pipe has its own bounded queue and lifetime.
 
 use super::{
-    Link, Model, Waker,
+    Link, Model, Waker, pages,
     quic::{self, Stream},
     records::{self, TerminalStream},
 };
@@ -16,7 +16,10 @@ use deckhand_protocol::{
     frame::{Channel, Frame},
     message::ClientMessage,
 };
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::atomic::{AtomicBool, Ordering},
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::mpsc,
@@ -94,8 +97,9 @@ impl Outputs {
     }
 }
 
-pub(super) async fn send(link: &Link, offers: mpsc::Sender<Port>, wake: &Option<Waker>) {
+pub(super) async fn send(link: &Link, offers: mpsc::Sender<Port>, welcomed: &AtomicBool, wake: &Option<Waker>) {
     let mut tasks = JoinSet::new();
+    let mut forwards = JoinSet::new();
     loop {
         // Reap even while idle. Pin the accept across completions: its header may be half read.
         let accept = link.accept_stream();
@@ -104,11 +108,19 @@ pub(super) async fn send(link: &Link, offers: mpsc::Sender<Port>, wake: &Option<
             tokio::select! {
                 biased;
                 _ = tasks.join_next(), if !tasks.is_empty() => (),
-                result = &mut accept, if tasks.len() < MAX => break result,
+                _ = forwards.join_next(), if !forwards.is_empty() => (),
+                result = &mut accept, if tasks.len() + forwards.len() < MAX => break result,
             }
         };
         let (channel, mut pipe) = match opened {
             Ok((Stream::Terminal(channel), pipe)) => (channel, pipe),
+            Ok((Stream::Forward(port), pipe)) => {
+                // A paired transport can still be a probe or fail its machine hello.
+                if welcomed.load(Ordering::Acquire) && forwards.len() < pages::PER_LINK {
+                    forwards.spawn(pages::forward(port, pipe));
+                }
+                continue;
+            }
             Err(_) if !link.is_alive() => return,
             _ => {
                 tokio::task::yield_now().await;

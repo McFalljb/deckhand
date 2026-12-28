@@ -515,6 +515,8 @@ impl Links {
             link.retire();
             return Ok(());
         }
+        let Transport::Machine { mailbox, .. } = &link.stream else { unreachable!() };
+        mailbox.welcome();
         // A failed hello can't evict a working connection. A successful one also
         // supersedes slower, still provisional transports of the same identity.
         for (_, older) in all.links.range_mut(..id) {

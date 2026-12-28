@@ -11,7 +11,7 @@ use tokio::{
 const HELLO: u8 = 1;
 const OFFER: u8 = 2;
 const RESULT: u8 = 3;
-const BODY_MAX: u32 = 256 << 20;
+pub(in crate::edge) const BODY_MAX: u32 = 256 << 20;
 const TRANSFER: Duration = Duration::from_secs(300);
 
 /// Identity, installed release (none for local builds), and the system to fetch an archive for.
@@ -233,7 +233,11 @@ impl Exchange {
         .await?
     }
     /// Receiver: stream only into private staging, never into the installation. Discard on any failure.
-    pub async fn receive(mut self, sink: &mut (impl AsyncWrite + Unpin)) -> io::Result<Receipt> {
+    pub async fn receive(self, sink: &mut (impl AsyncWrite + Unpin)) -> io::Result<Receipt> {
+        self.receive_when(sink, || true).await
+    }
+    /// Reserve staging only after validation. A probe or a stalled header cannot hold the installer.
+    pub(in crate::edge) async fn receive_when(mut self, sink: &mut (impl AsyncWrite + Unpin), reserve: impl FnOnce() -> bool) -> io::Result<Receipt> {
         if self.door.permit.is_none() {
             return Err(bad());
         }
@@ -241,7 +245,7 @@ impl Exchange {
             self.door.finish(None).await?;
             return Ok(Receipt::Inspected);
         };
-        if let Err(reason) = header.check(self.here) {
+        if let Err(reason) = header.check(self.here).and_then(|()| reserve().then_some(()).ok_or(Reason::Busy)) {
             self.door.finish(Some(Reply::Refused { reason })).await?;
             return Ok(Receipt::Refused(reason));
         }

@@ -12,8 +12,9 @@ use std::{
 use deckhand_kit::{DeckhandTheme, KitThemeExt as _, Overlays, TRAFFIC_LIGHTS_WIDTH as LIGHTS_WIDTH, TextSize, ThemeAppearance, ThemeRegistry, apply_theme};
 use deckhand_wire::ViewStore;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter, ExternalPaths, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window, canvas, div, prelude::FluentBuilder as _, px,
+    AnyElement, AnyView, App, AppContext as _, Bounds, BoxShadow, ContentMask, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter, ExternalPaths, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, SharedString, Size, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window, canvas, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_shell::{ScriptView, anyhow};
 use serde_json::{Map, Value, json};
@@ -36,9 +37,10 @@ use crate::{
 const GROW_MIN: f32 = 360.;
 /// How wide the place is that takes hold of a column's edge. The line between two columns is in it.
 const GRIP: f32 = 5.;
+const COLUMN_LINE: Pixels = px(1.);
 
 const LIGHTS_HEIGHT: Pixels = px(44.); // kit-lint-allow: no-raw-size (AppKit titlebar height including vertical margins)
-const TITLE_WIDTH: Pixels = px(260.); // kit-lint-allow: no-raw-size (macOS controls, wordmark, Search, bell and Bridge toggle)
+const TITLE_WIDTH: Pixels = px(204.); // kit-lint-allow: no-raw-size (macOS controls, wordmark and Bridge toggle in sidebar/title.js)
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Titlebar {
@@ -353,7 +355,18 @@ impl Shell {
     }
 
     fn fields(&self) -> Vec<Option<Value>> {
-        self.layout.fields().into_iter().map(|path| self.look(path)).collect()
+        let mut fields: Vec<_> = self.layout.fields().into_iter().map(|path| self.look(path)).collect();
+        fields.push(self.atlas_rail().map(Value::Bool));
+        fields
+    }
+
+    /// Only a visible Atlas has a glow. Chat can have the 48-point agent rail inside Work.
+    fn atlas_rail(&self) -> Option<bool> {
+        let widget = self.text("navigation.focus_widget");
+        if self.is_on("ui.atlas_open") || (widget == "atlas" && self.text("navigation.focus_target") != "chat") || (widget.starts_with("atlas:") && widget != "atlas:chat") {
+            return Some(false);
+        }
+        (self.is_on("desk.home_open") && !self.canvas_page_open()).then(|| !self.is_on("desk.right_open"))
     }
 
     /// Everything a new context has missed.
@@ -965,7 +978,7 @@ impl Shell {
 
     /// The size of the panel the tabs are in, as it was last drawn: what its panes share.
     pub fn work_size(&self) -> Option<Size<Pixels>> {
-        self.link.work.get()
+        self.link.work.get().map(|bounds| bounds.size)
     }
 
     /// The room that is left of [`Self::work_size`] for the tab of a session with no other. Of one that is not
@@ -1141,11 +1154,36 @@ impl Shell {
             Kind::Slot(slot) if node.is_stacked() => div().relative().size_full().children(self.stacked(slot, cx)?).into_any_element(),
             Kind::Slot(slot) => self.slot(slot, fixed, cx)?,
             Kind::Row(nodes) => {
-                let line = || div().flex_none().w(px(1.)).when(self.titlebar == Titlebar::Bridge, |line| line.mt(LIGHTS_HEIGHT)).bg(cx.kit().palette().border.subtle.hsla()).into_any_element();
+                let line = || div().flex_none().w(COLUMN_LINE).when(self.titlebar == Titlebar::Bridge, |line| line.mt(LIGHTS_HEIGHT)).bg(cx.kit().palette().border.subtle.hsla()).into_any_element();
                 let grows = nodes.iter().position(|node| node.grow).unwrap_or(nodes.len());
                 let columns = nodes.iter().enumerate().filter_map(|(i, node)| self.draw(node, Some(if i < grows { Side::Right } else { Side::Left }), cx));
                 let lined = columns.enumerate().flat_map(|(i, column)| (i > 0).then(line).into_iter().chain([column]));
-                div().size_full().flex().flex_row().children(lined).into_any_element()
+                let row = div().size_full().flex().flex_row().children(lined);
+                let kit = cx.kit();
+                if self.layout == self.shipped.0
+                    && kit.theme.name == "ghostty"
+                    && let Some(rail) = self.atlas_rail()
+                    // Only bundled columns share the header and rail geometry used by the mask.
+                    && self.panels.values().filter(|panel| matches!(panel.manifest.slot.as_str(), "sidebar" | "ide" | "work" | "inspector"))
+                        .all(|panel| panel.origin == Origin::Bundled && panel.view.is_ok())
+                    && let Some(atlas) = kit.palette().area(deckhand_kit::Area::Atlas)
+                {
+                    // Paint after all columns, so their clip rectangles cannot split the glow.
+                    let link = self.link.clone();
+                    let integrated = self.titlebar == Titlebar::Bridge;
+                    let opacity = if kit.appearance == ThemeAppearance::Dark { 0.31 } else { 0.21 };
+                    let glow = BoxShadow::new(px(0.), px(0.), atlas.accent.hsla().opacity(opacity)).blur_radius(px(kit.spacing().sm));
+                    let light = canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            if let Some(work) = link.work.get() {
+                                paint_atlas_light(bounds, work, integrated, rail, &glow, window);
+                            }
+                        },
+                    );
+                    return Some(row.child(light.absolute().inset_0().size_full()).into_any_element());
+                }
+                row.into_any_element()
             }
             Kind::Column(nodes) => div().size_full().flex().flex_col().children(nodes.iter().filter_map(|node| self.draw(node, None, cx))).into_any_element(),
         })
@@ -1206,7 +1244,7 @@ impl Shell {
         let link = self.link.clone();
         let integrated = self.titlebar == Titlebar::Bridge;
         let size = move |bounds: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
-            if work && link.work.replace(Some(bounds.size)) != Some(bounds.size) {
+            if work && link.work.replace(Some(bounds)).map(|old| old.size) != Some(bounds.size) {
                 link.tell_in(cx, |_, cx| cx.emit(ShellEvent::WorkResized));
             }
             let overlap = if integrated && bounds.top() < LIGHTS_HEIGHT { (TITLE_WIDTH - bounds.left()).max(px(0.)) } else { px(0.) };
@@ -1236,6 +1274,30 @@ impl Shell {
         match &panel.origin {
             Origin::Bundled => drawn,
             origin => Marked { link: self.link.clone(), key: SharedString::from(format!("panel:{name}")), origin: origin.clone(), child: drawn }.into_any_element(),
+        }
+    }
+}
+
+/// One shadow around the center, with the entire body excluded, including any reload notice.
+/// The paint-only canvas has no hitbox. Header sizes match panels/atlas/bar.js.
+fn paint_atlas_light(row: Bounds<Pixels>, work: Bounds<Pixels>, integrated: bool, rail: bool, glow: &BoxShadow, window: &mut Window) {
+    use gpui_kit::point;
+    let inset = if integrated && row.top() < LIGHTS_HEIGHT { (TITLE_WIDTH - work.left()).max(px(0.)) } else { px(0.) };
+    let compact = f32::from(work.size.width - inset) < 540.;
+    let top = work.top() + px(if compact { 73. } else { 45. }); // kit-lint-allow: no-raw-size (two 36pt rows or one 44pt row plus the divider)
+    let right = work.right() - px(if rail { 49. } else { 0. }); // kit-lint-allow: no-raw-size (the closed agent rail and its one-point separator)
+    // Leave the resize hairlines clear below the header; the glow crosses them above it.
+    let body = Bounds::from_corners(point(work.left() - COLUMN_LINE, top), point(right + COLUMN_LINE, work.bottom()));
+    if body.is_empty() {
+        return;
+    }
+    // The falloff starts just inside the corner so it doesn't go dark at the join.
+    let shape = body.dilate(glow.blur_radius * 0.75);
+    for bounds in
+        [Bounds::from_corners(row.origin, point(row.right(), top)), Bounds::from_corners(point(row.left(), top), body.bottom_left()), Bounds::from_corners(body.top_right(), row.bottom_right())]
+    {
+        if !bounds.is_empty() {
+            window.with_content_mask(Some(ContentMask { bounds }), |window| window.paint_drop_shadows(shape, Default::default(), std::slice::from_ref(glow)));
         }
     }
 }

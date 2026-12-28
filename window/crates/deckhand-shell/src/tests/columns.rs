@@ -83,7 +83,7 @@ fn the_traffic_lights_keep_the_corner_only_while_present() {
     assert_eq!(corner(&mut rig), room);
     rig.delta(2, desk(true, false, 200, 320));
     assert_eq!(corner(&mut rig), point(px(201.), px(0.)), "the title does not widen the expanded Bridge");
-    assert_eq!(rig.update(|shell, _, _| shell.ui("title_inset")), Some(json!(59)));
+    assert_eq!(rig.update(|shell, _, _| shell.ui("title_inset")), Some(json!(3)));
     rig.edit(&[("panels/ide/main.js", &fill), ("panels/ide/panel.json", r#"{"slot":"inspector"}"#)]);
     assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), None, "a moved IDE no longer protects the corner");
     rig.edit(&[("panels/ide/main.js", ""), ("panels/ide/panel.json", "")]);
@@ -290,6 +290,53 @@ fn only_a_column_that_is_open_has_an_edge() {
     rig.drop_at(449.);
     assert_eq!(rig.spans()[1], (49., 449.));
     assert_eq!((rig.update(|shell, _, _| shell.state())["ui"]["ide_width"].as_f64(), rig.sent().len()), (Some(400.), 0));
+}
+
+/// A divider reserves one point even above the resize grip. It must not cut a dark
+/// slit in the Atlas header, or leave its tint behind when the session changes.
+#[cfg(target_os = "macos")]
+#[test]
+fn atlas_light_crosses_the_two_header_seams() {
+    let cx = HeadlessAppContext::with_platform(Arc::new(NoopTextSystem::new()), Arc::new(DeckhandAssets), gpui_kit::platform::current_headless_renderer);
+    let fill = panel("", "div().size_full()");
+    let panels = ["sidebar", "work", "ide", "inspector", "overlays"].map(|name| in_slot(name, name, &fill)).concat();
+    let mut rig = Rig::on(cx, &panels, &[], Watch::Nothing);
+    let mut views = desk(true, true, 280, 320);
+    views["settings"] = json!({"theme":"ghostty", "appearance":"dark"});
+    rig.full(views);
+    rig.update(Shell::integrate_titlebar);
+    let sample = |rig: &mut Rig| {
+        let image = rig.cx.capture_screenshot(rig.window).unwrap();
+        let scale = image.width() as f32 / 1200.;
+        [280.5, 879.5].map(|x: f32| [42., 90.].map(|y: f32| image.get_pixel((x * scale) as u32, (y * scale) as u32).0))
+    };
+    let plain = sample(&mut rig);
+    let home = |open| json!({"desk":{"home_open":open,"left_open":true,"right_open":true,"left_width":280,"right_width":320}});
+    rig.delta(2, home(true));
+    let atlas = sample(&mut rig);
+    for (normal, lit) in plain.into_iter().zip(atlas) {
+        assert!(lit[0][1] > normal[0][1] + 20, "no light at the join: {normal:?} -> {lit:?}");
+        assert_eq!(normal[1], lit[1], "the divider below the header is unchanged");
+    }
+    rig.delta(3, home(false));
+    assert_eq!(sample(&mut rig), plain);
+
+    // A custom column can put content anywhere, with or without the integrated titlebar.
+    let header = |rig: &mut Rig| {
+        let image = rig.cx.capture_screenshot(rig.window).unwrap();
+        let scale = image.width() / 1200;
+        (0..110 * scale).map(|y| image.get_pixel(400 * scale, y).0).collect::<Vec<_>>()
+    };
+    for (i, name) in ["inspector", "work"].into_iter().enumerate() {
+        let path = format!("panels/{name}/main.js");
+        rig.edit(&[(&path, &panel("", "ui.Panel.new().size_full()"))]);
+        let custom = header(&mut rig);
+        rig.delta(4 + i as u64 * 2, home(true));
+        assert_eq!(header(&mut rig), custom, "glow over custom {name}");
+        rig.edit(&[(&path, "")]);
+        assert_eq!(sample(&mut rig), atlas, "restoring {name} restores the glow");
+        rig.delta(5 + i as u64 * 2, home(false));
+    }
 }
 
 /// What an edge looks like, in each look.

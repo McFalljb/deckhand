@@ -164,7 +164,7 @@ const DECKHAND = {
   },
 };
 
-const [{ default: Sidebar }, { default: DryDocks, ...form }, { default: StatusBar, CORE }, { default: UpdateBar }, model, { newSession, starts }, { startIn }] = await load(
+const [{ default: Sidebar }, { default: DryDocks, ...form }, { default: StatusBar, CORE }, { default: UpdateBar }, model, { chatStarts, newChat, newSession, starts }, { startIn }] = await load(
   { "gpui-kit": { Background, View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
   "panels/sidebar/main.js", "panels/dry_dock/main.js", "panels/status_bar/main.js", "panels/update_bar/main.js", "panels/sidebar/model.js", "panels/sidebar/menus.js", "panels/sidebar/act.js",
 );
@@ -409,7 +409,7 @@ test("before the core said anything, and after it said nothing much, each is dra
   }
   // the layout gives the column its room once the core says that it is open: until then it is the rail
   show(Sidebar);
-  expect([named("Tooltip").length, named("SearchInput").length]).toEqual([8, 0]);
+  expect([named("Tooltip").length, named("SearchInput").length]).toEqual([7, 0]);
   store.setState({ desk: { left_open: true } });
   expect(named("EmptyState").map((one) => one.args[0])).toEqual(["Waiting for Deckhand"]);
 });
@@ -517,14 +517,14 @@ describe("the rail, while the column is shut", () => {
 
   test("is there only then", () => {
     const rail = tips();
-    expect([rail.length, button("new")]).toEqual([8, undefined]);
+    expect([rail.length, button("new"), button("atlas")]).toEqual([7, undefined, undefined]);
     change((v) => (v.desk.left_open = true));
-    expect([tips().some((tip) => rail.includes(tip)), button("new") !== undefined]).toEqual([false, true]);
+    expect([tips().some((tip) => rail.includes(tip)), button("new"), !!button("atlas")]).toEqual([false, undefined, true]);
   });
 
   test("has a tip on each icon, with what waits there, and a tint", () => {
     const [atlas, fleet, bell] = ["Atlas, 3 for you", "Fleet, 1 needs you", "Notifications, 4 unread"];
-    expect(tips()).toEqual(["Show Bridge, ⌘B", "New…", atlas, "Search sessions, projects and chats", "Projects", fleet, bell, "Global settings, ⌘,"]);
+    expect(tips()).toEqual(["Show Bridge, ⌘B", atlas, "Search sessions, projects and chats", bell, "Projects", fleet, "Global settings, ⌘,"]);
     expect(rows()).toEqual(tips());
     expect([ink(atlas), ink(fleet), ink(bell)]).toEqual(["accent", "warning", "accent"]);
     change((v) => Object.assign(v, { attention: {}, notifications: {} }));
@@ -536,8 +536,8 @@ describe("the rail, while the column is shut", () => {
 
   test("goes to each of them", () => {
     for (const label of tips()) click(label);
-    expect([ran, panel.searchModal.is_open()]).toEqual([["toggle_left", "toggle_agent", "show_projects", "notifications", "settings"], true]);
-    expect(menu().map(({ id }: any) => id)).toEqual(["session", "chat", "dock", "project", "folder"]);
+    expect([ran, panel.searchModal.is_open()]).toEqual([["toggle_left", "toggle_agent", "notifications", "show_projects", "settings"], true]);
+    expect(menu()).toEqual([]);
     // over the window: the column stays shut
     expect([store.getState().ui, sent]).toEqual([{ fleet_open: true }, []]);
   });
@@ -548,7 +548,7 @@ describe("the header", () => {
 
   test("has the bell, the way to shut the column, Atlas and the search", () => {
     change((v) => (v.attention.inbox_pending = 120));
-    expect(["4", "99+"].filter((n) => named("Badge", n).length === 0)).toEqual([]);
+    expect([button("bell").args[2], last(button("bell"), "selected"), named("Badge", "99+").length]).toEqual(["Notifications, 4 unread", true, 1]);
     for (const id of ["bell", "hide-bridge", "atlas", "search-open"]) press(id);
     expect([ran, panel.searchModal.is_open(), panel.search.focused]).toEqual([["notifications", "toggle_left", "toggle_agent"], true, true]);
     expect(last(button("atlas"), "selected")).toBe(false);
@@ -569,14 +569,14 @@ describe("the header", () => {
     expect(named("Icon", "deckhand")).toEqual([]);
   });
 
-  test("New… offers a session, a chat, a Dry Dock, a project and a folder", async () => {
-    pick("new", "session");
-    pick("new", "dock");
+  test("session and chat commands and the Bridge open the selected kind of work", async () => {
+    newSession();
+    click("Dry Docks, 2");
     expect(store.getState().ui).toMatchObject({ new_menu_open: true, dry_dock_open: true });
     change((v) => (v.settings.harnesses = [{ id: "pi", installed: true }]));
-    pick("new", "chat");
+    newChat();
     expect(lastSent()).toMatchObject({ project_id: 4 });
-    pick("new", "folder");
+    click("Open in IDE");
     panel.prompt.field.set_value(" /me/other ");
     submit();
     await settled();
@@ -587,7 +587,11 @@ describe("the header", () => {
     for (const [entry, request] of [["folder", { type: "open_workspace", path: "/me/a b" }], ["project", { type: "add_project", cwd: "/me/a b" }]] as const) {
       sent = [];
       chosen = null; // closed without one
-      pick("new", entry);
+      if (entry === "folder") click("Open in IDE");
+      else {
+        setUi({ sidebar_tab: "projects" });
+        press("add-project");
+      }
       press("prompt-browse");
       await settled();
       expect([sent, panel.prompt.modal.is_open()]).toEqual([[], true]);
@@ -598,7 +602,7 @@ describe("the header", () => {
     }
     // it could not open: said, and the path can still be typed
     chosen = new Error("a folder is being chosen already");
-    pick("new", "folder");
+    click("Open in IDE");
     press("prompt-browse");
     await settled();
     expect([toasts, panel.prompt.modal.is_open()]).toEqual([["a folder is being chosen already"], true]);
@@ -606,13 +610,11 @@ describe("the header", () => {
 
   test("a chat starts with any agent that is installed", () => {
     change((v) => (v.settings.harnesses = [{ id: "pi", installed: true }, { id: "codex", installed: true }, { id: "agy", installed: true }, { id: "copilot", installed: false }]));
-    for (const id of ["chat-pi", "chat-codex", "chat-agy"]) pick("new", id);
-    expect(sent).toEqual([{ type: "new_chat", project_id: 4 }, { type: "new_claude_session", project_id: 4, harness: "codex" }, { type: "new_claude_session", project_id: 4, harness: "agy" }]);
-    press("new");
-    expect(menu().map(({ id }: any) => id)).not.toContain("chat-copilot");
+    const agents = chatStarts();
+    expect(agents.map(([id]: any) => id)).toEqual(["pi", "codex", "agy"]);
+    expect(agents.map((entry: any) => entry[3])).toEqual([{ type: "new_chat", project_id: 4 }, { type: "new_claude_session", project_id: 4, harness: "codex" }, { type: "new_claude_session", project_id: 4, harness: "agy" }]);
     change((v) => v.workspaces.items.splice(3, 1)); // with no Chats folder there is none to start
-    press("new");
-    expect(menu().filter(({ id }: any) => id.startsWith("chat-"))).toEqual([]);
+    expect(chatStarts()).toEqual([]);
   });
 
   test("the filter of the sessions is the core's: each is asked for, and what it says is what is listed", () => {

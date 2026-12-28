@@ -87,9 +87,9 @@ eventually
 assert_no_node atlas-page
 assert_state focus.id <missing>
 # ==== New, and the chats: Escape closes each and never reaches the terminal ====
-clicknode new
+key n cmd
 eventually
-assert_node palette-results/dock New Dry Dock|Folders from several places
+assert_drawn New session
 key escape
 eventually
 assert_no_node overlay-0/*

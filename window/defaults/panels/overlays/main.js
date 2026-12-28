@@ -10,7 +10,6 @@ import { shallow, store } from "../../lib/store.js";
 import { browseButton, chooseFolder } from "../modals/folder.js";
 import { Prompt } from "../sidebar/dialogs.js";
 import { windowTitle } from "../sidebar/title.js";
-import { approvalsOf } from "../modals/agents.js";
 import { newChat, newSession } from "../sidebar/menus.js";
 import { Find } from "./find.js";
 import { machineRows } from "./machines.js";
@@ -97,10 +96,7 @@ export default class Overlays extends View {
       if (now !== had) this.asks = had = now;
       return now;
     });
-    this.windowTitle = watch((s) => s.ui.traffic_lights && !s.ui.kit_gallery ? {
-      open: s.desk.left_open === true,
-      unread: s.notifications?.unread ?? 0, approvals: approvalsOf(s),
-    } : null, shallow);
+    this.windowTitle = watch((s) => s.ui.traffic_lights && !s.ui.kit_gallery ? { open: s.desk.left_open === true } : null, shallow);
     this.leftTab = watch((s) => s.desk.left_tab);
     this.explorer = watch((s) => s.ui.ide_open === true && (s.ui.ide_tab ?? "explorer") === "explorer");
     this.ideOpen = watch((s) => s.ui.ide_open === true);

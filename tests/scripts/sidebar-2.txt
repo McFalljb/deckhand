@@ -32,7 +32,7 @@ assert_no_node overlay-0/*
 dropnode pane-*/body-* $homedir/code
 waitfor /code 5000
 assert_state projects.0.cwd $homedir/code/dropped
-dropnode new $homedir/code $homedir/.pi/agent/sessions/--code-bravo--/nope.txt
+dropnode search-open $homedir/code $homedir/.pi/agent/sessions/--code-bravo--/nope.txt
 eventually
 assert_state projects.0.cwd $homedir/code
 quit

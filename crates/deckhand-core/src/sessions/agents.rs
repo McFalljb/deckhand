@@ -386,6 +386,16 @@ impl Old {
     }
 }
 
+/// A folder below a project root can use that project's settings, never another listed project's.
+pub(super) fn history_project(model: &Model, chat: &history::Chat, hint: Option<ProjectId>) -> Result<Option<ProjectId>, Refusal> {
+    if let Some(id) = hint {
+        workspace::is_listed(model, id)?;
+        let of = OpenIn { folder: workspace::folder_of(model, id)?.clone(), project: hint, alone: false };
+        workspace::is_part_of(model, &of, chat.folder(model))?;
+    }
+    Ok(chat.project(model).or(hint))
+}
+
 /// Starts a history conversation in a new session, returning `SessionReply` once the program runs.
 pub(super) fn open_history_session(
     cx: &mut Cx<'_>,
@@ -395,7 +405,7 @@ pub(super) fn open_history_session(
     size: Option<deckhand_protocol::command::desk::StartSize>,
 ) -> Outcome<deckhand_protocol::command::desk::SessionReply> {
     let folder = chat.folder(cx.model).clone();
-    let project = chat.project(cx.model).or(project_hint);
+    let project = history_project(cx.model, &chat, project_hint)?;
     let at = chat.at(&cx.see());
     let open = OpenIn { folder, project, alone: project.is_none() };
     let old = Old { id, chat, at: Where { session: None, open, at, named: None, beside: true } };

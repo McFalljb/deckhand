@@ -124,7 +124,8 @@ fn lost_in_tab(cx: &Cx<'_>, tab_id: TabId) -> Result<Option<Warning>, Refusal> {
                     _ => None,
                 };
                 if let Some(words) = warn {
-                    warnings.push(Warning::new(&(tab_id, tab.child, st), words));
+                    let group = tab.child().and_then(|key| cx.model[Terminals].front(key)).filter(|front| !front.own).map(|front| front.group);
+                    warnings.push(Warning::new(&(tab_id, tab.child, st, group), words));
                 }
             }
         }
@@ -139,44 +140,49 @@ fn lost_in_tab(cx: &Cx<'_>, tab_id: TabId) -> Result<Option<Warning>, Refusal> {
     Ok(Warning::all(warnings))
 }
 
-/// Complete snapshot of tabs, child identities, agent identities, and composer revisions for confirmation binding.
-type TabBinding = (TabId, Option<u64>, Option<AgentId>, Option<(usize, Count)>);
-
-fn membership_binding(model: &Model, tabs: &[TabId]) -> Vec<TabBinding> {
-    tabs.iter()
-        .map(|&tab_id| {
-            let row = model[Sessions].tab(tab_id).ok();
-            let child = row.and_then(|r| r.child);
-            let agent = row.and_then(|r| r.agent.as_ref()).map(|a| a.agent);
-            let held = agent.map(|a| (harness::held_count(model, a), harness::held_revision(model, a)));
-            (tab_id, child, agent, held)
-        })
-        .collect()
+/// The question and the continuation use exactly the same membership and loss keys.
+type TabBinding = (SessionId, TabId, Option<u64>, Option<AgentId>);
+#[derive(Debug, Clone, PartialEq)]
+struct Snapshot {
+    sets: Vec<Closes>,
+    members: Vec<(Option<SessionId>, Vec<TabBinding>)>,
+    held: Vec<(AgentId, Count)>,
+    losses: Option<Warning>,
 }
-
-/// Complete membership binding for a list of sessions (used by `worktree.remove`).
-pub(super) fn sessions_binding(model: &Model, sessions: &[SessionId]) -> Vec<(SessionId, Vec<TabBinding>)> {
-    sessions
-        .iter()
-        .map(|&session| {
-            let tabs: Vec<TabId> = model[Sessions].layout(session).map(|l| l.tabs.iter().map(|it| it.tab).collect()).unwrap_or_default();
-            (session, membership_binding(model, &tabs))
-        })
-        .collect()
-}
-
-/// What would be lost with a `Closes` set (a single tab or a whole session).
-fn lost_for_closes(cx: &Cx<'_>, closes: &Closes) -> Result<Option<Warning>, Refusal> {
-    let mut all = Vec::new();
-    for tab in &closes.tabs {
-        if let Some(w) = lost_in_tab(cx, *tab)? {
-            all.push(w);
+impl Snapshot {
+    fn capture(cx: &Cx<'_>, sets: Vec<Closes>) -> Result<Self, Refusal> {
+        let mut members = Vec::new();
+        let mut held = Vec::new();
+        let mut warnings = Vec::new();
+        for set in &sets {
+            let mut tabs = Vec::new();
+            for &id in &set.tabs {
+                let row = cx.model[Sessions].tab(id)?;
+                let agent = row.agent.as_ref().map(|a| a.agent);
+                if let Some(agent) = agent.filter(|a| harness::held_count(cx.model, *a) > 0) {
+                    held.push((agent, harness::held_revision(cx.model, agent)));
+                }
+                tabs.push((row.session, id, row.child, agent));
+                warnings.extend(lost_in_tab(cx, id)?);
+            }
+            members.push((set.session, tabs));
+            warnings.extend(lost_above(cx, set)?);
         }
+        Ok(Self { sets, members, held, losses: Warning::all(warnings) })
     }
-    if let Some(w) = lost_above(cx, closes)? {
-        all.push(w);
+    fn warning(&self, checkout: Option<Warning>) -> Option<Warning> {
+        let warning = Warning::all(checkout.into_iter().chain(self.losses.clone()))?.bind(&("closes", &self.members));
+        Some(self.held.iter().fold(warning, |w, queue| w.bind(&("queue", queue))))
     }
-    Ok(Warning::all(all).map(|w| w.bind(&("closes", closes.session, membership_binding(cx.model, &closes.tabs)))))
+    fn checkout(cx: &Cx<'_>, at: &Place) -> Result<Self, Refusal> {
+        let sessions = sessions_in(cx.model, at);
+        super::open::check_worktree_sessions(cx, &sessions)?;
+        let sets = sessions.into_iter().map(|id| closes_session(cx, id, None)).collect::<Result<_, _>>()?;
+        Self::capture(cx, sets)
+    }
+}
+fn lost_for_closes(cx: &Cx<'_>, set: &Closes) -> Result<Option<Warning>, Refusal> {
+    Ok(Snapshot::capture(cx, vec![set.clone()])?.warning(None))
 }
 
 /// All non-Atlas open sessions whose working folder is inside `folder`.
@@ -184,26 +190,14 @@ pub(super) fn sessions_in(model: &Model, folder: &Place) -> Vec<SessionId> {
     model[Sessions].sessions.iter().filter(|(_, row)| !row.is_atlas() && row.works_in().is_some_and(|w| folder.way_to(&w.folder).is_some())).map(|(id, _)| *id).collect()
 }
 
-/// Combined loss warning across a set of sessions (for `worktree.remove`).
-pub(super) fn lost_for_sessions(cx: &Cx<'_>, sessions: &[SessionId]) -> Result<Option<Warning>, Refusal> {
-    let mut all = Vec::new();
-    for &session in sessions {
-        let closes = closes_session(cx, session, None)?;
-        if let Some(w) = lost_for_closes(cx, &closes)? {
-            all.push(w);
-        }
+pub(super) fn close_checkout(cx: &mut Cx<'_>, checked: workspace::CheckedWorktree, seen: WorktreeGit, unsaved: Vec<DocDecision>) -> Outcome<Done> {
+    workspace::may_remove_after_sessions(cx, checked.folder())?;
+    let snapshot = Snapshot::checkout(cx, checked.folder())?;
+    let warning = snapshot.warning(Some(workspace::checkout_warning(cx, &checked, &seen))).expect("the checkout itself");
+    if let Some(ask) = cx.confirm(warning)? {
+        return Ok(ask);
     }
-    Ok(Warning::all(all))
-}
-
-/// Closes all listed sessions atomically (checking doc states, saving/discarding decided docs,
-/// stopping running programs), then finishes the already-confirmed worktree cleanup.
-pub(super) fn close_sessions_then(cx: &mut Cx<'_>, sessions: Vec<SessionId>, unsaved: Vec<DocDecision>, checked: workspace::CheckedWorktree, seen: WorktreeGit) -> Outcome<Done> {
-    let mut sets = Vec::with_capacity(sessions.len());
-    for session in sessions {
-        sets.push(closes_session(cx, session, None)?);
-    }
-    Closing::start(cx, sets, unsaved, Some((checked, seen)))
+    Closing::start(cx, snapshot, unsaved, Some((checked, seen)))
 }
 
 impl Handle<Sessions> for TabClose {
@@ -239,7 +233,7 @@ impl Handle<Sessions> for TabClose {
         lost_for_closes(cx, &closes_tab(self, cx)).ok()?
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        Closing::start(cx, vec![closes_tab(&self, cx)], self.unsaved.unwrap_or_default(), None)
+        Closing::start(cx, Snapshot::capture(cx, vec![closes_tab(&self, cx)])?, self.unsaved.unwrap_or_default(), None)
     }
 }
 
@@ -287,16 +281,16 @@ impl Handle<Sessions> for SessionClose {
             return Err(Refusal::new(ErrorCode::NotNow, "Atlas cannot be closed."));
         }
         let c = closes_session(cx, self.session, self.comments)?;
-        Closing::start(cx, vec![c], self.unsaved.unwrap_or_default(), None)
+        Closing::start(cx, Snapshot::capture(cx, vec![c])?, self.unsaved.unwrap_or_default(), None)
     }
 }
 
 /// Closes one tab, one session, or multiple sessions (before removing a worktree).
 #[derive(Debug, Clone, PartialEq)]
 struct Closing {
-    sets: Vec<Closes>,
-    /// Tabs and their child identities captured when `Closing::start` began.
-    expected_children: Vec<(TabId, Option<u64>)>,
+    snapshot: Snapshot,
+    saved: usize,
+    stopped: usize,
     /// Tabs still waiting for a `DocState` flush from the window.
     pending_docs: Vec<TabId>,
     unsaved: Vec<DocDecision>,
@@ -308,7 +302,7 @@ impl Step for Closing {
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<DocStateReply, Refusal>) -> Outcome<Done> {
         came?;
-        self.next_doc_or_go(cx)
+        self.resume(cx)
     }
 }
 /// Its text is in its file, or isn't. That matters only if it was to be saved.
@@ -323,7 +317,9 @@ impl Step for Saved {
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
         came?.or_else(|why| if self.then == UnsavedFate::Save { Err(why) } else { Ok(()) })?;
-        self.closing.go(cx)
+        let mut closing = self.closing;
+        closing.saved += usize::from(self.then == UnsavedFate::Save);
+        closing.resume(cx)
     }
 }
 /// The program has ended.
@@ -337,63 +333,74 @@ impl Step for Stopped {
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Option<Exit>, Refusal>) -> Outcome<Done> {
         came?;
-        self.closing.go(cx)
+        let mut closing = self.closing;
+        closing.stopped += 1;
+        closing.resume(cx)
     }
 }
 
-impl Closing {
-    fn start(cx: &mut Cx<'_>, sets: Vec<Closes>, unsaved: Vec<DocDecision>, cleanup_worktree: Option<(workspace::CheckedWorktree, WorktreeGit)>) -> Outcome<Done> {
-        let expected_children: Vec<(TabId, Option<u64>)> = sets.iter().flat_map(|s| s.tabs.iter().copied()).map(|tab| (tab, cx.model[Sessions].tab(tab).ok().and_then(|r| r.child))).collect();
-        let pending_docs: Vec<TabId> = sets.iter().flat_map(|s| s.tabs.iter().copied()).filter(|tab| cx.model[Docs].is_shown_in(*tab)).collect();
-        let closing = Self { sets, expected_children, pending_docs, unsaved, cleanup_worktree };
-        closing.next_doc_or_go(cx)
+/// A new Git answer is good for this turn only. A save or stop will wait and invalidate it.
+#[derive(Debug, Clone, PartialEq)]
+struct Inspected(Closing);
+impl Step for Inspected {
+    type Came = WorktreeGit;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<WorktreeGit, Refusal>) -> Outcome<Done> {
+        let closing = self.0;
+        came.map_err(|why| closing.interrupted(why))?;
+        closing.check(cx).map_err(|why| closing.interrupted(why))?;
+        closing.go(cx)
     }
-
-    fn next_doc_or_go(mut self, cx: &mut Cx<'_>) -> Outcome<Done> {
+}
+impl Closing {
+    fn start(cx: &mut Cx<'_>, snapshot: Snapshot, unsaved: Vec<DocDecision>, cleanup_worktree: Option<(workspace::CheckedWorktree, WorktreeGit)>) -> Outcome<Done> {
+        let pending_docs = snapshot.sets.iter().flat_map(|s| s.tabs.iter().copied()).filter(|tab| cx.model[Docs].is_shown_in(*tab)).collect();
+        Self { snapshot, pending_docs, unsaved, cleanup_worktree, saved: 0, stopped: 0 }.next(cx, true)
+    }
+    fn interrupted(&self, why: Refusal) -> Refusal {
+        if self.saved == 0 && self.stopped == 0 {
+            return why;
+        }
+        Refusal::new(ErrorCode::Interrupted, format!("Saved {} document(s) and stopped {} program(s). {}", self.saved, self.stopped, why.message()))
+    }
+    fn check(&self, cx: &Cx<'_>) -> Result<(), Refusal> {
+        let now = if let Some((checked, _)) = &self.cleanup_worktree {
+            workspace::may_remove_after_sessions(cx, checked.folder())?;
+            Snapshot::checkout(cx, checked.folder())?
+        } else {
+            let set = &self.snapshot.sets[0];
+            let current = match set.session {
+                Some(id) => closes_session(cx, id, set.comments)?,
+                None => set.clone(),
+            };
+            Snapshot::capture(cx, vec![current])?
+        };
+        let new_queue = now.held.iter().any(|queue| !self.snapshot.held.contains(queue));
+        let new_loss = now.losses.as_ref().is_some_and(|loss| self.snapshot.losses.as_ref().is_none_or(|was| !was.covers(loss)));
+        if now.members != self.snapshot.members || new_queue || new_loss {
+            return Err(Refusal::new(ErrorCode::Stale, "What would close or be lost changed. Close it again."));
+        }
+        Ok(())
+    }
+    fn resume(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        self.check(cx).map_err(|why| if self.cleanup_worktree.is_some() { self.interrupted(why) } else { why })?;
+        self.next(cx, false)
+    }
+    fn next(mut self, cx: &mut Cx<'_>, fresh: bool) -> Outcome<Done> {
         while let Some(tab) = self.pending_docs.first().copied() {
             self.pending_docs.remove(0);
             if cx.model[Docs].is_shown_in(tab) {
                 return cx.wait(on::window(tab, DocState { target: DocTarget::Tab(DocInTab { tab }) }), self);
             }
         }
+        if !fresh && let Some((checked, seen)) = &self.cleanup_worktree {
+            return cx.wait(on::work(checked.inspect_again(cx, seen)), Inspected(self));
+        }
         self.go(cx)
     }
-
-    fn all_tabs(&self) -> Vec<TabId> {
-        self.sets.iter().flat_map(|s| s.tabs.iter().copied()).collect()
-    }
-
-    /// As far as it gets now. Validates all decisions before the first act so a refusal changes nothing.
     fn go(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        // Verify no new tab appeared and no child identity changed while waiting on DocState/Saved/Stopped.
-        let mut live_sets = Vec::with_capacity(self.sets.len());
-        for set in &self.sets {
-            if let Some(session) = set.session {
-                if cx.model[Sessions].session(session).is_err() {
-                    continue;
-                }
-                let current: Vec<TabId> = cx.model[Sessions].layout(session)?.tabs.iter().map(|it| it.tab).collect();
-                if current.iter().any(|tab| !set.tabs.contains(tab)) {
-                    return Err(Refusal::new(ErrorCode::Stale, "A new tab opened while closing this session. Close it again."));
-                }
-                let tabs: Vec<TabId> = set.tabs.iter().copied().filter(|tab| current.contains(tab)).collect();
-                live_sets.push(Closes { tabs, session: Some(session), comments: set.comments, after: set.after });
-            } else {
-                live_sets.push(set.clone());
-            }
-        }
-        for &(tab, expected_child) in &self.expected_children {
-            if let Ok(row) = cx.model[Sessions].tab(tab)
-                && row.child != expected_child
-            {
-                return Err(Refusal::new(ErrorCode::Stale, "A program changed while closing. Close it again."));
-            }
-        }
-        let closing = Self { sets: live_sets, ..self };
-        for set in &closing.sets {
-            lost_above(cx, set)?;
-        }
-        let all_tabs = closing.all_tabs();
+        let closing = self;
+        let all_tabs: Vec<_> = closing.snapshot.sets.iter().flat_map(|s| s.tabs.iter().copied()).collect();
         let lost_docs = cx.model[Docs].lost_with_tabs(&all_tabs);
         // Check every unsaved doc decision up front before saving/discarding any of them.
         let decisions: Vec<(DocId, UnsavedFate)> = lost_docs.iter().map(|&doc| Ok((doc, docs::decided(cx, doc, &closing.unsaved)?))).collect::<Result<_, Refusal>>()?;
@@ -415,7 +422,7 @@ impl Closing {
             terminal::stop(cx, child);
             return cx.wait(on::word(STOP_WAIT), Stopped { closing, tab });
         }
-        for set in closing.sets {
+        for set in closing.snapshot.sets {
             if let Some(session) = set.session {
                 let project = cx.model[Sessions].session(session).ok().and_then(|s| s.works_in()).and_then(|w| w.project);
                 let main = shown::main_agent(cx.model, session).and_then(|a| harness::started(cx.model, a)).cloned();

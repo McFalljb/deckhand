@@ -362,14 +362,8 @@ impl Step for OpenShellInFolder {
     type Came = Place;
     type Reply = TabReply;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Place, Refusal>) -> Outcome<TabReply> {
-        let folder = match came {
-            Ok(folder) => folder,
-            Err(why) => {
-                let _ = open::finish_open(cx, self.session, self.ticket);
-                return Err(why);
-            }
-        };
-        open::finish_open(cx, self.session, self.ticket)?;
+        let folder = came?;
+        open::check_open(cx, self.session, self.ticket)?;
         let session = cx.model[Sessions].session(self.session)?;
         if !cx.caller.is_user()
             && let Some(open_in) = session.works_in()
@@ -378,7 +372,9 @@ impl Step for OpenShellInFolder {
         }
         let to = self.pane.map_or(To::Side(Side::Main), |pane| To::Pane { pane, index: None });
         let front = panes::front(cx, Some(true));
-        open_shell(cx, self.session, folder, to, front, self.size)
+        let answer = open_shell(cx, self.session, folder, to, front, self.size)?;
+        open::finish_open(cx, self.session, self.ticket)?;
+        Ok(answer)
     }
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
         let _ = open::finish_open(cx, self.session, self.ticket);

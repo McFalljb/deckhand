@@ -114,6 +114,12 @@ fn repo() -> Machine {
         it.commits("base");
     })
 }
+fn refused_before_consent(it: &mut Machine, command: WorktreeRemove) {
+    let mut who = it.desk.window();
+    it.desk.watch(&mut who, &[ViewName::Confirmations]);
+    assert_eq!(run(&mut it.desk, &mut who, command).unwrap_err(), ErrorCode::NotNow);
+    assert!(it.desk.question(&mut who).is_none());
+}
 fn take(it: &mut Machine, command: WorktreeRemove) -> Result<(), ErrorCode> {
     let mut who = it.desk.window();
     it.desk.watch(&mut who, &[ViewName::Confirmations]);
@@ -132,10 +138,10 @@ fn removal_never_forces_a_dirty_or_exclusive_checkout_and_cleanup_needs_a_merge(
     let (normal, clean) = (remove(false), remove(true));
     let path = it.root.join("w/new/a");
     std::fs::write(&path, "mine").unwrap();
-    assert_eq!(take(&mut it, normal.clone()).unwrap_err(), ErrorCode::NotNow);
+    refused_before_consent(&mut it, normal.clone());
     assert_eq!(std::fs::read(&path).unwrap(), b"mine");
     it.git("w/new", &["commit", "-qam", "unmerged"]);
-    assert_eq!(take(&mut it, clean).unwrap_err(), ErrorCode::NotNow);
+    refused_before_consent(&mut it, clean);
     assert!(path.exists());
     take(&mut it, normal).unwrap();
     assert!(!path.exists());
@@ -153,7 +159,7 @@ fn detached_history_is_not_lost_and_only_cleanup_takes_a_merged_branch() {
     std::fs::write(&path, "exclusive").unwrap();
     it.git("w/detached", &["commit", "-qam", "exclusive"]);
     let normal = WorktreeRemove { path: it.at("w/detached").told().into(), unsaved: None };
-    assert_eq!(take(&mut it, normal.clone()).unwrap_err(), ErrorCode::NotNow);
+    refused_before_consent(&mut it, normal.clone());
     assert_eq!(std::fs::read(&path).unwrap(), b"exclusive");
     it.git("w/detached", &["tag", "kept"]);
     take(&mut it, normal).unwrap();

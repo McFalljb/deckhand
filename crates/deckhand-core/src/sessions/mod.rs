@@ -64,6 +64,7 @@ pub use close::{Closes, InTabs};
 pub use history::{Conversations, ConversationsIn, Transcript, conversations_in, history, transcripts};
 pub use mark::{Tabs, asks, sees_all};
 pub use membership::{Change, Front, Layout, Side, To, begin, change};
+pub(crate) use open::check_open;
 pub use open::{begin_open, finish_open};
 pub(crate) use panes::meant;
 pub use panes::panes;
@@ -573,10 +574,13 @@ pub fn asks_by(cx: &mut Cx<'_>, agent: AgentId, open: bool) {
 pub fn project_of(model: &Model, session: SessionId) -> Option<ProjectId> {
     model[Sessions].sessions.get(&session)?.works_in.as_ref()?.project
 }
+pub(crate) fn existing_files(model: &Model, folder: &OpenIn) -> Option<SessionId> {
+    model[Sessions].sessions.iter().find_map(|(id, row)| (row.files_only && row.works_in() == Some(folder)).then_some(*id))
+}
 /// Only after the folder or file was found: two opening at once share one session and no failure leaves an empty one.
 pub(crate) fn files_session(cx: &mut Cx<'_>, folder: OpenIn) -> SessionId {
-    if let Some((id, _)) = cx.model[Sessions].sessions.iter().find(|(_, row)| row.files_only && row.works_in() == Some(&folder)) {
-        return *id;
+    if let Some(id) = existing_files(cx.model, &folder) {
+        return id;
     }
     let id = begin(cx, false);
     let row = cx.model[Sessions].sessions.change(&id).expect("just made");

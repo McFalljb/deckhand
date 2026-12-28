@@ -9,8 +9,8 @@ use deckhand_protocol::{
     caller::{AgentRole, Caller},
     command::{
         agents::{AgentPlace, AgentStart, AsChild},
-        desk::{ConfirmAccept, ConfirmCancel, DocDecision, ProjectForgetMissing, ProjectRescan, SessionClose, SessionOpen, UnsavedFate, WorktreeRemove, WorktreeSession},
-        files::{DocState, DockCreate, DockMethod, DockResource},
+        desk::{ConfirmAccept, ConfirmCancel, DocDecision, ProjectForgetMissing, ProjectRescan, SessionClose, SessionOpen, ShellOpen, TabClose, UnsavedFate, WorktreeRemove, WorktreeSession},
+        files::{DocState, DockCreate, DockMethod, DockResource, FileOpen},
     },
     error::ErrorCode,
     id::{AgentId, ConversationId, DocId, TabId},
@@ -143,12 +143,68 @@ fn session_close_refuses_atlas_and_own_session_for_non_user() {
 }
 
 #[test]
+fn reservations_survive_last_tab_until_real_file_placement() {
+    for close in [false, true] {
+        let mut desk = Desk::new();
+        let mut window = looks(&mut desk);
+        desk.there.0.borrow().files.put("/w/next", b"ok");
+        let session = desk
+            .tries(|cx| {
+                cx.model[Workspace].allow(Place::new("/w").unwrap(), true, false);
+                let session = files_session(cx, OpenIn { folder: Place::new("/w").unwrap(), project: None, alone: true });
+                opens_one(cx, session, 80, a_tab(session, Kind::Doc, false), Front::Keys);
+                Ok(session)
+            })
+            .unwrap();
+        for name in ["/w/missing", "/w/next"] {
+            desk.asks(&mut window, FileOpen { path: FileArg::new(name).unwrap(), session: Some(session), line: None, column: None, preview: None, background: None, unsaved: None });
+            assert_eq!(desk.answer(&mut window), Pending);
+        }
+        desk.asks(&mut window, TabClose { tab: tab(80), comments: None, unsaved: None });
+        assert_eq!(desk.answer(&mut window), Done);
+        desk.works("/missing)");
+        assert_eq!(desk.answer(&mut window), finished(Refused(ErrorCode::NotFound)));
+        assert!(desk.model()[Sessions].session(session).is_ok());
+        if close {
+            desk.asks(&mut window, SessionClose { session, comments: None, unsaved: None });
+            assert_eq!(desk.answer(&mut window), Done);
+        }
+        desk.works("/next)");
+        if close {
+            assert_eq!(desk.answer(&mut window), finished(Refused(ErrorCode::NotFound)));
+            assert!(desk.model()[Sessions].session(session).is_err());
+        } else {
+            assert_eq!(finished_reply::<FileOpen>(&mut desk, &mut window).session, session);
+            assert_eq!(desk.model()[Sessions].layout(session).unwrap().tabs.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn pending_shell_occupies_a_failed_agents_empty_session() {
+    let mut hand = Hand::new();
+    assert_eq!(hand.asks(super::agents::start(None)), Pending);
+    hand.looked();
+    hand.desk.holder(|h| h.reads_all());
+    let child = hand.desk.there.0.borrow().holder.starting()[0];
+    let session = hand.desk.model()[Sessions].tabs.iter().next().unwrap().1.session;
+    hand.desk.there.0.borrow().files.folder("/w");
+    hand.desk.does(|cx| cx.model[Workspace].allow(Place::new("/w").unwrap(), true, false));
+    assert_eq!(hand.asks(ShellOpen { session, folder: Some(FileArg::new("/w").unwrap()), pane: None, size: None }), Pending);
+    hand.desk.holder(|h| vec![h.fails(child, deckhand_holder_wire::record::Step::Program, 2)]);
+    assert_eq!(hand.desk.answer(&mut hand.window), finished(Refused(ErrorCode::NotFound)));
+    assert!(hand.desk.model()[Sessions].layout(session).unwrap().tabs.is_empty());
+    hand.desk.works("LooksIn {");
+    hand.runs();
+    assert_eq!(finished_reply::<ShellOpen>(&mut hand.desk, &mut hand.window).session, session);
+}
+
+#[test]
 fn file_only_session_stays_alive_during_open_reaps_after_30s_and_never_resurrects() {
     let mut desk = Desk::new();
     let mut session = None;
     desk.does(|cx| {
-        let s = begin(cx, false);
-        cx.model[Sessions].sessions.change(&s).unwrap().unkept = true;
+        let s = files_session(cx, OpenIn { folder: Place::new("/w").unwrap(), project: None, alone: true });
         opens_one(cx, s, 1, a_tab(s, Kind::Doc, false), Front::Keys);
         session = Some(s);
     });
@@ -164,8 +220,15 @@ fn file_only_session_stays_alive_during_open_reaps_after_30s_and_never_resurrect
     });
     assert!(desk.model()[Sessions].session(session).is_ok(), "file-only session stays alive while an open is under way");
 
-    // Advance 31s -> 30s reaper closes the abandoned empty session.
-    desk.later(Duration::from_secs(31));
+    // Another ticket keeps the session, not the permission of the first one.
+    desk.later(Duration::from_secs(15));
+    desk.does(|cx| {
+        begin_open(cx, session).unwrap();
+    });
+    desk.later(Duration::from_secs(16));
+    assert_eq!(desk.tries(|cx| finish_open(cx, session, ticket)).unwrap_err().code(), ErrorCode::Stale);
+    assert!(desk.model()[Sessions].session(session).is_ok());
+    desk.later(Duration::from_secs(15));
     assert!(desk.model()[Sessions].session(session).is_err(), "abandoned empty file-only session reaped after 30s");
 
     // Late answer after session closed NEVER resurrects the session!
@@ -310,29 +373,149 @@ fn git_ok(out: &str) -> Result<crate::engine::io::git::Answer, deckhand_protocol
 }
 
 fn script_inspect(desk: &Desk, main: &str, wt: &str, branch: &str) {
+    inspection(desk, main, wt, branch, "clean");
+}
+fn inspection(desk: &Desk, main: &str, wt: &str, branch: &str, condition: &'static str) {
     let git = desk.there.0.borrow().answers.clone();
     let wt_git = format!("{main}/.git/worktrees/{branch}");
     let common = format!("{main}/.git");
     let wt_s = wt.to_owned();
-    let list = format!("worktree {main}\0HEAD aaaa\0branch refs/heads/main\0\0worktree {wt}\0HEAD bbbb\0branch refs/heads/{branch}\0\0");
+    let lock = if condition == "locked" { "locked\0" } else { "" };
+    let list = format!("worktree {main}\0HEAD aaaa\0branch refs/heads/main\0\0worktree {wt}\0HEAD bbbb\0branch refs/heads/{branch}\0{lock}\0");
     git.to(&format!("find {wt}"), move || Ok(Some(git_repo(&wt_s, &wt_git, &common))));
     git.to(&format!("{wt}: worktree list --porcelain -z"), move || git_ok(&list));
+    let main_s = main.to_owned();
+    let common = format!("{main}/.git");
+    git.to(&format!("find {main}"), move || Ok(Some(git_repo(&main_s, &common, &common))));
+    if condition == "locked" {
+        return;
+    }
+    git.to(&format!("{wt}: status --porcelain=v1 -z --untracked-files=all --ignored=matching"), move || git_ok(if condition == "dirty" { "?? file\0" } else { "" }));
+    if condition == "dirty" {
+        return;
+    }
+    git.to(&format!("{wt}: rev-list --count HEAD --not --branches --tags --remotes"), || git_ok("0\n"));
+    git.to(&format!("{main}: symbolic-ref -q refs/remotes/origin/HEAD"), || git_ok("refs/remotes/origin/main\n"));
+    git.to(&format!("{main}: show-ref --verify -q refs/heads/main"), || git_ok(""));
+    git.to(&format!("{main}: merge-base --is-ancestor refs/heads/{branch} refs/heads/main"), move || {
+        let mut answer = git_ok("")?;
+        if condition == "unmerged" {
+            answer.code = Some(1);
+        }
+        Ok(answer)
+    });
 }
 
 fn script_remove_checkout(desk: &Desk, main: &str, wt: &str, branch: &str) {
     script_inspect(desk, main, wt, branch);
     let git = desk.there.0.borrow().answers.clone();
-    let main_s = main.to_owned();
-    let common = format!("{main}/.git");
-    git.to(&format!("find {main}"), move || Ok(Some(git_repo(&main_s, &common, &common))));
-    git.to(&format!("{wt}: status --porcelain=v1 -z --untracked-files=all --ignored=matching"), || git_ok(""));
-    git.to(&format!("{wt}: rev-list --count HEAD --not --branches --tags --remotes"), || git_ok("0\n"));
-    git.to(&format!("{main}: symbolic-ref -q refs/remotes/origin/HEAD"), || git_ok("refs/remotes/origin/main\n"));
-    git.to(&format!("{main}: show-ref --verify -q refs/heads/main"), || git_ok(""));
-    git.to(&format!("{main}: merge-base --is-ancestor refs/heads/{branch} refs/heads/main"), || git_ok(""));
     git.to(&format!("{main}: worktree remove -- {wt}"), crate::engine::testing::answers::done);
     git.to(&format!("{main}: rev-parse --verify --quiet refs/heads/{branch}"), || git_ok("bbbb\n"));
     git.to(&format!("{main}: branch -d -- {branch}"), crate::engine::testing::answers::done);
+}
+
+#[test]
+fn checkout_refuses_unremovable_trees_before_confirmation() {
+    for condition in ["dirty", "locked", "unmerged"] {
+        let mut desk = Desk::new();
+        let mut window = looks(&mut desk);
+        ws_test::repository(&ws_test::files(&desk), "/w/repo", &["/w/wt"]);
+        desk.does(|cx| launch::users_environment(cx, [("PATH".into(), "/usr/bin:/bin".into())].into()));
+        ws_test::adds(&mut desk, &mut window, "/w/repo").unwrap();
+        inspection(&desk, "/w/repo", "/w/wt", "wt", condition);
+        desk.asks(&mut window, WorktreeRemove { path: FileArg::new("/w/wt").unwrap(), unsaved: None });
+        assert_eq!(desk.answer(&mut window), Pending);
+        desk.works("InspectCheckout");
+        assert_eq!(desk.heard(&mut window), [finished(Refused(ErrorCode::NotNow))], "{condition}");
+        assert!(desk.question(&mut window).is_none());
+    }
+}
+
+#[test]
+fn checkout_busy_and_session_approval_does_not_cover_a_replaced_queue_during_doc_state() {
+    let mut hand = Hand::new();
+    let disk = ws_test::files(&hand.desk);
+    ws_test::repository(&disk, "/w/repo", &["/w/wt"]);
+    ws_test::adds(&mut hand.desk, &mut hand.window, "/w/repo").unwrap();
+    let started = hand.starts(super::agents::start(None));
+    let session = started.session.unwrap();
+    hand.turn(started.agent, true);
+    let queue = |cx: &mut crate::engine::Cx<'_>, text: &str| harness::give(cx, started.agent, Give { what: What::Prompt(Text::new(text).unwrap()), within: None }).unwrap();
+    let held = hand
+        .desk
+        .tries(|cx| {
+            works_in(cx, session, OpenIn { folder: Place::new("/w/wt").unwrap(), project: None, alone: true });
+            opens_one(cx, session, 81, a_tab(session, Kind::Doc, false), Front::Keys);
+            cx.model[Docs].put(DocId::here(1), Place::new("/w/repo/a").unwrap(), "x", 1, on_disk(None), tab(81));
+            Ok(queue(cx, "before"))
+        })
+        .unwrap();
+    let unsaved = Some(vec![DocDecision { doc: DocId::here(1), rev: 1.into(), then: UnsavedFate::Discard }]);
+    assert_eq!(hand.asks(WorktreeRemove { path: FileArg::new("/w/wt").unwrap(), unsaved: unsaved.clone() }), Refused(ErrorCode::Busy));
+    assert!(!hand.desk.is_at_work("InspectCheckout"));
+    let Asks(ask, _, Some(token)) = hand.asks(SessionClose { session, comments: None, unsaved }) else { panic!() };
+    hand.desk.asks(&mut hand.window, ConfirmAccept { ask, token });
+    let [Done, Called(call)] = hand.desk.heard(&mut hand.window)[..] else { panic!() };
+    hand.desk.does(|cx| {
+        harness::take_back(cx, held);
+        queue(cx, "after");
+    });
+    let state = r#"{"doc":"doc_1","path":"/w/repo/a","rev":1,"line_end":"lf","readonly":false,"disk":"same","lines":1,"bytes":1}"#;
+    hand.desk.answers(&hand.window, call, Final::ok::<DocState>(&serde_json::from_str(state).unwrap()));
+    assert_eq!(hand.desk.heard(&mut hand.window), [finished(Refused(ErrorCode::Stale))]);
+    assert_eq!(harness::held_count(hand.desk.model(), started.agent), 1);
+    assert!(hand.desk.model()[Sessions].session(session).is_ok() && !hand.desk.is_at_work("Checkout {"));
+}
+
+#[test]
+fn checkout_rechecks_membership_across_a_save_and_inspection() {
+    for late in ["save", "inspect"] {
+        let mut desk = Desk::new();
+        let mut window = looks(&mut desk);
+        let disk = ws_test::files(&desk);
+        ws_test::repository(&disk, "/w/repo", &["/w/wt"]);
+        desk.does(|cx| launch::users_environment(cx, [("PATH".into(), "/usr/bin:/bin".into())].into()));
+        ws_test::adds(&mut desk, &mut window, "/w/repo").unwrap();
+        let folder = OpenIn { folder: Place::new("/w/wt").unwrap(), project: None, alone: true };
+        let session = desk
+            .tries(|cx| {
+                let id = begin(cx, false);
+                works_in(cx, id, folder.clone());
+                opens_one(cx, id, 81, a_tab(id, Kind::Doc, false), Front::Keys);
+                cx.model[Docs].put(DocId::here(1), Place::new("/w/repo/a").unwrap(), "x", 1, on_disk(None), tab(81));
+                Ok(id)
+            })
+            .unwrap();
+        for _ in 0..4 {
+            script_inspect(&desk, "/w/repo", "/w/wt", "wt");
+        }
+        let unsaved = Some(vec![DocDecision { doc: DocId::here(1), rev: 1.into(), then: UnsavedFate::Save }]);
+        desk.asks(&mut window, WorktreeRemove { path: FileArg::new("/w/wt").unwrap(), unsaved });
+        assert_eq!(desk.answer(&mut window), Pending);
+        desk.works("InspectCheckout");
+        let (ask, _, token) = desk.question(&mut window).unwrap();
+        desk.asks(&mut window, ConfirmAccept { ask, token });
+        assert_eq!(desk.answer(&mut window), Done);
+        desk.works("InspectCheckout");
+        let Called(call) = desk.answer(&mut window) else { panic!() };
+        let state = r#"{"doc":"doc_1","path":"/w/repo/a","rev":1,"line_end":"lf","readonly":false,"disk":"same","lines":1,"bytes":1}"#;
+        desk.answers(&window, call, Final::ok::<DocState>(&serde_json::from_str(state).unwrap()));
+        desk.works("InspectCheckout");
+        if late == "inspect" {
+            desk.works("Save");
+        }
+        let other = desk
+            .tries(|cx| {
+                let id = begin(cx, false);
+                works_in(cx, id, folder);
+                Ok(id)
+            })
+            .unwrap();
+        desk.works(if late == "inspect" { "InspectCheckout" } else { "Save" });
+        assert_eq!(desk.answer(&mut window), finished(Refused(ErrorCode::Interrupted)));
+        assert_eq!(disk.get("/w/repo/a").unwrap(), b"x");
+        assert!(!desk.is_at_work("Checkout {") && [session, other].into_iter().all(|id| desk.model()[Sessions].session(id).is_ok()));
+    }
 }
 
 #[test]
@@ -371,6 +554,7 @@ fn worktree_remove_closes_open_sessions_with_confirmation_before_cleanup() {
     // 2. Confirming inspects again, closes the session after confirmation, and completes Checkout!
     script_inspect(&desk, "/w/repo", wt, "wt-fix");
     script_inspect(&desk, "/w/repo", wt, "wt-fix");
+    script_inspect(&desk, "/w/repo", wt, "wt-fix");
     script_remove_checkout(&desk, "/w/repo", wt, "wt-fix");
     desk.asks(&mut window, WorktreeRemove { path: FileArg::new(wt).unwrap(), unsaved: None });
     assert_eq!(desk.answer(&mut window), Pending);
@@ -381,6 +565,7 @@ fn worktree_remove_closes_open_sessions_with_confirmation_before_cleanup() {
     desk.works("InspectCheckout");
     assert!(desk.model()[Terminals].is_stopping(child), "open session's running program is stopped after confirmation");
     desk.does(|cx| terminal::exited(cx, child, Exit::Code(0)));
+    desk.works("InspectCheckout");
     assert!(desk.model()[Sessions].session(session).is_err(), "open session closed before git cleanup");
     desk.works("Checkout {");
     assert_eq!(desk.answer(&mut window), finished(Done));
@@ -424,7 +609,7 @@ fn repro_worktree_remove_confirms_checkout_and_sessions_together_and_completes_e
     desk.works("Checkout {");
     assert_eq!(desk.answer(&mut window), finished(Done));
 
-    // Case 2: user removing worktree with an open RUNNING session -> ONE combined confirmation BEFORE closing session, then completes Checkout!
+    // After a program stops the checkout can be dirty. Refuse before closing the session.
     let child = ChildKey::new(78).unwrap();
     let mut busy_session = None;
     desk.does(|cx| {
@@ -437,7 +622,7 @@ fn repro_worktree_remove_confirms_checkout_and_sessions_together_and_completes_e
     let busy_session = busy_session.unwrap();
     script_inspect(&desk, "/w/repo", "/w/wt-busy", "wt-busy");
     script_inspect(&desk, "/w/repo", "/w/wt-busy", "wt-busy");
-    script_remove_checkout(&desk, "/w/repo", "/w/wt-busy", "wt-busy");
+    inspection(&desk, "/w/repo", "/w/wt-busy", "wt-busy", "dirty");
     desk.asks(&mut window, WorktreeRemove { path: FileArg::new("/w/wt-busy").unwrap(), unsaved: None });
     assert_eq!(desk.answer(&mut window), Pending, "inspects checkout first without mutating");
     desk.works("InspectCheckout");
@@ -449,9 +634,10 @@ fn repro_worktree_remove_confirms_checkout_and_sessions_together_and_completes_e
     desk.works("InspectCheckout");
     assert!(desk.model()[Terminals].is_stopping(child), "running child stopped after confirmation");
     desk.does(|cx| terminal::exited(cx, child, Exit::Code(0)));
-    assert!(desk.model()[Sessions].session(busy_session).is_err(), "session closed after child exited");
-    desk.works("Checkout {");
-    assert_eq!(desk.answer(&mut window), finished(Done), "Checkout completes without second confirmation failure");
+    assert!(desk.model()[Sessions].session(busy_session).is_ok(), "a fresh check precedes closing the tabs");
+    desk.works("InspectCheckout");
+    assert_eq!(desk.answer(&mut window), finished(Refused(ErrorCode::Interrupted)));
+    assert!(desk.model()[Sessions].session(busy_session).is_ok() && !desk.is_at_work("Checkout {"));
 }
 
 #[test]
@@ -550,6 +736,22 @@ fn repro_session_open_with_project_hint_in_subdir_and_may_start_authority() {
 
     // Subcase A: explicit `project: Some(project)` on a subdir conversation must NOT fail with Stale!
     let conv = ConversationId::named("hist_sub").unwrap();
+    disk.folder("/work/unrelated");
+    let other = ws_test::adds(&mut hand.desk, &mut hand.window, "/work/unrelated").unwrap();
+    assert_eq!(hand.asks(SessionOpen { conversation: conv.clone(), project: Some(other), size: None }), Refused(ErrorCode::OutsideProject));
+    // Move the named project (same ID), leaving this conversation under a different folder at the old path.
+    assert_eq!(hand.asks(SessionOpen { conversation: conv.clone(), project: Some(project), size: None }), Pending);
+    disk.rename("/work/site", "/work/between");
+    disk.rename("/work/unrelated", "/work/site");
+    disk.rename("/work/between", "/work/unrelated");
+    disk.folder("/work/site/sub");
+    hand.desk.does(|cx| workspace::seen(cx, vec![]).unwrap());
+    ws_test::looks(&mut hand.desk);
+    assert_eq!(workspace::folder_of(hand.desk.model(), project).unwrap().told().as_str(), "/work/unrelated");
+    hand.desk.works("LooksIn {");
+    assert_eq!(hand.desk.answer(&mut hand.window), finished(Refused(ErrorCode::OutsideProject)));
+    assert!(hand.desk.there.0.borrow().holder.starting().is_empty());
+    let project = other;
     hand.desk.asks(&mut hand.window, SessionOpen { conversation: conv.clone(), project: Some(project), size: None });
     hand.looked();
     let _child = hand.runs();
@@ -625,8 +827,7 @@ fn repro_two_pending_opens_in_same_unit_keep_distinct_tickets() {
     let mut session = None;
     let mut tickets = None;
     desk.does(|cx| {
-        let s = begin(cx, false);
-        cx.model[Sessions].sessions.change(&s).unwrap().unkept = true;
+        let s = files_session(cx, OpenIn { folder: Place::new("/w").unwrap(), project: None, alone: true });
         opens_one(cx, s, 1, a_tab(s, Kind::Doc, false), Front::Keys);
         let t1 = begin_open(cx, s).unwrap();
         let t2 = begin_open(cx, s).unwrap();

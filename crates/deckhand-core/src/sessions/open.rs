@@ -55,26 +55,33 @@ pub fn begin_open(cx: &mut Cx<'_>, session: SessionId) -> Result<u64, Refusal> {
     Ok(ticket)
 }
 
-/// Finishes an in-flight open into `session`. Refuses (never resurrects) if `session` was closed
-/// while the open was under way; if `session` is still empty and unkept with no other pending
-/// opens, reaps it immediately.
+/// A different open can keep this session alive, but cannot authorize this placement.
+pub(crate) fn check_open(cx: &Cx<'_>, session: SessionId, ticket: u64) -> Result<(), Refusal> {
+    cx.model[Sessions].session(session)?;
+    if cx.model[Sessions].pending_opens.get(&session).is_some_and(|list| list.iter().any(|&(no, until)| no == ticket && until > cx.now().mono)) {
+        Ok(())
+    } else {
+        Err(Refusal::new(ErrorCode::Stale, "This open has expired. Open it again."))
+    }
+}
+/// Release after placement, or from `given_up` after a refused turn has been undone.
 pub fn finish_open(cx: &mut Cx<'_>, session: SessionId, ticket: u64) -> Result<(), Refusal> {
-    if let Some(mut list) = cx.model[Sessions].pending_opens.get(&session).cloned() {
-        list.retain(|(no, _)| *no != ticket);
-        if list.is_empty() {
-            cx.model[Sessions].pending_opens.remove(&session);
-        } else {
-            cx.model[Sessions].pending_opens.insert(session, list);
-        }
-    }
-    let Ok(row) = cx.model[Sessions].session(session) else {
-        return Err(no_session(session));
-    };
-    if row.unkept && row.layout.tabs.is_empty() && !has_pending(cx.model, session) {
-        let closes = Closes { tabs: vec![], session: Some(session), comments: None, after: cx.unit() };
-        let _ = change(cx, session, Change::Close(closes));
-    }
+    check_open(cx, session, ticket)?;
+    release(cx, session, Some(ticket));
     Ok(())
+}
+fn release(cx: &mut Cx<'_>, session: SessionId, ticket: Option<u64>) {
+    let now = cx.now().mono;
+    let Some(list) = cx.model[Sessions].pending_opens.change(&session) else { return };
+    list.retain(|&(no, until)| Some(no) != ticket && until > now);
+    if !list.is_empty() {
+        return;
+    }
+    clear_pending(cx, session);
+    if cx.model[Sessions].session(session).is_ok_and(|row| row.unkept && row.layout.tabs.is_empty()) {
+        let closes = Closes { tabs: vec![], session: Some(session), comments: None, after: cx.unit() };
+        change(cx, session, Change::Close(closes)).expect("an empty session");
+    }
 }
 
 pub(super) fn has_pending(model: &Model, session: SessionId) -> bool {
@@ -91,23 +98,9 @@ pub(super) fn next(model: &Model) -> Option<Moment> {
 
 pub(super) fn due(cx: &mut Cx<'_>) {
     let now = cx.now().mono;
-    let sessions: Vec<SessionId> = cx.model[Sessions].pending_opens.iter().map(|(id, _)| *id).collect();
+    let sessions: Vec<_> = cx.model[Sessions].pending_opens.iter().filter(|(_, list)| list.iter().any(|(_, deadline)| *deadline <= now)).map(|(id, _)| *id).collect();
     for session in sessions {
-        let Some(mut list) = cx.model[Sessions].pending_opens.get(&session).cloned() else { continue };
-        let before = list.len();
-        list.retain(|(_, deadline)| *deadline > now);
-        if list.len() == before {
-            continue;
-        }
-        if list.is_empty() {
-            cx.model[Sessions].pending_opens.remove(&session);
-        } else {
-            cx.model[Sessions].pending_opens.insert(session, list);
-        }
-        if !has_pending(cx.model, session) && cx.model[Sessions].session(session).is_ok_and(|row| row.unkept && row.layout.tabs.is_empty()) {
-            let closes = Closes { tabs: vec![], session: Some(session), comments: None, after: cx.unit() };
-            let _ = change(cx, session, Change::Close(closes));
-        }
+        release(cx, session, None);
     }
 }
 
@@ -151,9 +144,6 @@ impl Step for OpenConversation {
         if chat.gone || chat.folder(cx.model) != &folder || chat.harness != self.harness || chat.account != self.account {
             return Err(Refusal::new(ErrorCode::Stale, "The conversation or its folder changed. Open it again."));
         }
-        if let Some(project) = self.it.project {
-            workspace::is_listed(cx.model, project)?;
-        }
         agents::open_history_session(cx, self.it.conversation, chat.clone(), self.it.project, self.it.size)
     }
 }
@@ -171,9 +161,7 @@ impl Handle<Sessions> for SessionOpen {
         if chat.gone {
             return Err(history::missing());
         }
-        if let Some(project) = self.project {
-            workspace::is_listed(cx.model, project)?;
-        }
+        agents::history_project(cx.model, chat, self.project)?;
         let other_account = chat.other_account(&cx.see());
         Ok(Target::new(chat.at(&cx.see()), Is::NewAgent { beside: true, started: false, other_account }))
     }
@@ -192,9 +180,7 @@ impl Handle<Sessions> for SessionOpen {
         if chat.gone {
             return Err(history::missing());
         }
-        if let Some(project) = self.project {
-            workspace::is_listed(cx.model, project)?;
-        }
+        agents::history_project(cx.model, &chat, self.project)?;
         let folder = chat.folder(cx.model).clone();
         let within = workspace::bounds(cx.model, cx.caller, &folder, For::List)?;
         let (harness, account) = (chat.harness, chat.account);
@@ -220,7 +206,7 @@ impl Handle<Sessions> for ProjectForgetMissing {
 
 // ---- worktree.remove
 
-fn check_worktree_sessions(cx: &Cx<'_>, open: &[SessionId]) -> Result<(), Refusal> {
+pub(super) fn check_worktree_sessions(cx: &Cx<'_>, open: &[SessionId]) -> Result<(), Refusal> {
     for &session in open {
         if !agents::may_see_session(&cx.see(), session) {
             return Err(Refusal::new(ErrorCode::NotNow, "A session works in this checkout that you cannot close."));
@@ -234,7 +220,6 @@ fn check_worktree_sessions(cx: &Cx<'_>, open: &[SessionId]) -> Result<(), Refusa
 
 #[derive(Debug, Clone, PartialEq)]
 struct InspectWorktree {
-    at: Place,
     checked: workspace::CheckedWorktree,
     unsaved: Vec<DocDecision>,
 }
@@ -242,19 +227,7 @@ impl Step for InspectWorktree {
     type Came = WorktreeGit;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<WorktreeGit, Refusal>) -> Outcome<Done> {
-        let seen = came?;
-        workspace::may_remove_after_sessions(cx, &self.at)?;
-        let open = close::sessions_in(cx.model, &self.at);
-        check_worktree_sessions(cx, &open)?;
-        let checkout_warn = workspace::checkout_warning(cx, &self.checked, &seen);
-        let sessions_warn = close::lost_for_sessions(cx, &open)?;
-        let combined = Warning::all([Some(checkout_warn), sessions_warn].into_iter().flatten())
-            .expect("checkout warning is always present")
-            .bind(&("worktree_sessions", close::sessions_binding(cx.model, &open)));
-        if let Some(ask) = cx.confirm(combined)? {
-            return Ok(ask);
-        }
-        if open.is_empty() { workspace::finish_clean_up(cx, self.checked, seen) } else { close::close_sessions_then(cx, open, self.unsaved, self.checked, seen) }
+        close::close_checkout(cx, self.checked, came?, self.unsaved)
     }
 }
 
@@ -277,7 +250,7 @@ impl Handle<Sessions> for WorktreeRemove {
         let open = close::sessions_in(cx.model, &at);
         check_worktree_sessions(cx, &open)?;
         let (inspect, checked) = workspace::inspect_clean_up(cx, &at)?;
-        cx.wait(on::work(inspect), InspectWorktree { at, checked, unsaved: self.unsaved.unwrap_or_default() })
+        cx.wait(on::work(inspect), InspectWorktree { checked, unsaved: self.unsaved.unwrap_or_default() })
     }
 }
 

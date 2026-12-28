@@ -7,7 +7,7 @@ import { expect } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import type { TabRow, Views } from "../../../schema/v2/protocol.gen.js";
 import { standIn } from "./core";
-import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
+import { all, Background, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
 export { LATER, NOT_YET, refuse } from "./core";
 
 export const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
@@ -135,6 +135,7 @@ export const own: { folder: string | null } = { folder: null };
 
 let failed: any[] = [];
 export const cx: any = {
+  theme: () => ({ colors: { primary: "primary", surface: "surface" } }),
   notify() {},
   spawn: (work: (cx: any) => Promise<void>) => void work(cx).catch((error) => failed.push(error)),
   write_to_clipboard: (text: string) => void copied.push(text),
@@ -166,7 +167,7 @@ const deckhand = {
 };
 // (loaded once: which core it is on is looked up at each use)
 export const [{ default: Overlays }, model, { EDITOR_KEYS }] = await load(
-  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand, "../../lib/store.js": { shallow: rig.lib.shallow, get store() { return rig.store; } } },
+  { "gpui-kit": { Background, View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand, "../../lib/store.js": { shallow: rig.lib.shallow, get store() { return rig.store; } } },
   "panels/overlays/main.js", "panels/overlays/model.js", "panels/settings/shortcuts.js",
 );
 

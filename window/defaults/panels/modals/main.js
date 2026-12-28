@@ -91,6 +91,7 @@ export default class Modals extends View {
     // what a page asks for is beside its dialog, not in it: Enter there is not the dialog's
     return Stack.new()
       .children(open.map((name) => this.pages[name].draw(cx).on_close(() => this.end(name))))
-      .children(open.flatMap((name) => this.pages[name].prompt?.draw() ?? []));
+      .children(open.flatMap((name) => this.pages[name].prompt?.draw() ?? []))
+      .when(this.open.has("machines"), (stack) => stack.child(this.pages.machines.discardPrompt()));
   }
 }

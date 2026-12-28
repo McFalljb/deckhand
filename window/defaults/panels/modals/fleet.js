@@ -53,7 +53,7 @@ export class Fleet {
     return sessionRow(
       v,
       s,
-      { about: words(s.project ? v.projects?.[s.project]?.name : s.main && "Chats", runsIn(v, s)[1], where, since(s.used)), verb: "Go to", off: v.offline, selected: session === v.desk?.session, go: () => this.go({ type: "session.focus", session }) },
+      { about: words(s.unseen && s.mark !== "quiet" && s.mark !== "unseen" && "Unread", s.project ? v.projects?.[s.project]?.name : s.main && "Chats", runsIn(v, s)[1], where, since(s.used)), verb: "Go to", off: v.offline, selected: session === v.desk?.session, go: () => this.go({ type: "session.focus", session }) },
       s.unseen && IconButton.new(`fleet-read-${session}`, "check", `Mark ${titleOf(s)} as read`).size("sm").disabled(!may(v, "session.mark_unread")).on_click(inRow(() => void send({ type: "session.mark_unread", session, unread: false }))),
     );
   }
@@ -75,8 +75,8 @@ export class Fleet {
       .child(
         page(
           cx,
-          header(
-            { id: "fleet", icon: "layout-dashboard", title: "Fleet", about: about(v.offline, v.attention && !needing ? "Nothing needs you." : "Every open session, on this Mac and your other machines."), count: sessions.length, close: () => this.host.end("fleet") },
+          header(cx,
+            { id: "fleet", icon: "layout-dashboard", title: "Fleet", about: about(v.offline, v.attention && !needing ? "Nothing needs you." : "All machines"), count: sessions.length, close: () => this.host.end("fleet") },
             Button.new("fleet-read-all").label("Mark all read").variant("ghost").disabled(!may(v, "session.mark_all_read") || !sessions.some((s) => s.unseen)).on_click(() => void send({ type: "session.mark_all_read" })),
             Button.new("fleet-next").label("Next needing you").icon("arrow-right").variant("primary").disabled(!able).on_click(next),
           ),
@@ -89,7 +89,7 @@ export class Fleet {
           body("fleet-list", [
             groups.map(({ title, rows }) => group(title, rows.length, rows.map((s) => this.row(s, machines.length > 0)))),
             !v.sessions && unread("layout-dashboard"),
-            v.sessions && groups.length === 0 && empty("layout-dashboard", "No open sessions", "What you start is listed here, on every machine."),
+            v.sessions && groups.length === 0 && empty("layout-dashboard", "No open sessions", "Start a session on this Mac or a connected machine to track it here."),
           ]),
         ),
       );

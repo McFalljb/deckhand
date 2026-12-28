@@ -18,7 +18,7 @@ const PAID = { api_key: " (API key)", bedrock: " (Bedrock)", vertex: " (Vertex)"
 const OLD = 60 * 60 * 1000;
 const read = shows("usage", "tools", "start", "actions");
 
-const used = (/** @type {{ tokens: number, usd: number } | undefined} */ sum) => words(`${amount(sum?.tokens)} tokens`, money(sum?.usd));
+const used = (/** @type {{ tokens: number, usd: number } | undefined} */ sum) => sum ? words(`${amount(sum.tokens)} tokens`, money(sum.usd)) : "Not reported";
 
 /** What a limit is over: `Weekly`, `5h window`; with its name, when it has one. @param {Pick<UsageLimit, "name" | "minutes">} limit */
 export function spanOf({ name, minutes = 0 }) {
@@ -68,7 +68,7 @@ export class Usage {
     const [period] = PERIODS[this.period];
     const name = one.provider || harnessName(this.state.value, one.harness);
     const models = (one.models ?? []).filter((model) => model[period].tokens > 0 || model[period].usd > 0).toSorted((a, b) => b[period].tokens - a[period].tokens);
-    const facts = [["Status", stateOf(one)], ["Used", one[period] ? used(one[period]) : "Not reported"], ["Credits", one.credits]].filter(([, value]) => value);
+    const facts = [["Status", stateOf(one)], ["Used", used(one[period])], ["Credits", one.credits]].filter(([, value]) => value);
     return group(
       "",
       0,
@@ -77,8 +77,8 @@ export class Usage {
         one.at !== undefined && note(["", "now"].includes(since(one.at)) ? "Read just now" : `Read ${since(one.at)} ago`),
         !!one.plan && Badge.new(one.plan),
         one.limit_reached && StatusPill.new("danger", "Limit reached"),
-        !!one.problem && StatusPill.new("danger", "Could not be read"),
-        one.refreshing && StatusPill.new("accent", "Reading"),
+        !!one.problem && !one.refreshing && StatusPill.new("danger", "Refresh failed"),
+        one.refreshing && StatusPill.new("accent", "Refreshing"),
       ),
       (one.limits ?? []).map((limit) => this.limit(limit, one)),
       inside(Stack.new().children([...facts, ...models.map((model) => [model.model, used(model[period])])].map(([key, value]) => KeyValueRow.new(key, value)))),
@@ -97,15 +97,16 @@ export class Usage {
   draw(cx) {
     const v = this.state.value;
     const rows = v.usage?.rows ?? [];
+    const refreshing = rows.some((one) => one.refreshing);
     return frame(this.modal, "Usage", "report").child(
       page(
         cx,
-        header(
-          { id: "usage", icon: "chart-pie", title: "Usage", about: about(v.offline, "What the accounts on this Mac used."), close: () => this.host.end("usage") },
-          Button.new("usage-refresh").label("Refresh").icon("refresh-cw").variant("primary").loading(rows.some((one) => one.refreshing)).disabled(!may(v, "usage.refresh")).on_click(() => void send({ type: "usage.refresh" })),
+        header(cx,
+          { id: "usage", icon: "chart-pie", title: "Usage", about: about(v.offline, "Accounts on this Mac"), close: () => this.host.end("usage") },
+          Button.new("usage-refresh").label("Refresh").icon("refresh-cw").variant("primary").loading(refreshing).disabled(!may(v, "usage.refresh")).on_click(() => void send({ type: "usage.refresh" })),
         ),
         toolbar(
-          note("Accounts and their models over"),
+          note("Account activity"),
           SegmentedControl.new("usage-models", PERIODS.map(([, label]) => label))
             .index(this.period)
             .on_select((index, cx) => {
@@ -118,16 +119,17 @@ export class Usage {
             .align("stretch")
             .spacing("md")
             .children(
-              PERIODS.map(([id, label]) => {
+              PERIODS.map(([id, label], index) => {
                 const total = totalOf(rows, id);
                 return Card.new()
                   .flex_1()
                   .spacing("xs")
-                  .child(note(label))
-                  .child(Text.new(total ? money(total.usd) : "–").size("xl").weight("semibold"))
+                  .child(Text.new(label).size("sm").weight(index === this.period ? "semibold" : "normal").ink(index === this.period ? "accent" : "muted"))
+                  .child(Text.new(total ? money(total.usd) : "–").size("xl").weight("semibold").mono())
                   .child(note(total ? words(`${amount(total.tokens)} tokens`, `${total.turns} turns`) : v.usage ? "Not reported" : "Not read yet"));
               }),
             ),
+          !refreshing && rows.some((one) => one.problem) && note("Select Refresh to try again."),
           rows.map((one) => this.account(one)),
           this.roles(),
           !v.usage && unread("chart-pie"),

@@ -18,7 +18,7 @@ test("the scripts keep to the kit, with no exception and no `any`", () => {
 test("take no room and send nothing while nothing is open; what the core says then draws nothing", async () => {
   await start();
   const [root] = [view.render(cx).drawn];
-  expect([opened(), root.calls.map((call: any) => call.name), sent]).toEqual([[], ["absolute", ...Array(6).fill("child")], []]);
+  expect([opened(), root.calls.map((call: any) => call.name), sent]).toEqual([[], ["absolute", "top_0", "left_0", "when", ...Array(6).fill("child")], []]);
   mountedOnce();
   const news = [
     { sessions: { ses_7: session(7, "Another name", { used: 100 }) } }, { projects: { prj_2: project("prj_2", "site") }, workspaces: { recent: [{ folder: "/work/x", name: "x", missing: false }] } },
@@ -652,8 +652,8 @@ describe("a new session", () => {
 
   test("offers what is there, with the last one used, as the project chose it", async () => {
     await begin({ tools: { place: { default: true }, harnesses: [{ harness: "pi", name: "pi", installed: true, can: {}, isolation: "no", terminals: true, version: "1.2.0" }], tools: [], managed_only: { everywhere: false, here: "inherit", on: false }, instruction_files: [], templates: [], links: [] } });
-    const pills = () => all({ drawn: form("new_menu_open") }).filter((one) => one.component === "StatusPill").map((one) => one.args);
-    expect(pills()).toEqual([["success", "Installed 1.2.0"], ["success", "Installed"], ["danger", "Missing"], ["success", "Installed"], ["info", "Checking"], ["success", "Built in"], ["success", "Built in"]]);
+    const statuses = all({ drawn: form("new_menu_open") }).filter((one) => one.component === "StatusPill" || (one.component === "Text" && /^(Installed|Checking|Built in)/.test(one.args[0])));
+    expect(statuses.map((one) => one.args)).toEqual([["Installed 1.2.0"], ["Installed"], ["danger", "Missing"], ["Installed"], ["Checking"], ["Built in"], ["Built in"]]);
     expect(["pi", "Claude Code", "Codex"].map((name) => last(row(name), "selected"))).toEqual([false, true, false]);
     expect([last(row("Codex"), "disabled"), texts().includes("Work · sonnet")]).toEqual([true, true]);
     expect(model.defaultHarness(STARTS, "codex")).toBe("pi");
@@ -716,8 +716,9 @@ describe("a new session", () => {
     await press("new-browse");
     expect(sent).toEqual([]);
     core.on("project.add", () => (show(two), { project: "prj_5" }));
+    await press("new-path");
     view.folder.set_value(" /work/site ");
-    await press("new-add");
+    await submit("new_menu_open");
     expect(sent).toEqual([{ type: "project.add", what: { kind: "folder", folder: "/work/site" } }]);
     expect([view.project.value(), view.folder.value()]).toEqual(["prj_5", ""]);
     await submit("new_menu_open");
@@ -728,11 +729,33 @@ describe("a new session", () => {
     expect(of("project.add")).toHaveLength(1);
   });
 
+  test("Enter only adds the folder until it appears; Stop waiting keeps the drafts and ignores a late project", async () => {
+    for (const stop of [false, true]) {
+      await begin();
+      view.prompt.set_value("Audit");
+      await press("new-path");
+      expect([view.folder.focused, disabled()]).toEqual([1, true]);
+      view.folder.set_value("/work/site");
+      await submit("new_menu_open");
+      expect(last(button("new-stop-waiting"), "label")).toBe("Stop waiting");
+      await submit("new_menu_open");
+      expect(sent).toEqual([{ type: "project.add", what: { kind: "folder", folder: "/work/site" } }]);
+      if (stop) await press("new-stop-waiting");
+      show(two);
+      await settle();
+      expect([view.project.value(), view.folder.value(), view.prompt.value()]).toEqual([stop ? "prj_1" : "prj_5", stop ? "/work/site" : "", "Audit"]);
+      if (stop) await press("new-path");
+      await submit("new_menu_open");
+      expect(sent.at(-1)).toEqual({ ...claude, place: { kind: "session", project: stop ? "prj_1" : "prj_5" }, prompt: "Audit" });
+    }
+  });
+
   test("a folder that is added late changes neither what was typed since nor the form that is open by then", async () => {
     await begin();
     core.on("project.add", () => LATER);
+    await press("new-path");
     view.folder.set_value("/work/site");
-    await press("new-add");
+    await submit("new_menu_open");
     view.folder.set_value("/work/other");
     core.show({ projects: { ...SEEN.projects, ...two.projects } } as any);
     core.finish(core.running("project.add"), { project: "prj_5" });
@@ -740,8 +763,9 @@ describe("a new session", () => {
     expect([view.project.value(), view.folder.value()]).toEqual(["prj_5", "/work/other"]);
     await begin();
     core.on("project.add", () => LATER);
+    await press("new-path");
     view.folder.set_value("/work/site");
-    await press("new-add");
+    await submit("new_menu_open");
     layer("new_menu_open").leave();
     setUi({ new_menu_open: true });
     await settle();
@@ -802,9 +826,14 @@ describe("a new session", () => {
     view.title.set_value("Audit");
     setUi(OFF);
     await settle();
-    expect([disabled(), last(button("new-add"), "disabled"), texts().includes("Deckhand is not connected. What you typed stays here.")]).toEqual([true, true, true]);
+    expect([disabled(), last(button("new-browse"), "disabled"), texts().includes("Deckhand is not connected. What you typed stays here.")]).toEqual([true, true, true]);
+    await submit("new_menu_open");
+    await press("new-path");
+    view.folder.set_value("/work/site");
+    expect(disabled()).toBe(true);
     await submit("new_menu_open");
     expect(sent).toEqual([]);
+    await press("new-path");
     setUi(ON);
     await settle();
     expect([disabled(), view.title.value()]).toEqual([false, "Audit"]);

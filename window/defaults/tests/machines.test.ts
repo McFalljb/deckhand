@@ -21,7 +21,7 @@ const fields = () => named("Input").map((one) => last(one, "label")).filter((lab
 /** The question on screen, and the user's yes to it. */
 const question = () => named("ConfirmModal").filter((one) => one.args[0].is_open()).map((one) => one.args.slice(1) as string[])[0];
 async function yes() {
-  const [asked] = named("ConfirmModal");
+  const asked = named("ConfirmModal").find((one) => one.args[0].is_open())!;
   asked.args[0].commit();
   last(asked, "on_confirm")(cx);
   await settled();
@@ -170,6 +170,29 @@ describe("one more", () => {
   const pairs = (reply: any) => core.on("machine.pair", () => reply);
   const type = (target: string, name = "") => (page().target.set_value(target), page().name.set_value(name));
 
+  test("Cancel, close and opening a page ask before clearing a draft; Keep editing retains both fields", async () => {
+    for (const button of ["machines-cancel", "machines-close", `machines-page-${id(1)}`]) {
+      await having(ROWS);
+      await press("machines-add");
+      type("me@nuc", "Nook");
+      core.on("machine.open_page", () => ({ tab: "tab_10", session: "ses_1" }));
+      await press(button);
+      if (button.startsWith("machines-page-")) {
+        page().ask.field.set_value("3000");
+        await submit();
+      }
+      expect(question()?.[0]).toBe("Discard changes?");
+      const ask = named("ConfirmModal").find((one) => one.args[0].is_open())!;
+      expect(last(ask, "cancel_label")).toBe("Keep editing");
+      ask.args[0].dismiss();
+      await settled();
+      expect([open(), page().target.value(), page().name.value()]).toEqual([["Machines"], "me@nuc", "Nook"]);
+      await press("machines-close");
+      await yes();
+      expect([open(), page().target.value(), page().name.value()]).toEqual([[], "", ""]);
+    }
+  });
+
   test("is added right there: once, and refused it stays with the reason", async () => {
     expect(fields()).toEqual([]);
     await press("machines-add");
@@ -199,7 +222,7 @@ describe("one more", () => {
   });
 
   test("an answer that comes after its form was left, closed or changed does nothing to what is typed since", async () => {
-    for (const [leave, kept] of [[() => press("machines-cancel"), false], [async () => (await escape(), setUi({ machines_open: true })), false], [async () => {}, true]] as const) {
+    for (const [leave, kept] of [[async () => (await press("machines-cancel"), await yes()), false], [async () => (await escape(), setUi({ machines_open: true })), false], [async () => {}, true]] as const) {
       for (const said of [{ machine: id(1), tab: "tab_80" }, refuse("unreachable", "No such host.")]) {
         await having(ROWS);
         pairs(LATER);
@@ -293,7 +316,7 @@ describe("while machines are off", () => {
 test("not read yet is neither off nor none, and only what the core takes can be pressed", async () => {
   for (const gone of ["settings", "workspaces"]) {
     await opened("machines", (v) => delete v[gone]);
-    expect([gone, nothings(), fields(), draw().filter(pressable).map((one) => one.args[0])]).toEqual([gone, ["Not read yet"], [], ["machines-close"]]);
+    expect([gone, nothings(), fields(), draw().filter(pressable).map((one) => one.args[0])]).toEqual([gone, ["Loading machines…"], [], ["machines-close"]]);
   }
   await having(ROWS, (v) => (v.actions = { can: ["machine.rename", "view.focus"] }));
   expect(draw().filter(pressable).map((one) => one.args[0]).filter((id) => !id.startsWith("machines-rename-"))).toEqual(["machines-close"]);

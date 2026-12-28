@@ -19,7 +19,6 @@ a digest of their contents, and are made to look old only while a copy of just t
 an edit has its own, new time. The copies are the last few used (KEPT); DECKHAND_BUILD_CACHE=0: none.
 """
 import contextlib
-import fcntl
 import glob
 import hashlib
 import json
@@ -95,11 +94,12 @@ def cache():
 
 
 @contextlib.contextmanager
-def locked(path, how=fcntl.LOCK_EX):
+def locked(path, shared=False):
+    import fcntl
     path.parent.mkdir(parents=True, exist_ok=True)
     (path.parent / ".metadata_never_index").touch()
     with open(path, "w") as f:
-        fcntl.flock(f, how)
+        fcntl.flock(f, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
         yield
 
 
@@ -127,7 +127,7 @@ def restore(root=ROOT, kept=None):
     (target / ".metadata_never_index").touch()  # (nothing here for Spotlight)
     if (target / "debug").exists():
         return False
-    with locked(target / ".kept.lock"), locked(kept / ".lock", fcntl.LOCK_SH):
+    with locked(target / ".kept.lock"), locked(kept / ".lock", shared=True):
         name = key(root)
         source = kept / name
         if (target / "debug").exists() or not source.is_dir():
@@ -159,8 +159,9 @@ def tidy(root=ROOT):
     are in them), several hundred at a time, and never removes them. macOS reads through a program's folder
     as it starts and rustc through this one: with tens of thousands in it, both take twice as long."""
     deps, sets = root / "window/target/debug/deps", {}
-    if not deps.is_dir():
+    if sys.platform == "win32" or not deps.is_dir():
         return 0
+    import fcntl
     with open(root / "window/target/debug/.cargo-lock", "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # (cargo's own: nobody builds here meanwhile)
@@ -220,6 +221,7 @@ def keep(kind, before, hashes, root=ROOT, kept=None):
     kept, target = kept or cache(), root / "window/target"
     if not kept or not (target / "debug/deps").is_dir() or look(root) != before:
         return False
+    import fcntl
     name = key(root)
     place = kept / name
     with locked(kept / ".lock"):

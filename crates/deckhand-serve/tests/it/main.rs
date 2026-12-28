@@ -12,4 +12,5 @@ mod services;
 mod stdio;
 mod stdio_agents;
 mod terminals;
+mod web_edge;
 mod web_http;

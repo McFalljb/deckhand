@@ -27,6 +27,7 @@ harness = false
 
 [dependencies]
 axum.workspace = true
+base64.workspace = true
 deckhand-core.workspace = true
 deckhand-files.workspace = true
 deckhand-holder-wire.workspace = true
@@ -35,6 +36,7 @@ deckhand-protocol.workspace = true
 deckhand-release.workspace = true
 deckhand-trust.workspace = true
 futures-io.workspace = true
+httparse = "1.10.1"
 hyper-util.workspace = true
 hyper.workspace = true
 jiff.workspace = true
@@ -51,6 +53,7 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio-rustls.workspace = true
 tokio.workspace = true
+tokio-tungstenite.workspace = true
 yamux.workspace = true
 zstd.workspace = true
 
@@ -62,5 +65,4 @@ deckhand-engine = { workspace = true, features = ["testing"] }
 ghostty-sys.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
-tokio-tungstenite.workspace = true
 zstd.workspace = true

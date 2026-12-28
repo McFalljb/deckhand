@@ -391,7 +391,7 @@ fn a_script_may_what_was_asked_for_and_its_caller_may() {
     let source =
         format!("const ends = {{}}; for (const it of {}) ends[it.type] = await deck.call(it).then(() => 'done', (e) => e.code); return ends", Typed::of(&commands.values().collect::<Vec<_>>()).text());
     let word = |it: &PluginCapability| Typed::of(it).text().trim_matches('"').to_string();
-    let scripts: Vec<_> = PluginCapability::ALL.iter().copied().filter(|it| !matches!(it, PluginCapability::Exec | PluginCapability::Service)).collect();
+    let scripts: Vec<_> = PluginCapability::ALL.iter().copied().filter(|it| !matches!(it, PluginCapability::Exec | PluginCapability::Service | PluginCapability::UiOverride)).collect();
     let mut asked_for: Vec<_> = scripts.iter().map(|it| (vec![format!("--cap={}", word(it))], vec![*it])).collect();
     asked_for.push((vec!["--cap=".into()], vec![]));
     asked_for.push((vec![format!("--cap={}", scripts.iter().map(word).collect::<Vec<_>>().join(","))], scripts.clone()));

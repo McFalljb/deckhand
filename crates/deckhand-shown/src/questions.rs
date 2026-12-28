@@ -15,7 +15,7 @@ use deckhand_protocol::{
     },
     id::{AskId, ConversationId, PluginId},
     message::Notify,
-    plugin::PluginCapability,
+    plugin::{ManifestLayout, ManifestPanelOverride, ManifestTheme, PluginCapability},
     text::{Sha256, Text},
     view::{Asked, AskedByPlugin, AskedToConfirm, TabShows, Views},
 };
@@ -32,6 +32,9 @@ pub struct Review {
     pub hash: Sha256,
     pub made_by_agent: bool,
     pub capabilities: Vec<PluginCapability>,
+    pub themes: Vec<ManifestTheme>,
+    pub layouts: Vec<ManifestLayout>,
+    pub panel_overrides: Vec<ManifestPanelOverride>,
     pub approved: Option<Vec<PluginCapability>>,
     pub has_previous: bool,
     pub held: Option<String>,
@@ -49,12 +52,16 @@ impl Review {
         let resume = held.is_some() && approved.is_some();
         let hash = if resume { row.approved? } else { row.package };
         let known = hash == row.package;
+        let adds = if Some(hash) == row.approved { &row.adds } else { &row.would_add };
         Some(Self {
             id: row.plugin.clone(),
             version: if known { row.version.to_string() } else { String::new() },
             hash,
             made_by_agent: known && row.by_agent == Some(true),
             capabilities: if resume { row.capabilities.clone() } else { row.asks_for.clone()? },
+            themes: adds.as_ref().and_then(|a| a.themes.clone()).unwrap_or_default(),
+            layouts: adds.as_ref().and_then(|a| a.layouts.clone()).unwrap_or_default(),
+            panel_overrides: adds.as_ref().and_then(|a| a.panel_overrides.clone()).unwrap_or_default(),
             approved,
             has_previous: held.is_none() && row.can_revert == Some(true),
             held,
@@ -245,6 +252,22 @@ mod tests {
 
     use super::*;
     use crate::tests::{core, views};
+
+    #[test]
+    fn review_names_only_the_placements_of_the_reviewed_hash() {
+        let adds = |id: &str| json!({ "actions":[], "events":[], "panes":[], "link_handlers":[], "services":[],
+            "themes":[{"id":id,"title":"Theme","file":"ui/t.json"}], "layouts":[{"id":id,"title":"Layout","file":"ui/l.json"}],
+            "panel_overrides":[{"panel":"status_bar","pane":id,"title":"Status"}] });
+        let mut row: PluginRow = serde_json::from_value(json!({"plugin":"tidy","name":"Tidy","version":"b","state":"waiting_for_review","errors":0,
+            "approved":"aa".repeat(32), "package":"bb".repeat(32), "capabilities":["display","ui_override"], "asks_for":["display","ui_override"],
+            "adds":adds("a"), "would_add":adds("b")})).unwrap();
+        for (state, hash, id) in [(PluginState::Disabled, Sha256([0xaa; 32]), "a"), (PluginState::WaitingForReview, Sha256([0xbb; 32]), "b")] {
+            row.state = state;
+            let r = Review::of(&row).unwrap();
+            assert_eq!(r.hash, hash);
+            assert_eq!([r.themes[0].id.as_str(), r.layouts[0].id.as_str(), r.panel_overrides[0].pane.as_str()], [id; 3]);
+        }
+    }
 
     fn asks(n: u8) -> Views {
         views(json!({ "confirmations": {

@@ -89,14 +89,18 @@ impl Package {
                 .get(path)
                 .and_then(|f| std::str::from_utf8(&f.text).ok())
                 .filter(|s| !s.trim().is_empty() && !s.contains('\0'))
-                .ok_or_else(|| bad("Missing or invalid plugin.toml or worker/main.js."))
+                .ok_or_else(|| bad("Missing or invalid package text file."))
         };
         let worker = files.contains_key(WORKER);
         if worker {
             text(WORKER)?;
         }
         let manifest = manifest::parse(id, text(MANIFEST)?)?;
-        for pane in manifest.spec.panes.iter().flatten() {
+        let spec = &manifest.spec;
+        for path in spec.themes.iter().flatten().map(|t| &t.file).chain(spec.layouts.iter().flatten().map(|l| &l.file)) {
+            text(path.as_str())?;
+        }
+        for pane in spec.panes.iter().flatten() {
             if pane.entry.as_ref().is_some_and(|entry| !files.contains_key(entry.as_str())) {
                 return Err(bad("A pane's entry is missing."));
             }

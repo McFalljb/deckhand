@@ -57,6 +57,9 @@ deckhand_engine::limits! {
     PLUGIN_WORKER_MAX: usize = 256 << 10, Wire Refuse;
     PLUGIN_ACTIONS_MAX: usize = 64, Wire Refuse;
     PLUGIN_EVENTS_MAX: usize = 32, Wire Refuse;
+    PLUGIN_THEMES_MAX: usize = 16, Wire Refuse;
+    PLUGIN_LAYOUTS_MAX: usize = 8, Wire Refuse;
+    PLUGIN_PANEL_OVERRIDES_MAX: usize = 8, Wire Refuse;
     PLUGIN_PANES_MAX: usize = 16, Wire Refuse;
     PLUGIN_LINKS_MAX: usize = 32, Wire Refuse;
     /// Per surface owner, across all sessions.

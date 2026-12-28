@@ -172,7 +172,10 @@ fn adds(spec: &PluginManifest) -> PluginAdds {
     PluginAdds {
         actions: spec.actions.clone().unwrap_or_default(),
         events: spec.events.clone().unwrap_or_default(),
-        panes: spec.panes.clone().unwrap_or_default(),
+        panes: spec.panes.iter().flatten().filter(|pane| !spec.panel_overrides.iter().flatten().any(|slot| slot.pane == pane.id)).cloned().collect(),
+        themes: spec.themes.clone(),
+        layouts: spec.layouts.clone(),
+        panel_overrides: spec.panel_overrides.clone(),
         link_handlers: spec.link_handlers.clone().unwrap_or_default(),
         services: spec.services.clone().unwrap_or_default(),
     }

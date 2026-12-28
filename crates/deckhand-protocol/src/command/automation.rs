@@ -12,7 +12,7 @@ use crate::{
     message::StreamPlace,
     number::{Count, Positive},
     plugin::{
-        LogStream, ManifestAction, ManifestEvent, ManifestLinkHandler, ManifestPane, PluginCall, PluginCapability, PluginStyle, RestartPolicy, ServiceSpec, StartPolicy, StoredValue, StyledKind,
+        LogStream, ManifestAction, ManifestEvent, ManifestLayout, ManifestLinkHandler, ManifestPane, ManifestPanelOverride, ManifestTheme, PluginCall, PluginCapability, PluginStyle, RestartPolicy, ServiceSpec, StartPolicy, StoredValue, StyledKind,
     },
     text::{FileArg, HostPath, Line, PromptLine, Sha256, Text, Wall},
     which::{OneJob, OnePlugin, OneSession, OrAll},
@@ -330,7 +330,8 @@ wire! {
         ; description: Line, icon: Line, open: Line, approved: Sha256, asks_for: Vec<PluginCapability>, adds: PluginAdds, would_add: PluginAdds, last_error: Line, actions: Vec<ManifestAction>, can_revert: bool, by_agent: bool, archived: bool, promise: PluginPromise, used: PluginUse
     }
     /// What of Deckhand's a version adds to, as its manifest has it.
-    pub struct PluginAdds { actions: Vec<ManifestAction>, events: Vec<ManifestEvent>, panes: Vec<ManifestPane>, link_handlers: Vec<ManifestLinkHandler>, services: Vec<ServiceSpec> }
+    pub struct PluginAdds { actions: Vec<ManifestAction>, events: Vec<ManifestEvent>, panes: Vec<ManifestPane>, link_handlers: Vec<ManifestLinkHandler>, services: Vec<ServiceSpec>
+        ; themes: Vec<ManifestTheme>, layouts: Vec<ManifestLayout>, panel_overrides: Vec<ManifestPanelOverride> }
     /// What it is meant to make better, by which number, and that number before it and now.
     pub struct PluginPromise { claim: Line, metric: Line ; before: f64, now: f64 }
     pub struct PluginUse { runs: Count, errors: Count, ms: Count, first: Wall ; last: Wall }

@@ -8,7 +8,7 @@ pub(super) fn admits(level: Level, previous: Option<&Version>, next: &Version) -
     match level {
         Level::Strict => false,
         Level::Balanced => caps.iter().all(|cap| matches!(cap, Cap::Display | Cap::ReadState | Cap::Focus) && previous.is_none_or(|v| v.manifest.spec.capabilities.contains(cap))),
-        Level::Free => !caps.iter().any(|cap| matches!(cap, Cap::Exec | Cap::Service)),
+        Level::Free => !caps.iter().any(|cap| matches!(cap, Cap::Exec | Cap::Service | Cap::UiOverride)),
     }
 }
 fn active(row: &Record) -> bool {

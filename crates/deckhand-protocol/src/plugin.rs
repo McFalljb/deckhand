@@ -13,6 +13,9 @@ use crate::{
     which::{OneSession, OrAll},
 };
 
+/// Only presentation owned by the host, never its settings or recovery controls.
+pub const ELIGIBLE_REPLACEMENT_SLOTS: &[&str] = &["status_bar"];
+
 choice! {
     /// What a plugin may do, once the user approved it.
     pub enum PluginCapability {
@@ -32,6 +35,8 @@ choice! {
         Exec,
         /// Keep a program running. Always asks, for each version.
         Service,
+        /// Place panes in approved built-in UI slots locally. Always asks for each version at every safety level, naming every slot.
+        UiOverride,
     }
     pub enum PaneKind { Panel, Terminal }
     pub enum StartPolicy {
@@ -106,7 +111,7 @@ args! {
     pub struct PluginManifest {
         id: PluginId, version: Line, api: u32, name: Line, capabilities: Vec<PluginCapability>
         ; description: Line, icon: Line, open: Line, background: bool, actions: Vec<ManifestAction>, events: Vec<ManifestEvent>, panes: Vec<ManifestPane>,
-          link_handlers: Vec<ManifestLinkHandler>, services: Vec<ServiceSpec>
+          link_handlers: Vec<ManifestLinkHandler>, services: Vec<ServiceSpec>, themes: Vec<ManifestTheme>, layouts: Vec<ManifestLayout>, panel_overrides: Vec<ManifestPanelOverride>
     }
     /// `handler`: the name under which its worker has what this one does, so that several can share it. Without it, that is
     /// its `id`.
@@ -115,6 +120,12 @@ args! {
     /// that it may read. What is the plugin's own (its actions, and the ends of what it ran) it hears in any case.
     pub struct ManifestEvent { event: Line }
     pub struct ManifestPane { id: Line, title: Line, kind: PaneKind ; entry: Line, argv: Vec<String>, folder: Line, placement: Line }
+    #[derive(Eq)]
+    pub struct ManifestTheme { id: Line, title: Line, file: Line }
+    #[derive(Eq)]
+    pub struct ManifestLayout { id: Line, title: Line, file: Line }
+    #[derive(Eq)]
+    pub struct ManifestPanelOverride { panel: Line, pane: Line, title: Line ; description: Line }
     pub struct ManifestLinkHandler { id: Line, pattern: Line ; action: Line, pane: Line }
 
     /// A plugin's action, with who asks: the machine it is on is in `plugin`, and the package that asks is

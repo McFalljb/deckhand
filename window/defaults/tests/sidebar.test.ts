@@ -962,6 +962,24 @@ describe("the search", () => {
     }
   });
 
+  test("Show more reaches every match without expanding groups above it, and resets on search or scope change", () => {
+    change((v) => {
+      v.sessions.open = Array.from({ length: 31 }, (_, i) => ({ ...v.sessions.open[0], id: i + 1, title: `Review ${i}` }));
+      v.sessions.history = Array.from({ length: 31 }, (_, i) => ({ ...v.sessions.history[0], id: `saved-${i}`, title: `Saved ${i}` }));
+    });
+    press("show-more-search-saved");
+    expect(found().filter((title) => title.startsWith("Saved "))).toHaveLength(31);
+    expect(button("show-more-search-open")).toBeDefined();
+    press("show-more-search-open");
+    expect(new Set(found().filter((title) => title.startsWith("Review "))).size).toBe(31);
+    expect(button("show-more-search-open")).toBeUndefined();
+    scope(1);
+    expect(found()).toHaveLength(30);
+    press("show-more-search-open");
+    search("Review");
+    expect(found()).toHaveLength(30);
+  });
+
   test("finds by title, project and harness", () => {
     for (const [text, names] of [["login", ["Fix login", "Older login work"]], ["CLAUDE website", ["Fix login", "Older login work"]], ["old work", ["Old work", "Older login work"]], ["secret", []]] as const) {
       search(text);
@@ -1585,6 +1603,29 @@ describe("the Dry Docks", () => {
     expect([sent, store.getState().ui.new_menu_open, panel.modal.is_open()]).toEqual([expected, menu, false]);
   });
 
+  test("replacing a dock draft asks first and keeps the dialog open after discard", () => {
+    panel.name.set_value("My draft");
+    use();
+    expect([panel.question.is_open(), panel.name.value()]).toEqual([true, "My draft"]);
+    panel.question.close();
+    click("Checkout, 2 folders");
+    press("duplicate-checkout");
+    expect([panel.question.is_open(), panel.name.value()]).toEqual([true, "My draft"]);
+    discard();
+    expect([panel.modal.is_open(), panel.name.value(), panel.opened]).toEqual([true, "Checkout copy", ""]);
+  });
+
+  test("switching docks asks about partial folder edits and does not discard the new dock behind them", () => {
+    use();
+    click("Checkout, 2 folders");
+    press("add-checkout");
+    panel.adding.alias.set_value("draft");
+    click("Idle, 0 folders");
+    expect([panel.question.is_open(), panel.opened, panel.adding?.alias.value()]).toEqual([true, "checkout", "draft"]);
+    discard();
+    expect([panel.modal.is_open(), panel.opened, panel.adding, panel.name.value()]).toEqual([true, "idle", null, "Full stack"]);
+  });
+
   test("a folder is added to one that is there", async () => {
     click("Checkout, 2 folders");
     press("add-checkout");
@@ -1665,6 +1706,7 @@ describe("the Dry Docks", () => {
     click("Checkout, 2 folders");
     const first = add("first");
     click("Idle, 1 folder"); // before the core answered
+    discard();
     press("add-idle");
     const second = panel.adding;
     second.alias.set_value("second");
@@ -1729,6 +1771,8 @@ describe("the Dry Docks", () => {
     await settled();
 
     use();
+    expect(panel.question.is_open()).toBe(true); // replace the draft kept after deletion
+    discard();
     expect(created()).toHaveProperty("recipe_id", "full");
     await settled();
     change((v) => (v.workspaces.dock_recipes = [])); // by the CLI

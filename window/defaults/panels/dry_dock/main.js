@@ -84,7 +84,8 @@ export default class DryDocks extends View {
   init() {
     this.modal = OverlayState.new("modal");
     this.question = OverlayState.new("modal"); // whether to leave a draft for `next`
-    this.next = () => {};
+    this.next = (cx) => {};
+    this.discarding = "";
     this.cancelling = false;
     this.createGen = 0;
     // while it is closed no change draws it. One with a draft stays open though it is not wanted any more
@@ -147,9 +148,19 @@ export default class DryDocks extends View {
     for (const { alias, source, branch } of folders) for (const state of [alias, source, branch]) state.release();
   }
 
+  addingDraft() {
+    return this.adding !== null && [this.adding.source, this.adding.alias, this.adding.branch].some((state) => text(state) !== "");
+  }
+
   /** Whether closing it would lose something. */
   drafted() {
-    return text(this.name) !== "" || text(this.description) !== "" || this.folders.length > 0 || (this.adding !== null && text(this.adding.source) !== "");
+    return text(this.name) !== "" || text(this.description) !== "" || this.folders.length > 0 || this.addingDraft();
+  }
+
+  askDiscard(next, message = "Your unsaved Dry Dock changes will be lost.") {
+    this.discarding = message;
+    this.next = next;
+    this.question.open();
   }
 
   changed(cx) {
@@ -163,8 +174,10 @@ export default class DryDocks extends View {
    */
   leave(cx, next) {
     if (this.drafted()) {
-      this.next = next;
-      this.question.open();
+      this.askDiscard(() => {
+        this.modal.dismiss();
+        next();
+      });
       cx.notify();
     } else {
       this.modal.dismiss();
@@ -176,8 +189,7 @@ export default class DryDocks extends View {
   unwanted() {
     if (!this.modal.is_open() || this.question.is_open()) return;
     if (!this.drafted()) return this.modal.dismiss();
-    this.next = () => {};
-    this.question.open();
+    this.askDiscard(() => this.modal.dismiss());
   }
 
   given = (folder) => ({ method: folder.method, alias: text(folder.alias), source: text(folder.source), branch: text(folder.branch) });
@@ -194,7 +206,13 @@ export default class DryDocks extends View {
   }
 
   /** Starts the form from a template, or from a dock there is. */
-  startFrom(cx, { name = "", description = "", resources = [] }, recipe = null) {
+  startFrom(cx, from, recipe = null) {
+    if (!this.drafted()) return this.fill(cx, from, recipe);
+    this.askDiscard((cx) => this.fill(cx, from, recipe), "Starting from this copy will replace your unsaved Dry Dock changes.");
+    cx.notify();
+  }
+
+  fill(cx, { name = "", description = "", resources = [] }, recipe = null) {
     this.reset();
     this.name.set_value(name);
     this.description.set_value(description);
@@ -282,6 +300,12 @@ export default class DryDocks extends View {
   /** Shows a dock, or the form with `""`. What was typed for another dock's next folder goes. */
   choose(cx, id) {
     if (this.opened === id) return;
+    if (!this.addingDraft()) return this.showDock(cx, id);
+    this.askDiscard((cx) => this.showDock(cx, id), "Switching docks will discard the folder you’re adding.");
+    cx.notify();
+  }
+
+  showDock(cx, id) {
     if (this.adding) this.release(this.adding);
     Object.assign(this, { adding: null, opened: id });
     this.changed(cx);
@@ -540,14 +564,11 @@ export default class DryDocks extends View {
     return Area.new("dock")
       .child(modal)
       .child(
-        ConfirmModal.new(this.question, "Discard changes?", "What you changed here has not been saved.")
+        ConfirmModal.new(this.question, "Discard changes?", this.discarding)
           .confirm_label("Discard")
           .cancel_label("Keep editing")
           .danger()
-          .on_confirm(() => {
-            this.modal.dismiss();
-            this.next();
-          }),
+          .on_confirm((cx) => this.next(cx)),
       );
   }
 }

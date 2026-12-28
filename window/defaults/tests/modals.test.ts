@@ -498,6 +498,16 @@ describe("the projects", () => {
     expect(rows()).not.toContain("Resume Lost work, pi"); // its file is gone
   });
 
+  test("every saved session counted in Projects can be reached and resumed", () => {
+    change((v) => { v.sessions.history = Array.from({ length: 9 }, (_, i) => ({ ...v.sessions.history[0], title: `Old ${i}`, id: `old-${i}`, updated_ts: NOW - i })); });
+    expect(cards()).toContain("Saved sessions · 9");
+    expect(rows()).not.toContain("Resume Old 8, pi");
+    press("projects-more-saved");
+    expect(button("projects-more-saved")).toBeUndefined();
+    click("Resume Old 8, pi");
+    expect(sent).toEqual([{ type: "open_session", project_id: 1, pi_session_id: "old-8" }]);
+  });
+
   test("each opens in the IDE in its own folder, and a worktree in its own", () => {
     for (const [does, ui] of [
       [() => press("projects-ide"), { ide_root: "/me/deckhand" }],
@@ -701,6 +711,40 @@ describe("the machines", () => {
     expect([open(), flags()]).toEqual([[], []]);
   });
 
+  const answerDiscard = (discard: boolean) => {
+    const ask = named("ConfirmModal").find((one) => one.args[0].is_open())!;
+    expect([last(ask, "cancel_label"), last(ask, "confirm_label")]).toEqual(["Keep editing", "Discard"]);
+    act(() => {
+      if (!discard) ask.args[0].dismiss();
+      else if (ask.args[0].commit()) last(ask, "on_confirm")(cx);
+    });
+  };
+
+  test("leaving a machine draft asks before losing it and only dismisses the intended layer", async () => {
+    for (const id of ["machines-close", "machines-cancel", "machines-act-9"]) {
+      await opened("machines");
+      press("machines-add");
+      page().name.set_value("Build server");
+      press(id);
+      answerDiscard(false);
+      expect([sent, open(), page().name.value()]).toEqual([[], ["Machines"], "Build server"]);
+      press(id);
+      answerDiscard(true);
+      expect([page().name.value(), open(), sent]).toEqual(["", id === "machines-cancel" ? ["Machines"] : [], id === "machines-act-9" ? [{ type: "machine_login", no: 9 }] : []]);
+    }
+  });
+
+  test("opening a web page does not silently discard an address", async () => {
+    press("machines-add");
+    page().target.set_value("build.local");
+    press("machines-page-7");
+    page().prompt.field.set_value("3000");
+    submit();
+    await settled();
+    answerDiscard(false);
+    expect([open(), page().target.value()]).toEqual([["Machines"], "build.local"]);
+  });
+
   test("one is added right there: once, and refused it stays with the reason", async () => {
     expect(fields()).toEqual([]);
     press("machines-add");
@@ -730,7 +774,7 @@ describe("the machines", () => {
   };
 
   test("an answer that comes after its form was left, or the window closed, does nothing to what is typed since", async () => {
-    for (const leave of [() => press("machines-cancel"), () => (escape(), setUi({ machines_open: true }))]) for (const said of [{ ok: true }, { ok: false, error: "no such host" }]) {
+    for (const leave of [() => { press("machines-cancel"); answerDiscard(true); }, () => (escape(), setUi({ machines_open: true }))]) for (const said of [{ ok: true }, { ok: false, error: "no such host" }]) {
       await opened("machines");
       const answer = late("machine_add");
       press("machines-add");

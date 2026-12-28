@@ -1,7 +1,7 @@
 // The machines Deckhand works on over ssh: how each is, what gets it on, and one more. Off, they are kept,
 // and this is where they are turned on.
 
-import { Button, Icon, IconButton, Input, InputState, OverlayState, Row, Stack, StatusPill, Text } from "deckhand-ui";
+import { Button, ConfirmModal, Icon, IconButton, Input, InputState, OverlayState, Row, Stack, StatusPill, Text } from "deckhand-ui";
 import { command, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { count, follow, send } from "../sidebar/act.js";
@@ -22,6 +22,8 @@ export class Machines {
     this.host = host;
     this.modal = OverlayState.new("modal");
     this.prompt = new Prompt();
+    this.question = OverlayState.new("modal");
+    this.next = () => {};
     this.adding = false; // the form is asked for; without any machine it is there anyway
     /** The form as it is now. Left, sent or closed it is another one, which an answer to this one leaves alone. */
     this.form = { sending: false, problem: "" };
@@ -51,12 +53,34 @@ export class Machines {
   }
 
   /** What is typed is asked about before it is lost. */
+  drafted = () => this.target.value() !== "" || this.name.value() !== "";
+
   edited() {
-    this.modal.set_dirty([this.target, this.name].some((field) => field.value() !== ""));
+    this.modal.set_dirty(this.drafted());
+  }
+
+  /** Like Escape, but only leave this layer, never another dialog above it. */
+  beforeLeaving(next) {
+    if (!this.drafted()) return next();
+    this.next = next;
+    this.question.open();
+  }
+
+  close = () => this.beforeLeaving(() => this.host.end("machines"));
+
+  discardPrompt() {
+    return ConfirmModal.new(this.question, "Discard changes?", "The address and name you entered will be cleared.")
+      .cancel_label("Keep editing").confirm_label("Discard").danger()
+      .on_confirm((cx) => {
+        this.next();
+        cx.notify();
+      });
   }
 
   /** The form is done with, however it ended. */
   fresh() {
+    this.question.dismiss();
+    this.next = () => {};
     Object.assign(this, { adding: false, form: { sending: false, problem: "" } });
     for (const field of [this.target, this.name]) field.set_value("");
     this.edited();
@@ -104,7 +128,7 @@ export class Machines {
 
   /** What a machine's button does. To log in is done in a shell tab, over which this would be. */
   act(request) {
-    if (request.type === "machine_login") this.host.leave("machines", () => void send(request));
+    if (request.type === "machine_login") this.beforeLeaving(() => this.host.leave("machines", () => void send(request)));
     else void send(request);
   }
 
@@ -133,7 +157,7 @@ export class Machines {
       )
       .when(!!request, (line) => line.child(Button.new(`machines-act-${no}`).label(action).size("sm").disabled(!this.may(request.type)).on_click(() => this.act(request))))
       .when(again, (line) => line.child(tool("again", "refresh-cw", `Connect to ${name} again`, "machine_connect", () => void send({ type: "machine_connect", no }))))
-      .child(tool("page", "globe", `Open a web page of ${name}…`, "machine_open_page", (cx) => this.prompt.open(cx, machinePage(one, () => this.host.end("machines"))), status !== "online"))
+      .child(tool("page", "globe", `Open a web page of ${name}…`, "machine_open_page", (cx) => this.prompt.open(cx, machinePage(one, this.close)), status !== "online"))
       .child(tool("rename", "pencil", `Rename ${name}…`, "machine_rename", (cx) => this.prompt.open(cx, renameMachine(one))))
       .child(tool("remove", "trash", `Remove ${name}…`, "machine_remove", () => void send({ type: "machine_remove", no })));
   }
@@ -143,7 +167,7 @@ export class Machines {
     const { sending, problem } = this.form;
     const field = (label, state, hint) => Stack.new().spacing("xs").flex_1().min_w(200).child(Text.new(label).weight("medium")).child(Input.new(state).label(label).invalid(state === this.target && problem !== "")).child(note(hint).wrap());
     const cancel = Button.new("machines-cancel").label("Cancel").on_click((_, cx) => {
-      this.fresh();
+      this.beforeLeaving(() => this.fresh());
       cx.notify();
     });
     return group(
@@ -187,7 +211,7 @@ export class Machines {
         page(
           cx,
           header(cx,
-            { id: "machines", icon: "server", title: "Machines", about: "Remote workspaces over SSH", count: items.length, close: () => this.host.end("machines") },
+            { id: "machines", icon: "server", title: "Machines", about: "Remote workspaces over SSH", count: items.length, close: this.close },
             enabled === true && !form && Button.new("machines-add").label("Add machine").icon("plus").variant("primary").disabled(!this.may("machine_add")).on_click((_, cx) => (this.add(), cx.notify())),
           ),
           body("machines-list", off ? this.off(items) : [

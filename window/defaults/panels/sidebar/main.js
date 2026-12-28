@@ -105,7 +105,7 @@ export default class Sidebar extends View {
     this.filters = {};
     this.expanded = new Set(); // projects, by id
     this.git = new Map(); // the checkouts of a project that was looked at, by its id
-    this.limit = PAGE;
+    this.limits = {};
     this.grouped = false; // by project
     this.dense = false;
     /** What Enter in the search does. @type {((cx?: any) => void) | null} */
@@ -122,7 +122,7 @@ export default class Sidebar extends View {
 
   searched(cx) {
     const text = this.search.value();
-    this.set(cx, { limit: PAGE });
+    this.set(cx, { limits: {} });
     if (text === this.text) return;
     this.text = text;
     this.echoes.push(text);
@@ -152,6 +152,7 @@ export default class Sidebar extends View {
     this.forgetSearch();
     this.searchOnly = NO_FILTER;
     this.searchScope = 0;
+    this.limits = {};
     cx?.notify();
   }
 
@@ -338,9 +339,13 @@ export default class Sidebar extends View {
   }
 
   /** @returns {any[]} */
-  showMore(key, total) {
-    if (total <= this.limit) return [];
-    return [Button.new(`show-more-${key}`).label(`Show more (${total - this.limit})`).size("sm").variant("ghost").on_click((_, cx) => this.set(cx, { limit: this.limit + PAGE }))];
+  paged(key, rows, draw) {
+    // Expanding a group must not insert results above it and push it out of view.
+    const limit = this.limits[key] ?? PAGE;
+    const page = rows.slice(0, limit).map(draw);
+    if (rows.length > limit) page.push(Button.new(`show-more-${key}`).label(`Show more (${rows.length - limit})`).size("sm").variant("ghost")
+      .on_click((_, cx) => this.set(cx, { limits: { ...this.limits, [key]: limit + PAGE } })));
+    return page;
   }
 
   empty(title, icon, text, action) {
@@ -686,8 +691,7 @@ export default class Sidebar extends View {
     const list = Stack.new().spacing("xxs").inset("xs");
     if (rows.length === 0) list.child(this.empty("No projects", "folder", items ? "Add a folder to start agents in it." : this.core.value || "They come with Deckhand's background core.", items && add("empty-add").variant("primary")));
     list
-      .children(rows.slice(0, this.limit).map((row) => this.projectRow(at, row)))
-      .children(this.showMore("projects", rows.length))
+      .children(this.paged("projects", rows, (row) => this.projectRow(at, row)))
       .children(this.folders(at));
     return Stack.new()
       .flex_1()
@@ -740,7 +744,7 @@ export default class Sidebar extends View {
         : resumable ? () => this.resume(resumable) : null;
 
     const chip = ([id, label]) =>
-      Button.new(`search-filter-${id}`).label(label).size("sm").variant(at[id] ? "secondary" : "ghost").selected(at[id]).on_click((_, cx) => this.set(cx, { searchOnly: { ...this.searchOnly, [id]: !at[id] }, limit: PAGE }));
+      Button.new(`search-filter-${id}`).label(label).size("sm").variant(at[id] ? "secondary" : "ghost").selected(at[id]).on_click((_, cx) => this.set(cx, { searchOnly: { ...this.searchOnly, [id]: !at[id] }, limits: {} }));
     const goAndClose = (fn) => () => {
       this.closeSearch();
       fn();
@@ -752,7 +756,7 @@ export default class Sidebar extends View {
         Stack.new()
           .spacing("xxs")
           .child(Row.new().spacing("xs").inset("sm", "xs").child(Text.new("Open sessions").size("xs").weight("semibold").ink("muted")).child(quiet(String(open.length))))
-          .children(open.slice(0, this.limit).map((s) => this.searchOpenRow(at, s, goAndClose))),
+          .children(this.paged("search-open", open, (s) => this.searchOpenRow(at, s, goAndClose))),
       );
     }
     if (projects.length > 0) {
@@ -760,7 +764,7 @@ export default class Sidebar extends View {
         Stack.new()
           .spacing("xxs")
           .child(Row.new().spacing("xs").inset("sm", "xs").child(Text.new("Projects").size("xs").weight("semibold").ink("muted")).child(quiet(String(projects.length))))
-          .children(projects.slice(0, this.limit).map((row) => this.searchProjectRow(at, row, goAndClose))),
+          .children(this.paged("search-projects", projects, (row) => this.searchProjectRow(at, row, goAndClose))),
       );
     }
     for (const { key, title, rows } of saved) {
@@ -768,7 +772,7 @@ export default class Sidebar extends View {
         Stack.new()
           .spacing("xxs")
           .child(Row.new().spacing("xs").inset("sm", "xs").child(Text.new(title).size("xs").weight("semibold").ink("muted")).child(quiet(String(rows.length))))
-          .children(rows.slice(0, this.limit).map((s) => this.searchSavedRow(at, key, s, goAndClose))),
+          .children(this.paged(`search-${key}`, rows, (s) => this.searchSavedRow(at, key, s, goAndClose))),
       );
     }
     if (open.length + projects.length + saved.length === 0) {
@@ -807,7 +811,7 @@ export default class Sidebar extends View {
                 Row.new()
                   .spacing("sm")
                   .flex_wrap()
-                  .child(SegmentedControl.new("search-scope", SEARCH_SCOPES).index(scope).on_select((index, cx) => this.set(cx, { searchScope: index, limit: PAGE })))
+                  .child(SegmentedControl.new("search-scope", SEARCH_SCOPES).index(scope).on_select((index, cx) => this.set(cx, { searchScope: index, limits: {} })))
                   .children([...FILTERS.map(chip), chip(["hidden", "Hidden"])])
                   .when(active, (row) => row.child(Button.new("search-clear").label("Clear").size("sm").variant("ghost").on_click((_, cx) => this.clearSearch(cx)))),
               ),
@@ -819,7 +823,7 @@ export default class Sidebar extends View {
 
   clearSearch(cx) {
     this.forgetSearch();
-    this.set(cx, { searchScope: 0, searchOnly: NO_FILTER });
+    this.set(cx, { searchScope: 0, searchOnly: NO_FILTER, limits: {} });
   }
 
   searchOpenRow(at, s, goAndClose) {

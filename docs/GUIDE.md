@@ -66,7 +66,8 @@ Drag a column divider to resize it; double-click to reset its width.
   The filter control beside it names what is shown (**All**, **Needs you**, **Working**,
   **Waiting**, **Pinned**); click it to choose. A disconnected link marks an offline session.
 - **Projects** opens a two-pane finder for folders and their session history. Check the path
-  under the name if two folders look alike. **Chats** finds conversations outside projects.
+  under the name if two folders look alike. Use **Show more** below the saved sessions to see
+  older ones. **Chats** finds conversations outside projects.
   Opening either library leaves your current session running. **Folders** lists recent folders
   you opened without adding them as projects.
 - **New…** (⌘N) starts work. **Atlas** (⌘J) opens Deckhand's assistant with **Chat**, **Inbox**,
@@ -75,7 +76,7 @@ Drag a column divider to resize it; double-click to reset its width.
   **Fleet**, activity across machines, or **Next** (⌥⌘A) to visit the next one. The **bell**
   opens [Notifications](#notifications), a history of events.
 - Click the magnifying glass beside **Atlas** for **Search**: open and saved sessions, projects and chats
-  by name. Its **Commands** button is **Quick switch** (⌘K).
+  by name. Use **Show more** for a group with more than 30 matches. **Commands** opens **Quick switch** (⌘K).
   The **…** beside it opens **Bridge actions**: **Search**, **Fleet**, **Notifications**,
   **Usage**, **Inspect UI** and **Deck**. Right-click **New…** for the same menu.
 
@@ -813,7 +814,8 @@ or New session is shortened to fit the dialog.
 ### Work on another machine
 
 **Machines**, below the session list, opens a window with the other computers you work on, and the
-number beside it says how many there are. **Add machine** (or **Add a machine…** in the palette)
+number beside it says how many there are. Leaving the form asks before discarding an address or
+name you typed. **Add machine** (or **Add a machine…** in the palette)
 asks for the address you use with ssh, `user@host` or a name from `~/.ssh/config`, and a name if you
 want another one than the address's (for another port, add a `Host` entry with its `Port` to
 `~/.ssh/config` and type that name). Deckhand calls a machine by its host's name (`nuc` for
@@ -1376,8 +1378,9 @@ as for Codex.
 A Dry Dock brings folders from several places into one workspace for an agent session. For
 example, work on an app and its API together without moving either source folder.
 
-Select **Dry Docks** in the Bridge to browse the yard. On a phone, scroll past the session
-list to reach the yard, then scroll within the yard to browse docks. Search **Docks** or
+Select **Dry Docks** in the Bridge to browse the yard. If using a template, duplicating a dock or
+switching docks would replace an unfinished draft, choose **Keep editing** or **Discard**.
+On a phone, scroll past the session list to reach the yard, then scroll within the yard to browse docks. Search **Docks** or
 **Templates** by name, folder alias, method, agent or session title. Select a dock to see its
 folders, which writes are live, and the **Resources** and **Tools** counts. The yard is green, and so
 is the bar over a session that is in a dock, with the dock's mark in it. **Open →** and

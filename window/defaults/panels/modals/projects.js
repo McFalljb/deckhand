@@ -16,7 +16,7 @@ export const SCOPES = [["All", () => true], ["Pinned", (project) => !!project.pi
 /** How many projects are drawn at first and with each "Show more"; and how many are asked for their branch when this opens. */
 const PAGE = 40;
 const ASKED = 20;
-/** How many saved sessions of a project are offered. */
+/** Saved sessions per page within one project. */
 const FEW = 8;
 
 /** @param {import("../../lib/store.js").DeckhandState} s */
@@ -32,6 +32,7 @@ export class Projects {
     this.modal = OverlayState.new("modal");
     this.prompt = new Prompt();
     this.scope = 0;
+    this.savedLimit = FEW;
     this.limit = PAGE;
     this.chosen = 0; // the project whose detail is shown; 0: the core's selected one
     this.git = new Map(); // the checkouts of those that were asked for, by project
@@ -46,6 +47,7 @@ export class Projects {
   }
 
   opened() {
+    this.savedLimit = FEW;
     this.search.focus();
     this.turn++;
     this.stale = true;
@@ -100,6 +102,7 @@ export class Projects {
 
   /** The core lists the saved sessions of the project that is selected. */
   choose(cx, project) {
+    if (this.chosen !== project.id) this.savedLimit = FEW;
     this.chosen = project.id;
     void send({ type: "select_project", project_id: project.id });
     cx.spawn((cx) => this.look(cx, project));
@@ -163,7 +166,8 @@ export class Projects {
           group(
             "Saved sessions",
             saved.length,
-            saved.slice(0, FEW).map((s) => sessionRow(s, { about: words(harness(s)[1], ago(s.updated_ts)), verb: "Resume", saved: true, go: () => this.go({ type: "open_session", project_id: s.project_id, pi_session_id: savedId(s) }) })),
+            saved.slice(0, this.savedLimit).map((s) => sessionRow(s, { about: words(harness(s)[1], ago(s.updated_ts)), verb: "Resume", saved: true, go: () => this.go({ type: "open_session", project_id: s.project_id, pi_session_id: savedId(s) }) })),
+            more("projects-more-saved", saved.length - this.savedLimit, () => (this.savedLimit += FEW)),
           ),
       ]),
     );

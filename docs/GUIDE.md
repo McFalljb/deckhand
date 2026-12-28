@@ -53,6 +53,8 @@ For developers: [commands and protocol](PROTOCOL.md), [building Deckhand](DEVELO
 
 Look for Skipper, the orange-capped robot, and the **Deckhand** wordmark at the top left of
 the Bridge title bar. On desktop, **⌘B** collapses the Bridge to a narrow strip of icons.
+Hover over a shortened session title to read it in full. In two-line rows, the status appears
+below the title so more of the name fits.
 Use the top icon or press **⌘B** again to expand it. New, Atlas, Quick switch, Projects,
 Fleet, Notifications and Settings stay within reach. Hover over an icon for its name.
 Drag a column divider to resize it; double-click to reset its width.

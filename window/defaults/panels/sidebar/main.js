@@ -71,6 +71,7 @@ export default class Sidebar extends View {
     this.sessions = watch((s) => pick(s.sessions, SESSIONS), shallow);
     this.workspaces = watch((s) => pick(s.workspaces, WORKSPACES), shallow);
     this.open = watch((s) => s.desk.left_open === true); // as the layout has it: until the core says so there is room for the rail only
+    this.compact = watch((s) => (s.desk.left_width ?? 280) < 240);
     this.leftTab = watch((s) => s.desk.left_tab);
     this.homeOpen = watch((s) => s.desk.home_open === true);
     this.noPi = watch((s) => (s.settings.harnesses ?? []).some((one) => one.id === "pi" && !one.installed)); // Atlas is a pi
@@ -371,12 +372,13 @@ export default class Sidebar extends View {
     const first = Row.new()
       .spacing("xs")
       .when(isAsking(s, online), (line) => line.child(Icon.new("circle-alert").size("sm").ink("warning")))
-      .child(Text.new(title).weight(current || s.unseen ? "medium" : "normal").flex_1())
-      .when(!!mark, (line) => line.child(StatusPill.new(...mark)))
+      .child(Tooltip.new(title).flex_1().min_w_0().child(Text.new(title).weight(current ? "semibold" : s.unseen ? "medium" : "normal").ink(current ? "accent" : "primary")))
+      .when(this.dense && !!mark, (line) => line.child(StatusPill.new(...mark)))
       .children(this.dense ? buttons : []);
     const second = Row.new()
-      .spacing("xxs")
-      .child(quiet([state, ...about, s.hidden && "Hidden"].filter(Boolean).join(" · ") || runs).flex_1())
+      .spacing("xs")
+      .when(!!mark, (line) => line.child(StatusPill.new(...mark)))
+      .child(quiet([state, ...about, s.hidden && "Hidden"].filter(Boolean).join(" · ") || runs).flex_1().min_w_0())
       .when(s.comments > 0, (line) => line.child(Badge.new(count(s.comments, "comment")).tone("accent")))
       .when(!!s.pinned, (line) => line.child(Icon.new("star-fill").size("sm").ink("muted")))
       .children(buttons);
@@ -877,7 +879,7 @@ export default class Sidebar extends View {
         Row.new()
           .spacing("xs")
           .child(BrandMark.new().size("md"))
-          .child(Text.new("Deckhand").weight("semibold").flex_1())
+          .child(this.compact.value ? Stack.new().flex_1() : Text.new("Deckhand").weight("semibold").flex_1())
           .child(IconButton.new("search-open", "search", "Search sessions, projects and chats").on_click((_, cx) => this.openSearch(cx)))
           .child(IconButton.new("bell", "bell", bellTip(this.numbers.value)).on_click(() => run("notifications")))
           .when(unread + approvals > 0, (row) => row.child(Badge.new(short(unread + approvals)).tone(approvals > 0 ? "warning" : "accent")))
@@ -927,23 +929,23 @@ export default class Sidebar extends View {
         .label([label, n > 0 && n, mark && mark[1]].filter(Boolean).join(", "))
         .selected(on)
         .on_click((_, cx) => go(cx))
-        .child(Icon.new(icon).ink(ink))
-        .child(Text.new(label).size("sm").flex_1())
+        .child(Icon.new(icon).ink(on || fresh ? "accent" : ink))
+        .child(Text.new(label).size("sm").weight(on ? "semibold" : "normal").min_w_0().when(!end.length, (text) => text.flex_1()))
         .when(!!mark, (row) => row.child(Icon.new("circle-alert").size("sm").ink(/** @type {any} */ (mark)[0])))
-        .when(n > 0, (row) => row.child(fresh ? Badge.new(short(n)).tone("accent") : quiet(short(n))))
+        .when(n > 0, (row) => row.child(fresh ? Badge.new(short(n)).tone("accent") : quiet(short(n)).mono()))
         .children(end);
     return Stack.new()
       .flex_none()
       .inset("xs")
       .child(Area.new("dock").child(item("dry-dock", "accent", "Dry Docks", docks, () => setUi({ dry_dock_open: true }))))
-      .child(item("folder", "accent", "Projects", projects, () => run("show_projects")))
-      .child(item("inbox", "link", "Chats", chats, () => run("show_chats")))
+      .child(item("folder", "secondary", "Projects", projects, () => run("show_projects")))
+      .child(item("inbox", "secondary", "Chats", chats, () => run("show_chats")))
       .child(item("server", "secondary", "Machines", machines, () => setUi({ machines_open: true })))
       .child(item("folder-open", "secondary", "Open in IDE", 0, (cx) => this.openFolder(cx)))
-      .child(item("calendar", "warning", "All jobs", jobs, page("all_jobs"), { on: left === "all_jobs", fresh: jobsUnread > 0 }))
-      .child(item("palette", "info", "Mods", mods, page("mods"), { on: left === "mods", mark: modsNeed > 0 && ["warning", modsNeed === 1 ? "1 needs you" : `${modsNeed} need you`] }))
-      .child(item("network", "success", "Services", running, page("services"), { on: left === "services", mark: failed > 0 && ["danger", `${failed} failed`] }))
-      .child(item("chart-pie", "accent", "Usage", 0, () => run("usage_page")))
+      .child(item("calendar", "secondary", "All jobs", jobs, page("all_jobs"), { on: left === "all_jobs", fresh: jobsUnread > 0 }))
+      .child(item("palette", "secondary", "Mods", mods, page("mods"), { on: left === "mods", mark: modsNeed > 0 && ["warning", modsNeed === 1 ? "1 needs you" : `${modsNeed} need you`] }))
+      .child(item("network", "secondary", "Services", running, page("services"), { on: left === "services", mark: failed > 0 && ["danger", `${failed} failed`] }))
+      .child(item("chart-pie", "secondary", "Usage", 0, () => run("usage_page")))
       .child(Divider.new())
       .child(item("settings", "muted", "Settings", 0, () => run("settings"), { end: [quiet("⌘,")] }));
   }
@@ -960,6 +962,7 @@ export default class Sidebar extends View {
       .spacing("xs")
       .inset("xs", "sm")
       .child(item("panel-left", "Show Bridge, ⌘B", () => run("toggle_left")))
+      .child(Divider.new())
       .child(item("plus", "New…", (cx) => this.openMenu(cx, newMenu(this, at)), "accent"))
       .when(!this.noPi.value, (el) => el.child(Area.new("atlas").child(item("bot", inbox > 0 ? `${agent}, ${inbox} for you` : agent, () => run("toggle_agent"), "accent", this.homeOpen.value))))
       .child(item("search", "Search sessions, projects and chats", (cx) => this.openSearch(cx)))
@@ -967,7 +970,8 @@ export default class Sidebar extends View {
       .child(item("layout-dashboard", needing > 0 ? `Fleet, ${needYou(needing)}` : "Fleet", () => setUi({ fleet_open: true }), needing > 0 ? "warning" : "secondary"))
       .child(Stack.new().flex_1())
       .child(item("bell", bellTip(this.numbers.value), () => run("notifications"), approvals > 0 ? "warning" : unread > 0 ? "accent" : "secondary"))
-      .child(item("settings", "Settings, ⌘,", () => run("settings")));
+      .child(item("settings", "Settings, ⌘,", () => run("settings")))
+      .child(Stack.new().flex_none().inset("sm")); // keep the last action above the host's override label
   }
 
   bridge(at) {

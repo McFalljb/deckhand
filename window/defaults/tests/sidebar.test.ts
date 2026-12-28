@@ -517,7 +517,7 @@ describe("the rail, while the column is shut", () => {
   test("is there only then", () => {
     expect([tips().length, button("new")]).toEqual([8, undefined]);
     change((v) => (v.desk.left_open = true));
-    expect([tips().length, button("new") !== undefined]).toEqual([0, true]);
+    expect([tips().includes("Show Bridge, ⌘B"), button("new") !== undefined]).toEqual([false, true]);
   });
 
   test("has a tip on each icon, with what waits there, and a tint", () => {
@@ -730,6 +730,7 @@ describe("the sidebar's sessions", () => {
     for (const [more, expected, asks, about = "deckhand"] of STATES) {
       change((v) => (v.sessions.open = [session(1, more)]));
       const drawn = row("Session 1");
+      expect(drawn.some((one) => one.component === "Tooltip" && one.args[0] === "Session 1")).toBe(true);
       expect(drawn.filter((one) => one.component === "StatusPill").map((one) => one.args)).toEqual(expected);
       expect(drawn.some((one) => one.component === "Icon" && one.args[0] === "circle-alert" && last(one, "ink") === "warning")).toBe(asks);
       expect(drawn.filter((one) => one.component === "Text").map((one) => one.args[0])).toEqual(["Session 1", about]);
@@ -1805,13 +1806,14 @@ describe("the status bar", () => {
       ["disconnected", "danger", "Disconnected"],
       ["viewed_elsewhere", "info", "Viewed elsewhere"],
       ["snapshot", "neutral", "Snapshot"],
-      ["new_one", "neutral", "New_one"],
+      ["new_one", "neutral", "New one"],
     ]) {
       setUi({ core: { state, detail: "why" } });
       expect(named("Panel").length).toBe(1);
       expect(named("Divider").length).toBe(1);
       expect(pills()).toEqual([[tone, word]]);
       expect(texts()).toContain("why");
+      expect(named("Tooltip").map((tip) => tip.args[0])).toContain("why");
     }
     expect(Object.keys(CORE)).toEqual(expect.arrayContaining(["connected", "reconnecting", "disconnected", "viewed_elsewhere"]));
   });

@@ -3071,8 +3071,8 @@ describe("the overlays", () => {
     await open();
     expect(opened()).toEqual([]);
     const [root] = draw();
-    expect(root.calls.map((call) => call.name)).toEqual(["absolute", "child", "child", "child", "child", "child", "child"]);
-    expect(root.calls.slice(1).map((call) => call.args[0].drawn.component)).toEqual(["FormModal", "FormModal", "CommandPalette", "CommandPalette", "CommandPalette", "FormModal"]);
+    expect(root.calls.map((call) => call.name)).toEqual(["absolute", "top_0", "left_0", "when", "child", "child", "child", "child", "child", "child"]);
+    expect(root.calls.filter((call) => call.name === "child").map((call) => call.args[0].drawn.component)).toEqual(["FormModal", "FormModal", "CommandPalette", "CommandPalette", "CommandPalette", "FormModal"]);
     expect(sent).toEqual([]);
     mountedOnce();
   });

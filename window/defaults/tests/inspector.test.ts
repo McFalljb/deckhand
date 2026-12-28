@@ -529,7 +529,7 @@ describe("the rail, while the agent sidebar is shut", () => {
 
   test("the bell opens its menu; everything else opens the sidebar", () => {
     let bells = 0;
-    const drawn = all(Rail.rail(Rail.railOf(views), () => void bells++));
+    const drawn = all(Rail.rail(Rail.railOf(views), cx.theme().colors, () => void bells++));
     const presses = drawn.map((one) => last(one, "on_click")).filter(Boolean);
     const did = presses.map((go) => {
       [told, bells] = [[], 0];

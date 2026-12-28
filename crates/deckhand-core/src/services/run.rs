@@ -1480,7 +1480,6 @@ impl Machine {
             && matches!(self.slot, GenerationSlot::Submitted { .. } | GenerationSlot::Unresolved { .. })
             && (receipt.holder != attached_holder || self.slot.child().is_none())
         {
-            let replaced = receipt.holder != attached_holder;
             release = self.slot.child();
             self.slot = GenerationSlot::Draining {
                 generation: self.generation,
@@ -1498,11 +1497,16 @@ impl Machine {
                 needs_inspect: false,
                 want_kill: true,
             };
-            // A released child is no longer in the holder list. Recheck its fence,
-            // but a reconnect isn't a new loss and cannot override its exit policy.
-            if !replaced {
-                let fx = if self.desired.is_stop_like() || self.shutting_down { self.begin_drain(self.desired, now, self.why) } else { Effects::CLEANUP };
-                return (fx, release);
+            // Losing the holder after release isn't another child loss. Preserve the exit
+            // outcome and keep any boot start pending until the fence retires.
+            if release.is_none() {
+                if self.desired.is_stop_like() || self.shutting_down {
+                    return (self.begin_drain(self.desired, now, self.why), release);
+                }
+                if first_boot && !self.stopped_by_user && matches!(self.start, StartPolicy::Deckhand | StartPolicy::Login) {
+                    self.desired = DesiredAction::Start;
+                }
+                return (Effects::CLEANUP, release);
             }
             return (self.after_reconciled_dead_on_holder(first_boot, f), release);
         }

@@ -277,6 +277,12 @@ fn crash_backoff_crash_loop_bell_redaction_and_daemonized_detection() {
     let drow = row(&mut desk, &mut window, &daemon_id);
     assert_eq!(drow.status, ServiceStatus::Failed, "quick exit 0 with port held by own group must be marked Failed (daemonized)");
     assert!(drow.note.as_ref().is_some_and(|n| n.as_str().contains("foreground")), "note should explain daemonized: {:?}", drow.note);
+    desk.holder_dies();
+    desk.attaches();
+    pump(&mut desk);
+    let replaced = row(&mut desk, &mut window, &daemon_id);
+    assert_eq!(replaced.status, ServiceStatus::Failed, "a released daemon is not a newly lost child");
+    assert_eq!(replaced.note, drow.note);
     desk.there.0.borrow_mut().services.port_owners.remove(&18790);
     desk.there.0.borrow_mut().services.locks.remove(&daemon_lock);
 
@@ -1140,23 +1146,58 @@ fn p1_10_daemonization_requires_owned_group_or_lock_holder_not_unrelated_listene
 
 #[test]
 fn same_holder_rechecks_an_exited_one_shot_without_restarting_it() {
-    let (mut desk, mut window) = a_desk();
-    desk.attaches();
-    let id = save(&mut desk, &mut window, NEVER_RESTART_SPEC, None, None).unwrap().service;
-    let key = start_service_up(&mut desk, &mut window, &id);
-    let lock = lock_str(&desk, "oneshot");
-    desk.there.0.borrow_mut().services.locks.entry(lock.clone()).or_default().external_lock_holder = Some("outsider".into());
-    desk.holder(|h| vec![h.ends(key, Some(0))]);
-    pump(&mut desk);
-    assert_eq!(row(&mut desk, &mut window, &id).status, ServiceStatus::Away);
-    desk.cuts(usize::MAX);
-    desk.there.0.borrow_mut().services.locks.remove(&lock);
-    desk.attaches();
-    pump(&mut desk);
-    desk.later(Duration::from_secs(2));
-    assert!(pump_and_start_child(&mut desk).is_none());
-    assert_eq!(row(&mut desk, &mut window, &id).status, ServiceStatus::Stopped);
-    assert!(desk.there.0.borrow().services.signals.is_empty());
+    for replaced in [false, true] {
+        let (mut desk, mut window) = a_desk();
+        desk.attaches();
+        let id = save(&mut desk, &mut window, NEVER_RESTART_SPEC, None, None).unwrap().service;
+        let key = start_service_up(&mut desk, &mut window, &id);
+        let lock = lock_str(&desk, "oneshot");
+        desk.there.0.borrow_mut().services.locks.entry(lock.clone()).or_default().external_lock_holder = Some("outsider".into());
+        desk.holder(|h| vec![h.ends(key, Some(0))]);
+        pump(&mut desk);
+        assert_eq!(row(&mut desk, &mut window, &id).status, ServiceStatus::Away);
+        if replaced {
+            desk.holder_dies();
+        } else {
+            desk.cuts(usize::MAX);
+        }
+        desk.there.0.borrow_mut().services.locks.remove(&lock);
+        desk.attaches();
+        pump(&mut desk);
+        desk.later(Duration::from_secs(2));
+        assert!(pump_and_start_child(&mut desk).is_none());
+        assert_eq!(row(&mut desk, &mut window, &id).status, ServiceStatus::Stopped);
+        assert!(desk.there.0.borrow().services.signals.is_empty());
+    }
+}
+
+#[test]
+fn boot_policy_survives_a_released_child_fence_on_the_same_holder() {
+    for start in ["deckhand", "login"] {
+        let (mut desk, mut window) = a_desk();
+        desk.attaches();
+        let spec = format!("{}restart = \"never\"\n", DECKHAND_SPEC.replace("deckhand", start));
+        let id = save(&mut desk, &mut window, &spec, None, None).unwrap().service;
+        let key = pump_and_start_child(&mut desk).unwrap();
+        let lock = lock_str(&desk, "daemon");
+        desk.there.0.borrow_mut().services.locks.entry(lock.clone()).or_default().external_lock_holder = Some("outsider".into());
+        desk.holder(|h| vec![h.ends(key, Some(0))]);
+        pump(&mut desk);
+        assert_eq!(row(&mut desk, &mut window, &id).status, ServiceStatus::Away);
+
+        desk.restart(Ends::Killed);
+        set_env(&mut desk, &[("HOME", HOME), ("PATH", "/usr/bin:/bin")]);
+        desk.attaches();
+        assert!(pump_and_start_child(&mut desk).is_none(), "boot must respect the occupied lock");
+        desk.cuts(usize::MAX);
+        desk.there.0.borrow_mut().services.locks.remove(&lock);
+        desk.attaches();
+        pump(&mut desk);
+        desk.later(Duration::from_secs(2));
+        assert!(pump_and_start_child(&mut desk).is_some_and(|next| next != key), "start={start}");
+        assert_eq!(desk.there.0.borrow().holder.ran.len(), 2);
+        assert!(desk.there.0.borrow().services.signals.is_empty());
+    }
 }
 
 #[test]

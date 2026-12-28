@@ -717,3 +717,230 @@ fn claude_accounts_need_no_readable_sign_in_and_removal_keeps_the_guard() {
         desk.restart(Ends::Killed);
     }
 }
+
+#[test]
+fn claude_managed_only_status_line_excludes_account_settings_and_keeps_user_flags() {
+    use crate::{
+        engine::{io::Work, testing::a_worker},
+        library::{Folders, GiveRequest, export_given, gather_for_launch, reads_from, resolve_given},
+        policy::StartedBy,
+    };
+    use deckhand_holder_wire::launch::Size;
+    use deckhand_protocol::{
+        caller::Placement,
+        command::library::{Inherited, LibraryToolPolicy},
+        which::{Place as Where, Yes},
+    };
+
+    let mut desk = Desk::with_adapters();
+    desk.attaches();
+    let disk = desk.there.0.borrow().files.clone();
+    let bin = "/opt/bin";
+    disk.put("/opt/claude/versions/2.1.295", "stand-in");
+    disk.mode("/opt/claude/versions/2.1.295", 0o755);
+    disk.link(format!("{bin}/claude"), "/opt/claude/versions/2.1.295");
+    let setup = desk.model().engine.setup();
+    let core = setup.data.inside(&format!("v2/core/{}", setup.installed.as_ref().unwrap())).unwrap();
+    let (cli, plugin_rel) =
+        if cfg!(target_os = "macos") { ("Deckhand Core.app/Contents/MacOS/deckhand", "Deckhand Core.app/Contents/Resources/integrations/claude-code") } else { ("deckhand", "claude-code") };
+    disk.put(core.inside(cli).unwrap(), "stand-in");
+    disk.mode(core.inside(cli).unwrap(), 0o755);
+    let plugin = core.inside(plugin_rel).unwrap();
+    disk.put(plugin.inside(".claude-plugin/plugin.json").unwrap(), "{}");
+    disk.put(plugin.inside("agents/worker.md").unwrap(), "---\ndescription: Builds\n---\nWork");
+
+    let home = desk.model().engine.home().unwrap().clone();
+    let project_folder = Place::new("/work").unwrap();
+    disk.folder(&project_folder);
+    let main = Place::new("/library").unwrap();
+    disk.folder(main.inside("skills").unwrap());
+    disk.put(main.inside("instructions/AGENTS.md").unwrap(), "Managed rules.\n");
+    disk.put(main.inside("instructions/agents/reader.md").unwrap(), "---\ndescription: Reads\nmode: read-only\npermissionMode: plan\n---\nInspect only.\n");
+    desk.does(|cx| {
+        launch::users_environment(cx, [("HOME".into(), String::from(home.clone())), ("PATH".into(), bin.into())].into());
+        reads_from(cx, Folders { skills: main.inside("skills"), instructions: main.inside("instructions"), own: vec![] });
+    });
+
+    let mut window = desk.window();
+    desk.asks(&mut window, LibraryToolPolicy { place: Where::Default(Yes), managed_only: Inherited::On });
+    assert_eq!(desk.answer(&mut window), Heard::Pending);
+    crate::ledger::testing::rests(&mut desk);
+    let CoreMessage::Finished(Finished { answer, .. }) = desk.hears(&mut window).pop().unwrap() else { panic!() };
+    answer.read::<LibraryToolPolicy>().unwrap();
+
+    let make_wish = |n: u64, flags: Vec<String>| harness::Wish {
+        agent: AgentId::here(n),
+        owner: launch::Owner::Tab(TabId::here(n)),
+        session: None,
+        harness: "claude".parse().unwrap(),
+        by: StartedBy::User { role: AgentRole::TabAgent, asked: None },
+        by_hand: true,
+        gives_flags: true,
+        unwatched: false,
+        use_default_for_now: false,
+        warned: vec![],
+        project: None,
+        folder: project_folder.clone(),
+        placement: Placement::Host,
+        title: None,
+        talk: harness::Talk::New,
+        atlas: None,
+        anew: false,
+        chosen: harness::Chosen { flags, ..Default::default() },
+        picked: None,
+        prompt: None,
+        tools: vec![],
+        size: Some(Size { columns: 80, rows: 24, width: 0, height: 0 }),
+    };
+    let look = |d: &mut Desk, w: &harness::Wish| {
+        let looks = d.tries(|cx| harness::looks(cx, w)).unwrap();
+        looks.work(&mut a_worker(disk.files())).unwrap()
+    };
+    let export = |d: &Desk, facts: &harness::EffectiveLaunch| {
+        let req = GiveRequest {
+            project: facts.project,
+            folder: facts.folder.clone(),
+            account: facts.account.clone(),
+            pi_home: facts.pi_home.clone(),
+            harness: facts.harness.clone(),
+            model: facts.model.clone(),
+            is_atlas: facts.is_atlas,
+            is_chat: facts.is_chat,
+            shared_profile: facts.shared_profile,
+            user_args: facts.user_args.clone(),
+            codex_version: facts.version,
+            mcp_problem: None,
+            claude_has_managed_mcp: matches!(facts.mcp, harness::McpFacts::Claude { managed: true }),
+            codex_mcp_server_ids: vec![],
+            copilot_mcp_server_ids: vec![],
+        };
+        let gathered = gather_for_launch(d.model(), &req).unwrap().work(&mut a_worker(disk.files())).unwrap();
+        let given = resolve_given(d.model(), &req, &gathered).unwrap();
+        assert!(given.managed_only.on);
+        export_given(&given, d.model().engine.data(), &req).unwrap()
+    };
+    let settings_json = |argv: &[String]| -> Option<Value> { argv.windows(2).find(|pair| pair[0] == "--settings").map(|pair| serde_json::from_str(&pair[1]).unwrap()) };
+    let footer_env = |env: &[String]| -> Option<String> {
+        let prefix = format!("{}=", crate::usage::USERS_FOOTER);
+        env.iter().find_map(|entry| entry.strip_prefix(&prefix).map(str::to_owned))
+    };
+
+    // (a) Account settings.json defines a statusLine with command + padding.
+    let acct_settings = home.inside(".claude/settings.json").unwrap();
+    disk.put(&acct_settings, json!({"statusLine":{"type":"command","command":"my-bar","padding":7}}).to_string());
+
+    // Unstaged launch still wraps with the account's statusLine (no regression when delivery.is_none()).
+    let unstaged_wish = make_wish(1, vec![]);
+    let saw = look(&mut desk, &unstaged_wish);
+    let begun = desk.tries(|cx| harness::start(cx, &unstaged_wish, &saw)).unwrap();
+    assert!(begun.warnings.is_empty());
+    desk.holder(|h| h.reads_all());
+    let launch = desk.there.0.borrow().holder.launch(begun.child);
+    assert_eq!(footer_env(&launch.env).as_deref(), Some("my-bar"));
+    assert_eq!(settings_json(&launch.argv).unwrap()["statusLine"]["padding"], 7);
+
+    // Managed-only staged launch MUST exclude account settings.json from DECKHAND_STATUSLINE_USER and --settings.
+    let managed_wish = make_wish(2, vec![]);
+    let saw = look(&mut desk, &managed_wish);
+    let facts = desk.tries(|cx| harness::effective_launch(cx, &managed_wish, &saw)).unwrap();
+    let plan = export(&desk, &facts);
+    assert!(plan.args.windows(2).any(|pair| pair == ["--setting-sources", "project,local"]));
+    let inputs =
+        harness::LaunchInputs { stage_dir: &plan.stage_dir, args: &plan.args, env: &plan.env, codex_skills_catalog: plan.codex_skills_catalog.as_deref(), delivery_digest: plan.delivery_digest };
+    let begun = desk
+        .tries(|cx| {
+            let begun = harness::start_prepared(cx, &managed_wish, &saw, &facts, &inputs)?;
+            cx.model[crate::probe::Probe].set("child.2", &begun.child.get().to_string());
+            Ok(begun)
+        })
+        .unwrap();
+    assert!(begun.warnings.is_empty(), "unexpected warnings: {:?}", begun.warnings);
+    desk.holder(|h| h.reads_all());
+    desk.holder(|h| vec![h.starts(begun.child)]);
+    let launch = desk.there.0.borrow().holder.launch(begun.child);
+    assert_eq!(footer_env(&launch.env).as_deref(), Some(""));
+    let wrapped = settings_json(&launch.argv).expect("managed-only must still wrap Deckhand status line");
+    assert!(wrapped["statusLine"]["command"].as_str().unwrap().ends_with(" statusline"));
+    assert!(wrapped["statusLine"].get("padding").is_none(), "account padding leaked into --settings: {wrapped}");
+    assert_eq!(launch.argv.windows(2).filter(|pair| *pair == ["--setting-sources", "project,local"]).count(), 1);
+    assert!(harness::started(desk.model(), managed_wish.agent).unwrap().chosen.flags.is_empty());
+
+    // Project settings.json MUST still apply under --setting-sources project,local.
+    let project_settings = project_folder.inside(".claude/settings.json").unwrap();
+    disk.put(&project_settings, json!({"statusLine":{"type":"command","command":"proj-bar","padding":3}}).to_string());
+    let proj_wish = make_wish(3, vec![]);
+    let saw = look(&mut desk, &proj_wish);
+    let facts = desk.tries(|cx| harness::effective_launch(cx, &proj_wish, &saw)).unwrap();
+    let plan = export(&desk, &facts);
+    let inputs =
+        harness::LaunchInputs { stage_dir: &plan.stage_dir, args: &plan.args, env: &plan.env, codex_skills_catalog: plan.codex_skills_catalog.as_deref(), delivery_digest: plan.delivery_digest };
+    let begun = desk.tries(|cx| harness::start_prepared(cx, &proj_wish, &saw, &facts, &inputs)).unwrap();
+    assert!(begun.warnings.is_empty());
+    desk.holder(|h| h.reads_all());
+    let launch = desk.there.0.borrow().holder.launch(begun.child);
+    assert_eq!(footer_env(&launch.env).as_deref(), Some("proj-bar"));
+    assert_eq!(settings_json(&launch.argv).unwrap()["statusLine"]["padding"], 3);
+    disk.delete(&project_settings);
+
+    // (b) Account settings.json sets disableAllHooks: true.
+    disk.put(&acct_settings, json!({"disableAllHooks":true}).to_string());
+
+    // Unstaged launch still respects account disableAllHooks and warns.
+    let unstaged_hooks_off = make_wish(4, vec![]);
+    let saw = look(&mut desk, &unstaged_hooks_off);
+    let begun = desk.tries(|cx| harness::start(cx, &unstaged_hooks_off, &saw)).unwrap();
+    assert!(begun.warnings.iter().any(|w| w.as_str().contains("hooks are disabled")));
+    desk.holder(|h| h.reads_all());
+    assert!(settings_json(&desk.there.0.borrow().holder.launch(begun.child).argv).is_none());
+
+    // Managed-only staged launch MUST ignore account disableAllHooks: wraps status line with no HooksOff warning.
+    let managed_hooks_off = make_wish(5, vec![]);
+    let saw = look(&mut desk, &managed_hooks_off);
+    let facts = desk.tries(|cx| harness::effective_launch(cx, &managed_hooks_off, &saw)).unwrap();
+    let plan = export(&desk, &facts);
+    let inputs =
+        harness::LaunchInputs { stage_dir: &plan.stage_dir, args: &plan.args, env: &plan.env, codex_skills_catalog: plan.codex_skills_catalog.as_deref(), delivery_digest: plan.delivery_digest };
+    let begun = desk
+        .tries(|cx| {
+            let begun = harness::start_prepared(cx, &managed_hooks_off, &saw, &facts, &inputs)?;
+            cx.model[crate::probe::Probe].set("child.5", &begun.child.get().to_string());
+            Ok(begun)
+        })
+        .unwrap();
+    assert!(begun.warnings.is_empty(), "false HooksOff warning emitted under managed-only: {:?}", begun.warnings);
+    desk.holder(|h| h.reads_all());
+    desk.holder(|h| vec![h.starts(begun.child)]);
+    let launch = desk.there.0.borrow().holder.launch(begun.child);
+    assert!(settings_json(&launch.argv).is_some(), "status line must be wrapped when account disableAllHooks is excluded");
+    assert_eq!(footer_env(&launch.env).as_deref(), Some(""));
+    assert!(harness::started(desk.model(), managed_hooks_off.agent).unwrap().chosen.flags.is_empty());
+
+    // (c) User explicitly passed --setting-sources user: exporter omits --setting-sources, account settings apply,
+    //     and a conflicting staged --setting-sources is refused.
+    disk.put(&acct_settings, json!({"statusLine":{"type":"command","command":"my-bar","padding":7}}).to_string());
+    let user_sources_wish = make_wish(6, vec!["--setting-sources".into(), "user".into()]);
+    let saw = look(&mut desk, &user_sources_wish);
+    let facts = desk.tries(|cx| harness::effective_launch(cx, &user_sources_wish, &saw)).unwrap();
+    let plan = export(&desk, &facts);
+    assert!(!plan.args.iter().any(|a| a == "--setting-sources"));
+    let conflict_args = vec!["--setting-sources".into(), "project,local".into()];
+    let conflict =
+        harness::LaunchInputs { stage_dir: &plan.stage_dir, args: &conflict_args, env: &plan.env, codex_skills_catalog: plan.codex_skills_catalog.as_deref(), delivery_digest: plan.delivery_digest };
+    assert_eq!(desk.tries(|cx| harness::start_prepared(cx, &user_sources_wish, &saw, &facts, &conflict)).unwrap_err().code(), ErrorCode::BadArguments);
+    let inputs =
+        harness::LaunchInputs { stage_dir: &plan.stage_dir, args: &plan.args, env: &plan.env, codex_skills_catalog: plan.codex_skills_catalog.as_deref(), delivery_digest: plan.delivery_digest };
+    let begun = desk
+        .tries(|cx| {
+            let begun = harness::start_prepared(cx, &user_sources_wish, &saw, &facts, &inputs)?;
+            cx.model[crate::probe::Probe].set("child.6", &begun.child.get().to_string());
+            Ok(begun)
+        })
+        .unwrap();
+    assert!(begun.warnings.is_empty());
+    desk.holder(|h| h.reads_all());
+    desk.holder(|h| vec![h.starts(begun.child)]);
+    let launch = desk.there.0.borrow().holder.launch(begun.child);
+    assert_eq!(footer_env(&launch.env).as_deref(), Some("my-bar"));
+    assert_eq!(settings_json(&launch.argv).unwrap()["statusLine"]["padding"], 7);
+    assert_eq!(harness::started(desk.model(), user_sources_wish.agent).unwrap().chosen.flags, ["--setting-sources", "user"]);
+}

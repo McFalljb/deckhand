@@ -776,10 +776,6 @@ fn select(see: &See<'_>, wish: &Wish, saw: &Saw) -> Result<Selected, Refusal> {
     };
     let word = |it: &Option<(Line, From)>| it.as_ref().map(|(it, _)| it.clone());
     (now.chosen.model, now.chosen.thinking, now.chosen.flags) = (word(&applied.model), word(&applied.thinking), flags::words(&settled.flags));
-    if let Some(it) = &saw.prepared {
-        now.chosen.flags.clone_from(&it.flags);
-        asked.warnings.extend(it.warnings.iter().cloned());
-    }
     if settled.own.others.is_empty()
         && !now.chosen.flags.is_empty()
         && let Some(why) = adapter.skip_saved_flags(way, &now.chosen.flags)
@@ -814,12 +810,20 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str, delivery: Delivery<'
         return Err(Refusal::new(ErrorCode::Stale, "The launch choices changed while preparing the library."));
     }
     let Selected { mut asked, mut now, applied, way, program } = selected;
+    let (adapter, facts) = (asked.adapter, asked.adapter.facts());
+    let prepared = saw.prepared.as_ref().map(|it| {
+        let excludes_user = delivery.is_some_and(|(_, inputs)| facts.harness == "claude" && inputs.args.windows(2).any(|pair| pair == ["--setting-sources", "project,local"]));
+        if excludes_user { it.managed_only.as_deref().unwrap_or(it) } else { it }
+    });
+    if let Some(it) = prepared {
+        now.chosen.flags.clone_from(&it.flags);
+        asked.warnings.extend(it.warnings.iter().cloned());
+    }
     if delivery.is_none()
         && let Some(agents) = saw.prepared.as_ref().and_then(|p| p.bundled_agents.as_ref())
     {
         now.chosen.flags.extend(["--agents".into(), agents.clone()]);
     }
-    let (adapter, facts) = (asked.adapter, asked.adapter.facts());
     let looks = &saw.looked;
     let on_disk = saw.conversation.as_ref();
     // What it may have, whoever has it go on: as `policy` will say it once this agent has begun.
@@ -852,7 +856,7 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str, delivery: Delivery<'
         Some((_, inputs)) => adapter.plan_with_library(&ready, inputs)?,
         None => adapter.plan(&ready)?,
     };
-    if let Some(it) = &saw.prepared {
+    if let Some(it) = prepared {
         own.sets.extend(it.sets.clone());
     }
     if !keeps(own.confinement, confine) || own.shell && !shell {

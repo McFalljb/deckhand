@@ -946,6 +946,9 @@ fn staged_plugins_keep_the_installed_integration_and_only_claudes_chosen_agents(
                 assert_eq!(start(&mut desk, &harness::LaunchInputs { env: &bad, ..inputs }).unwrap_err().code(), ErrorCode::BadArguments);
             }
             assert!(start(&mut desk, &harness::LaunchInputs { args: &["--plugin-dir".into(), "/other".into()], ..inputs }).is_err());
+            if user {
+                assert_eq!(start(&mut desk, &harness::LaunchInputs { args: &["--agents".into(), r#"{"reader":{"prompt":"read"}}"#.into()], ..inputs }).unwrap_err().code(), ErrorCode::BadArguments);
+            }
             start(&mut desk, &inputs).unwrap().child
         } else {
             desk.tries(|cx| harness::start(cx, &it, &saw)).unwrap().child
@@ -966,6 +969,64 @@ fn staged_plugins_keep_the_installed_integration_and_only_claudes_chosen_agents(
             assert_eq!(launch.argv.iter().filter(|a| a.starts_with("--agents")).count(), 1);
             assert_eq!(launch.argv.iter().any(|a| a.contains("Builds")), !staged);
             assert_eq!(launch.argv.iter().any(|a| a == "--agents={}"), user);
+        }
+    }
+}
+
+#[test]
+fn codex_app_server_refuses_staged_instructions_while_terminal_delivers_them() {
+    use crate::library::{Folders, GiveRequest, export_given, gather_for_launch, reads_from, resolve_given};
+
+    let (mut desk, _) = desk("0.167.2");
+    let disk = desk.there.0.borrow().files.clone();
+    let main = Place::new("/library").unwrap();
+    disk.folder(main.inside("skills").unwrap());
+    disk.put(main.inside("instructions/AGENTS.md").unwrap(), "Follow repository rules.\n");
+    disk.put(main.inside("instructions/agents/reader.md").unwrap(), "---\ndescription: Reads code\nmode: read-only\n---\nInspect files only.\n");
+    desk.does(|cx| {
+        reads_from(cx, Folders { skills: main.inside("skills"), instructions: main.inside("instructions"), own: vec![] });
+    });
+
+    for it in [wish(), terminal_wish("codex")] {
+        let saw = look(&mut desk, &it).unwrap();
+        let facts = desk.tries(|cx| harness::effective_launch(cx, &it, &saw)).unwrap();
+        let req = GiveRequest {
+            project: facts.project,
+            folder: facts.folder.clone(),
+            account: facts.account.clone(),
+            pi_home: facts.pi_home.clone(),
+            harness: facts.harness.clone(),
+            model: facts.model.clone(),
+            is_atlas: facts.is_atlas,
+            is_chat: facts.is_chat,
+            shared_profile: facts.shared_profile,
+            user_args: facts.user_args.clone(),
+            codex_version: facts.version,
+            mcp_problem: None,
+            claude_has_managed_mcp: false,
+            codex_mcp_server_ids: vec![],
+            copilot_mcp_server_ids: vec![],
+        };
+        let gathered = gather_for_launch(desk.model(), &req).unwrap().work(&mut a_worker(disk.files())).unwrap();
+        let given = resolve_given(desk.model(), &req, &gathered).unwrap();
+        let plan = export_given(&given, desk.model().engine.data(), &req).unwrap();
+        assert!(plan.codex_skills_catalog.is_none());
+        let expected_env = plan.env.iter().find(|(k, _)| k == deckhand_protocol::environment::INSTRUCTIONS_FILE).unwrap().clone();
+        assert!(plan.args.windows(2).any(|pair| pair[0] == "-c" && pair[1].starts_with("agents.deckhand_reader.config_file=")));
+        let inputs =
+            harness::LaunchInputs { stage_dir: &plan.stage_dir, args: &plan.args, env: &plan.env, codex_skills_catalog: plan.codex_skills_catalog.as_deref(), delivery_digest: plan.delivery_digest };
+        let result = desk.tries(|cx| harness::start_prepared(cx, &it, &saw, &facts, &inputs));
+        if !facts.terminal {
+            let why = result.unwrap_err();
+            assert_eq!(why.code(), ErrorCode::Unsupported);
+            assert!(desk.there.0.borrow().holder.starting().is_empty(), "refusal must happen before launching app-server");
+        } else {
+            let child = result.unwrap().child;
+            desk.holder(|h| h.reads_all());
+            let launch = desk.there.0.borrow().holder.launch(child);
+            assert!(launch.argv.windows(plan.args.len()).any(|a| a == plan.args));
+            assert!(launch.argv.iter().any(|a| a.starts_with("hooks.SessionStart=")));
+            assert!(launch.env.contains(&format!("{}={}", expected_env.0, expected_env.1)));
         }
     }
 }

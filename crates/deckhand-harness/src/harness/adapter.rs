@@ -284,6 +284,8 @@ pub struct Prepared {
     pub sets: BTreeMap<String, Option<String>>,
     pub warnings: Vec<Line>,
     pub permission_mode: Option<Line>,
+    /// Same preparation evaluated with `--setting-sources project,local`, used when staged delivery adds it.
+    pub managed_only: Option<Box<Prepared>>,
 }
 // Neither flags nor environment values belong in logs.
 impl fmt::Debug for Preparation {

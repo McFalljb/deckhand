@@ -167,7 +167,11 @@ impl Harness for Codex {
                 return Err(Refusal::new(ErrorCode::BadArguments, "Invalid staged Codex configuration."));
             }
         }
-        own.sets.extend(inputs.environment(FACTS.harness)?);
+        let sets = inputs.environment(FACTS.harness)?;
+        if !ready.way.terminal && !sets.is_empty() {
+            return Err(Refusal::new(ErrorCode::Unsupported, "Codex app-server cannot receive staged instructions without session hooks."));
+        }
+        own.sets.extend(sets);
         own.args.extend_from_slice(inputs.args);
         Ok(own)
     }

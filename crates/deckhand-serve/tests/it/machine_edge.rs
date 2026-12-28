@@ -939,8 +939,12 @@ fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
         let dial = Dialer::new(loopback_zero(), &peer_a, own_pub.0, listen, listen).unwrap();
         let mut slow = connect_admitted(&edge, &dial, Transport::Tcp).await;
         let mut late = slow.take_control().unwrap();
-        let mut bad = connect_admitted(&edge, &dial, Transport::Tcp).await;
-        assert!(matches!(exchange(&mut bad.take_control().unwrap(), &machine_hello(remote)).await, CoreMessage::Refused(_)));
+        for via in [Transport::Tcp, Transport::Quic] {
+            let mut bad = connect_admitted(&edge, &dial, via).await;
+            let mut refused = bad.take_control().unwrap();
+            assert!(matches!(exchange(&mut refused, &machine_hello(remote)).await, CoreMessage::Refused(_)));
+            assert_link_closed(&mut refused, "the complete refusal must be followed promptly by EOF").await;
+        }
         let ping = write_client(&ClientMessage::Ping(Ping { n: Count::default() }));
         assert!(matches!(exchange(&mut first, &ping).await, CoreMessage::Pong(_)), "probe, silent link and refused hello left QUIC live");
         let mut t = connect_admitted(&edge, &dial, Transport::Tcp).await;
@@ -967,12 +971,17 @@ fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
 
     // 3. Re-enable machines_on=true -> `live()` loop re-binds port & Peer A reconnects!
     win.run_ok(MachineSetEnabled { on: true });
-    assert_eq!(edge.wait_listening(Duration::from_secs(2)), Some(listen));
-    let mut live_a = rt.block_on(async {
-        let dial_a = Dialer::new(loopback_zero(), &peer_a, own_pub.0, listen, listen).unwrap();
-        connect_admitted(&edge, &dial_a, Transport::Tcp).await
-    });
-    let mut control_a = live_a.take_control().unwrap();
+    let reconnect = || {
+        assert_eq!(edge.wait_listening(Duration::from_secs(2)), Some(listen));
+        rt.block_on(async {
+            let dial = Dialer::new(loopback_zero(), &peer_a, own_pub.0, listen, listen).unwrap();
+            let mut link = connect_admitted(&edge, &dial, Transport::Tcp).await;
+            let mut control = link.take_control().unwrap();
+            assert!(matches!(exchange(&mut control, &machine_hello(id_a)).await, CoreMessage::Welcome(_)));
+            (link, control)
+        })
+    };
+    let (live_a, mut control_a) = reconnect();
 
     // 4. Rapid disable -> enable through real live() loop still fences Peer A's active link!
     win.run_ok(MachineSetEnabled { on: false });
@@ -981,12 +990,13 @@ fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
         assert_link_closed(&mut control_a, "live() loop rapid disable/enable must close old active link").await;
     });
     drop((control_a, live_a));
-    assert_eq!(edge.wait_listening(Duration::from_secs(2)), Some(listen));
+    let (_live, mut control) = reconnect();
 
-    // 5. Quit cleanly with reachable=true + peer_a persisted on disk.
+    // 5. Quit with an admitted link and a persistent peer.
     win.run_ok(Quit { stop_sessions: None, unsaved: None });
     drop(win);
     assert_eq!(stop.2.take().unwrap().join().unwrap().unwrap(), End::Over);
+    rt.block_on(assert_link_closed(&mut control, "Quit must reap an admitted transport"));
     assert!(!edge.is_listening() && !edge.has_worker());
     assert!(TcpStream::connect(listen).is_err());
 

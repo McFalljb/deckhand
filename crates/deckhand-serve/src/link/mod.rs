@@ -54,7 +54,7 @@ use deckhand_protocol::{
     version::PROTOCOL,
 };
 
-use crate::edge::machine::Mailbox;
+use crate::edge::machine::{Mailbox, Runner};
 pub use run::{Around, End, Instead, Parts, live, part, serve, the_lock};
 pub use stream::ByteStream;
 pub(crate) use token::{Name as SocketName, pairing_socket};
@@ -198,8 +198,9 @@ impl Link {
             }
             if self.writing.waiting().is_empty() {
                 if self.until.is_some() {
-                    if let Transport::Local(stream) = &mut self.stream {
-                        stream.say_no_more();
+                    match &mut self.stream {
+                        Transport::Local(stream) => stream.say_no_more(),
+                        Transport::Machine { mailbox, .. } => mailbox.finish(),
                     }
                     self.has_said_all = true;
                 }
@@ -432,14 +433,31 @@ impl Links {
         }
     }
 
-    /// Check queued output before `wait` hands it to the pump, including a last word
-    /// from a turn which itself revoked the peer. The pump checks again at the wire.
-    fn fence_output(&self, model: &Model) {
-        for link in self.0.borrow_mut().links.values_mut() {
-            if !link.is_deaf && (!link.outbox.is_empty() || !link.writing.waiting().is_empty()) {
-                link.authorized(model);
+    /// Use the snapshot just published by the writer, including for idle links. Don't
+    /// wait for the network task to notice revocation before freeing the engine slot.
+    fn fence_machines(&self, core: &mut Core, runner: &Runner) -> Result<(), Broken> {
+        let mut closed = vec![];
+        {
+            let All { links, inbox, last_words, .. } = &mut *self.0.borrow_mut();
+            for (id, link) in links {
+                let Transport::Machine { mailbox, machine, opened } = &link.stream else { continue };
+                if mailbox.current(core.model(), runner, *machine) {
+                    continue;
+                }
+                let opened = *opened;
+                link.retire();
+                if link.until.is_none() {
+                    let (event, _) = link.ends(*id, inbox, *last_words);
+                    if opened {
+                        closed.push(event);
+                    }
+                }
             }
         }
+        for event in closed {
+            core.turn(event)?;
+        }
+        Ok(())
     }
 
     /// Never hold the bus across a turn: the engine may send or end this very link.

@@ -41,7 +41,7 @@ pub const MAX_START_RETRIES: u32 = 8;
 const MAX_HANDSHAKES: usize = 64;
 const CONTROL_CHUNK: usize = 64 << 10;
 const CANCEL_POLL: Duration = Duration::from_millis(20);
-const PROBE_DRAIN: Duration = Duration::from_millis(250);
+const CONTROL_DRAIN: Duration = Duration::from_millis(250);
 const PROBE_BACKOFF_MIN: Duration = Duration::from_millis(50);
 const PROBE_BACKOFF_MAX: Duration = Duration::from_millis(250);
 const BIND_RETRY_MIN: Duration = Duration::from_millis(100);
@@ -88,24 +88,32 @@ pub(crate) struct Mailbox {
     key: PublicKey,
     accepted: AuthSnapshot,
     pub(crate) input: mpsc::Receiver<Said>,
-    output: mpsc::Sender<Vec<u8>>,
+    output: Option<mpsc::Sender<Vec<u8>>>,
 }
 
 impl Mailbox {
     fn pair(key: PublicKey, accepted: AuthSnapshot) -> (Self, mpsc::Sender<Said>, mpsc::Receiver<Vec<u8>>) {
         let (from, input) = mpsc::channel(1);
         let (output, to) = mpsc::channel(1);
-        (Self { key, accepted, input, output }, from, to)
+        (Self { key, accepted, input, output: Some(output) }, from, to)
     }
 
     pub(crate) fn write(&self, bytes: &[u8]) -> io::Result<usize> {
-        let room = self.output.try_reserve().map_err(|e| match e {
+        let room = self.output.as_ref().expect("output still open").try_reserve().map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => io::ErrorKind::WouldBlock,
             mpsc::error::TrySendError::Closed(_) => io::ErrorKind::BrokenPipe,
         })?;
         let bytes = &bytes[..bytes.len().min(CONTROL_CHUNK)];
         room.send(bytes.to_vec());
         Ok(bytes.len())
+    }
+
+    pub(crate) fn finish(&mut self) {
+        self.output = None; // The pump receives EOF after the final queued chunk.
+    }
+
+    pub(crate) fn current(&self, model: &Model, runner: &Runner, machine: MachineId) -> bool {
+        runner.last.still_valid(&self.accepted, &self.key) && records::machine_for_key(model, records::PublicKey(self.key)) == Some(machine)
     }
 
     /// The writer checks the committed model, not the last watch update: another command
@@ -149,39 +157,49 @@ impl Pump {
                             break;
                         }
                         Ok(None) => {}
-                        Err(_) => return,
+                        Err(_) => return false,
                     }
-                    let Ok(n @ 1..) = read.read(&mut buf).await else {
-                        if first {
-                            // A probe half-closes without a hello. Let R2's reply drain
-                            // before dropping the transport underneath the peer's read.
-                            tokio::time::sleep(PROBE_DRAIN).await;
-                        }
-                        return;
-                    };
+                    let Ok(n @ 1..) = read.read(&mut buf).await else { return first };
                     frames.came(&buf[..n]);
                 }
             }
+            false
         };
         let outgoing = async {
             // Nothing is sent until the engine answers the first bounded message.
-            let Ok(Some(mut bytes)) = tokio::time::timeout(HELLO_WAIT, self.output.recv()).await else { return };
+            let Ok(Some(mut bytes)) = tokio::time::timeout(HELLO_WAIT, self.output.recv()).await else { return false };
             loop {
                 wake(); // room for the writer again, even if this write stalls
                 if self.input.is_closed() || !auth.borrow().still_valid(&accepted, &key) || write.write_all(&bytes).await.is_err() {
-                    return;
+                    return false;
                 }
-                let Some(next) = self.output.recv().await else { return };
+                let Some(next) = self.output.recv().await else { return write.shutdown().await.is_ok() };
                 bytes = next;
             }
         };
         let mut changes = auth.clone();
+        let until_closed = async {
+            let probe = tokio::select! {
+                biased;
+                probe = incoming => if probe { true } else { return },
+                _ = self.input.closed() => return,
+                finished = outgoing => if finished { false } else { return },
+            };
+            // A probe already half-closed. Replacement may retire its provisional mailbox,
+            // but must not abort its FIN. Revocation cancels either drain immediately.
+            if probe {
+                let _ = tokio::time::timeout(CONTROL_DRAIN, self.link.wait_peer_closed()).await;
+            } else {
+                tokio::select! {
+                    _ = self.input.closed() => {}
+                    _ = tokio::time::timeout(CONTROL_DRAIN, self.link.finish_control()) => {}
+                }
+            }
+        };
         tokio::select! {
             biased;
             _ = changes.wait_for(|now| !now.still_valid(&accepted, &key)) => {}
-            _ = self.input.closed() => {}
-            _ = incoming => {}
-            _ = outgoing => {}
+            _ = until_closed => {}
         }
     }
 }
@@ -986,16 +1004,175 @@ mod tests {
         (tmp, core, edge, runner, peer_a, peer_b, id_a, id_b)
     }
 
+    use crate::link::Links;
+    use deckhand_core::engine::io::{Event, MessageBus, Sent};
+    use deckhand_protocol::{
+        frame::Frame,
+        hello::{Client, Hello, MachineHello, write_hello},
+        message::{ClientMessage, Ping, ViewSubscribe, write},
+        version::PROTOCOL,
+        view::{Selector, TheMirror},
+    };
+
+    fn hello(machine: MachineId) -> Vec<u8> {
+        write_hello(&Hello { protocol: PROTOCOL, client: Client::Machine(MachineHello { machine, name: Line::cleaned("peer") }), run: None, version: None })
+    }
+
+    #[test]
+    fn writer_fences_idle_and_queued_links_without_waiting_for_the_pump() {
+        use crate::link::{Around, live};
+        use deckhand_holder_wire::Moment;
+        use std::cell::Cell;
+
+        let (_tmp, mut core, _edge, runner, a, b, id_a, id_b) = setup_edge_with_peers();
+        let mut links = Links::new().unwrap();
+        let peer = |key, machine| {
+            let (mailbox, tx, rx) = Mailbox::pair(key, runner.last.clone());
+            links.incoming(core.model(), vec![mailbox]);
+            tx.try_send(Said::Message(hello(machine))).unwrap();
+            (tx, rx)
+        };
+        let (first, _rx) = peer(a.public(), id_a);
+        let (second, mut output) = peer(b.public(), id_b);
+        links.hear(false);
+        while let Some(event) = links.next() {
+            links.dispatch(&mut core, event).unwrap();
+        }
+        let ids: Vec<_> = core.model().engine.links().map(|(id, _)| *id).collect();
+        assert_eq!(ids.len(), 2);
+        let ping = || Said::Message(write(&ClientMessage::Ping(Ping { n: Default::default() })));
+        first.try_send(ping()).unwrap();
+        for _ in 0..8 {
+            second.try_send(ping()).unwrap();
+            links.hear(false);
+            first.try_send(ping()).unwrap(); // flood: another message already waits
+            for id in &ids {
+                let event = links.next().unwrap();
+                assert!(matches!(event, Event::Said { link, .. } if link == *id));
+                links.dispatch(&mut core, event).unwrap();
+            }
+            assert!(links.next().is_none(), "one turn each");
+        }
+        let stop = Cell::new(false);
+        let mut around = Around {
+            now: || Moment(deckhand_os::machine::awake()),
+            ended: Box::new(|| None),
+            is_told_to_end: Box::new(move || stop.replace(!stop.get())), // one round per live() call
+            gives_way: None,
+            holder: None,
+            machines: None,
+            edge: Some(runner),
+        };
+        // Clear the last input: neither a new event nor a pump disconnect can do the fencing.
+        links.hear(false);
+        links.dispatch(&mut core, links.next().unwrap()).unwrap();
+        for enabled in [false, true] {
+            core.try_unit(|cx| records::set_machine_enabled(cx, id_a, enabled)).unwrap().unwrap();
+        }
+        links.waker().wake();
+        live(&mut core, &links, &mut around).unwrap();
+        assert!(first.is_closed() && !second.is_closed(), "the idle revoked link alone must go");
+        assert_eq!(core.model().engine.links().count(), 1);
+        assert_eq!(links.send(ids[1], b"queued".to_vec()), Sent::Yes);
+        for on in [false, true] {
+            core.try_unit(|cx| MachineSetEnabled { on }.run(cx).map(drop)).unwrap().unwrap();
+        }
+        links.waker().wake();
+        live(&mut core, &links, &mut around).unwrap();
+        assert!(second.is_closed() && output.try_recv().is_err());
+        assert_eq!(core.model().engine.links().count(), 0);
+    }
+
+    #[test]
+    fn pump_wakes_for_every_chunk_and_delivers_the_last_frame_before_eof() {
+        let (_tmp, mut core, edge, runner, a, _b, id_a, _id_b) = setup_edge_with_peers();
+        let mut links = Links::new().unwrap();
+        runner.set_waker(links.waker());
+        let addr = edge.bound_addr().unwrap();
+        let payload = vec![b'x'; 6 * CONTROL_CHUNK + 1];
+        let mut expected = vec![];
+        Frame::Message(&payload).write(&mut expected);
+        Frame::Message(b"last").write(&mut expected);
+        for via in [Transport::Tcp, Transport::Quic] {
+            thread::scope(|scope| {
+                let peer = scope.spawn(|| {
+                    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+                        let dial = Dialer::new(loopback_zero(), &a, edge.public(), addr, addr).unwrap();
+                        let mut link = dial.connect(via).await.unwrap();
+                        let mut pipe = link.take_control().unwrap();
+                        let mut bytes = vec![];
+                        Frame::Message(&hello(id_a)).write(&mut bytes);
+                        pipe.write_all(&bytes).await.unwrap();
+                        let mut got = vec![0; expected.len()];
+                        tokio::time::timeout(Duration::from_secs(1), async {
+                            pipe.read_exact(&mut got).await.unwrap();
+                            assert_eq!(got, expected);
+                            assert_eq!(pipe.read(&mut [0]).await.unwrap(), 0);
+                        })
+                        .await
+                        .expect("the final bytes and EOF must not wait for LAST_WORDS");
+                    });
+                });
+                let until = Instant::now() + Duration::from_secs(2);
+                let mut sent = false;
+                while !sent || links.count() != 0 {
+                    let left = until.saturating_duration_since(Instant::now());
+                    assert!(!left.is_zero(), "the pump must wake the writer");
+                    links.wait(Some(left), None).unwrap();
+                    links.incoming(core.model(), runner.incoming());
+                    links.hear(false);
+                    while let Some(event) = links.next() {
+                        links.dispatch(&mut core, event).unwrap();
+                        if let Some((&id, _)) = core.model().engine.links().next() {
+                            assert!(!sent);
+                            assert_eq!(links.send(id, payload.clone()), Sent::Yes);
+                            links.end_link(id, b"last".to_vec());
+                            sent = true;
+                        }
+                    }
+                }
+                peer.join().unwrap();
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn a_half_closed_probe_drains_despite_replacement_but_not_revocation() {
+        let (a, b) = (quic_id(), quic_id());
+        let server = Server::bind(loopback_zero(), &b, &[a.public()]).await.unwrap();
+        let dial = Dialer::new(loopback_zero(), &a, b.public(), server.addr(), server.addr()).unwrap();
+        for via in [Transport::Tcp, Transport::Quic] {
+            let (mut client, incoming) = tokio::try_join!(dial.connect(via), async { server.accept().await?.finish().await }).unwrap();
+            let Incoming::Machine(link) = incoming else { panic!() };
+            let auth = AuthSnapshot { global_epoch: 1, peers: Arc::from([(a.public(), 1)]) };
+            let (mut mailbox, input, output) = Mailbox::pair(a.public(), auth.clone());
+            let (revoke, changes) = watch::channel(auth.clone());
+            let mut pump = Box::pin(Pump { link, input, output, waker: None }.run(auth, changes));
+            // Half-close without a hello, but hold the transport open after receiving FIN.
+            let mut control = client.take_control().unwrap();
+            control.shutdown().await.unwrap();
+            assert_eq!(tokio::time::timeout(Duration::from_secs(1), control.read(&mut [0])).await.unwrap().unwrap(), 0);
+            for replaced in [false, true] {
+                if replaced {
+                    mailbox.input.close();
+                }
+                tokio::select! {
+                    biased;
+                    () = &mut pump => panic!("probe drain was cut short (replaced={replaced})"),
+                    () = std::future::ready(()) => {}
+                }
+            }
+            revoke.send_replace(AuthSnapshot { global_epoch: 2, ..Default::default() });
+            tokio::select! {
+                biased;
+                () = &mut pump => {}
+                () = std::future::ready(()) => panic!("revocation must not wait for a drain"),
+            }
+        }
+    }
+
     #[test]
     fn buffered_machine_inputs_are_fenced_at_the_writer_even_before_edge_sync() {
-        use crate::link::Links;
-        use deckhand_core::engine::io::{Event, MessageBus, Sent};
-        use deckhand_protocol::{
-            hello::{Client, Hello, MachineHello, write_hello},
-            message::{ClientMessage, ViewSubscribe, write},
-            version::PROTOCOL,
-            view::{Selector, TheMirror},
-        };
         let (_tmp, mut core, edge, _runner, a, b, id_a, id_b) = setup_edge_with_peers();
         let mut links = Links::new().unwrap();
         let peer = |key, machine| {
@@ -1007,8 +1184,7 @@ mod tests {
             assert_eq!(mailbox.write(&large).unwrap_err().kind(), io::ErrorKind::WouldBlock);
             assert_eq!(rx.try_recv().unwrap().len(), n);
             links.incoming(core.model(), vec![mailbox]);
-            let hello = Hello { protocol: PROTOCOL, client: Client::Machine(MachineHello { machine, name: Line::cleaned("peer") }), run: None, version: None };
-            tx.try_send(Said::Message(write_hello(&hello))).unwrap();
+            tx.try_send(Said::Message(hello(machine))).unwrap();
             assert!(matches!(tx.try_send(Said::Message(vec![])), Err(mpsc::error::TrySendError::Full(_))));
             (tx, rx)
         };

@@ -64,6 +64,9 @@ pub struct Link {
     peer: PublicKey,
     generation: Generation,
     alive: Arc<AtomicBool>,
+    // A graceful FIN can arrive before the consumer reads the final buffered reply.
+    // Dropping or replacing the generation still invalidates those bytes immediately.
+    control_valid: Arc<AtomicBool>,
     driver: JoinHandle<()>,
     monitor: Monitor,
     control: Option<DuplexStream>,
@@ -72,6 +75,7 @@ pub struct Link {
 impl Drop for Link {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Release);
+        self.control_valid.store(false, Ordering::Release);
         self.driver.abort();
         if let Path::Quic(conn) = &self.path {
             conn.close(0u32.into(), b"");
@@ -98,7 +102,7 @@ impl Link {
             Path::Tcp(..) => Transport::Tcp,
         };
         let monitor = Monitor { last, viewer, transport, peer, generation };
-        Self { path, peer, generation, alive, monitor, driver, control: Some(control), _permit: permit }
+        Self { path, peer, generation, alive, control_valid: Arc::new(AtomicBool::new(true)), monitor, driver, control: Some(control), _permit: permit }
     }
     pub fn peer(&self) -> PublicKey {
         self.peer
@@ -120,7 +124,19 @@ impl Link {
     }
     /// Machine hello, commands, replies and keystrokes, using deckhand-protocol frames.
     pub fn take_control(&mut self) -> Option<Pipe> {
-        self.control.take().map(|io| Pipe { io: Box::new(io), alive: self.alive.clone() })
+        self.control.take().map(|io| Pipe { io: Box::new(io), alive: self.control_valid.clone() })
+    }
+    /// The pump owns the deadline. Cancellation drops this Link and aborts the driver.
+    pub(in crate::edge) async fn finish_control(&mut self) {
+        let _ = (&mut self.driver).await;
+    }
+    pub(in crate::edge) async fn wait_peer_closed(&mut self) {
+        match &mut self.path {
+            Path::Quic(conn) => {
+                conn.closed().await;
+            }
+            Path::Tcp(mux, _) => mux.wait_closed().await,
+        }
     }
     pub fn monitor(&self) -> Monitor {
         self.monitor.clone()
@@ -274,14 +290,23 @@ async fn heartbeat(raw: Raw, pump: DuplexStream, last: watch::Sender<(Instant, b
             let n = tokio::select! {
                 _=viewer.changed()=>0,
                 _=sleep(Duration::from_secs(if fast{1}else{15}))=>0,
-                got=send.read(&mut buf)=>match got? {0=>return Ok(()),n=>n},
+                got=send.read(&mut buf)=>match got? {0=>return tx.shutdown().await,n=>n},
             };
             tx.write_u16(if n == 0 && !*viewer.borrow() { u16::MAX } else { n as u16 }).await?;
             tx.write_all(&buf[..n]).await?;
             tx.flush().await?;
         }
     };
-    tokio::select! {result=input=>result,result=output=>result}
+    tokio::pin!(input);
+    tokio::select! {
+        result = &mut input => result,
+        result = output => {
+            result?;
+            // FIN follows all queued slices. Keep the transport alive until the peer
+            // closes its half too; the owner bounds the drain and may revoke it.
+            timeout(HANDSHAKE, input).await?
+        }
+    }
 }
 
 #[cfg(test)]

@@ -134,7 +134,7 @@ fn connect_idle_integration(room: &mut Room, agent: AgentId) -> Someone {
     let hello = Client::Integration(IntegrationHello { token: token.unwrap(), integration });
     let mut link = room.desk.opens(Peer::Program { line: vec![pid], ours: None }, hello).unwrap();
     let now_fact: Fact = serde_json::from_value(serde_json::json!({ "fact": "now", "turn": false, "running": [], "dialogs": [] })).unwrap();
-    room.desk.asks(&mut link, AgentReport { facts: vec![now_fact], conversation: None, began: None, takes_news: None });
+    room.desk.asks(&mut link, AgentReport { facts: vec![now_fact], conversation: None, began: None, delivery_digest: None, takes_news: None });
     drain_all_work(room);
     link
 }

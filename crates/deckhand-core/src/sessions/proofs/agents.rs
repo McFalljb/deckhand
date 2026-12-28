@@ -133,6 +133,11 @@ impl Hand {
             self.desk.works("Looks { folders");
         }
         self.desk.works("Looks { harness");
+        for job in ["GatherGive", "StageGive", "VerifyDelivery"] {
+            if self.desk.is_at_work(job) {
+                self.desk.works(job);
+            }
+        }
     }
     /// The user brings it to the front, and what follows from that is done.
     fn looks_at(&mut self, tab: TabId) {

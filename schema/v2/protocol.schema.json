@@ -1834,7 +1834,7 @@
     },
     "AgentReport": {
       "additionalProperties": false,
-      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one. Of each thing the newest word counts, and a task whose end comes before its\nbeginning is never shown (`activity`).\n`takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness\nthat can't be sent anything. An integration with a link is sent notices, and says it only when a turn begins into which it can\nput a text: what is `quiet` begins no turn itself, and goes along with that one.\n**Over links only the one speaks for an agent that said last how everything is:** its first report begins with `now`. One over\nanother link is refused with `not_now`, and nothing of it counts.\n**A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program\nend. What isn't answered by then is gone with the program.\n\n**For whoever writes an integration:**\n\n1. One hook is one report, and what it saw stands in it in the order in which it happened.\n2. A report is of one conversation, and names it in `conversation` if the harness does. A link that changes it sends first what is\n   left of the one before, in a report of its own. What is of a conversation that is over by then counts for nothing, all of it.\n3. Whoever sees that a conversation begins or goes on says `resumed`, and again in each report until one with it was answered.\n   Its agent starts nobody in it before that.\n4. Say `tasks` only when there is a list, even if empty. A background-only list (Claude's `Stop` or `SubagentStop`)\n   says `background`. If any running entries could not be included, say `cut`: absence does not mean an end.\n5. `turn_ended` without `how` if all that is known is that no turn runs, as after Esc.",
+      "description": "`began`: when the hook that saw it was started, in nanoseconds. A harness runs hooks side by side, so one\ncan come after a later one. Of each thing the newest word counts, and a task whose end comes before its\nbeginning is never shown (`activity`).\n`takes_news`: this hook can show its agent a text. Then what the agent has to be told comes with the answer, for a harness\nthat can't be sent anything. An integration with a link is sent notices, and says it only when a turn begins into which it can\nput a text: what is `quiet` begins no turn itself, and goes along with that one.\n**Over links only the one speaks for an agent that said last how everything is:** its first report begins with `now`. One over\nanother link is refused with `not_now`, and nothing of it counts.\n**A result counts once its report was answered.** So whoever reports waits for that, 2 s at most, before it lets its program\nend. What isn't answered by then is gone with the program.\n\n**For whoever writes an integration:**\n\n1. One hook is one report, and what it saw stands in it in the order in which it happened.\n2. A report is of one conversation, and names it in `conversation` if the harness does. A link that changes it sends first what is\n   left of the one before, in a report of its own. What is of a conversation that is over by then counts for nothing, all of it.\n3. Whoever sees that a conversation begins or goes on says `resumed`, and again in each report until one with it was answered.\n   Its agent starts nobody in it before that.\n4. Say `tasks` only when there is a list, even if empty. A background-only list (Claude's `Stop` or `SubagentStop`)\n   says `background`. If any running entries could not be included, say `cut`: absence does not mean an end.\n5. `turn_ended` without `how` if all that is known is that no turn runs, as after Esc.\n`delivery_digest`: only after this child verified and loaded that exact managed library delivery.",
       "properties": {
         "began": {
           "anyOf": [
@@ -1850,6 +1850,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/ConversationFact"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "delivery_digest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sha256"
             },
             {
               "type": "null"
@@ -11283,6 +11293,16 @@
               "anyOf": [
                 {
                   "$ref": "#/$defs/ConversationFact"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "delivery_digest": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Sha256"
                 },
                 {
                   "type": "null"

@@ -306,7 +306,7 @@ impl Activity {
             _ => json!({ "fact": "task_began", "task": "build", "kind": "command", "title": "build" }),
         };
         let facts = vec![serde_json::from_value(fact).expect("a fact")];
-        let report = AgentReport { facts, conversation: None, began: Serial::new(run.now() * 1_000_000), takes_news: Some(true) };
+        let report = AgentReport { facts, conversation: None, began: Serial::new(run.now() * 1_000_000), delivery_digest: None, takes_news: Some(true) };
         self.asks(run, report, Does::nothing(WHY));
         Some(())
     }
@@ -318,7 +318,7 @@ impl Activity {
         lives(run, pid, program(self.program));
         let kind = if stays { "detached" } else { "command" };
         let fact = json!({ "fact": "task_began", "task": pid.to_string(), "kind": kind, "title": "a command", "pid": pid });
-        let report = AgentReport { facts: vec![serde_json::from_value(fact).expect("a fact")], conversation: None, began: Serial::new(run.now() * 1_000_000), takes_news: None };
+        let report = AgentReport { facts: vec![serde_json::from_value(fact).expect("a fact")], conversation: None, began: Serial::new(run.now() * 1_000_000), delivery_digest: None, takes_news: None };
         run.asks(AGENT, report, Does::nothing(WHY)).because(ErrorCode::NotFound);
         Some(())
     }

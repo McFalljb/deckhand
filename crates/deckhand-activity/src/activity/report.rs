@@ -50,7 +50,7 @@ pub fn screen(cx: &mut Cx<'_>, child: ChildKey, read: impl FnOnce(&Model, AgentI
 
 impl Handle<Activity> for AgentReport {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<ReportReply> {
-        let Self { facts, conversation, began, takes_news } = self;
+        let Self { facts, conversation, began, takes_news, delivery_digest } = self;
         let who = if let Caller::Agent { agent, .. } = cx.caller { cx.model[Activity].agents.get(agent).map(|row| (*agent, row.child())) } else { None };
         // (its token says which program speaks. If another one took its place, it isn't the agent any more)
         let who = who.filter(|(_, child)| cx.child().is_none_or(|speaks| Some(speaks) == *child));
@@ -58,6 +58,13 @@ impl Handle<Activity> for AgentReport {
         agents::may_speak(cx, agent, matches!(facts.first(), Some(Fact::Now(_))))?;
         let all_that_run: Vec<_> = facts.iter().filter_map(|fact| if let Fact::Now(it) = fact { Some(&it.running) } else { None }).flatten().map(|task| task.task.clone()).collect();
         let said = child.map_or(Err(Odd::Over), |child| sees(cx, agent, child, Seen { began, conversation, facts }));
+        // An ordinary hook may have no child identity. A load acknowledgement must
+        // come from this exact running child, in a report accepted in its entirety.
+        if let Some(digest) = delivery_digest {
+            let child = cx.child().filter(|_| said.is_ok()).ok_or_else(|| Refusal::new(ErrorCode::Stale, "This report is not from the current child."))?;
+            let note_loaded = above(cx.model).note_loaded.ok_or_else(|| Refusal::new(ErrorCode::Unsupported, "There is no managed library here."))?;
+            note_loaded(cx, agent, child, digest)?;
+        }
         if let Err(Odd::Before) = said {
             // (whoever speaks is of a conversation that is over: what there is to say is for the one that runs)
             return Ok(ReportReply { title: None, status_line: None, news: None, context: None, tasks: None }.into());

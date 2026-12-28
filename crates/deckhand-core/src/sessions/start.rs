@@ -35,7 +35,9 @@ use super::{
     Change, Closes, Sessions, Side, Viewer,
     again::{self, Later},
     agents::{self, is_atlas, its, tab_of},
-    change, checkout, children, shown,
+    change, checkout, children,
+    delivery::{Agent, AgentLaunch},
+    shown,
 };
 use crate::{
     activity,
@@ -389,12 +391,26 @@ impl Step for Theirs {
     type Came = Saw;
     type Reply = AgentStarted;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Saw, Refusal>) -> Outcome<AgentStarted> {
-        let (Self(start), saw) = (self, came?);
+        let saw = came?;
+        self.0.is_on(cx.model)?;
+        let wish = self.0.agreed(cx)?;
+        self.prepare(cx, &wish, saw)
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
+        self.0.fails(cx, said);
+    }
+}
+impl Unasked for Theirs {}
+impl Agent for Theirs {
+    fn launch(self, cx: &mut Cx<'_>, launch: AgentLaunch) -> Outcome<AgentStarted> {
+        let Self(start) = self;
+        let prepared = launch.prepared();
         start.is_on(cx.model)?;
         let wish = start.agreed(cx)?;
-        let shares = checkout::shares(cx.model, &wish, &saw.works_in);
-        let begun = match start.may(cx, &wish, &saw).and_then(|()| harness::start(cx, &wish, &saw)) {
-            Ok(begun) => begun,
+        let shares = checkout::shares(cx.model, &wish, &launch.saw.works_in);
+        let begun = match start.may(cx, &wish, &launch.saw).and_then(|()| launch.start(cx, &wish, false)) {
+            Ok(begun) => begun.expect("not a restart"),
+            Err(why) if prepared => return Err(why),
             Err(why) => return start.once_more(why)?.for_them(cx),
         };
         start.began(cx, &wish, &begun);
@@ -407,9 +423,6 @@ impl Step for Theirs {
         let warnings = begun.warnings.into_iter().chain(shares).collect();
         cx.wait(on::word(launch::WAIT), Began { start: Start { new: None, prompt: None, ..start }, child: begun.child, warnings })
     }
-    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
-        self.0.fails(cx, said);
-    }
 }
 /// The same where nobody waits. **A row is asked here, in the very unit that ends or starts something:** whether its agent does nothing,
 /// so a turn that began meanwhile wins, and whether whoever wanted it still may.
@@ -419,7 +432,19 @@ impl Step for ByItself {
     type Came = Saw;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Saw, Refusal>) -> Outcome<Done> {
-        let (Self(start), saw) = (self, came?);
+        let saw = came?;
+        self.0.is_on(cx.model)?;
+        let wish = self.0.wish(cx)?;
+        self.prepare(cx, &wish, saw)
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
+        self.0.fails(cx, said);
+    }
+}
+impl Agent for ByItself {
+    fn launch(self, cx: &mut Cx<'_>, launch: AgentLaunch) -> Outcome<Done> {
+        let Self(start) = self;
+        let prepared = launch.prepared();
         start.is_on(cx.model)?;
         let row = start.row(cx.model).cloned();
         if let Some(row) = &row {
@@ -431,8 +456,7 @@ impl Step for ByItself {
             again::may(cx.model, start.agent, row)?;
         }
         let wish = start.wish(cx)?;
-        let ends = start.may(cx, &wish, &saw).and_then(|()| if row.is_some_and(|row| !row.begun) { harness::restarts(cx, &wish, &saw) } else { Ok(None) });
-        let begun = ends.and_then(|ends| if ends.is_none() { harness::start(cx, &wish, &saw).map(Some) } else { Ok(None) });
+        let begun = start.may(cx, &wish, &launch.saw).and_then(|()| launch.start(cx, &wish, row.is_some_and(|row| !row.begun)));
         match begun {
             Ok(Some(begun)) => start.began(cx, &wish, &begun),
             // Its last program ends first. From this unit on the row says so, and `again::due` goes on once that is gone, in whichever core.
@@ -440,12 +464,10 @@ impl Step for ByItself {
                 cx.model[Sessions].later.change(&start.agent).expect("only a row ends one").begun = true;
                 cx.model[Sessions].going.remove(&start.agent);
             }
+            Err(why) if prepared => return Err(why),
             Err(why) => start.once_more(why)?.by_itself(cx)?,
         }
         Ok(Done {}.into())
-    }
-    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
-        self.0.fails(cx, said);
     }
 }
 impl Unasked for ByItself {

@@ -19,7 +19,7 @@ mod extension;
 mod models;
 mod prompts;
 #[cfg(test)]
-mod proofs;
+pub(crate) mod proofs;
 mod report;
 
 use std::{

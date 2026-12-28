@@ -192,10 +192,13 @@ impl Domain for Activity {
     }
 }
 
+pub type NoteLoaded = fn(&mut Cx<'_>, AgentId, deckhand_holder_wire::ChildKey, deckhand_protocol::text::Sha256) -> Result<(), deckhand_protocol::error::Refusal>;
+
 /// Those that stand above this domain and that it asks: whoever has something to tell an agent at its start, in the order in which it is
 /// told it, whoever goes by where in its conversation it is, whoever keeps what an agent asked somebody else, and whoever has the tabs. One
 /// of `engine::above::Above::others`. Whoever puts a core together makes it, and only this domain sees who is in it.
 pub struct AllAbove {
+    note_loaded: Option<NoteLoaded>,
     told_at_start: &'static [&'static dyn AtItsStart],
     follow: &'static [&'static dyn Follows],
     answered: &'static [&'static dyn Answered],
@@ -210,11 +213,15 @@ impl AllAbove {
         answered: &'static [&'static dyn Answered],
         tabs: &'static [&'static dyn Tabs],
     ) -> Self {
-        Self { told_at_start, follow, answered, tabs, hooks: &[], asks: &[] }
+        Self { told_at_start, follow, answered, tabs, hooks: &[], asks: &[], note_loaded: None }
     }
     /// Adapters that have to reconcile what their hooks say with other evidence before it is told.
     pub const fn with_hooks(mut self, hooks: &'static [&'static dyn Hooks]) -> Self {
         self.hooks = hooks;
+        self
+    }
+    pub const fn with_library(mut self, note_loaded: NoteLoaded) -> Self {
+        self.note_loaded = Some(note_loaded);
         self
     }
     pub const fn with_asks(mut self, asks: &'static [&'static dyn AskHandler]) -> Self {

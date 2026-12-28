@@ -757,7 +757,7 @@ fn connect_pi_bridge_as(desk: &mut Desk, agent: AgentId, role: AgentRole, abilit
 }
 
 fn send_fact_calls(desk: &mut Desk, bridge: &mut Someone, fact: Fact) -> Vec<Call> {
-    desk.asks(bridge, AgentReport { facts: vec![fact], conversation: None, began: None, takes_news: None });
+    desk.asks(bridge, AgentReport { facts: vec![fact], conversation: None, began: None, delivery_digest: None, takes_news: None });
     let mut calls = Vec::new();
     let mut saw_ok = false;
     for msg in desk.reads(bridge.link) {
@@ -787,6 +787,7 @@ fn send_conversation(desk: &mut Desk, bridge: &mut Someone, id: &str) {
             facts: vec![],
             conversation: Some(ConversationFact { conversation: ConversationId::named(id).unwrap(), file: None, folder: None, resumed: None, permission_mode: None, position: None }),
             began: None,
+            delivery_digest: None,
             takes_news: None,
         },
     );
@@ -1058,7 +1059,7 @@ fn older_link_is_refused_and_conversation_switch_settles_pending() {
     send_now(&mut desk, &mut new_bridge);
 
     // Older link reporting is rejected with `not_now`.
-    desk.asks(&mut old_bridge, AgentReport { facts: vec![Fact::TurnBegan(TurnBeganFact { prompt: None })], conversation: None, began: None, takes_news: None });
+    desk.asks(&mut old_bridge, AgentReport { facts: vec![Fact::TurnBegan(TurnBeganFact { prompt: None })], conversation: None, began: None, delivery_digest: None, takes_news: None });
     assert!(matches!(desk.heard(&mut old_bridge).as_slice(), [Heard::Refused(ErrorCode::NotNow)]));
 
     // Switching conversation settles an awaiting prompt as Refused.
@@ -1388,7 +1389,7 @@ fn default_managed_pi_install_discovered_and_old_version_gated() {
     assert!(is_version_too_old(found.version), "pi 1.3.9 must be gated as too old before the probe");
 }
 
-fn pi_before_load() -> (Desk, Someone, AgentStart) {
+pub(crate) fn pi_before_load() -> (Desk, Someone, AgentStart) {
     let mut desk = Desk::with_adapters();
     let home = String::from(desk.model().engine.home().unwrap().clone());
     let pi_bin = format!("{home}/.pi/agent/bin/pi");
@@ -1597,7 +1598,10 @@ fn prompt_refusal_and_never_began_fail_waiter_and_notify_parent_owner() {
 
     // Connect parent bridge with takes_news=true so parent receives `NewsItem::Agent` notifications.
     let mut parent_bridge = connect_pi_bridge(&mut desk, parent, vec![IntegrationAbility::Prompt]);
-    desk.asks(&mut parent_bridge, AgentReport { facts: vec![Fact::Now(NowFact { turn: false, running: vec![], dialogs: vec![] })], conversation: None, began: None, takes_news: Some(true) });
+    desk.asks(
+        &mut parent_bridge,
+        AgentReport { facts: vec![Fact::Now(NowFact { turn: false, running: vec![], dialogs: vec![] })], conversation: None, began: None, delivery_digest: None, takes_news: Some(true) },
+    );
     assert_eq!(desk.heard(&mut parent_bridge), vec![Heard::Done]);
 
     let mut child_bridge = connect_pi_bridge_as(&mut desk, child, AgentRole::TabAgent, vec![IntegrationAbility::Prompt]);
@@ -1751,7 +1755,7 @@ fn never_began_timeout_is_fifteen_seconds_and_waits_for_blockers() {
         Fact::TurnBegan(TurnBeganFact { prompt: None }),
         Fact::TurnEnded(TurnEndedFact { how: Some(TurnEnd::Finished), message: None, result: None }),
     ];
-    desk.asks(&mut bridge, AgentReport { facts, conversation: None, began: None, takes_news: None });
+    desk.asks(&mut bridge, AgentReport { facts, conversation: None, began: None, delivery_digest: None, takes_news: None });
     assert_eq!(desk.heard(&mut bridge), vec![Heard::Done]);
     assert_eq!(prompt_state(desk.model(), agent).awaiting_start, None);
     assert_eq!(prompt_state(desk.model(), agent).outcomes, vec![(1, d1, PromptOutcome::NeverBegan), (2, d2, PromptOutcome::Ran)]);

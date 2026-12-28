@@ -261,6 +261,11 @@ pub fn changed(cx: &mut Cx<'_>, folders: &[Place]) {
 
 // ---- what others ask
 
+/// A listed project can supply its own tools even before the user chooses Main.
+pub(crate) fn managed(model: &Model, project: Option<ProjectId>, harness: &HarnessId) -> bool {
+    list::supported_harness(harness).is_ok() && model[Library].folders.get(&()).is_some_and(|roots| project.is_some() || roots.skills.is_some() || roots.instructions.is_some())
+}
+
 /// Has read what a start in this project goes by, unless somebody is at it already.
 pub fn needs(cx: &mut Cx<'_>, project: Option<ProjectId>) {
     let roots = for_a_start(cx.model, project).unwrap_or_else(|| vec![Root::Instructions]);

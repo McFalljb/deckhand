@@ -241,7 +241,7 @@ impl Reader {
         let link = self.team.links.get_mut(&1).unwrap();
         let began = self.hooks.then(|| Serial::new(self.ms * 1_000_000).unwrap());
         // (each hook here can show its agent a text)
-        let report = AgentReport { facts, conversation: None, began, takes_news: self.hooks.then_some(true) };
+        let report = AgentReport { facts, conversation: None, began, delivery_digest: None, takes_news: self.hooks.then_some(true) };
         self.reports.push(self.team.desk.asks(link, report));
     }
     /// An integration says it first over each link. Of one with hooks the last one is asked for again.

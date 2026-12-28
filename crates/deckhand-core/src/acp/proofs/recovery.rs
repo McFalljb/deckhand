@@ -295,7 +295,10 @@ fn agent_interrupt_cancels_acp_forwards_to_integration_and_refuses_terminal_agen
     };
     let mut int_link = rig.desk.opens(Peer::Program { line: vec![program(501)], ours: None }, HelloClient::Integration(hello)).unwrap();
     // Integration announces `Now` so the core binds its link and `IntegrationAbility::Interrupt`.
-    rig.desk.asks(&mut int_link, AgentReport { facts: vec![Fact::Now(NowFact { turn: true, running: vec![], dialogs: vec![] })], conversation: None, began: None, takes_news: None });
+    rig.desk.asks(
+        &mut int_link,
+        AgentReport { facts: vec![Fact::Now(NowFact { turn: true, running: vec![], dialogs: vec![] })], conversation: None, began: None, delivery_digest: None, takes_news: None },
+    );
     assert_eq!(rig.desk.answer(&mut int_link), Heard::Done);
 
     rig.desk.asks(&mut window, AgentInterrupt { agent: AgentRef::Agent(int_agent) });

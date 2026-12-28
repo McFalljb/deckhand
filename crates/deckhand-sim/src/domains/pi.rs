@@ -182,7 +182,10 @@ impl Lane for Pi {
         if self.bridge.is_none() {
             self.connects(run, &mut Dice(0));
         }
-        self.send_report(run, AgentReport { facts: vec![Fact::Now(NowFact { turn: false, running: vec![], dialogs: vec![] })], conversation: None, began: None, takes_news: None });
+        self.send_report(
+            run,
+            AgentReport { facts: vec![Fact::Now(NowFact { turn: false, running: vec![], dialogs: vec![] })], conversation: None, began: None, delivery_digest: None, takes_news: None },
+        );
         self.bg_task = false;
         // One refusal or expiry can release another parked prompt. No new obligations are issued here.
         for _ in 0..=self.outstanding.len() + self.open_calls.len() {
@@ -432,7 +435,10 @@ impl Pi {
         if activity::link(run.desk.model(), pi_agent()) == Some(link) {
             return None;
         }
-        self.send_report(run, AgentReport { facts: vec![Fact::Now(NowFact { turn: false, running: vec![], dialogs: vec![] })], conversation: None, began: None, takes_news: None })
+        self.send_report(
+            run,
+            AgentReport { facts: vec![Fact::Now(NowFact { turn: false, running: vec![], dialogs: vec![] })], conversation: None, began: None, delivery_digest: None, takes_news: None },
+        )
     }
 
     fn park(&mut self, run: &mut Run, text: &str) -> Did {
@@ -494,7 +500,7 @@ impl Pi {
             return None;
         }
         let fact = if dice.below(2) == 0 { Fact::TurnBegan(TurnBeganFact { prompt: None }) } else { Fact::TurnEnded(TurnEndedFact { how: Some(TurnEnd::Finished), message: None, result: None }) };
-        self.send_report(run, AgentReport { facts: vec![fact], conversation: None, began: None, takes_news: None })
+        self.send_report(run, AgentReport { facts: vec![fact], conversation: None, began: None, delivery_digest: None, takes_news: None })
     }
 
     fn bg_task(&mut self, run: &mut Run, _: &mut Dice) -> Did {
@@ -522,7 +528,7 @@ impl Pi {
             self.bg_task = false;
             Fact::TaskEnded(TaskEndedFact { task: Line::new("sim_bg").unwrap(), exit: None, failed: None, stopped: None, message: None, result: None, output: None, warnings: None, file: None })
         };
-        self.send_report(run, AgentReport { facts: vec![fact], conversation: None, began: None, takes_news: None })
+        self.send_report(run, AgentReport { facts: vec![fact], conversation: None, began: None, delivery_digest: None, takes_news: None })
     }
 
     fn switches_conv(&mut self, run: &mut Run, _: &mut Dice) -> Did {
@@ -538,6 +544,7 @@ impl Pi {
                 facts: vec![],
                 conversation: Some(ConversationFact { conversation: cid, file: None, folder: None, resumed: None, permission_mode: None, position: None }),
                 began: None,
+                delivery_digest: None,
                 takes_news: None,
             },
         )

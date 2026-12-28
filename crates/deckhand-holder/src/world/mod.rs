@@ -21,6 +21,7 @@ mod links;
 mod log;
 #[cfg(target_os = "macos")]
 mod responsible;
+mod service_log;
 mod start;
 mod upgrade;
 
@@ -31,6 +32,7 @@ pub(crate) use hold::settle;
 pub(crate) use log::Log;
 #[cfg(target_os = "macos")]
 pub(crate) use responsible::begin_again;
+pub(crate) use service_log::write_log;
 
 use std::collections::BTreeMap;
 use std::fmt::Arguments;
@@ -76,11 +78,13 @@ pub(crate) struct World {
     log: Log,
     /// Has news when the system wants this process to end.
     stop: wake::Wakes,
+    child: wake::Wakes,
 }
 
 impl World {
     fn new(run_dir: &str, data_dir: &str, socket: &Path, [listener, own_lock]: [OwnedFd; 2], log: Log, given: Given) -> io::Result<Self> {
-        Ok(Self { run_dir: run_dir.into(), data_dir: data_dir.into(), links: Links::new(listener, socket, own_lock)?, kids: Kids::new()?, given, log, stop: hold::told_to_stop()? })
+        let (stop, child) = hold::signals()?;
+        Ok(Self { run_dir: run_dir.into(), data_dir: data_dir.into(), links: Links::new(listener, socket, own_lock)?, kids: Kids::new()?, given, log, stop, child })
     }
 
     /// With all that another holder had. `ours`: in this very process, so it is the children's parent.
@@ -113,6 +117,7 @@ impl World {
     fn wait(&mut self, wants: &[Readiness], until: Option<Moment>) -> Option<Vec<Readiness>> {
         let mut ready = vec![];
         let mut by = vec![poll::Want { name: None, fd: self.stop.as_fd(), read: true, write: false }];
+        by.push(poll::Want { name: Some(Source::Ends), fd: self.child.as_fd(), read: true, write: false });
         let mut by_end = vec![];
         for want in wants {
             let fd = match want.source {
@@ -136,8 +141,12 @@ impl World {
                 None => ready.push(*want), // it isn't there, and the call says so
             }
         }
+        // Probe before sleeping, after the last turn reaped tracked children. A single SIGCHLD
+        // may also have covered a writer that the system couldn't see past one of those children.
+        self.child.clear();
+        let more = self.kids.reap_strays(&mut self.log);
         let left = until.map(|until| until.since(self.now()));
-        let most = [left, self.kids.look_after(), (!ready.is_empty()).then_some(Duration::ZERO)].into_iter().flatten().min();
+        let most = [left, self.kids.look_after(), (more || !ready.is_empty()).then_some(Duration::ZERO)].into_iter().flatten().min();
         let waited = poll::wait(&by, most);
         let mut stopped = false;
         match waited {
@@ -155,7 +164,6 @@ impl World {
                 std::thread::sleep(Duration::from_millis(100)); // nothing would be gained by trying it all the time
             }
         }
-        self.kids.reap_strays();
         match self.kids.look() {
             Ok(true) => ready.push(Readiness { source: Source::Ends, read: true, write: false }),
             Ok(false) => {}
@@ -238,7 +246,7 @@ impl LinksIo for World {
 
 impl Children for World {
     fn start(&mut self, key: ChildKey, launch: &Launch) {
-        if let Err(e) = self.kids.start(key, launch, self.given) {
+        if let Err(e) = self.kids.start(key, launch, self.given, &self.run_dir, &self.data_dir) {
             self.log.say(format_args!("child {}: {e}", key.get()));
         }
     }

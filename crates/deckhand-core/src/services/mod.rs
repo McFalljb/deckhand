@@ -7,6 +7,7 @@
 
 mod approve;
 mod health;
+mod logs;
 mod owns;
 #[cfg(test)]
 mod proofs;
@@ -122,7 +123,4 @@ pub fn in_attention(see: &See<'_>, into: &mut AttentionView) {
     approve::in_attention(see, into);
 }
 
-stubs! {
-    Services;
-    automation: ServiceLogs;
-}
+stubs! {}

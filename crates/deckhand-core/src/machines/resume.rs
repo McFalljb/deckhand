@@ -20,7 +20,7 @@ use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     command::{
         Command, CommandName, Replied,
-        desk::{NoAnswer, RequestOutcome, RequestOutcomeReply},
+        desk::{AnsweredRequest, NoAnswer, RequestOutcome, RequestOutcomeReply},
     },
     error::{ErrorCode, Refusal},
     hello::{Again, Welcome},
@@ -65,6 +65,25 @@ pub enum Coverage {
 pub enum TerminalOutcome {
     Final(Final),
     Reconciled(RequestOutcomeReply),
+}
+
+impl TerminalOutcome {
+    // The live link still owes the window the answer once the view arrives. A restarted hub
+    // may remember that the request ended, never the contents of a private reply.
+    fn for_journal(&self, command: CommandName) -> Self {
+        if !crate::engine::reply_is_secret(command) {
+            return self.clone();
+        }
+        match self {
+            Self::Final(Final::Ok(_)) | Self::Reconciled(RequestOutcomeReply::Done(_)) => {
+                let answer = Box::new(Replied::Untold(command.as_str().into()));
+                Self::Reconciled(RequestOutcomeReply::Done(AnsweredRequest { answer }))
+            }
+            Self::Final(Final::Refused(no)) => Self::Final(no.refusal.only_code().into()),
+            Self::Reconciled(RequestOutcomeReply::Refused(no)) => Self::Final(no.refusal.only_code().into()),
+            Self::Reconciled(RequestOutcomeReply::Unknown(_) | RequestOutcomeReply::NotRun(_) | RequestOutcomeReply::Running(_)) => self.clone(),
+        }
+    }
 }
 
 /// Non-terminal progress update held inside an open [`Slot`] until covered by the mirrored view.
@@ -230,7 +249,7 @@ impl RequestResume {
             let state = match item.terminal {
                 Some(terminal) => {
                     let order = resume.take_order();
-                    SlotState::HeldTerminal { terminal, coverage: Coverage::NextWhole, order }
+                    SlotState::HeldTerminal { terminal: terminal.for_journal(item.command), coverage: Coverage::NextWhole, order }
                 }
                 None => SlotState::Open { phase: OpenPhase::Uncertain, probe: None, progress: None },
             };
@@ -259,7 +278,7 @@ impl RequestResume {
                 id,
                 command: slot.command,
                 terminal: match &slot.state {
-                    SlotState::HeldTerminal { terminal, .. } => Some(terminal.clone()),
+                    SlotState::HeldTerminal { terminal, .. } => Some(terminal.for_journal(slot.command)),
                     SlotState::Open { .. } => None,
                 },
             })

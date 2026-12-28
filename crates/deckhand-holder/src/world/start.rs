@@ -29,6 +29,7 @@ use rustix::io::Errno;
 use rustix::process::{Pid, Resource, Rlimit, getrlimit};
 
 use super::given::Given;
+use super::service_log;
 
 /// The longest thing it says: ABOUT, whether the file is known, and its device and number.
 pub(super) const WORDS_MOST: usize = 24;
@@ -76,10 +77,10 @@ pub(super) struct Streams {
     pub errors: Option<OwnedFd>,
 }
 
-/// An error is the system's: no descriptor or process is left, or there was a second thread, which would be our mistake.
-pub(super) fn begin(key: ChildKey, launch: &Launch, given: Given) -> io::Result<Begun> {
+/// On an error, dropping the plan also closes the pipe to any writer waiting for the go-ahead.
+pub(super) fn begin(key: ChildKey, launch: &Launch, given: Given, run_dir: &str, data_dir: &str) -> io::Result<Begun> {
     let (words, its_words) = fd::pipe()?;
-    let (streams, connection) = connect(&launch.role)?;
+    let (streams, connection) = connect(&launch.role, key, run_dir, data_dir)?;
     let (gate, birth) = if let Role::ReceiptedService(_, a) = &launch.role {
         let (read, write) = fd::pipe()?;
         fd::may_wait(&read)?;
@@ -122,8 +123,12 @@ enum Connection {
 
 struct Files {
     null: OwnedFd,
-    log: CString,
+    pipe: service_log::Pipe,
     lock: CString,
+    lines: Lines,
+}
+
+struct Lines {
     /// What may be said in the log, each with room for a number and what follows it: no memory is asked for after the fork.
     started: Vec<u8>,
     spec: String,
@@ -131,7 +136,18 @@ struct Files {
     failed: Vec<u8>,
 }
 
-impl Files {
+impl Lines {
+    fn new(spec: &str) -> Self {
+        let spec = format!(", spec {spec}…\n");
+        let line = |text: &str| {
+            let mut line = Vec::with_capacity(text.len() + DIGITS_MOST + spec.len());
+            line.extend_from_slice(text.as_bytes());
+            line
+        };
+        let (started, no_lock, failed) = (line("— started pid "), line("— could not take its run lock: error "), line("— could not start its program: error "));
+        Self { started, spec, no_lock, failed }
+    }
+
     /// Its first line. Asked for once.
     fn start_line(&mut self, pid: u32) -> &[u8] {
         push_number(&mut self.started, pid);
@@ -140,7 +156,7 @@ impl Files {
     }
 }
 
-fn connect(role: &Role) -> io::Result<(Streams, Connection)> {
+fn connect(role: &Role, key: ChildKey, run_dir: &str, data_dir: &str) -> io::Result<(Streams, Connection)> {
     Ok(match role {
         Role::Terminal(its) => {
             let pty = pty::open(size(*its))?;
@@ -157,14 +173,8 @@ fn connect(role: &Role) -> io::Result<(Streams, Connection)> {
         }
         Role::Service(Service { log, run_lock, spec }) | Role::ReceiptedService(Service { log, run_lock, spec }, _) => {
             let null = rustix::fs::open(c"/dev/null", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())?;
-            let spec = format!(", spec {spec}…\n");
-            let line = |text: &str| {
-                let mut line = Vec::with_capacity(text.len() + DIGITS_MOST + spec.len());
-                line.extend_from_slice(text.as_bytes());
-                line
-            };
-            let (started, no_lock, failed) = (line("— started pid "), line("— could not take its run lock: error "), line("— could not start its program: error "));
-            (Streams::default(), Connection::Service(Files { null, log: text(log)?, lock: text(run_lock)?, started, spec, no_lock, failed }))
+            let pipe = service_log::start(log, key, run_dir, data_dir)?;
+            (Streams::default(), Connection::Service(Files { null, pipe, lock: text(run_lock)?, lines: Lines::new(spec) }))
         }
     })
 }
@@ -261,6 +271,7 @@ fn become_it(plan: &mut Plan, words: BorrowedFd<'_>) -> Result<Infallible, (Step
     let at = |step| move |error| (step, error);
     let prepare = |error: io::Error| (Step::Prepare, Errno::from_io_error(&error).unwrap_or(Errno::IO));
     process::reset_signals();
+    let mut ready = -1;
     match &plan.connection {
         Connection::Terminal(theirs) => pty::take(theirs).map_err(prepare)?,
         Connection::Pipes([input, output, errors]) => {
@@ -272,11 +283,15 @@ fn become_it(plan: &mut Plan, words: BorrowedFd<'_>) -> Result<Infallible, (Step
         Connection::Service(files) => {
             rustix::process::setsid().map_err(at(Step::Prepare))?;
             rustix::stdio::dup2_stdin(&files.null).map_err(at(Step::Prepare))?;
+            rustix::stdio::dup2_stdout(&files.pipe.output).map_err(at(Step::Log))?;
+            rustix::stdio::dup2_stderr(&files.pipe.output).map_err(at(Step::Log))?;
+            ready = files.pipe.ready.as_raw_fd();
+            process::ignore_broken_pipes(); // a dead writer must refuse the start, not kill us mid-report
         }
     }
     // SAFETY: what owns them is in the plan, which is never dropped, and in the holder's frames, to which this copy never
     // returns.
-    unsafe { fd::close_all_but(&[words.as_raw_fd(), plan.gate.as_ref().map_or(-1, |gate| gate.read.as_raw_fd())]) };
+    unsafe { fd::close_all_but(&[words.as_raw_fd(), ready, plan.gate.as_ref().map_or(-1, |gate| gate.read.as_raw_fd())]) };
     if let Connection::Service(files) = &mut plan.connection {
         open_files(files, plan.gate.take())?;
         raise_files();
@@ -288,7 +303,11 @@ fn become_it(plan: &mut Plan, words: BorrowedFd<'_>) -> Result<Infallible, (Step
         rustix::process::chdir(folder.as_c_str()).map_err(at(Step::Folder))?;
     }
     if let Connection::Service(files) = &mut plan.connection {
-        let _ = rustix::io::write(rustix::stdio::stdout(), files.start_line(std::process::id()));
+        let line = files.lines.start_line(std::process::id());
+        if rustix::io::write(rustix::stdio::stdout(), line).map_err(at(Step::Log))? != line.len() {
+            return Err((Step::Log, Errno::IO));
+        }
+        process::reset_signals();
     }
     // SAFETY: the plan's own string, which is there as long as the plan is.
     say_about(words, unsafe { CStr::from_ptr(plan.argv.pointers[0]) });
@@ -296,7 +315,8 @@ fn become_it(plan: &mut Plan, words: BorrowedFd<'_>) -> Result<Infallible, (Step
     unsafe { libc::execve(plan.argv.pointers[0], plan.argv.pointers.as_ptr(), plan.env.pointers.as_ptr()) };
     let error = Errno::from_io_error(&io::Error::last_os_error()).unwrap_or(Errno::IO);
     if let Connection::Service(files) = &mut plan.connection {
-        say_in_log(&mut files.failed, error);
+        process::ignore_broken_pipes();
+        say_in_log(&mut files.lines.failed, error);
     }
     Err((Step::Program, error))
 }
@@ -313,6 +333,9 @@ fn birth(read: OwnedFd) -> Result<u64, Errno> {
 /// Its output goes to the log, and it has the lock for as long as it or anything it starts lives. If it can't have it, the log
 /// says why.
 fn open_files(files: &mut Files, gate: Option<Gate>) -> Result<(), (Step, Errno)> {
+    let no_log = |error| (Step::Log, error);
+    // The pipe may have been assigned either service lock slot. Move its reader before publishing.
+    let ready = rustix::io::fcntl_dupfd_cloexec(&files.pipe.ready, WITNESS_FD + 1).map_err(no_log)?;
     let new = Mode::RUSR | Mode::WUSR;
     // through no link: whoever can put one there could have anything overwritten
     let flags = OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NOCTTY | OFlags::CLOEXEC;
@@ -329,18 +352,29 @@ fn open_files(files: &mut Files, gate: Option<Gate>) -> Result<(), (Step, Errno)
     } else {
         None
     };
-    let no_log = |error| (Step::Log, error);
-    let log = ManuallyDrop::new(rustix::fs::open(files.log.as_c_str(), OFlags::WRONLY | OFlags::APPEND | flags, new).map_err(no_log)?);
-    rustix::stdio::dup2_stdout(&*log).map_err(no_log)?;
-    rustix::stdio::dup2_stderr(&*log).map_err(no_log)?;
-    run.map_or_else(open_run, Ok).and_then(take_lock).map_err(|error| {
-        if error == Errno::WOULDBLOCK {
-            let _ = rustix::io::write(rustix::stdio::stdout(), "— already running: another one of this service has its run lock\n".as_bytes());
-        } else {
-            say_in_log(&mut files.no_lock, error);
+    // Only a lock winner may migrate oversized output: a refused start must never
+    // rename the file an existing service still writes to.
+    let locked = run.map_or_else(open_run, Ok).and_then(take_lock);
+    let go = [u8::from(locked.is_ok())];
+    let mut bytes = [0; 4];
+    let reply = rustix::io::write(rustix::stdio::stdout(), &go).and_then(|_| rustix::io::read(ready, &mut bytes));
+    let writer = match reply {
+        Ok(4) if bytes == [0; 4] => Ok(()),
+        Ok(4) => Err(Errno::from_raw_os_error(i32::from_ne_bytes(bytes))),
+        Ok(_) => Err(Errno::IO),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = locked {
+        if writer.is_ok() {
+            if error == Errno::WOULDBLOCK {
+                let _ = rustix::io::write(rustix::stdio::stdout(), "— already running: another one of this service has its run lock\n".as_bytes());
+            } else {
+                say_in_log(&mut files.lines.no_lock, error);
+            }
         }
-        (Step::Lock, error)
-    })
+        return Err((Step::Lock, error));
+    }
+    writer.map_err(no_log)
 }
 
 fn take_lock(lock: OwnedFd) -> Result<(), Errno> {
@@ -420,8 +454,7 @@ mod tests {
     #[test]
     fn a_service_has_room_for_all_that_it_says() {
         for spec in [String::new(), "a".repeat(64), "a".repeat(1000)] {
-            let (_, connection) = connect(&Role::Service(Service { log: "/l".into(), run_lock: "/r".into(), spec: spec.clone() })).unwrap();
-            let Connection::Service(mut files) = connection else { unreachable!() };
+            let mut files = Lines::new(&spec);
             let before = files.started.as_ptr();
             let line = files.start_line(u32::MAX);
             assert_eq!((str::from_utf8(line).unwrap(), line.as_ptr()), (&*format!("— started pid {}, spec {spec}…\n", u32::MAX), before));

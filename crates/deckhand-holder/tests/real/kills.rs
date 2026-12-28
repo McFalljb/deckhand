@@ -195,9 +195,10 @@ fn one_that_is_tried_and_hangs_has_no_lock() {
 fn the_new_one_is_killed_while_it_is_tried() {
     let mut it = Scene::new("dry waits before it takes");
     it.at("begin");
-    let tried: Vec<i32> = it.rig.children().into_iter().filter(|pid| it.pids.iter().all(|(_, known)| known != pid)).collect();
-    assert_eq!(tried.len(), 1);
-    kill(tried[0], libc::SIGKILL);
+    // Its own marker names the dry run, not the independent service writer.
+    let tried = it.rig.read("data/at-begin").split_once(' ').unwrap().0.parse().unwrap();
+    assert!(it.rig.children().contains(&tried));
+    kill(tried, libc::SIGKILL);
     let (code, _) = it.core.refusal();
     assert_eq!(code, deckhand_holder_wire::message::Code::Upgrade);
     it.go_on();

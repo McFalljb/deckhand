@@ -106,7 +106,7 @@ fn failed(why: &str) -> ExitCode {
 }
 
 /// Whatever it was started by: nothing of that is left in how this process works. The system's word to end waits until
-/// [`told_to_stop`] can hear it: it may have been said to the older holder, whose place this program took.
+/// [`signals`] can hear it: it may have been said to the older holder, whose place this program took.
 pub(crate) fn settle() -> Given {
     process::reset_signals_but(&[libc::SIGTERM]); // a child would inherit what is ignored
     process::ignore_broken_pipes();
@@ -140,22 +140,28 @@ fn serve(mut world: World, origin: Origin) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Is woken when the system wants this process to end: at a logout, or by `launchctl`. A keeper asks for one of its own.
-pub(super) fn told_to_stop() -> io::Result<Wakes> {
+/// A service writer can end with no other traffic to wake the holder. Its end must not
+/// wait for a core to reconnect. Keep that wake separate from the request to shut down.
+pub(super) fn signals() -> io::Result<(Wakes, Wakes)> {
     static STOP: AtomicPtr<Waker> = AtomicPtr::new(std::ptr::null_mut());
-    extern "C" fn told(_: libc::c_int) {
+    static CHILD: AtomicPtr<Waker> = AtomicPtr::new(std::ptr::null_mut());
+    extern "C" fn told(signal: libc::c_int) {
+        let target = if signal == libc::SIGTERM { &STOP } else { &CHILD };
         // SAFETY: it points to a waker that is never freed, or to nothing. `wake` is one system call, which may be made here.
-        if let Some(waker) = unsafe { STOP.load(Ordering::Relaxed).as_ref() } {
+        if let Some(waker) = unsafe { target.load(Ordering::Relaxed).as_ref() } {
             waker.wake();
         }
     }
-    let (waker, wakes) = wake::pair()?;
-    STOP.store(Box::into_raw(Box::new(waker)), Ordering::Relaxed);
-    let told: extern "C" fn(libc::c_int) = told;
-    // SAFETY: the handler only does what a handler may.
-    unsafe { libc::signal(libc::SIGTERM, told as libc::sighandler_t) };
-    process::let_through(libc::SIGTERM);
-    Ok(wakes)
+    let listen = |signal, target: &AtomicPtr<Waker>| -> io::Result<Wakes> {
+        let (waker, wakes) = wake::pair()?;
+        target.store(Box::into_raw(Box::new(waker)), Ordering::Relaxed);
+        let told: extern "C" fn(libc::c_int) = told;
+        // SAFETY: the handler only does what a handler may.
+        unsafe { libc::signal(signal, told as libc::sighandler_t) };
+        process::let_through(signal);
+        Ok(wakes)
+    };
+    Ok((listen(libc::SIGTERM, &STOP)?, listen(libc::SIGCHLD, &CHILD)?))
 }
 
 impl World {

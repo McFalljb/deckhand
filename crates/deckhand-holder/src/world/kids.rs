@@ -69,8 +69,8 @@ impl Kids {
     }
 
     /// Never fails: what went wrong is what [`Self::started`] says. The answer is for the log.
-    pub fn start(&mut self, key: ChildKey, launch: &Launch, given: Given) -> io::Result<()> {
-        let begun = start::begin(key, launch, given);
+    pub fn start(&mut self, key: ChildKey, launch: &Launch, given: Given, run_dir: &str, data_dir: &str) -> io::Result<()> {
+        let begun = start::begin(key, launch, given, run_dir, data_dir);
         let (kid, told) = match begun {
             Ok(begun) => {
                 let born = begun.born;
@@ -134,16 +134,23 @@ impl Kids {
     pub fn look(&mut self) -> io::Result<bool> {
         self.ended.look()
     }
-    /// Processes that this one didn't start as children of the holder's and that the system made its own: a keeper that ended
-    /// late, or in a container everybody whose parent has ended. Nobody else can let them go.
-    pub fn reap_strays(&self) {
+    /// Service writers, a keeper that ended late, or adopted orphans in a container. They
+    /// aren't session children, and none needs a signal or a descriptor kept over upgrades.
+    /// `true`: the budget ran out, so poll once without sleeping.
+    pub fn reap_strays(&self, log: &mut super::log::Log) -> bool {
         for _ in 0..64 {
-            let Some(stray) = process::unreaped() else { return };
+            let Some(stray) = process::unreaped() else { return false };
             let is_ours = self.all.values().any(|kid| !kid.gone && kid.process == Some(stray));
-            if is_ours || process::reap(stray).is_err() {
-                return; // it is told soon, and others are looked for after it
+            if is_ours {
+                return false; // it is told soon, and others are looked for after it
+            }
+            let Ok(Some(exit)) = process::reap(stray) else { return false };
+            if exit.signal.is_some() || exit.code != Some(0) {
+                // Even after exec, when there is no record of which helper this was.
+                log.say(format_args!("helper or orphan {} ended unexpectedly ({exit:?}); if a service log writer, buffered output may be lost", stray.as_raw_nonzero()));
             }
         }
+        true
     }
     pub fn may_have_ended(&self, key: ChildKey) -> bool {
         self.ended.is_asked_about(key)

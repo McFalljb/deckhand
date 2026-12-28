@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use deckhand_holder_wire::{
     ChildKey, Instance, Moment,
-    launch::{Attempt, Kind, Role, SERVICE_RECEIPT_REVISION, Service as HolderService},
+    launch::{Attempt, Kind, Role, SERVICE_LOG_WRITER_REVISION, SERVICE_RECEIPT_REVISION, Service as HolderService},
     record::ChildRecord,
 };
 use deckhand_protocol::{
@@ -2705,7 +2705,7 @@ pub(crate) fn next(model: &Model, now: Now) -> Option<Moment> {
     for (_, &at) in model[Services].deleting_drain.iter() {
         earliest = Some(earliest.map_or(at, |cur| cur.min(at)));
     }
-    let holder_up = supports_receipts(model);
+    let holder_up = can_start_services(model);
     let env_ready = env_is_ready(model);
     let shutting_down = model[Services].stop_all_deadline.get(&()).is_some();
     for (_, rt) in model[Services].runtime.iter() {
@@ -2750,7 +2750,7 @@ pub(crate) fn due(cx: &mut Cx<'_>) {
         cx.tell(News::AllStopped);
     }
     let ids: Vec<ServiceId> = cx.model[Services].runtime.iter().map(|(id, _)| id.clone()).collect();
-    let holder_up = supports_receipts(cx.model);
+    let holder_up = can_start_services(cx.model);
     let env_ready = env_is_ready(cx.model);
     let shutting_down = cx.model[Services].stop_all_deadline.get(&()).is_some();
     for id in ids {
@@ -3716,7 +3716,7 @@ impl Step for AfterPreSpawn {
                 let _ = dispatch_event(cx, &self.service, Event::SpawnFailed { matches: true, generation: self.generation });
             }
             PreSpawn::Ready(attempt) => {
-                if !supports_receipts(cx.model) {
+                if !can_start_services(cx.model) {
                     let _ = dispatch_event(cx, &self.service, Event::HolderAway);
                     discard_unused(cx, attempt);
                     return Ok(Done {}.into());
@@ -3926,12 +3926,13 @@ fn ms_to_moment(ms: u64) -> Moment {
     Moment(ms.saturating_mul(1_000_000))
 }
 
-fn supports_receipts(model: &Model) -> bool {
-    model[Terminals].holder_revision().is_some_and(|revision| revision >= SERVICE_RECEIPT_REVISION)
+fn can_start_services(model: &Model) -> bool {
+    const _: () = assert!(SERVICE_LOG_WRITER_REVISION >= SERVICE_RECEIPT_REVISION);
+    model[Terminals].holder_revision().is_some_and(|revision| revision >= SERVICE_LOG_WRITER_REVISION)
 }
 
 fn current_facts(cx: &Cx<'_>) -> Facts {
-    let holder = if supports_receipts(cx.model) { HolderState::Attached } else { HolderState::None };
+    let holder = if can_start_services(cx.model) { HolderState::Attached } else { HolderState::None };
     Facts { now: now_ms(cx.now().mono), holder, env_ready: env_is_ready(cx.model) }
 }
 

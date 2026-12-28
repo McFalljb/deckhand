@@ -23,6 +23,7 @@ fn main() -> ExitCode {
                 world::hold::begin(run_dir, data_dir)
             }
         },
+        Some(Wish::WriteLog { key, run_dir, data_dir, log }) => world::write_log(key, run_dir, data_dir, log),
         Some(Wish::Check(about)) => world::check_for_a_holder(about).unwrap_or_else(usage),
         #[cfg(target_os = "macos")]
         Some(Wish::Relaunch(it)) => relaunch::relaunch(&it),

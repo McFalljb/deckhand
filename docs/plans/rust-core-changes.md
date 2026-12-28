@@ -4,8 +4,10 @@ One line for each change: what, why, where. The newest at the bottom of its list
 resolved decision (§8) that proved impossible.
 
 ## Invariants and decisions that could not be kept as written
-None. One was changed with the user's yes:
+None. These changes were approved by the user:
 - **D11, 2026-12-26, twice on that day, both times by the user:** first Deckhand's core got to start every agent in the background itself, in place of the `pi-subagents` fork: the core needs that way in any case, for children of Claude Code and Codex agents. Then: Deckhand has sub-agents of its own, whole, with rails that the core holds; the package is neither forked nor shipped. All it can do moves but ten things, which §2.3 names. The price: about 4,500 lines with tests (an estimate), and a program for each child, as background children of the package have today. The package can be chosen until Deckhand's own have passed real runs.
+
+- **§3.11, 2026-12-28:** Pipe service output to a dedicated writer so rotating three 10 MiB files cannot truncate concurrent appends. This trades regular-file output for backpressure and possible broken pipes on writer failure. *(W4-F, holder)*
 
 ## For the user's review
 - **Image route of #633:** built as the plan describes, without waiting for a yes (the user's order of 2026-12-22). *(Wave 1 and 3)*

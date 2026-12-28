@@ -53,7 +53,7 @@ pub(crate) fn answer(args: &[String]) -> Option<ExitCode> {
 }
 
 /// This very program. On Linux that finds it even if its file was replaced or removed since.
-fn own_program() -> PathBuf {
+pub(super) fn own_program() -> PathBuf {
     if cfg!(target_os = "linux") { "/proc/self/exe".into() } else { std::env::current_exe().unwrap_or_default() }
 }
 

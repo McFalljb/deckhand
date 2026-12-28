@@ -1,5 +1,7 @@
 //! What `deckhand-core` is asked for. Everything is said by name, once, and nothing is guessed.
 
+use deckhand_holder_wire::ChildKey;
+
 /// Of these only the first is for a launcher and the last for an updater; the holder asks itself for the others, and an
 /// older holder asks a newer one to resume (`deckhand_holder_wire::handoff::Taker`).
 pub(crate) const USAGE: &str = "usage: deckhand-core hold --run DIR --data DIR
@@ -17,6 +19,12 @@ pub(crate) enum Wish<'a> {
         run_dir: &'a str,
         data_dir: &'a str,
         how: How,
+    },
+    WriteLog {
+        key: ChildKey,
+        run_dir: &'a str,
+        data_dir: &'a str,
+        log: &'a str,
     },
     Check(&'a [String]),
     #[cfg(target_os = "macos")]
@@ -55,6 +63,11 @@ pub(crate) fn read(args: &[String]) -> Option<Wish<'_>> {
                 _ => return None,
             };
             Some(Wish::Hold { run_dir, data_dir, how })
+        }
+        "write-log" => {
+            let mut said = Said::new(rest, &["--run", "--data", "--log", "--key"])?;
+            let key = ChildKey::new(said.value("--key")?.parse().ok()?)?;
+            Some(Wish::WriteLog { key, run_dir: said.path("--run")?, data_dir: said.path("--data")?, log: said.path("--log")? })
         }
         "check" => Some(Wish::Check(rest)),
         #[cfg(target_os = "macos")]
@@ -126,6 +139,15 @@ mod tests {
             "",
         ] {
             assert_eq!(how(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn writer_takes_only_a_child_key_and_absolute_paths() {
+        let words = "write-log --key 42 --run /r --data /d --log /d/a/current.log";
+        assert_eq!(read(&strings(words)), Some(Wish::WriteLog { key: ChildKey::new(42).unwrap(), run_dir: "/r", data_dir: "/d", log: "/d/a/current.log" }));
+        for bad in [words.replace("42", "0"), words.replace("/r", "relative"), words.replace("--log", "--run"), format!("{words} --unknown 5"), words.replace("--data /d", "")] {
+            assert_eq!(read(&strings(&bad)), None);
         }
     }
 

@@ -25,9 +25,7 @@ pub fn main(words: &[&str]) -> ! {
                     libc::close(101);
                 }
                 std::fs::write(format!("{gate}-ready"), "").unwrap();
-                while !std::path::Path::new(&gate).exists() {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                std::io::Read::read_exact(&mut std::fs::File::open(gate).unwrap(), &mut [0]).unwrap();
                 eprintln!("tail");
                 exit(0);
             })

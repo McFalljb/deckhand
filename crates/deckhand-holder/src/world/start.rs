@@ -78,9 +78,9 @@ pub(super) struct Streams {
 }
 
 /// On an error, dropping the plan also closes the pipe to any writer waiting for the go-ahead.
-pub(super) fn begin(key: ChildKey, launch: &Launch, given: Given, run_dir: &str) -> io::Result<Begun> {
+pub(super) fn begin(key: ChildKey, launch: &Launch, given: Given, run_dir: &str, data_dir: &str) -> io::Result<Begun> {
     let (words, its_words) = fd::pipe()?;
-    let (streams, connection) = connect(&launch.role, key, run_dir)?;
+    let (streams, connection) = connect(&launch.role, key, run_dir, data_dir)?;
     let (gate, birth) = if let Role::ReceiptedService(_, a) = &launch.role {
         let (read, write) = fd::pipe()?;
         fd::may_wait(&read)?;
@@ -156,7 +156,7 @@ impl Lines {
     }
 }
 
-fn connect(role: &Role, key: ChildKey, run_dir: &str) -> io::Result<(Streams, Connection)> {
+fn connect(role: &Role, key: ChildKey, run_dir: &str, data_dir: &str) -> io::Result<(Streams, Connection)> {
     Ok(match role {
         Role::Terminal(its) => {
             let pty = pty::open(size(*its))?;
@@ -173,7 +173,7 @@ fn connect(role: &Role, key: ChildKey, run_dir: &str) -> io::Result<(Streams, Co
         }
         Role::Service(Service { log, run_lock, spec }) | Role::ReceiptedService(Service { log, run_lock, spec }, _) => {
             let null = rustix::fs::open(c"/dev/null", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())?;
-            let pipe = service_log::start(log, key, run_dir)?;
+            let pipe = service_log::start(log, key, run_dir, data_dir)?;
             (Streams::default(), Connection::Service(Files { null, pipe, lock: text(run_lock)?, lines: Lines::new(spec) }))
         }
     })
@@ -352,24 +352,29 @@ fn open_files(files: &mut Files, gate: Option<Gate>) -> Result<(), (Step, Errno)
     } else {
         None
     };
-    // Only now may the writer touch the log. The holder never waits for this exchange.
-    rustix::io::write(rustix::stdio::stdout(), &[1]).map_err(no_log)?;
+    // Only a lock winner may migrate oversized output: a refused start must never
+    // rename the file an existing service still writes to.
+    let locked = run.map_or_else(open_run, Ok).and_then(take_lock);
+    let go = [u8::from(locked.is_ok())];
     let mut bytes = [0; 4];
-    if rustix::io::read(ready, &mut bytes).map_err(no_log)? != bytes.len() {
-        return Err(no_log(Errno::IO));
-    }
-    let errno = i32::from_ne_bytes(bytes);
-    if errno != 0 {
-        return Err(no_log(Errno::from_raw_os_error(errno)));
-    }
-    run.map_or_else(open_run, Ok).and_then(take_lock).map_err(|error| {
-        if error == Errno::WOULDBLOCK {
-            let _ = rustix::io::write(rustix::stdio::stdout(), "— already running: another one of this service has its run lock\n".as_bytes());
-        } else {
-            say_in_log(&mut files.lines.no_lock, error);
+    let reply = rustix::io::write(rustix::stdio::stdout(), &go).and_then(|_| rustix::io::read(ready, &mut bytes));
+    let writer = match reply {
+        Ok(4) if bytes == [0; 4] => Ok(()),
+        Ok(4) => Err(Errno::from_raw_os_error(i32::from_ne_bytes(bytes))),
+        Ok(_) => Err(Errno::IO),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = locked {
+        if writer.is_ok() {
+            if error == Errno::WOULDBLOCK {
+                let _ = rustix::io::write(rustix::stdio::stdout(), "— already running: another one of this service has its run lock\n".as_bytes());
+            } else {
+                say_in_log(&mut files.lines.no_lock, error);
+            }
         }
-        (Step::Lock, error)
-    })
+        return Err((Step::Lock, error));
+    }
+    writer.map_err(no_log)
 }
 
 fn take_lock(lock: OwnedFd) -> Result<(), Errno> {

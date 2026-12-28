@@ -52,7 +52,7 @@ pub fn copy_signed(from: &Path, to: &Path, name: &str) -> PathBuf {
 }
 
 pub fn folder() -> tempfile::TempDir {
-    let place = if cfg!(target_os = "macos") { "/private/tmp".into() } else { std::env::temp_dir() }; // a socket's path is short there
+    let place = if cfg!(target_os = "macos") { "/tmp".into() } else { std::env::temp_dir() }; // a socket's path is short there
     let folder = tempfile::Builder::new().prefix("dh").tempdir_in(place).unwrap();
     for name in ["run", "data"] {
         std::fs::create_dir(folder.path().join(name)).unwrap();

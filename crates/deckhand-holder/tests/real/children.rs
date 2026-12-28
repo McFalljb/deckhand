@@ -158,6 +158,8 @@ fn a_start_that_fails_says_where_and_leaves_nothing() {
     rustix::fs::mknodat(rustix::fs::CWD, place.join("current.log"), rustix::fs::FileType::Fifo, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR, 0).unwrap();
     fails(8, touch(its.clone()), Step::Log, libc::EINVAL);
     std::fs::remove_file(place.join("current.log")).unwrap();
+    // The child now takes the run lock before asking the writer to open (or migrate) the log.
+    std::fs::remove_file(place.join("run.lock")).unwrap();
     symlink(rig.path("data/text"), place.join("run.lock")).unwrap();
     fails(6, touch(its.clone()), Step::Lock, libc::ELOOP);
     rig.wait_until("the lock failure", |rig| rig.read("data/services/x/current.log").ends_with('\n'));

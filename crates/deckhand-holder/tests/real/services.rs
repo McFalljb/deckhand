@@ -14,6 +14,9 @@ use crate::core::Core;
 use crate::rig::{Rig, agent, service, shell};
 
 pub const TESTS: &[(&str, fn())] = &[
+    ("service_log_restart_preserves_oversized_output_and_refuses_busy_migration", service_log_restart_preserves_oversized_output_and_refuses_busy_migration),
+    ("service_log_failure_is_retold_after_the_holder_log_recovers", service_log_failure_is_retold_after_the_holder_log_recovers),
+    ("service_log_writer_exit_behind_a_tracked_child_is_not_stranded", service_log_writer_exit_behind_a_tracked_child_is_not_stranded),
     ("service_log_writer_death_is_reported_while_the_service_lives", service_log_writer_death_is_reported_while_the_service_lives),
     ("service_log_is_one_pipe_until_the_last_descendant", service_log_is_one_pipe_until_the_last_descendant),
     ("service_log_refuses_aliases_before_exec", service_log_refuses_aliases_before_exec),
@@ -205,6 +208,8 @@ fn service_log_is_one_pipe_until_the_last_descendant() {
     let mut rig = isolated();
     let mut core = Core::new(&mut rig);
     let gate = rig.text("data/after");
+    rustix::fs::mknodat(rustix::fs::CWD, gate.as_str(), rustix::fs::FileType::Fifo, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR, 0).unwrap();
+    let mut release = std::fs::File::options().read(true).write(true).open(&gate).unwrap();
     let (_, launch) = receipted(&rig, 1, &["log-after", &gate]);
     let log = "data/services/proof/current.log";
     // A sparse fixture leaves only four bytes before the real boundary. Even our first line must split.
@@ -224,7 +229,7 @@ fn service_log_is_one_pipe_until_the_last_descendant() {
     let next = core.start(&mut rig, 2, launch);
     assert_eq!(core.until_exit(2), (Some(0), None));
     rig.wait_until("both writers shared the directory", |rig| rig.read(log).ends_with("next\n"));
-    std::fs::write(gate, "").unwrap();
+    std::io::Write::write_all(&mut release, &[1]).unwrap();
     rig.wait_until("the final byte after the leader was reaped", |rig| rig.read(log).ends_with("tail\n"));
     assert_eq!(old.metadata().unwrap().len(), limit);
     let mut prefix = [0; 4];
@@ -269,12 +274,87 @@ fn service_log_writer_death_is_reported_while_the_service_lives() {
     let writers: Vec<_> = rig.children().into_iter().filter(|child| *child != pid).collect();
     assert_eq!(writers.len(), 1);
     let writer = Pid::from_raw(writers[0]).unwrap();
+    #[cfg(target_os = "linux")]
+    assert_eq!(std::fs::read_to_string(format!("/proc/{}/cmdline", writers[0])).unwrap().split('\0').nth(1), Some("write-log"));
     process::signal(writer, libc::SIGKILL).unwrap();
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
-    while !rig.log().contains("buffered output may be lost") {
-        assert!(std::time::Instant::now() < until, "writer death went unreported");
-        std::thread::sleep(std::time::Duration::from_millis(3));
-    }
+    rig.wait_until("writer death reported", |rig| rig.log().contains("buffered output may be lost"));
     assert_eq!(process::life(proof.pid, proof.born), Life::Runs);
     assert!(!rig.log().contains("open=["));
+}
+
+fn service_log_restart_preserves_oversized_output_and_refuses_busy_migration() {
+    use std::os::unix::fs::FileExt;
+    let mut rig = isolated();
+    let mut core = Core::new(&mut rig);
+    let role = service(&rig, "a");
+    let log = "data/services/a/current.log";
+    let old = std::fs::File::create(rig.path(log)).unwrap();
+    let limit = 10 << 20;
+    old.write_all_at(b"last", limit + 1).unwrap();
+    let lock = std::fs::File::create(rig.path("data/services/a/run.lock")).unwrap();
+    flock(&lock, FlockOperation::NonBlockingLockExclusive).unwrap();
+    core.spawn(1, shell(role.clone(), "exit 9"));
+    core.until("refused", |core| core.kids[&1].process() != Process::Starting);
+    assert_eq!(core.kids[&1].process(), Process::Failed { step: Step::Lock, errno: libc::EWOULDBLOCK });
+    assert_eq!(rig.path(log).metadata().unwrap().len(), limit + 5);
+    drop(lock);
+    core.start(&mut rig, 2, shell(role, "echo replacement"));
+    assert_eq!(core.until_exit(2), (Some(0), None));
+    rig.wait_until("writer drained", |rig| rig.read(log).ends_with("replacement\n"));
+    let previous = std::fs::File::open(rig.path(&format!("{log}.1"))).unwrap();
+    assert_eq!(previous.metadata().unwrap().len(), limit);
+    let mut tail = [0; 4];
+    previous.read_exact_at(&mut tail, limit - 4).unwrap();
+    assert_eq!(&tail, b"last");
+    assert_eq!(old.metadata().unwrap().len(), limit + 5);
+}
+
+fn service_log_writer_exit_behind_a_tracked_child_is_not_stranded() {
+    let mut rig = isolated();
+    let mut core = Core::new(&mut rig);
+    let first = core.start(&mut rig, 1, agent(Role::Stdio, &["echo"]));
+    let role = service(&rig, "a");
+    let service = core.start(&mut rig, 2, shell(role, "exec sleep 30"));
+    let writers: Vec<_> = rig.children().into_iter().filter(|child| ![first, service].contains(child)).collect();
+    assert_eq!(writers.len(), 1);
+    let writer = writers[0];
+    core.leave();
+    rig.wait_until("no core", |rig| rig.log().contains("the core is gone"));
+    let holder = Pid::from_raw(rig.pid()).unwrap();
+    process::signal(holder, libc::SIGSTOP).unwrap();
+    assert!(rustix::process::waitpid(Some(holder), rustix::process::WaitOptions::UNTRACED).unwrap().unwrap().1.stopped());
+    for child in [first, writer] {
+        let pid = Pid::from_raw(child).unwrap();
+        process::signal(pid, libc::SIGKILL).unwrap();
+        rig.wait_until("both ends before one wake", |_| process::life(pid, 0) == Life::Ended);
+    }
+    process::signal(holder, libc::SIGCONT).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    rig.wait_until("both reaped without a connection", |rig| {
+        assert!(std::time::Instant::now() < until, "lost writer wake: {:?}", rig.children());
+        rig.log().contains("buffered output may be lost") && rig.children() == [service]
+    });
+}
+
+fn service_log_failure_is_retold_after_the_holder_log_recovers() {
+    let mut rig = isolated();
+    let mut core = Core::new(&mut rig);
+    let role = service(&rig, "a");
+    let leader = core.start(&mut rig, 1, agent(role, &["numbers", "20000"]));
+    rig.wait_until("output started", |rig| rig.read("data/services/a/current.log").contains("line 0"));
+    let writers: Vec<_> = rig.children().into_iter().filter(|pid| *pid != leader).collect();
+    assert_eq!(writers.len(), 1);
+    let writer = writers[0];
+    // Neither process can append to holder.log. A new alias forces a runtime writer error (exit 1).
+    let reports = rig.path("run/v2/holder.log");
+    std::fs::rename(&reports, rig.path("data/old-reports")).unwrap();
+    std::fs::create_dir(&reports).unwrap();
+    std::fs::hard_link(rig.path("data/services/a/current.log"), rig.path("data/alias")).unwrap();
+    rig.wait_until("writer reaped", |rig| !rig.children().contains(&writer));
+    std::fs::remove_dir(reports).unwrap();
+    core.leave();
+    rig.wait_until("holder can report again", |rig| rig.log().contains("the core is gone"));
+    let log = rig.log();
+    assert!(log.contains(&format!("{writer} ended unexpectedly")) && log.contains("buffered output may be lost"), "{log}");
+    assert!(!log.contains("line 0"));
 }

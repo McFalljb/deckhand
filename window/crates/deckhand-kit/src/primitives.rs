@@ -157,12 +157,17 @@ pub enum ButtonVariant {
     Subtle,
 }
 
+enum ButtonMark {
+    Glyph(Icon),
+    Pi,
+}
+
 #[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
     label: Option<SharedString>,
     accessibility_label: Option<SharedString>,
-    icon: Option<Icon>,
+    icon: Option<ButtonMark>,
     variant: ButtonVariant,
     size: ControlSize,
     disabled: bool,
@@ -197,7 +202,12 @@ impl Button {
     }
 
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
-        self.icon = Some(icon.into());
+        self.icon = Some(ButtonMark::Glyph(icon.into()));
+        self
+    }
+
+    pub fn pi_mark(mut self) -> Self {
+        self.icon = Some(ButtonMark::Pi);
         self
     }
 
@@ -282,9 +292,15 @@ impl RenderOnce for Button {
             .h(self.size.height())
             .when(self.label.is_none(), |b| b.w(self.size.height()))
             .text_size(text)
-            .when_some(self.label, |b, label| b.label(label))
+            .map(|b| match self.icon {
+                // The library's icon slot is a mask. Keep the name and spinner when using a colour image instead.
+                Some(ButtonMark::Pi) if !self.loading => {
+                    b.child(crate::pi_mark(self.size.into())).when_some(self.label, |b, label| b.accessibility_label(label.clone()).child(div().min_w_0().truncate().child(label)))
+                }
+                Some(ButtonMark::Glyph(icon)) => b.icon(icon).when_some(self.label, |b, label| b.label(label)),
+                _ => b.when_some(self.label, |b, label| b.label(label)),
+            })
             .when_some(self.accessibility_label, |b, label| b.accessibility_label(label))
-            .when_some(self.icon, |b, icon| b.icon(icon))
             .when_some(self.tooltip, |b, tooltip| b.tooltip(tooltip))
             .when_some(self.focus, |b, handle| b.track_focus(&handle))
             .when_some(self.on_click, |b, handler| b.on_click(move |event, window, cx| handler(event, window, cx)))
@@ -305,6 +321,12 @@ impl IconButton {
         button.accessibility_label = Some(label);
         button
     }
+}
+
+/// A shape as well as a tint for the selected row. Absolute so selection never moves text.
+pub fn selection_mark(cx: &App) -> Div {
+    let (p, s) = (cx.kit().palette(), cx.kit().spacing());
+    div().absolute().left_0().top(px(s.xs)).bottom(px(s.xs)).w(px(s.xxs)).rounded_full().bg(p.accent.text.hsla())
 }
 
 /// A short count or word beside a title.
@@ -332,7 +354,9 @@ impl Badge {
 
 impl RenderOnce for Badge {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        tinted(self.tone, cx).rounded(cx.kit().radius_sm()).child(read(self.text))
+        let number = self.text.trim_end_matches('+');
+        let digits = !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit());
+        tinted(self.tone, cx).rounded(cx.kit().radius_sm()).when(digits, |this| this.font_family(cx.kit().typography().mono_family.clone())).child(read(self.text))
     }
 }
 
@@ -353,7 +377,7 @@ impl StatusPill {
 impl RenderOnce for StatusPill {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let (ink, _) = self.tone.colors(cx);
-        tinted(self.tone, cx).rounded_full().child(div().size(px(6.)).rounded_full().bg(ink.hsla())).child(read(self.text))
+        tinted(self.tone, cx).rounded(cx.kit().radius_md()).child(div().size(px(6.)).rounded_full().bg(ink.hsla())).child(read(self.text))
     }
 }
 
@@ -1061,9 +1085,9 @@ impl RenderOnce for EmptyState {
             .justify_center()
             .gap(px(s.sm))
             .p(px(s.xl))
-            .when_some(self.icon, |this, icon| this.child(icon.large().text_color(p.text.muted.hsla())))
-            .child(div().text_size(px(t.lg)).font_weight(gpui_kit::FontWeight::MEDIUM).text_color(p.text.primary.hsla()).child(read(self.title)))
-            .when_some(self.description, |this, text| this.child(div().max_w(px(360.)).text_center().text_size(px(t.md)).text_color(p.text.muted.hsla()).child(read(text))))
+            .when_some(self.icon, |this, icon| this.child(div().p(px(s.sm)).rounded(cx.kit().radius_lg()).bg(p.bg.subtle.hsla()).child(icon.large().text_color(p.text.secondary.hsla()))))
+            .child(div().text_center().text_size(px(t.lg)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(p.text.primary.hsla()).child(read(self.title)))
+            .when_some(self.description, |this, text| this.child(div().max_w(px(360.)).text_center().text_size(px(t.sm)).text_color(p.text.secondary.hsla()).child(read(text))))
             .when_some(self.action, |this, action| this.child(div().pt(px(s.xs)).child(action)))
     }
 }
@@ -1144,9 +1168,11 @@ impl RenderOnce for SectionHeader {
         let (p, t, s) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing());
         h_flex()
             .w_full()
-            .h(px(28.))
-            .gap(px(s.sm))
-            .child(div().text_size(px(t.sm)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(p.text.secondary.hsla()).child(read(self.title)))
+            .min_h(px(28.))
+            .flex_none()
+            .flex_wrap()
+            .gap_x(px(s.sm))
+            .child(div().min_w_0().max_w_full().whitespace_normal().text_size(px(t.sm)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(p.text.secondary.hsla()).child(read(self.title)))
             .when_some(self.count, |this, n| this.child(Badge::count(n)))
             .child(div().flex_1())
             .children(self.actions)

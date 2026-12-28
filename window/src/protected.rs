@@ -1210,7 +1210,9 @@ impl Render for ProtectedHostLayer {
             let (panel, own) = (label.panel, label.origin == Origin::UserOverride);
             // a panel's buttons are at its top: the badge of one the user changed is out of their way
             let corner = div().absolute().top(panel.top()).left(panel.left()).w(panel.size.width).h(panel.size.height).flex().justify_end();
-            corner.when(own, |this| this.items_end()).when(!own, |this| this.items_start()).p(px(4.)).child(origin_badge(&label.origin, palette))
+            let compact = own && panel.size.width < px(100.);
+            let s = &self.look.spacing;
+            corner.when(own, |this| this.items_end()).when(!own, |this| this.items_start()).p(px(if compact { s.xxs } else { s.xs })).child(origin_badge(&label.origin, &self.look, palette, compact))
         });
         // The last child, in every round: it is drawn after whatever the content defers, however deep and at
         // any priority.
@@ -1241,7 +1243,7 @@ fn appearance(window: &Window, cx: &App) -> ThemeAppearance {
 }
 
 /// The provenance badge, in a shipped theme's `palette`.
-pub fn origin_badge(origin: &Origin, palette: &Palette) -> impl IntoElement + use<> {
+fn origin_badge(origin: &Origin, look: &DeckhandTheme, palette: &Palette, compact: bool) -> impl IntoElement + use<> {
     let (ink, tint) = match origin {
         Origin::Bundled => (palette.status.success, palette.status.success_subtle),
         Origin::UserOverride => (palette.status.info, palette.status.info_subtle),
@@ -1250,7 +1252,13 @@ pub fn origin_badge(origin: &Origin, palette: &Palette) -> impl IntoElement + us
     };
     // the tint is see-through: over a ground of its own, so a panel cannot show through and hide it
     let ground = tint.over(palette.bg.elevated);
-    div().flex_none().px(px(6.)).py(px(1.)).rounded(px(4.)).bg(ground.hsla()).text_color(ink.hsla()).text_size(px(11.)).font_weight(FontWeight::MEDIUM).child(origin.label())
+    let t = &look.typography;
+    let badge = div().flex_none().py(px(1.)).rounded(px(look.radius.sm)).bg(ground.hsla()).text_color(ink.hsla()).font_weight(FontWeight::MEDIUM);
+    if compact {
+        badge.px(px(1.)).text_size(px(10.)).line_height(px(t.sm)).text_center().child(origin.label().replace(' ', "\n"))
+    } else {
+        badge.px(px(look.spacing.xs + look.spacing.xxs)).text_size(px(t.xs)).child(origin.label())
+    }
 }
 
 /// The prompt itself, in GPUI's prompt slot.
@@ -1324,7 +1332,8 @@ impl Render for ProtectedOverlay {
         let buttons = prompt.choices().into_iter().enumerate().map(|(i, (choice, label))| {
             let (selected, hovered, pressed) =
                 (if asked.is_some() { choice == Choice::Approve } else { i == layer_state.selected }, layer_state.hovered == Some(choice), layer_state.pressed == Some((serial, choice)));
-            let danger = choice != Choice::Cancel && asked.is_none();
+            let just_close = choice == Choice::Approve && matches!(prompt, Prompt::Quit(q) if !q.loses_work() && q.then.is_none());
+            let danger = choice != Choice::Cancel && asked.is_none() && !just_close;
             let s = &palette.status;
             let (rest, over, down, ink) = if danger {
                 (s.danger_solid, s.danger_solid_hover, s.danger_solid_active, s.on_danger)
@@ -1456,7 +1465,7 @@ impl Render for ProtectedOverlay {
             };
             let (before, after) = typed.text.split_at(typed.caret);
             let line = |text: String| div().whitespace_nowrap().child(text);
-            let hint = (typed.text.is_empty() && typed.marked.is_empty()).then(|| line(hint).text_color(palette.text.muted.hsla()));
+            let tail = if typed.text.is_empty() && typed.marked.is_empty() { line(hint).text_color(palette.text.muted.hsla()) } else { line(visible_text(after, false)) };
             div()
                 .id("mod-prompt-field")
                 .role(Role::TextInput)
@@ -1475,7 +1484,7 @@ impl Render for ProtectedOverlay {
                 // the caret stays in sight: what does not fit before it goes out on the left
                 .child(div().flex().min_w_0().justify_end().overflow_hidden().child(line(visible_text(before, false))).child(line(visible_text(&typed.marked, false)).underline()))
                 .child(div().flex_none().w(px(1.)).h(px(16.)).bg(palette.text.primary.hsla()))
-                .child(div().flex_1().min_w_0().overflow_hidden().children(hint).child(line(visible_text(after, false))))
+                .child(div().flex_1().min_w_0().overflow_hidden().child(tail))
                 .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)).absolute().top_0().left_0().size_full())
         });
         let items = asked.and_then(|p| if let Wants::OneOf(items) = p { Some((p, items)) } else { None }).map(|(p, items)| {
@@ -1510,15 +1519,20 @@ impl Render for ProtectedOverlay {
         });
 
         let viewport = window.viewport_size();
-        let room = |side: Pixels| (side - px(2. * MARGIN)).max(px(0.));
+        let margin = px(MARGIN);
+        let width = (viewport.width - margin * 2.).clamp(px(0.), px(CARD_WIDTH));
+        let top = deckhand_kit::dialog_vertical_margin(window, width, margin);
+        let padding = px(18.);
         let card = div()
             .relative()
             .flex()
             .flex_col()
             .gap(px(12.))
-            .w(room(viewport.width).min(px(CARD_WIDTH)))
-            .max_h(room(viewport.height))
-            .p(px(18.))
+            .w(width)
+            .max_h((viewport.height - top - margin).max(px(0.)))
+            // Take the extra clearance out of the card padding, never the scrollable review.
+            .px(padding)
+            .py(padding - (top - margin) * 0.5)
             .rounded(px(10.))
             .border_1()
             .border_color(palette.border.strong.hsla())
@@ -1536,7 +1550,7 @@ impl Render for ProtectedOverlay {
                     .justify_between()
                     .gap(px(12.))
                     .child(div().min_w_0().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(prompt.title()))
-                    .child(origin_badge(&prompt.origin(), palette)),
+                    .child(origin_badge(&prompt.origin(), &look, palette, false)),
             )
             .children(warning)
             .children(field)
@@ -1575,6 +1589,7 @@ impl Render for ProtectedOverlay {
             .flex()
             .items_center()
             .justify_center()
+            .pt(top - margin)
             .cursor_default()
             .bg(Hsla { a: 0.8, ..palette.bg.base.hsla() })
             .font_family(look.typography.ui_family.clone())
@@ -2313,24 +2328,36 @@ mod tests {
     fn the_badge_of_the_users_own_panel_is_at_its_bottom() {
         let _gpu = crate::metal_tests::gpu_shared();
         let panel = Bounds { origin: point(px(100.), px(60.)), size: size(px(400.), px(200.)) };
-        let shot = |origin: Option<Origin>| {
+        let shot = |panel, origin: Option<Origin>| {
             let cx = HeadlessAppContext::with_platform(Arc::new(gpui_platform_apple::AppleTextSystem::new()), Arc::new(gpui_kit::assets::Assets), gpui_kit::platform::current_headless_renderer);
             let mut rig = rig_in(cx, false, false, SIZE);
             rig.with(|l, _, cx| l.set_origin_labels(origin.into_iter().map(|origin| OriginLabel { origin, panel }).collect(), cx));
             rig.cx.capture_screenshot(rig.window).unwrap()
         };
-        let none = shot(None);
+        let none = shot(panel, None);
         let scale = none.width() as f32 / SIZE.0;
         let row = |y: Pixels| (f32::from(y) * scale) as u32;
         // the rows a badge is drawn in, from the panel's top
         let rows = |origin| {
-            let with = shot(Some(origin));
+            let with = shot(panel, Some(origin));
             let rows: Vec<u32> = (0..with.height()).filter(|y| (0..with.width()).any(|x| with.get_pixel(x, *y) != none.get_pixel(x, *y))).collect();
             (rows[0], rows[rows.len() - 1])
         };
         let (own, other) = (rows(Origin::UserOverride), rows(Origin::Mod("tidy".into())));
         assert!(own.0 > row(panel.bottom() - px(30.)) && own.1 < row(panel.bottom()), "{own:?}");
         assert!(other.0 >= row(panel.top()) && other.1 < row(panel.top() + px(30.)), "{other:?}");
+
+        // The collapsed Bridge must still identify an override without painting into the next pane.
+        let rail = Bounds { size: size(px(48.), panel.size.height), ..panel };
+        let with = shot(rail, Some(Origin::UserOverride));
+        let mut changed = 0;
+        for (x, y, pixel) in with.enumerate_pixels() {
+            if pixel != none.get_pixel(x, y) {
+                assert!((row(rail.left())..row(rail.right())).contains(&x), "badge escaped the rail at {x}");
+                changed += 1;
+            }
+        }
+        assert!(changed > 100);
     }
 
     // ---- what it says ----

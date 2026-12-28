@@ -975,6 +975,20 @@ impl DeckhandApp {
         match command {
             MenuCommand::Run(action) => self.run_action(action, None, cx),
             MenuCommand::ChooseUi => self.choose_ui(cx),
+            MenuCommand::ReloadUiFiles => self.in_window(cx, |this, window, cx| {
+                let (tone, message) = this.shell.update(cx, |shell, cx| {
+                    let before = shell.ui_generation();
+                    shell.reload(window, cx);
+                    if let Some((name, why)) = shell.problems().first_key_value() {
+                        (Tone::Warning, format!("{name}: {why}"))
+                    } else if shell.ui_generation() == before {
+                        (Tone::Info, "UI files are up to date".to_owned())
+                    } else {
+                        (Tone::Info, "UI files reloaded".to_owned())
+                    }
+                });
+                Toast::new(tone, message).show(window, cx);
+            }),
             MenuCommand::EmergencyReset => {
                 let _ = self.layer.update(cx, |layer, cx| layer.emergency_reset(cx));
             }
@@ -1910,6 +1924,15 @@ pub fn run_window(app_args: AppArgs, #[cfg(unix)] desk: crate::Desk) {
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(WINDOW_MIN.0), px(WINDOW_MIN.1))),
+            // Keep the titled NSWindow and its standard buttons. Only its background becomes ours.
+            #[cfg(target_os = "macos")]
+            titlebar: Some(gpui_kit::TitlebarOptions {
+                appears_transparent: true,
+                traffic_light_position: Some(gpui_kit::point(px(12.), px(14.))), // kit-lint-allow: no-raw-size (centre AppKit buttons on the Bridge header)
+                ..Default::default()
+            }),
+            #[cfg(target_os = "macos")]
+            app_owns_titlebar_drag: true,
             focus: !quiet,
             show: !quiet,
             // GPUI's own limits are 30 frames a second while another app is in front, and 60 on a hot
@@ -1921,6 +1944,8 @@ pub fn run_window(app_args: AppArgs, #[cfg(unix)] desk: crate::Desk) {
 
         quit_with_last_window(cx);
         let opening = open_desk(opts, launch, setup, cx, |app, window, cx| {
+            #[cfg(target_os = "macos")]
+            app.shell.update(cx, |shell, cx| shell.integrate_titlebar(window, cx));
             app.start_surfaces(SurfacesOptions::of_this_user((display_fps(window, cx), window.scale_factor()), WINDOW_SIZE), window, cx);
             app.start_menus(cx);
             app.start_machine(Env::process(TEST_HOOKS).autotest(), cx);

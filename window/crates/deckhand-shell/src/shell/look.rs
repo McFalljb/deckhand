@@ -141,6 +141,8 @@ impl Shell {
     pub(super) fn follow_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_theme(window, cx);
         self.choose_layout();
+        // A plugin can change the layout without a file-watcher event.
+        self.set_traffic_lights(self.titlebar != Titlebar::System, cx);
         let next = self.status_root();
         if next != *self.link.placed.borrow() {
             self.unplace(window, cx);

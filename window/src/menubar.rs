@@ -15,7 +15,7 @@ use gpui_kit::{
     component::{global_state::GlobalState, input},
 };
 
-actions!(deckhand_menu, [About, Hide, HideOthers, ShowAll, Minimize, Zoom, FullScreen, BringAllToFront, EmergencyUiReset, ChooseUi, ShowSettingsTab]);
+actions!(deckhand_menu, [About, Hide, HideOthers, ShowAll, Minimize, Zoom, FullScreen, BringAllToFront, EmergencyUiReset, ChooseUi, ReloadUiFiles, ShowSettingsTab]);
 
 /// What a menu or a shortcut asks of the window. The rest is done here.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -24,6 +24,7 @@ pub enum MenuCommand {
     About,
     /// The keyboard goes from a list back to the tab on screen.
     LeaveList,
+    ReloadUiFiles,
     /// `ProtectedHostLayer::emergency_reset`.
     EmergencyReset,
     ChooseUi,
@@ -94,6 +95,7 @@ pub fn install(cx: &mut App, shortcut: impl Fn(&ActionSpec) -> Option<String>, r
         cx.on_action(move |_: &A, cx| ask(cx, id, run));
     }
     on_window_command::<ShowSettingsTab>(cx, "settings_tab", MenuCommand::Run(action("settings").expect("it is in ACTIONS")));
+    on_window_command::<ReloadUiFiles>(cx, "reload_ui_files", MenuCommand::ReloadUiFiles);
     cx.on_action(|_: &About, cx| command(cx, MenuCommand::About));
     cx.on_action(|_: &deckhand_kit::LeaveList, cx| command(cx, MenuCommand::LeaveList));
     on_window_command::<ChooseUi>(cx, "choose_ui", MenuCommand::ChooseUi);
@@ -476,6 +478,7 @@ const MENUS: &[(&str, &[Item])] = &[
             Run("shortcuts"),
             Separator,
             Window("choose_ui", "Appearance & UI…", || Box::new(ChooseUi)),
+            Window("reload_ui_files", "Reload UI Files", || Box::new(ReloadUiFiles)),
             // the chord is the protected layer's own, not a binding a menu could show
             Own("emergency_reset", "Emergency UI Reset (⌃⌥⇧Esc)", || Box::new(EmergencyUiReset)),
         ],
@@ -693,6 +696,7 @@ mod tests {
             (Box::new(RunAction::new("palette").unwrap()) as Box<dyn Action>, vec![]),
             (Box::new(ShowSettingsTab), vec![]),
             (Box::new(ChooseUi), vec![]),
+            (Box::new(ReloadUiFiles), vec![]),
             (Box::new(RunAction::new("quit").unwrap()), vec![MenuCommand::Run(action("quit").unwrap())]),
             (Box::new(About), vec![MenuCommand::About]),
             (Box::new(EmergencyUiReset), vec![MenuCommand::EmergencyReset]),

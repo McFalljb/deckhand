@@ -74,14 +74,14 @@ assert_no_node overlay-0/*
 # ==== Atlas: a link into one of its pages starts no session ====
 ui_command {"type":"set_focus","widget":"atlas:inbox"}
 eventually
-assert_drawn Nothing waits for you
+assert_drawn No pending reviews
 clicknode atlas-back
 eventually
 assert_no_node atlas-page
 # a session in the Bridge takes its place as well
 ui_command {"type":"set_focus","widget":"atlas:inbox"}
 eventually
-assert_drawn Nothing waits for you
+assert_drawn No pending reviews
 clicknode sessions/"C: fast vs steady*"
 eventually
 assert_no_node atlas-page

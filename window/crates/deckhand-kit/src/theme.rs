@@ -14,9 +14,9 @@ use std::{
 };
 
 use gpui_kit::{
-    App, BoxShadow, Global, Hsla, Pixels, Rgba, SharedString, TextSystem,
+    App, Background, BoxShadow, Global, Hsla, Pixels, Rgba, SharedString, TextSystem,
     component::{Theme, ThemeConfig, ThemeMode},
-    font, point, px,
+    font, linear_color_stop, linear_gradient, point, px,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -196,6 +196,13 @@ impl Shadow {
 }
 
 impl Palette {
+    /// Continue the top of the sidebars' 10% accent wash over the panel ground.
+    /// Keep both ends close to that tint, even on a very wide window.
+    pub fn title_gradient(&self) -> Background {
+        let stop = |alpha, at| linear_color_stop(self.bg.panel.hsla().blend(self.accent.primary.hsla().opacity(alpha)), at);
+        linear_gradient(180., stop(0.10, 0.), stop(0.085, 1.))
+    }
+
     /// Refuses a see-through colour where the kit paints a ground: what is behind it is not ours,
     /// so nothing on it could be promised to read.
     pub fn require_opaque(&self) -> Result<(), String> {
@@ -787,10 +794,6 @@ mod tests {
         let mut registry = ThemeRegistry::builtin();
         let source = BUILTIN[1];
         let last_good = registry.get("deckhand").unwrap().clone();
-        let translucent = source.replace(r##""subtle": "#232c37""##, r##""subtle": "#26303c80""##);
-        assert_ne!(translucent, source);
-        assert_eq!(registry.load(&translucent).unwrap_err().to_string(), "dark: bg.subtle must be opaque, not #26303c80");
-        assert!(Arc::ptr_eq(registry.get("deckhand").unwrap(), &last_good));
 
         // Every ground, in both appearances.
         let grounds = ["bg.base", "bg.panel", "bg.elevated", "bg.subtle", "bg.input", "accent.primary", "accent.hover", "accent.active"];
@@ -801,10 +804,10 @@ mod tests {
                 let (section, name) = token.split_once('.').unwrap();
                 theme[appearance.name()][section][name] = "#26303c80".into();
                 let error = registry.load(&theme.to_string()).unwrap_err().to_string();
-                assert!(error.contains(token) && error.contains(appearance.name()), "{error}");
+                assert_eq!(error, format!("{}: {token} must be opaque, not #26303c80", appearance.name()));
+                assert!(Arc::ptr_eq(registry.get("deckhand").unwrap(), &last_good));
             }
         }
-        assert!(Arc::ptr_eq(registry.get("deckhand").unwrap(), &last_good));
         assert_eq!(registry.themes().len(), 4);
     }
 

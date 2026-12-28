@@ -16,7 +16,7 @@ mod settings;
 mod table;
 mod workspace;
 
-pub use form::{ConfirmModal, FormLayer, FormModal, FormSheet};
+pub use form::{ConfirmModal, FormLayer, FormModal, FormSheet, TRAFFIC_LIGHTS_WIDTH, dialog_vertical_margin};
 pub(crate) use form::{Dock, card, overlay_layer};
 pub use held_list::{HeldOption, held_list};
 pub use inline_edit::{InlineEditEvent, InlineEditRow};

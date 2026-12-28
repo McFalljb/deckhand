@@ -1240,6 +1240,16 @@ mod window {
             self.d.settle();
         }
 
+        fn width(&mut self, width: f32) {
+            let pane = self.pane.clone();
+            self.d.cx.update(|cx| {
+                pane.update(cx, |pane, cx| {
+                    pane.width = Some(width);
+                    cx.notify();
+                })
+            });
+        }
+
         fn shot(&mut self) -> RgbaImage {
             self.d.settle();
             self.d.cx.capture_screenshot(self.window).expect("capture_screenshot")
@@ -1696,6 +1706,81 @@ mod window {
         assert!(rows[0].bounds().bottom() <= rows[1].bounds().top() && rows[1].bounds().bottom() <= rows[2].bounds().top(), "each on its own");
     }
 
+    #[test]
+    fn a_narrow_browser_keeps_its_controls_and_find_results_in_the_pane() {
+        use gpui_kit::test::TestWindowExt as _;
+
+        for width in [260.0, 320.0] {
+            let mut s = Shown::new(false);
+            s.width(width);
+            s.d.document(9, "https://a.b/x");
+            s.d.does("zoom", 9, json!({ "step": "in" }));
+            s.d.call(PI, "read", 9, json!({}));
+            s.d.does("find", 9, json!({ "text": "preview" }));
+            s.d.say(9, Report::Find { count: 0, active: 0, last: true });
+            let texts = s.texts();
+            let count = texts.iter().find(|t| t.text() == "No matches").expect("the result count");
+            assert!(count.visible() && count.bounds().right() <= px(width), "{width}: {:?}", count.bounds());
+            let control = |s: &mut Shown, id: &'static str| {
+                let at = s.d.cx.update_window(s.window, |_, window, _| window.find(id).bounds()).unwrap();
+                assert!(at.left() >= px(0.) && at.right() <= px(width) && at.size.width > px(0.), "{id} at {width}: {at:?}");
+                at.center()
+            };
+            for id in ["browser-more", "browser-annotate", "browser-zoom", "browser-agent-stop", "browser-find-previous", "browser-find-close"] {
+                control(&mut s, id);
+            }
+            let next = control(&mut s, "browser-find-next");
+            s.click(next);
+            assert!(s.commands().is_empty(), "no match to go to");
+            s.d.say(9, Report::Find { count: 2, active: 1, last: true });
+            s.draw();
+            s.click(next);
+            assert_eq!(s.commands(), [json!({ "type": "browser.find", "tab": "tab_9", "text": "preview", "back": false })]);
+
+            let toggle = control(&mut s, "browser-agent-control");
+            s.click(toggle);
+            let take = |on| json!({ "type": "browser.take_over", "tab": "tab_9", "on": on });
+            assert_eq!(s.commands().last(), Some(&take(true)));
+            s.d.does("take_over", 9, json!({ "on": true }));
+            s.draw();
+            s.click(toggle);
+            assert_eq!(s.commands().len(), 2, "a second click must not hand control back");
+            s.wait(1000);
+            s.click(toggle);
+            assert_eq!(s.commands().last(), Some(&take(false)));
+        }
+    }
+
+    #[test]
+    fn a_narrow_browser_shows_what_the_user_is_answering_above_the_buttons() {
+        let site = "https://documentation.development-preview.services.example.org:8443";
+        let file = "project-archive-and-release-checklist.zip";
+        for (report, message, mut answer) in [
+            (Report::Permission(1 << 2 | 1 << 12, site.into()), format!("{site} wants to use your camera and microphone"), json!({"type":"browser.answer_permission", "tab":"tab_9", "allow":true})),
+            (Report::DownloadAsks { id: 4, suggested: file.into() }, format!("https://a.b wants to download {file}"), json!({"type":"browser.download", "download":"dl_4", "action":"accept"})),
+            (
+                Report::Dialog { kind: 2, message: "Name this project".into(), default_text: "Harbor".into(), origin: "https://a.b".into() },
+                "https://a.b says: Name this project".into(),
+                json!({"type":"browser.answer_dialog", "tab":"tab_9", "accept":true, "text":"Harbor"}),
+            ),
+        ] {
+            let mut s = Shown::new(false);
+            let width = 260.0;
+            s.width(width);
+            s.d.say(9, report);
+            if answer["type"] != "browser.download" {
+                answer["ask"] = json!(s.d.ask(9));
+            }
+            let texts = s.texts();
+            let request = texts.iter().find(|t| t.text() == message.as_str()).unwrap_or_else(|| panic!("missing {message}"));
+            let at = request.bounds();
+            assert!(request.visible() && at.left() >= px(0.0) && at.right() <= px(width) && at.size.height > px(24.0), "{message}: {at:?}");
+            s.wait(1000); // past the bar's click guard, on the virtual clock
+            s.click(point(px(width - 30.0), at.bottom() + px(18.0)));
+            assert_eq!(s.commands(), [answer], "{message}");
+        }
+    }
+
     // However narrow the pane and long the names, the whole origin is over the button that allows it.
     #[test]
     fn an_upload_shows_all_of_where_it_goes() {
@@ -1707,13 +1792,7 @@ mod window {
             let file = home.join("a.txt");
             std::fs::write(&file, "x").unwrap();
             let title = "A session about a great many things, and with a title that goes on and on ".repeat(4);
-            let pane = s.pane.clone();
-            s.d.cx.update(|cx| {
-                pane.update(cx, |pane, cx| {
-                    pane.width = Some(width);
-                    cx.notify();
-                })
-            });
+            s.width(width);
             s.d.say(9, Report::Address(format!("{origin}/upload")));
             s.d.document(9, &format!("{origin}/upload"));
             *s.d.engine.answers.borrow_mut() = Some(Box::new(|_| json!({ "x": 10, "y": 20, "hit": {}, "multiple": true })));

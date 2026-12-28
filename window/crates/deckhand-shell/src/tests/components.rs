@@ -622,3 +622,72 @@ fn a_code_editor_keeps_its_text_language_and_wrap() {
     shows(&mut rig, "<xb = 2> true false true heard true");
     assert_eq!(rig.problems(), json!({}));
 }
+
+/// The shipped Jobs page on the real runtime: Edit reads the note, and its form is where the details were.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_job_is_edited_in_the_place_of_its_details() {
+    use sha2::{Digest as _, Sha256};
+    let shipped = crate::files::read(Path::new(DEFAULTS))
+        .unwrap()
+        .into_iter()
+        .filter(|(path, _)| path.starts_with("panels/jobs/") || path.starts_with("panels/") && path.ends_with(".js") && !path.ends_with("/main.js"))
+        .collect::<Vec<_>>();
+    let cx = HeadlessAppContext::with_platform(Arc::new(gpui_platform_apple::AppleTextSystem::new()), Arc::new(DeckhandAssets), gpui_kit::platform::current_headless_renderer);
+    let mut rig = Rig::on(cx, &shipped, &[], Watch::Nothing);
+    let job = |id: &str, name: &str| json!({
+        "job": id, "name": name, "schedule": "manual", "schedule_words": "Manual", "enabled": true, "paused": false, "queued": false,
+        "unread": 0, "placement": "host", "path": format!("/n/{id}.md"), "note": { "steps": 1, "prompt": "One", "access": "read", "notify": "attention" }
+    });
+    let rows = [job("a1", "Morning review"), job("a2", "Digest")];
+    rig.full(json!({ "jobs": { "jobs": rows }, "desk": { "left_tab": "all_jobs" }, "navigation": {}, "settings": {} }));
+    rig.settle();
+    assert_eq!(rig.problems(), json!({}));
+    rig.picture("jobs");
+    let layers = |rig: &mut Rig| rig.update(|shell, _, cx| shell.overlays().read(cx).stack().layers().len());
+    let note = "---\nid: a1\nschedule: manual\n---\n# Morning review\n\n## Prompt\nRead the list, and say what is new.\n\n- one\n- two\n";
+    rig.press(1030., 84.); // Edit
+    assert_eq!(rig.sent(), [json!({ "type": "job.list", "job": "a1" })]);
+    let read = rig.host.sent.borrow()[0].0;
+    let hash = format!("{:x}", Sha256::digest(note));
+    let data = json!({ "jobs": rows, "broken": [], "paused": false, "unread": 0, "note": { "text": note, "hash": hash } });
+    rig.update(|shell, _, _| shell.ended(read, End::Ok(data)));
+    rig.picture("jobs-edit");
+    assert_eq!((rig.problems(), layers(&mut rig)), (json!({}), 0), "it is no dialog");
+
+    // typed in the prompt: Cancel asks, and Escape on the question keeps the draft
+    rig.press(700., 400.);
+    rig.key("cmd-up");
+    rig.key("x");
+    rig.key("cmd-f");
+    rig.picture("jobs-find");
+    rig.key("escape");
+    rig.press(1097., 66.);
+    assert_eq!(layers(&mut rig), 1);
+    rig.picture("jobs-discard");
+    rig.key("escape");
+    assert_eq!(layers(&mut rig), 0);
+    // the keys are the form's with the keyboard in the code: to the settings and back, and save
+    rig.key("ctrl-alt-up");
+    rig.picture("jobs-settings");
+    // The detail lives in a registered slot, outside the outer script tree. Exercise it directly.
+    rig.press(480., 280.); // Schedule
+    assert!(rig.update(|shell, _, cx| shell.select_open(cx)));
+    rig.key("escape");
+    rig.key("ctrl-alt-down");
+    rig.key("cmd-up");
+    rig.key("y");
+    rig.key("cmd-enter");
+    let sent = rig.sent();
+    assert_eq!(sent[1..], [json!({"type": "job.save", "job": "a1", "hash": hash, "text": note.replace("Read the", "yxRead the")})]);
+
+    // Cancel while it is saved asks; the save that goes through ends the edit, and the question with it
+    rig.press(1097., 66.);
+    assert_eq!(layers(&mut rig), 1);
+    let save = rig.host.sent.borrow().last().unwrap().0;
+    rig.update(|shell, _, _| shell.ended(save, End::Ok(json!({ "job": "a1", "path": "/n/a1.md" }))));
+    rig.settle();
+    assert_eq!(layers(&mut rig), 0);
+    assert!(!rig.tree("jobs").contains("ConfirmModal"));
+    assert_eq!(rig.problems(), json!({}));
+}

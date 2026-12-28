@@ -1186,7 +1186,14 @@ fn a_badge_goes_with_its_panel() {
     // the same panel in another place: its new mark outlives the old one, and the sidebar's goes
     std::fs::create_dir(user.path().join("layouts")).unwrap();
     std::fs::write(user.path().join("layouts/main.json"), r#"{"name":"main","root":{"row":[{"slot":"work","grow":true}]}}"#).unwrap();
-    reload(&mut cx, handle, &view);
+    // With no watcher, Help must still pick up the new layout without a reset.
+    cx.update(|cx| {
+        view.update(cx, |v, cx| v.start_menus(cx));
+        let (action, enabled, _) = menubar::item(cx, "reload_ui_files").expect("Reload UI Files in Help");
+        assert!(enabled);
+        cx.dispatch_action(action.as_ref());
+    });
+    cx.run_until_parked();
     assert_eq!(badges(&mut cx), [mine(0.0)]);
 }
 

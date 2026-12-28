@@ -91,7 +91,7 @@ fn dressed(mut this: Button, built: &Built) -> Button {
         this = this.label(label);
     }
     if let Some(name) = built.text("icon") {
-        this = this.icon(icon(&name));
+        this = if name == "pi" { this.pi_mark() } else { this.icon(icon(&name)) };
     }
     if let Some(tooltip) = built.text("tooltip") {
         this = this.tooltip(tooltip);
@@ -245,12 +245,14 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                     spaced(said, h_flex().rounded(radius), cx)
                         .id(id)
                         .role(gpui_kit::Role::Button)
+                        // Like a Button, a clickable row owns the press, not the title bar behind it.
+                        .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| window.prevent_default())
                         .aria_selected(selected)
                         .when_some(said.text("label"), |this, label| this.aria_label(label))
                         .map(|this| match (disabled, selected) {
                             (true, _) => this.opacity(0.5),
-                            (_, true) => this.bg(bg.selected.hsla()),
-                            _ => this.hover(|style| style.bg(bg.hover.hsla())),
+                            (_, true) => this.relative().bg(bg.selected.hsla()).child(deckhand_kit::selection_mark(cx)),
+                            _ => this.hover(|style| style.bg(bg.hover.hsla())).active(|style| style.bg(bg.active.hsla())),
                         })
                         .when(!disabled, |this| this.cursor_pointer().when_some(click, |this, click| this.on_click(move |event, window, cx| click.invoke(event, window, cx))))
                 })?;
@@ -419,12 +421,17 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             vec![method("size", "12, 16 (`md`, as it comes) or 24 px.", vec![one_of("size", SIZES)]), method("ink", "Its colour by meaning.", vec![one_of("ink", INKS)])],
             |mut built| {
                 let this = built.themed(|said, cx| {
-                    let this = icon(&said.arg_text(0)).text_color(ink(&said.text("ink").unwrap_or("secondary".into()), cx).hsla());
-                    match said.text("size").as_deref() {
-                        Some("sm") => this.xsmall(),
-                        Some("lg") => this.large(),
-                        _ => this.small(),
+                    use gpui_kit::component::Size;
+                    let size = match said.text("size").as_deref() {
+                        Some("sm") => Size::XSmall,
+                        Some("lg") => Size::Large,
+                        _ => Size::Small,
+                    };
+                    let name = said.arg_text(0);
+                    if name == "pi" {
+                        return deckhand_kit::pi_mark(size).into_any_element();
                     }
+                    icon(&name).text_color(ink(&said.text("ink").unwrap_or("secondary".into()), cx).hsla()).with_size(size).into_any_element()
                 })?;
                 built.finish_in_box(this)
             },

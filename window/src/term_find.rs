@@ -82,6 +82,8 @@ impl TermFind {
 
 impl Render for TermFind {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let search = self.terminal.read(cx).search();
+        let none = search.is_none_or(|s| s.matches().is_empty());
         let kit = cx.kit();
         let (palette, spacing, typography) = (kit.palette(), kit.spacing(), kit.typography());
         div()
@@ -114,9 +116,9 @@ impl Render for TermFind {
                 this.regex = !this.regex;
                 this.search(cx);
             })))
-            .child(div().min_w(px(72.)).text_color(palette.text.muted.hsla()).child(self.count(cx)))
-            .child(IconButton::new("term-find-previous", IconName::ChevronUp, "Previous match").on_click(cx.listener(|this, _, _, cx| this.step(false, cx))))
-            .child(IconButton::new("term-find-next", IconName::ChevronDown, "Next match").on_click(cx.listener(|this, _, _, cx| this.step(true, cx))))
+            .child(div().min_w(px(72.)).text_color(if search.is_some_and(|s| s.error().is_some()) { palette.status.danger } else { palette.text.muted }.hsla()).child(self.count(cx)))
+            .child(IconButton::new("term-find-previous", IconName::ChevronUp, "Previous match").disabled(none).on_click(cx.listener(|this, _, _, cx| this.step(false, cx))))
+            .child(IconButton::new("term-find-next", IconName::ChevronDown, "Next match").disabled(none).on_click(cx.listener(|this, _, _, cx| this.step(true, cx))))
             .child(IconButton::new("term-find-close", IconName::Close, "Close").on_click(cx.listener(|this, _, _, cx| this.close(cx))))
     }
 }

@@ -324,11 +324,11 @@ impl CommandPalette {
             .aria_selected(selected)
             .map(|this| match (item.disabled, selected) {
                 (true, _) => this.opacity(0.5),
-                (_, true) => this.bg(p.bg.selected.hsla()),
+                (_, true) => this.relative().bg(p.bg.selected.hsla()).child(crate::selection_mark(cx)),
                 _ => this.hover(|style| style.bg(p.bg.hover.hsla())),
             })
             .when(!item.disabled, |this| this.cursor_pointer().on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| this.run(&id, event.modifiers().platform, window, cx))))
-            .child(HighlightedText::new(item.label.clone(), spans.to_vec()))
+            .child(div().min_w_0().truncate().when(selected, |this| this.font_weight(FontWeight::SEMIBOLD)).child(HighlightedText::new(item.label.clone(), spans.to_vec())))
             .child(div().flex_1().min_w_0().truncate().text_size(px(t.sm)).text_color(p.text.muted.hsla()).children(item.detail.clone().map(read)))
             .children(item.shortcut.clone().map(Kbd::new));
         Some(seen(row))
@@ -356,9 +356,9 @@ impl Render for CommandPalette {
                 cx.stop_propagation();
             }))
             .on_action(cx.listener(|this, enter: &Enter, window, cx| this.enter(enter.secondary, window, cx)))
-            .child(div().flex_none().p(px(s.md)).border_b_1().border_color(p.border.subtle.hsla()).child(SearchInput::new(&self.query).size(crate::ControlSize::Lg)))
+            .child(div().flex_none().p(px(s.md)).bg(p.bg.panel.hsla()).border_b_1().border_color(p.border.subtle.hsla()).child(SearchInput::new(&self.query).size(crate::ControlSize::Lg)))
             .child(if count == 0 {
-                EmptyState::new(if self.stale { "Looking…" } else { "Nothing matches" }).into_any_element()
+                if self.stale { EmptyState::new("Searching…").into_any_element() } else { EmptyState::new("No matches").description("Try a shorter name or clear the search.").into_any_element() }
             } else {
                 let rows = uniform_list("palette-results", count, cx.processor(|this, range: Range<usize>, _, cx| range.filter_map(|place| this.row(place, cx)).collect::<Vec<_>>()));
                 div().relative().flex_1().min_h_0().px(px(s.sm)).pb(px(s.sm)).child(rows.track_scroll(&self.scroll).size_full()).vertical_scrollbar(&self.scroll).into_any_element()

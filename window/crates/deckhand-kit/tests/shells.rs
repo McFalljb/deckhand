@@ -1160,6 +1160,26 @@ fn a_shell_without_a_title_keeps_no_room_for_it() {
     assert!(bare.2.size.width < px(60.), "{:?}", bare.2);
 }
 
+/// The same control sits beside its label when there is room, below it when there is not.
+#[test]
+fn a_narrow_setting_wraps_the_control_instead_of_squeezing_the_label() {
+    struct Rows([Rc<Cell<Bounds<Pixels>>>; 2]);
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().flex().children([480., 240.].into_iter().enumerate().map(|(i, width)| {
+                let control = div().relative().w(px(188.)).h(px(24.)).child(place(&self.0[i]));
+                div().w(px(width)).child(SettingRow::new(("mode", i), "Mode", control).description("System follows macOS."))
+            }))
+        }
+    }
+    let mut h = Harness::open(|_, _| Rows(Default::default()));
+    h.settle();
+    let [wide, narrow] = h.update(|p, _, _| p.0.each_ref().map(|v| v.get()));
+    assert_eq!([wide.size.width, narrow.size.width], [px(188.); 2]);
+    assert!(wide.left() > px(200.) && narrow.left() < px(510.) && narrow.right() <= px(720.), "{wide:?} {narrow:?}");
+    assert!(narrow.top() >= wide.bottom(), "{wide:?} {narrow:?}");
+}
+
 /// One line between the list and what is beside it, as fine as the hairlines in both.
 #[test]
 fn a_hairline_parts_the_list_from_the_detail() {

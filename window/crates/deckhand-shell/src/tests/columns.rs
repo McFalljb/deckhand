@@ -64,6 +64,94 @@ fn a_line_is_between_the_columns_that_are_there() {
 }
 
 #[test]
+fn the_traffic_lights_keep_the_corner_only_while_present() {
+    let fill = panel("", "ui.Panel.new()");
+    let work = in_slot("work", "work", &fill);
+    let mut rig = Rig::new(&[in_slot("sidebar", "sidebar", &fill), work.clone(), in_slot("ide", "ide", &fill), in_slot("overlays", "overlays", &panel("", "div().hidden()"))].concat(), &work);
+    rig.full(desk(false, false, 280, 320));
+    let corner = |rig: &mut Rig| rig.update(|shell, _, _| shell.origin_labels()[0].1.origin);
+    assert_eq!(corner(&mut rig), point(px(49.), px(0.)));
+    rig.update(Shell::integrate_titlebar);
+    let room = corner(&mut rig);
+    let lights = Some(json!(f32::from(deckhand_kit::TRAFFIC_LIGHTS_WIDTH)));
+    assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), lights);
+    assert_eq!(room, point(px(49.), px(0.)), "the title spans the rail without widening it or adding a row");
+    rig.update(|_, window, _| window.toggle_fullscreen());
+    assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), None);
+    assert_eq!(corner(&mut rig), point(px(49.), px(0.)));
+    rig.update(|_, window, _| window.toggle_fullscreen());
+    assert_eq!(corner(&mut rig), room);
+    rig.delta(2, desk(true, false, 200, 320));
+    assert_eq!(corner(&mut rig), point(px(201.), px(0.)), "the title does not widen the expanded Bridge");
+    assert_eq!(rig.update(|shell, _, _| shell.ui("title_inset")), Some(json!(59)));
+    rig.edit(&[("panels/ide/main.js", &fill), ("panels/ide/panel.json", r#"{"slot":"inspector"}"#)]);
+    assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), None, "a moved IDE no longer protects the corner");
+    rig.edit(&[("panels/ide/main.js", ""), ("panels/ide/panel.json", "")]);
+    rig.edit(&[("panels/sidebar/main.js", &panel("", "div().size_full()"))]);
+    let labels = rig.update(|shell, _, _| shell.origin_labels());
+    assert_eq!(labels.len(), 2, "the override keeps its provenance");
+    assert!(labels.iter().all(|(_, bounds)| bounds.top() >= px(36.)), "an arbitrary override needs its own inset");
+    rig.edit(&[("panels/sidebar/main.js", &fill), ("panels/sidebar/panel.json", "{")]);
+    assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), None, "the old override is still mounted after a bad save");
+    rig.edit(&[("panels/sidebar/panel.json", "")]);
+    assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), lights, "a matching entry can share the header again");
+    rig.edit(&[("panels/work/main.js", &panel("", "div().size_full()"))]);
+    assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), None, "the neighbouring header must also understand the title");
+    rig.edit(&[("panels/work/main.js", &fill)]);
+    assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), lights);
+    rig.edit(&[("panels/extra/main.js", &fill), ("panels/extra/panel.json", r#"{"slot":"overlays"}"#)]);
+    assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), None, "a custom layer can also cover the corner");
+}
+
+/// The shell takes the unclaimed part of the title row, not the controls drawn above it.
+#[test]
+fn titlebar_presses_belong_to_controls_before_the_window() {
+    let bar = panel(
+        "",
+        r#"ui.HeaderBar.new().h(44)
+        .child(ui.IconButton.new('action','plus','Add').on_click(() => command({ type: 'view.focus', widget: 'add' })))
+        .child(ui.IconButton.new('unavailable','plus','Unavailable').disabled(true))
+        .child(ui.Text.new('Title'))
+        .child(ui.Row.new().w(48).h(40).on_click(() => command({ type: 'view.focus', widget: 'show' })))"#,
+    );
+    let mut rig = Rig::new(
+        &[
+            in_slot("sidebar", "sidebar", &bar),
+            in_slot("work", "work", &bar),
+            in_slot("ide", "ide", &bar),
+            in_slot("inspector", "inspector", &bar),
+            in_slot("overlays", "overlays", &panel("", "div().hidden()")),
+        ]
+        .concat(),
+        &[],
+    );
+    rig.full(desk(true, true, 280, 320));
+    rig.update(Shell::integrate_titlebar);
+    let press = |rig: &mut Rig, x, y, click_count| {
+        let position = point(px(x), px(y));
+        rig.mouse(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::none() }));
+        let down = MouseDownEvent { position, button: MouseButton::Left, click_count, modifiers: Modifiers::none(), first_mouse: false };
+        let result = rig.cx.update_window(rig.window, |_, window, cx| window.dispatch_event(PlatformInput::MouseDown(down), cx)).unwrap();
+        rig.mouse(PlatformInput::MouseUp(MouseUpEvent { position, button: MouseButton::Left, click_count, modifiers: Modifiers::none() }));
+        !result.propagate
+    };
+    for x in [150., 690., 1110.] {
+        assert!(press(&mut rig, x, 20., 2), "unclaimed header at {x}");
+        assert!(!press(&mut rig, x, 50., 2), "below the header at {x}");
+    }
+    // A disabled button consumes the press itself. Neither kind may start a move
+    // (the headless platform rejects start_window_move).
+    for x in [295., 323., 382., 894., 922.] {
+        press(&mut rig, x, 20., 1);
+    }
+    assert_eq!(rig.sent(), ["add", "show", "add"].map(|widget| json!({ "type": "view.focus", "widget": widget })));
+    assert!(press(&mut rig, 278., 20., 2), "the title spans the gap above the divider");
+    assert!(!press(&mut rig, 278., 60., 2), "the divider still takes its own double click");
+    rig.update(|_, window, _| window.toggle_fullscreen());
+    assert!(!press(&mut rig, 690., 20., 2), "fullscreen has no draggable title row");
+}
+
+#[test]
 fn a_small_window_takes_from_the_columns_beside_the_work() {
     let mut rig = columns(desk(true, true, 480, 560));
     let spans = rig.spans();

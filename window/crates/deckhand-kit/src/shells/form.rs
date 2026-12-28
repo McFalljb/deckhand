@@ -21,13 +21,26 @@ type SubmitHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Where an overlay's card sits.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Dock {
-    Center,
+    Center(Pixels),
     /// Against the right edge, full height.
     Right,
     /// Centred, near the top: the palette.
     Top,
     /// Its corner at this point of the window, with nothing darkened around it: a menu.
     At(Point<Pixels>),
+}
+
+/// The three standard AppKit window buttons and their side margins.
+pub const TRAFFIC_LIGHTS_WIDTH: Pixels = px(84.);
+const CONFIRM_WIDTH: Pixels = px(400.);
+
+/// Only a centered dialog wide enough to reach the buttons needs extra space above it.
+pub fn dialog_vertical_margin(window: &Window, width: Pixels, margin: Pixels) -> Pixels {
+    if cfg!(target_os = "macos") && !window.is_fullscreen() && window.viewport_size().width - width < TRAFFIC_LIGHTS_WIDTH * 2. {
+        margin.max(px(32.)) // 14pt inset + button + gap
+    } else {
+        margin
+    }
 }
 
 /// An open overlay's scrim, focus trap and Escape around `card`. The topmost form also carries
@@ -53,7 +66,7 @@ pub(crate) fn overlay_layer(overlays: &Entity<Overlays>, id: OverlayId, dock: Do
         .flex()
         .when(!matches!(dock, Dock::At(_)), |this| this.bg(scrim.hsla()))
         .map(|this| match dock {
-            Dock::Center => this.items_center().justify_center().p(px(spacing)),
+            Dock::Center(width) => this.items_center().justify_center().py(dialog_vertical_margin(window, width, px(spacing))).px(if viewport.width < px(640.) { margin } else { px(spacing) }),
             Dock::Right => this.justify_end(),
             Dock::Top => this.justify_center().items_start().pt(px(96.)),
             Dock::At(_) => this,
@@ -73,8 +86,14 @@ pub(crate) fn overlay_layer(overlays: &Entity<Overlays>, id: OverlayId, dock: Do
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                     elsewhere.update(cx, |overlays, cx| overlays.request_close(id, window, cx));
                 })
-                .child(anchored().position(at).snap_to_window_with_margin(margin).child(trapped("card", card.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()), &handle, label))),
-            _ => this.child(trapped("card", card, &handle, label)),
+                .child(anchored().position(at).snap_to_window_with_margin(margin).child(trapped(
+                    "card",
+                    card.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()),
+                    &handle,
+                    Role::Menu,
+                    label,
+                ))),
+            _ => this.child(trapped("card", card, &handle, Role::Dialog, label)),
         })
         .children(discard);
     // Placed in the window, so it covers all of it from wherever its owner renders it.
@@ -82,8 +101,8 @@ pub(crate) fn overlay_layer(overlays: &Entity<Overlays>, id: OverlayId, dock: Do
 }
 
 /// A card that keeps Tab, clicks and scrolling to itself.
-fn trapped(id: &'static str, card: Div, handle: &FocusHandle, label: SharedString) -> impl IntoElement {
-    card.occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).focus_trap(id, handle).role(Role::Dialog).aria_label(label)
+fn trapped(id: &'static str, card: Div, handle: &FocusHandle, role: Role, label: SharedString) -> impl IntoElement {
+    card.occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).focus_trap(id, handle).role(role).aria_label(label)
 }
 
 fn discard_question(overlays: &Entity<Overlays>, handle: &FocusHandle, cx: &App) -> AnyElement {
@@ -110,7 +129,7 @@ fn discard_question(overlays: &Entity<Overlays>, handle: &FocusHandle, cx: &App)
         .bg(cx.kit().palette().bg.overlay.hsla())
         // A click outside the question answers nothing: it must not reach the form's own scrim.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(trapped("discard", card, handle, title))
+        .child(trapped("discard", card, handle, Role::Dialog, title))
         .into_any_element()
 }
 
@@ -122,15 +141,15 @@ pub(crate) fn card(cx: &App) -> Div {
         .text_color(p.text.primary.hsla())
         .text_size(px(cx.kit().typography().md))
         .border_1()
-        .border_color(p.border.subtle.hsla())
-        .shadow(vec![p.elevation.high.to_box_shadow()])
+        .border_color(p.border.default.hsla())
+        .shadow(vec![p.elevation.low.to_box_shadow(), p.elevation.high.to_box_shadow()])
         .overflow_hidden()
 }
 
 fn confirm_card(title: SharedString, message: SharedString, cancel: Button, confirm: Button, cx: &App) -> Div {
     let (p, t, s) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing());
     card(cx)
-        .w(px(400.))
+        .w(CONFIRM_WIDTH)
         .max_w_full()
         .rounded(cx.kit().radius_lg())
         .p(px(s.lg))
@@ -321,7 +340,7 @@ impl<P: FormPlacement> RenderOnce for FormLayer<P> {
                 (false, false) => "",
             };
 
-            let header = header_bar(None, cx)
+            let header = header_bar(Some(p.bg.panel), cx)
                 .items_start()
                 .gap(px(s.sm))
                 .px(px(s.lg))
@@ -341,6 +360,7 @@ impl<P: FormPlacement> RenderOnce for FormLayer<P> {
                 .gap(px(s.sm))
                 .px(px(s.lg))
                 .py(px(s.md))
+                .bg(p.bg.panel.hsla())
                 .border_t_1()
                 .border_color(p.border.subtle.hsla())
                 .children(self.footer)
@@ -364,7 +384,7 @@ impl<P: FormPlacement> RenderOnce for FormLayer<P> {
                 })
                 .child(footer)
         };
-        div().absolute().children(overlay_layer(&self.overlays, id, if P::RIGHT { Dock::Right } else { Dock::Center }, self.title, card, window, cx))
+        div().absolute().children(overlay_layer(&self.overlays, id, if P::RIGHT { Dock::Right } else { Dock::Center(self.width) }, self.title, card, window, cx))
     }
 }
 
@@ -430,6 +450,6 @@ impl RenderOnce for ConfirmModal {
             ),
             cx,
         );
-        div().absolute().children(overlay_layer(&self.overlays, id, Dock::Center, self.title, card, window, cx))
+        div().absolute().children(overlay_layer(&self.overlays, id, Dock::Center(CONFIRM_WIDTH), self.title, card, window, cx))
     }
 }

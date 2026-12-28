@@ -86,18 +86,6 @@ export function newSession() {
   setUi({ new_menu_open: true });
 }
 
-/** What is new. A chat starts with the agent that was used last, or with the one that is chosen. */
-export const newMenu = (view, { may }) => [
-  ...under("New", [
-    ["session", "New session…", () => void newSession(), { shortcut: "shift-cmd-n" }],
-    ["chat", "New chat", newChat, { detail: "Outside your projects", off: !may("new_chat") || !chatsFolder() }],
-    ["dock", "New Dry Dock", () => setUi({ dry_dock_open: true }), { detail: "Folders from several places" }],
-    ["project", "Add project…", (cx) => view.addProject(cx), { off: !may("add_project") }],
-    ["folder", "Open folder…", (cx) => view.openFolder(cx), { detail: "In the IDE, without adding it" }],
-  ]),
-  ...under("New chat with", chatStarts().map(([id, name, , request]) => [`chat-${id}`, name, () => void send(request), { off: !may("new_chat") }])),
-];
-
 const ticked = (is) => (is ? { detail: "✓" } : {});
 const sorts = (by, choose) => under("Sort by", SORTS[0].map((value, i) => [`sort-${value}`, SORTS[1][i], (cx) => choose(value, cx), ticked(value === by)]));
 

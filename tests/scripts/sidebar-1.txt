@@ -284,10 +284,11 @@ assert_node chats-list/"Focus *" Untitled session|pi · now|Idle
 key escape
 eventually
 assert_no_node overlay-0/*
-clicknode "New…"
+key k cmd
+type new chat
 eventually
-assert_node palette-results/chat New chat|Outside your projects
-clicknode palette-results/chat
+assert_node palette-results/new_chat New chat|Outside your projects
+clicknode palette-results/new_chat
 eventually
 assert_state open_sessions.# 4
 assert_state open_sessions.3.cwd $homedir/Chats

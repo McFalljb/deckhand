@@ -83,7 +83,7 @@ fn the_traffic_lights_keep_the_corner_only_while_present() {
     assert_eq!(corner(&mut rig), room);
     rig.delta(2, desk(true, false, 200, 320));
     assert_eq!(corner(&mut rig), point(px(201.), px(0.)), "the title does not widen the expanded Bridge");
-    assert_eq!(rig.update(|shell, _, _| shell.ui("title_inset")), Some(json!(59)));
+    assert_eq!(rig.update(|shell, _, _| shell.ui("title_inset")), Some(json!(3)));
     rig.edit(&[("panels/ide/main.js", &fill), ("panels/ide/panel.json", r#"{"slot":"inspector"}"#)]);
     assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), None, "a moved IDE no longer protects the corner");
     rig.edit(&[("panels/ide/main.js", ""), ("panels/ide/panel.json", "")]);

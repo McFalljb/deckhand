@@ -40,7 +40,7 @@ const GRIP: f32 = 5.;
 const COLUMN_LINE: Pixels = px(1.);
 
 const LIGHTS_HEIGHT: Pixels = px(44.); // kit-lint-allow: no-raw-size (AppKit titlebar height including vertical margins)
-const TITLE_WIDTH: Pixels = px(260.); // kit-lint-allow: no-raw-size (macOS controls, wordmark, Search, bell and Bridge toggle)
+const TITLE_WIDTH: Pixels = px(204.); // kit-lint-allow: no-raw-size (macOS controls, wordmark and Bridge toggle in sidebar/title.js)
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Titlebar {

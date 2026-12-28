@@ -9,7 +9,7 @@ else without interrupting a turn.
 1. [Install Deckhand](#installing). In [Set up Deckhand](#the-first-run), choose a **Main folder**
    for notes, chats and jobs, and press **Use folder**. This is **not** the repository you want the
    agent to work in. Check **Agents on this Mac** if you need to install an agent, then close it.
-2. In the left sidebar (the **Bridge**), choose **New… → Add project…**. **Browse…** to your
+2. In the left sidebar (the **Bridge**), choose **Projects → Add project…**. **Browse…** to your
    repository in the Mac's own folder chooser, or paste its full path. Adding a folder doesn't start an agent.
 3. Press **⇧⌘N** for **New session…**. Check the project, machine and agent (called a *harness*),
    choose an account if needed, then press Enter. Try asking: *Where are the tests for this
@@ -21,7 +21,7 @@ else without interrupting a turn.
    and choose **Resume** on the saved conversation. **Open** returns to a session already open.
 
 Just want to look around? **⌘O** opens a folder or file without registering a project.
-For a conversation outside a project, choose **New… → New chat**.
+For a conversation outside a project, choose **Chats → New chat**.
 
 **Before you quit:** by default **⌘Q closes the window, not your sessions**. Shells and scheduled
 jobs can keep running. To stop them, choose **Deckhand → Quit Deckhand and Stop All Sessions…**.
@@ -51,16 +51,16 @@ For developers: [commands and protocol](PROTOCOL.md), [building Deckhand](DEVELO
 
 ### Find work in the Bridge
 
-On macOS, the window controls sit beside Skipper (the orange-capped robot), **Deckhand**,
-Search, the notification bell and the Bridge toggle. They stay in the same top row when
-the Bridge collapses to a 48-point rail. **New…** and **Atlas** stay in the Bridge below
-and become icons when it collapses. Hover over the highlighted bell for unread and approval counts.
+On macOS, the window controls sit beside Skipper (the orange-capped robot), **Deckhand**
+and the Bridge toggle. **Atlas**, Search and the notification bell sit just below in the
+Bridge and stay available when it collapses to a 48-point rail. Hover over the highlighted
+bell for unread and approval counts.
 Drag the logo, title or empty space across the top row to move the window. Double-click
 there for your macOS title bar action. Buttons, tabs and resize handles keep their own
 behavior. Custom layouts and older header overrides keep a separate strip for the controls.
 
 On desktop, **⌘B** collapses the Bridge to a narrow strip of icons. Use **Show Bridge**
-or press **⌘B** again to expand it. New, Atlas, Quick switch, Projects, Fleet, Notifications
+or press **⌘B** again to expand it. Atlas, Search, Projects, Fleet, Notifications
 and Settings stay within reach. Hover over an icon for its name or a shortened session title
 to read it in full. In two-line rows, the status appears below the title so more of the name fits.
 In the native window, the theme tint runs across the top bar and down both sidebars. Navigation icons keep their
@@ -79,13 +79,13 @@ Drag a column divider to resize it; double-click to reset its width.
   you opened without adding them as projects.
 - **New…** (⌘N) starts work. **Atlas** (⌘J) opens Deckhand's assistant with **Chat**, **Inbox**,
   **Memory** and **Activity & Audit**. Press ⌘J again to return.
-- While sessions need you, a line under New… says how many (**2 need you**): click it for
+- While sessions need you, a line above the list says how many (**2 need you**): click it for
   **Fleet**, activity across machines, or **Next** (⌥⌘A) to visit the next one. The **bell**
   opens [Notifications](#notifications), a history of events.
 - Click the magnifying glass beside **Atlas** for **Search**: open and saved sessions, projects and chats
   by name. Use **Show more** for a group with more than 30 matches. **Commands** opens **Quick switch** (⌘K).
   The **…** beside it opens **Bridge actions**: **Search**, **Fleet**, **Notifications**,
-  **Usage**, **Inspect UI** and **Deck**. Right-click **New…** for the same menu.
+  **Usage**, **Inspect UI** and **Deck**.
 
 Below the session list you'll find [Dry Docks](#dry-docks), **Projects**, **Chats**,
 [**Machines**](#work-on-another-machine), **Open in IDE**, **All jobs**, [Mods](#the-mods-page), [Services](#services), [Usage](#usage) and **Global settings** (⌘,). In a short window, hover over the icons
@@ -765,7 +765,7 @@ conversations outside projects.
 
 ### Find a project or a conversation
 
-- **Add a folder.** Choose **New… → Add project…** or **+ Add project…** at the end of
+- **Add a folder.** Choose **+ Add project…** at the end of
   **Projects**. Choose **Browse…** for the Mac's own folder chooser, which adds the folder you pick,
   or paste an absolute path and choose **Add project**. On the Mac,
   recent folders and repositories found under the main folder, its projects directory and common code folders
@@ -786,7 +786,7 @@ and [Codex](#codex-tabs) for how those conversations resume.
 
 ### Chat outside a project
 
-Choose **New… → New chat** or **New chat** at the bottom of **Chats**. The selected project,
+Choose **New chat** in **Chats** or in the command palette (⌘K). The selected project,
 templates and one-off flags don't affect new chats. A long machine name in the heading of New chat
 or New session is shortened to fit the dialog.
 
@@ -1111,7 +1111,7 @@ WORKING  3 ───────────────────────
   Deckhand and Stop All Sessions…**, a restart of the Mac),
   Deckhand opens next time on the session you were in.
 - Every card is 288 px wide, as many columns as fit, never stretched (one column: up to 360 px);
-  the grid scrolls when it is taller than the window. Use **New…** at the top to start work. With nothing open
+  the grid scrolls when it is taller than the window. Press **⌘N** to start work. With nothing open
   at all, Deckhand shows the Welcome screen.
 
 ### Peek
@@ -1155,15 +1155,14 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
 
 ### Everyday tasks
 
-- **New…** on the Bridge or command palette opens the same menu as ⌘N.
-  On desktop use ⌘1 through ⌘5 there for **New session…**, **New chat**, **New Dry Dock**,
-  **Add project…** and **Open in IDE…**, respectively.
-  For a standalone chat, press **⌘N then ⌘2** or use File › New chat.
-  If the browser reserves a shortcut, use the Bridge button instead.
+- **New…** in the command palette opens the same dialog as ⌘N. The native Bridge has
+  separate entries for **Chats**, **Dry Docks**, **Projects** and **Open in IDE**.
+  For a standalone chat, use **File → New chat** or **Chats → New chat** instead of
+  the old **⌘N then ⌘2** sequence.
 - **To [add a project](#find-a-project-or-a-conversation)** from the IDE, use **Add as project**.
   In a browser, the path is on the host, not an upload. **Open in IDE…** skips registration.
   From a source build, `build/deckhand DIR` adds DIR and starts a session there.
-- **To start a session**, choose **New… › New session…** or press ⇧⌘N. The dialog highlights
+- **To start a session**, choose **New session** in the command palette or press ⇧⌘N. The dialog highlights
   the selected or current project. Press Enter to start with the defaults, even with only one harness.
   In the native dialog, **Browse…** adds a folder from the Mac's chooser. **Add by path** reveals
   the path field; with no project selected it is already visible. Here Enter or **Add folder**
@@ -1406,7 +1405,7 @@ opens **New session** in the dock so you can choose an agent. To pick a particul
 choose **Resume** in its row. **Load recent sessions** selects the dock's project to load its
 full local history without leaving the yard.
 
-Choose **Create Dry Dock** in the yard, **New… → New Dry Dock** or search for `dry dock` in the command palette (⌘K).
+Choose **Create Dry Dock** in the yard or search for `dry dock` in the command palette (⌘K).
 **Try an example** prefills a two-folder setup without creating anything. You can also start
 from a saved **Template**. Press Esc to discard the draft. In a desktop browser, both buttons
 open a preview (“Opens a preview here · create and edit at your Mac · Studio” for a Mac named Studio).
@@ -1975,7 +1974,7 @@ defaults. **Undo** restores the previous file, including any errors. To keep wor
 resetting, **Use default for now** retries just that start with its original folder and flags.
 
 **Without Claude Code.** If only pi is installed, **New session…** preselects pi and **New chat**
-in **New…** starts pi directly. The Claude-only menu rows (**New Claude tab**) are not shown.
+in **Chats** starts pi directly. The Claude-only menu rows (**New Claude tab**) are not shown.
 The palette's and the menu bar's **New Claude tab** read "… — Claude Code not installed", and
 running it shows how to install it (`curl -fsSL https://claude.ai/install.sh | bash`, or `brew
 install --cask claude-code`) instead of opening a tab. For other ways, such as npm or an install your organization manages, see Claude Code's
@@ -1990,7 +1989,7 @@ PATH and in pi's managed install (`$PI_CODING_AGENT_DIR/bin`, `~/.pi/agent/bin`)
 it; when neither has it, it asks your login shell (`command -v pi`, as a pi tab's shell would find
 it: nvm, fnm, mise or pnpm set up in `~/.zprofile`), and until that answers, pi counts as
 installed. Without pi, **New session…** preselects an installed harness. With only one choice,
-**New chat** in **New…** starts directly. `deckhand DIR` starts Claude Code (Codex when it is the
+**New chat** in **Chats** starts directly. `deckhand DIR` starts Claude Code (Codex when it is the
 only one installed), Atlas's
 button is not shown and ⌘J says that Atlas needs pi, and a job's run fails with "Jobs run pi,
 which was not found…" (Atlas and jobs run on pi for now). Settings and the palette

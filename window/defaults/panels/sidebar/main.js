@@ -11,7 +11,7 @@ import { browse, count, follow, inner, lookAt, send, short, startIn } from "./ac
 import { Info, Prompt } from "./dialogs.js";
 import { bellTip } from "./title.js";
 import { approvalsOf } from "../modals/agents.js";
-import { folderMenu, kindFilter, machineMenu, newFolder, newMenu, newProject, projectMenu, projectsFilter, savedMenu, sessionMenu, sessionsFilter } from "./menus.js";
+import { folderMenu, kindFilter, machineMenu, newFolder, newProject, projectMenu, projectsFilter, savedMenu, sessionMenu, sessionsFilter } from "./menus.js";
 import {
   FILTERS, KINDS, NO_FILTER, ago, branchOf, filterLabel, gitNotes, groupsOf, harness, isAsking, isNarrowed, isUrgent, isWaiting, machineCommand, machineIcon, machineTone, machineTree, markOf, needsUser,
   placesOf, projectCount, projectRows, ranked, savedId, savedSessions, sessionKey, shownSessions, statusOf, titleOf,
@@ -92,12 +92,6 @@ export default class Sidebar extends View {
     this.search.on("submit", () => this.openFirst());
     follow((s) => s.sessions.filter ?? "", (text) => this.filtered(text));
     follow((s) => s.navigation?.focus_widget === "sidebar_filter", (asked) => asked && this.filterAsked());
-    follow((s) => s.ui.bridge_search, (asked) => {
-      if (asked) Promise.resolve().then(() => {
-        setUi({ bridge_search: null });
-        this.openSearch();
-      });
-    });
     if (store.getState().navigation?.focus_widget === "sidebar_filter") this.filterAsked(); // it opened the left column
 
     this.menu = PaletteState.new();
@@ -886,11 +880,7 @@ export default class Sidebar extends View {
     const title = lights ? Stack.new().h(28).flex_none() : Row.new().spacing("xs").flex_wrap()
       .child(BrandMark.new().size("md"))
       .child(Text.new("Deckhand").weight("semibold").flex_none())
-      .child(IconButton.new("search-open", "search", "Search sessions, projects and chats").size("sm").on_click((_, cx) => this.openSearch(cx)))
-      .child(Row.new().spacing("xs").flex_none().ml_auto()
-        .child(IconButton.new("bell", "bell", bellTip(this.numbers.value)).on_click(() => run("notifications")))
-        .when(unread + approvals > 0, (el) => el.child(Badge.new(short(unread + approvals)).tone(approvals > 0 ? "warning" : "accent")))
-        .child(IconButton.new("hide-bridge", "panel-left", "Hide Bridge").on_click(() => run("toggle_left"))));
+      .child(Row.new().flex_none().ml_auto().child(IconButton.new("hide-bridge", "panel-left", "Hide Bridge").on_click(() => run("toggle_left"))));
     return Stack.new()
       .flex_none()
       .spacing("sm")
@@ -899,17 +889,19 @@ export default class Sidebar extends View {
       .child(
         Row.new()
           .spacing("xs")
-          .child(Button.new("new").label("New…").icon("plus").variant("primary").flex_1().on_click((_, cx) => this.openMenu(cx, newMenu(this, at))))
           .when(!this.noPi.value, (row) =>
             row.child(
-              Area.new("atlas").flex_1().min_w_0().child(
+              Area.new("atlas").min_w_0().child(
                 Row.new()
                   .spacing("xs")
-                  .child(Button.new("atlas").label(agent).icon("bot").variant("subtle").selected(this.homeOpen.value).flex_1().on_click(() => run("toggle_agent")))
+                  .child(Button.new("atlas").label(agent).icon("bot").variant("subtle").selected(this.homeOpen.value).min_w_0().on_click(() => run("toggle_agent")))
                   .when(inbox > 0, (row) => row.child(Row.new().flex_none().label(`${agent}: ${inbox} for you`).on_click(() => run("atlas_tab_inbox")).child(Badge.new(short(inbox)).tone("accent")))),
               ),
             ),
-          ),
+          )
+          .child(Row.new().spacing("xs").flex_none().ml_auto()
+            .child(IconButton.new("search-open", "search", "Search sessions, projects and chats").size("sm").on_click((_, cx) => this.openSearch(cx)))
+            .child(IconButton.new("bell", "bell", bellTip(this.numbers.value)).size("sm").selected(unread + approvals > 0).on_click(() => run("notifications")))),
       );
   }
 
@@ -973,13 +965,12 @@ export default class Sidebar extends View {
       .spacing("xs")
       .inset("xs", "sm")
       .when(!this.lights.value, (rail) => rail.child(item("panel-left", "Show Bridge, ⌘B", () => run("toggle_left"))).child(Divider.new()))
-      .child(item("plus", "New…", (cx) => this.openMenu(cx, newMenu(this, at)), "accent"))
       .when(!this.noPi.value, (el) => el.child(Area.new("atlas").child(item("bot", inbox > 0 ? `${agent}, ${inbox} for you` : agent, () => run("toggle_agent"), "accent", this.homeOpen.value))))
-      .when(!this.lights.value, (rail) => rail.child(item("search", "Search sessions, projects and chats", (cx) => this.openSearch(cx))))
+      .child(item("search", "Search sessions, projects and chats", (cx) => this.openSearch(cx)))
+      .child(item("bell", bellTip(this.numbers.value), () => run("notifications"), approvals > 0 ? "warning" : unread > 0 ? "accent" : "secondary"))
       .child(item("folder", "Projects", () => run("show_projects"), "accent"))
       .child(item("layout-dashboard", needing > 0 ? `Fleet, ${needYou(needing)}` : "Fleet", () => setUi({ fleet_open: true }), needing > 0 ? "warning" : "secondary"))
       .child(Stack.new().flex_1())
-      .when(!this.lights.value, (rail) => rail.child(item("bell", bellTip(this.numbers.value), () => run("notifications"), approvals > 0 ? "warning" : unread > 0 ? "accent" : "secondary")))
       .child(item("settings", "Global settings, ⌘,", () => run("settings")))
       .child(Stack.new().flex_none().inset("sm")); // keep the last action above the host's override label
     // Continue the workspace border across the full rail, outside the icons' padding.

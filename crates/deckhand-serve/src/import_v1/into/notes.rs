@@ -281,6 +281,40 @@ pub fn carry_forgotten(places: &Places, v1: &V1, v2_store: &Path) -> io::Result<
     Ok(out)
 }
 
+/// Reads only the forgotten fingerprints from an earlier v2 store via a private read-only scratch copy,
+/// never mutating `prev_dir`.
+pub(in crate::import_v1) fn read_previous_forgotten(places: &Places, prev_dir: &Path) -> io::Result<Vec<Forgotten>> {
+    safe(prev_dir);
+    if !present(&prev_dir.join("core.db"))? {
+        return Ok(Vec::new());
+    }
+    Ok(read_previous_v2(places, prev_dir)?.forgotten)
+}
+
+/// Checks `FORGOTTEN.md` fail-closed and brings every v1 forgotten entry into `cx`.
+/// Returns an error naming `FORGOTTEN.md` if it exists and cannot be read cleanly.
+pub(in crate::import_v1) fn bring_v1_forgotten(cx: &mut deckhand_core::engine::Cx<'_>, v1: &V1) -> io::Result<usize> {
+    let entries = match &v1.notes {
+        Err(Not::Missing) => return Ok(0),
+        Err(Not::Readable(_) | Not::Unchanged) => return Err(io::Error::other("FORGOTTEN.md cannot be read; holding switch until repaired")),
+        Ok(found) => match &found.it.forgotten {
+            Err(Not::Missing) => return Ok(0),
+            Err(Not::Readable(_) | Not::Unchanged) => return Err(io::Error::other(format!("{} cannot be read; holding switch until repaired", found.it.folder.join("FORGOTTEN.md").display()))),
+            Ok(f) if !f.lost.is_empty() => return Err(io::Error::other(format!("{} has unreadable lines; holding switch until repaired", found.it.folder.join("FORGOTTEN.md").display()))),
+            Ok(f) => &f.it,
+        },
+    };
+    if entries.is_empty() {
+        return Ok(0);
+    }
+    let sees = memory::unasked(cx.model, &Caller::UserHere {});
+    let notes = memory::notes(cx.model, &sees).map_err(|w| io::Error::other(w.to_string()))?.map(|(_, n)| &n.text);
+    let history = memory::history(cx.model, &sees).map_err(|w| io::Error::other(w.to_string()))?.map(|(_, n)| &n.text);
+    let translated = forgotten_with_refs(entries, notes.chain(history));
+    bring_forgotten(cx, entries, translated);
+    Ok(entries.len())
+}
+
 // An earlier import may already have appended an unresolved reference. Its short original text
 // still counts as an exact match, not a substring of the decorated text.
 fn forgotten_with_refs<'a>(entries: &[v1_notes::Forgotten], texts: impl Iterator<Item = &'a String>) -> BTreeSet<String> {
@@ -1379,13 +1413,13 @@ fn offline_setup(places: &Places) -> io::Result<Setup> {
     })
 }
 
-pub(super) fn open_offline(places: &Places, db_path: PathBuf) -> io::Result<Core> {
+pub(in crate::import_v1) fn open_offline(places: &Places, db_path: PathBuf) -> io::Result<Core> {
     safe(&db_path);
     let setup = offline_setup(places)?;
     Core::offline(Box::new(OfflineIo { store: Store::at(db_path) }), setup, &deckhand_core::ALL).map_err(io::Error::other)
 }
 
-pub(super) fn open_offline_draft(places: &Places, store: Arc<Mutex<DraftStore>>) -> io::Result<Core> {
+pub(in crate::import_v1) fn open_offline_draft(places: &Places, store: Arc<Mutex<DraftStore>>) -> io::Result<Core> {
     let setup = offline_setup(places)?;
     Core::offline(Box::new(OfflineIo { store: DraftHandle(store) }), setup, &deckhand_core::ALL).map_err(io::Error::other)
 }

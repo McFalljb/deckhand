@@ -16,7 +16,10 @@ use deckhand_protocol::{
     frame::{Channel, Frame},
     message::ClientMessage,
 };
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::atomic::{AtomicBool, Ordering},
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::mpsc,
@@ -94,7 +97,7 @@ impl Outputs {
     }
 }
 
-pub(super) async fn send(link: &Link, offers: mpsc::Sender<Port>, wake: &Option<Waker>) {
+pub(super) async fn send(link: &Link, offers: mpsc::Sender<Port>, welcomed: &AtomicBool, wake: &Option<Waker>) {
     let mut tasks = JoinSet::new();
     let mut forwards = JoinSet::new();
     loop {
@@ -112,7 +115,8 @@ pub(super) async fn send(link: &Link, offers: mpsc::Sender<Port>, wake: &Option<
         let (channel, mut pipe) = match opened {
             Ok((Stream::Terminal(channel), pipe)) => (channel, pipe),
             Ok((Stream::Forward(port), pipe)) => {
-                if forwards.len() < pages::PER_LINK {
+                // A paired transport can still be a probe or fail its machine hello.
+                if welcomed.load(Ordering::Acquire) && forwards.len() < pages::PER_LINK {
                     forwards.spawn(pages::forward(port, pipe));
                 }
                 continue;

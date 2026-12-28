@@ -1186,6 +1186,7 @@ fn update_door_switches_only_after_verified_handoff_and_honours_cancellation() {
     use deckhand_protocol::{command::desk::MachineUpdate, message::ViewUnsubscribe, view::ViewName};
     use deckhand_release::{Asset, Digest, Manifest, Offer, PrivateKey, Target, core_name};
     use deckhand_serve::edge::quic::update::{Info, Reason, Reply};
+    use flate2::{Compression, write::GzEncoder};
     let root = tempfile::tempdir().unwrap();
     let system = synthetic_system(root.path(), root.path());
     let here = root.path().join("hub");
@@ -1202,11 +1203,12 @@ fn update_door_switches_only_after_verified_handoff_and_honours_cancellation() {
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(dir.join(target.program()), b"fixture only").unwrap();
     fs::set_permissions(dir.join(target.program()), fs::Permissions::from_mode(0o700)).unwrap();
-    let tar = std::process::Command::new("/usr/bin/tar").env_clear().env("PATH", "/usr/bin:/bin").current_dir(root.path()).args(["--format=gnu", "-czf", "-", top]).output().unwrap();
-    assert!(tar.status.success());
+    let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    tar.append_dir_all(top, &dir).unwrap();
+    let archive = tar.into_inner().unwrap().finish().unwrap();
     let signer = PrivateKey::from_seed([29; 32]);
     let key = signer.public();
-    let sig = signer.sign(&Manifest { version, asset: Asset::Core(target), digest: Digest::of(tar.stdout.as_slice()).unwrap() });
+    let sig = signer.sign(&Manifest { version, asset: Asset::Core(target), digest: Digest::of(archive.as_slice()).unwrap() });
     // The installer acknowledges only when the test allows it. No process is launched.
     let (installed, received) = mpsc::channel();
     let (reply, wait) = mpsc::channel::<bool>();
@@ -1244,7 +1246,7 @@ fn update_door_switches_only_after_verified_handoff_and_honours_cancellation() {
     let update = MachineUpdate { machine, cancel: None };
     win.run_ok(update.clone()); // no signed release available
     state(&mut win, false);
-    fs::write(data.join(&name), &tar.stdout).unwrap();
+    fs::write(data.join(&name), &archive).unwrap();
     let signature = data.join(format!("{name}.sig"));
     fs::write(&signature, "invalid").unwrap();
     win.run_ok(update.clone());
@@ -1265,7 +1267,7 @@ fn update_door_switches_only_after_verified_handoff_and_honours_cancellation() {
             let hello = Info { key: identity.public(), version: Some(version), target, managed: true };
             let exchange = dial.update(Transport::Quic).await.unwrap().hello(hello).await.unwrap();
             assert_eq!(exchange.remote.version, Some("2.0.0".parse().unwrap()));
-            let offer = Offer { name, bytes: &tar.stdout, sig: "invalid" };
+            let offer = Offer { name, bytes: &archive, sig: "invalid" };
             assert_eq!(exchange.offer(offer).await.unwrap(), Reply::Refused { reason });
         });
     };
@@ -1292,6 +1294,40 @@ fn update_door_switches_only_after_verified_handoff_and_honours_cancellation() {
     let progress = records::record_of(restored.model(), machine).unwrap().update.as_ref().expect("accepted switch persisted");
     assert_eq!(progress.version.as_str(), "2.3.4");
     assert_eq!(progress.stage.as_str(), "Waiting for the updated core…");
+}
+
+#[tokio::test]
+async fn forward_requires_welcome_on_the_same_link() {
+    use deckhand_serve::edge::quic::Stream;
+    let root = tempfile::tempdir().unwrap();
+    let system = synthetic_system(root.path(), root.path());
+    let here = root.path().join("hub");
+    let there = root.path().join("peer");
+    let (hub, ..) = paired(&here, &there);
+    let identity = QuicIdentity::load_or_create(&places::data_v2(&here)).unwrap();
+    let (_remote, edge, _window) = serving(&system, &root.path().join("r"), &there, loopback_zero());
+    let addr = edge.wait_listening(Duration::from_secs(2)).unwrap();
+    let dial = Dialer::new(loopback_zero(), &identity, edge.public(), addr, addr).unwrap();
+    let listener = tokio::net::TcpListener::bind(loopback_zero()).await.unwrap();
+    let forward = Stream::Forward(listener.local_addr().unwrap().port().try_into().unwrap());
+    for via in [Transport::Quic, Transport::Tcp] {
+        let mut link = connect_admitted(&edge, &dial, via).await;
+        let mut control = link.take_control().unwrap();
+        let mut early = link.open(forward).await.unwrap();
+        tokio::select! {
+            _ = listener.accept() => panic!("{via:?} dialed loopback before Welcome"),
+            () = assert_link_closed(&mut early, "provisional forward") => (),
+        }
+        assert!(matches!(exchange(&mut control, &machine_hello(hub.model().engine.machine())).await, CoreMessage::Welcome(_)));
+        let mut pipe = link.open(forward).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            pipe.write_u8(42).await.unwrap();
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert_eq!(socket.read_u8().await.unwrap(), 42);
+        })
+        .await
+        .expect("welcomed link must forward");
+    }
 }
 
 #[test]

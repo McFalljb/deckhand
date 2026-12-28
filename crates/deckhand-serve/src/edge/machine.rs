@@ -101,6 +101,7 @@ impl AuthSnapshot {
 pub(crate) struct Mailbox {
     key: PublicKey,
     accepted: AuthSnapshot,
+    welcomed: Arc<AtomicBool>,
     pub(crate) input: mpsc::Receiver<Said>,
     output: Option<mpsc::Sender<Vec<u8>>>,
     pub(crate) views: Outbox,
@@ -109,6 +110,7 @@ pub(crate) struct Mailbox {
 }
 
 struct Deliveries {
+    welcomed: Arc<AtomicBool>,
     control: mpsc::Receiver<Vec<u8>>,
     views: mpsc::Receiver<Sending>,
     terminals: mpsc::Sender<terminals::Port>,
@@ -120,7 +122,13 @@ impl Mailbox {
         let (output, control) = mpsc::channel(1);
         let (view_tx, views) = mpsc::channel(1);
         let (terminals, offers) = terminals::Outputs::new();
-        (Self { key, accepted, input, output: Some(output), views: Outbox::default(), view_tx, terminals }, from, Deliveries { control, views, terminals: offers })
+        let welcomed = Arc::new(AtomicBool::new(false));
+        let deliveries = Deliveries { welcomed: welcomed.clone(), control, views, terminals: offers };
+        (Self { key, accepted, welcomed, input, output: Some(output), views: Outbox::default(), view_tx, terminals }, from, deliveries)
+    }
+
+    pub(crate) fn welcome(&self) {
+        self.welcomed.store(true, Ordering::Release);
     }
 
     pub(crate) fn flush_views(&mut self) -> bool {
@@ -234,7 +242,7 @@ impl Pump {
                 // Auxiliary EOF is never control EOF. In particular it must not cancel
                 // a last refusal or the FIN drain if both data queues closed first.
                 _ = async {
-                    let _ = tokio::join!(views::send(&self.link, self.output.views, &self.waker), terminals::send(&self.link, self.output.terminals, &self.waker));
+                    let _ = tokio::join!(views::send(&self.link, self.output.views, &self.waker), terminals::send(&self.link, self.output.terminals, &self.output.welcomed, &self.waker));
                     std::future::pending::<()>().await;
                 } => unreachable!(),
             };
@@ -473,7 +481,7 @@ impl MachineEdge {
         state.worker_gen = epoch;
         state.running = true;
         let edge = self.clone();
-        let (send, starts) = mpsc::channel(records::MACHINES_MAX);
+        let (send, starts) = mpsc::channel(2 * records::MACHINES_MAX);
         match thread::Builder::new().name("machine-edge".into()).spawn(move || {
             let old = prev_for_thread.lock().unwrap().take();
             edge.run_edge(epoch, old, starts);

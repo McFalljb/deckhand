@@ -632,9 +632,10 @@ mod tests {
                 drop(tx);
                 assert!(pipe.read_u8().await.is_err(), "withdrawn output closes promptly");
             };
+            let welcomed = std::sync::atomic::AtomicBool::new(true);
             tokio::select! {
                 biased;
-                _ = terminals::send(&remote, offers, &None) => panic!("lost sender"),
+                _ = terminals::send(&remote, offers, &welcomed, &None) => panic!("lost sender"),
                 () = exercise => (),
             }
         })

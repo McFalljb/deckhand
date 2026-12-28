@@ -59,8 +59,10 @@ cc.workspace = true
 
 [dev-dependencies]
 deckhand-engine = { workspace = true, features = ["testing"] }
+flate2.workspace = true
 ghostty-sys.workspace = true
 proptest.workspace = true
+tar.workspace = true
 tempfile.workspace = true
 tokio-tungstenite.workspace = true
 zstd.workspace = true

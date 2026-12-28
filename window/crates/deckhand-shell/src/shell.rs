@@ -1187,9 +1187,9 @@ impl Shell {
                     let glow = BoxShadow::new(px(0.), px(0.), atlas.accent.hsla().opacity(opacity)).blur_radius(px(kit.spacing().sm));
                     let light = canvas(
                         |_, _, _| (),
-                        move |bounds, _, window, _| {
+                        move |bounds, _, window, cx| {
                             if let Some(work) = link.work.get() {
-                                paint_atlas_light(bounds, work, integrated, rail, &glow, window);
+                                paint_atlas_light(bounds, work, integrated, rail, &glow, cx.kit().radius_md(), window);
                             }
                         },
                     );
@@ -1292,24 +1292,41 @@ impl Shell {
 
 /// One shadow around the center, with the entire body excluded, including any reload notice.
 /// The paint-only canvas has no hitbox. Header sizes match panels/atlas/bar.js.
-fn paint_atlas_light(row: Bounds<Pixels>, work: Bounds<Pixels>, integrated: bool, rail: bool, glow: &BoxShadow, window: &mut Window) {
-    use gpui_kit::point;
+fn paint_atlas_light(row: Bounds<Pixels>, work: Bounds<Pixels>, integrated: bool, rail: bool, glow: &BoxShadow, radius: Pixels, window: &mut Window) {
+    use gpui_kit::{PathBuilder, point};
     let inset = if integrated && row.top() < LIGHTS_HEIGHT { (TITLE_WIDTH - work.left()).max(px(0.)) } else { px(0.) };
     let compact = f32::from(work.size.width - inset) < 540.;
     let top = work.top() + px(if compact { 73. } else { 45. }); // kit-lint-allow: no-raw-size (two 36pt rows or one 44pt row plus the divider)
     let right = work.right() - px(if rail { 49. } else { 0. }); // kit-lint-allow: no-raw-size (the closed agent rail and its one-point separator)
-    // Leave the resize hairlines clear below the header; the glow crosses them above it.
-    let body = Bounds::from_corners(point(work.left() - COLUMN_LINE, top), point(right + COLUMN_LINE, work.bottom()));
+    let body = Bounds::from_corners(point(work.left(), top), point(right, work.bottom()));
     if body.is_empty() {
         return;
     }
     // The falloff starts just inside the corner so it doesn't go dark at the join.
-    let shape = body.dilate(glow.blur_radius * 0.75);
+    let r = radius.min(body.size.width / 2.).min(body.size.height / 2.);
+    let spread = glow.blur_radius * 0.75;
+    let shape = body.dilate(spread);
     for bounds in
         [Bounds::from_corners(row.origin, point(row.right(), top)), Bounds::from_corners(point(row.left(), top), body.bottom_left()), Bounds::from_corners(body.top_right(), row.bottom_right())]
     {
         if !bounds.is_empty() {
-            window.with_content_mask(Some(ContentMask { bounds }), |window| window.paint_drop_shadows(shape, Default::default(), std::slice::from_ref(glow)));
+            window.with_content_mask(Some(ContentMask { bounds }), |window| window.paint_drop_shadows(shape, (r + spread).into(), std::slice::from_ref(glow)));
+        }
+    }
+    // The rectangular masks stop at the bounding box. Continue the light only in the
+    // cutouts outside the pane's quarter circles, never over the outline or its contents.
+    if r > px(0.) {
+        for (x, dx) in [(body.left(), r), (right, -r)] {
+            for (y, dy) in [(top, r), (body.bottom(), -r)] {
+                let mut corner = PathBuilder::fill();
+                corner.move_to(point(x, y));
+                corner.line_to(point(x + dx, y));
+                corner.arc_to(point(r, r), px(0.), false, dx != dy, point(x, y + dy));
+                corner.close();
+                if let Ok(path) = corner.build() {
+                    window.paint_path(path, glow.color.opacity(0.55));
+                }
+            }
         }
     }
 }

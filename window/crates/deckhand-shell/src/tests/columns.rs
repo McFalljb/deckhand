@@ -308,7 +308,8 @@ fn atlas_light_crosses_the_two_header_seams() {
     let sample = |rig: &mut Rig| {
         let image = rig.cx.capture_screenshot(rig.window).unwrap();
         let scale = image.width() as f32 / 1200.;
-        [280.5, 879.5].map(|x: f32| [42., 90.].map(|y: f32| image.get_pixel((x * scale) as u32, (y * scale) as u32).0))
+        let at = |x: f32, y: f32| image.get_pixel((x * scale) as u32, (y * scale) as u32).0;
+        [(281., 1.), (879., -1.)].map(|(x, dir)| [at(x - dir * 0.5, 42.), at(x + dir * 0.5, 90.), at(x + dir, 46.), at(x + dir * 4., 49.)])
     };
     let plain = sample(&mut rig);
     let home = |open| json!({"desk":{"home_open":open,"left_open":true,"right_open":true,"left_width":280,"right_width":320}});
@@ -316,7 +317,9 @@ fn atlas_light_crosses_the_two_header_seams() {
     let atlas = sample(&mut rig);
     for (normal, lit) in plain.into_iter().zip(atlas) {
         assert!(lit[0][1] > normal[0][1] + 20, "no light at the join: {normal:?} -> {lit:?}");
-        assert_eq!(normal[1], lit[1], "the divider below the header is unchanged");
+        assert_eq!(normal[1], lit[1], "the pane outline below the header is unchanged");
+        assert!(lit[2][1] > normal[2][1] + 15, "dark notch outside the rounded corner: {normal:?} -> {lit:?}");
+        assert_eq!(normal[3], lit[3], "no glow inside the curved edge");
     }
     rig.delta(3, home(false));
     assert_eq!(sample(&mut rig), plain);

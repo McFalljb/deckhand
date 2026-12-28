@@ -373,8 +373,8 @@ pub fn has_fd_file(process: Pid, fd: i32, dev: u64, ino: u64) -> bool {
     fd_file(process, fd) == Some((dev, ino))
 }
 
-/// Whether `process` currently holds an exclusive `flock(LOCK_EX)` on the exact file `(dev, ino)` at `fd`.
-/// Used for service `run.lock` ownership: an unlocked fd opener or a shared (`LOCK_SH`) flock holder on an
+/// Whether `process` currently holds a writable exclusive `flock(LOCK_EX)` on the exact file `(dev, ino)` at `fd`.
+/// This proves occupancy, not service identity. An unlocked fd opener or a shared (`LOCK_SH`) flock holder on an
 /// `O_RDWR` descriptor returns `false`.
 pub fn has_fd_flock(process: Pid, fd: i32, lock_path: &std::path::Path, dev: u64, ino: u64) -> bool {
     fd_has_flock(process, fd, lock_path, dev, ino)
@@ -461,30 +461,32 @@ mod linux {
         Some((meta.dev(), meta.ino()))
     }
 
-    pub(super) fn fdinfo_has_flock(fdinfo: &str, ino: u64) -> bool {
-        let ino_suffix = format!(":{ino}");
-        for line in fdinfo.lines() {
-            let Some(rest) = line.strip_prefix("lock:") else {
-                continue;
-            };
-            let cols: Vec<&str> = rest.split_ascii_whitespace().collect();
-            // Linux /proc/<pid>/fdinfo/<fd> lock line:
-            //   lock:	1: FLOCK  ADVISORY  WRITE <pid> <maj>:<min>:<ino> 0 EOF
-            if cols.len() >= 6 && cols[1] == "FLOCK" && cols[3] == "WRITE" && cols[5].ends_with(&ino_suffix) {
-                return true;
-            }
+    fn fdinfo_has_flock(fdinfo: &str, dev: u64, ino: u64) -> bool {
+        // FLOCK WRITE says exclusive, even for a read-only opener. Check the descriptor's own flags too.
+        let flags = fdinfo.lines().find_map(|line| u32::from_str_radix(line.strip_prefix("flags:")?.trim(), 8).ok());
+        if !flags.is_some_and(|flags| matches!(flags as i32 & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR)) {
+            return false;
         }
-        false
+        let file = format!("{:02x}:{:02x}:{ino}", rustix::fs::major(dev), rustix::fs::minor(dev));
+        fdinfo.lines().any(|line| {
+            // lock: 1: FLOCK ADVISORY WRITE <pid> <maj>:<min>:<ino> 0 EOF
+            let mut cols = line.split_ascii_whitespace();
+            cols.next() == Some("lock:") && cols.nth(1) == Some("FLOCK") && cols.nth(1) == Some("WRITE") && cols.nth(1) == Some(file.as_str())
+        })
     }
 
     pub fn fd_has_flock(process: Pid, fd: i32, _lock_path: &std::path::Path, dev: u64, ino: u64) -> bool {
-        if fd_file(process, fd) != Some((dev, ino)) {
+        use std::io::Read;
+        let same = || fd_file(process, fd) == Some((dev, ino));
+        if !same() {
             return false;
         }
-        let Ok(fdinfo) = std::fs::read_to_string(format!("/proc/{}/fdinfo/{fd}", process.as_raw_nonzero().get())) else {
+        let Ok(file) = std::fs::File::open(format!("/proc/{}/fdinfo/{fd}", process.as_raw_nonzero().get())) else {
             return false;
         };
-        fdinfo_has_flock(&fdinfo, ino)
+        let mut info = String::new();
+        const LIMIT: u64 = 4096;
+        file.take(LIMIT).read_to_string(&mut info).is_ok_and(|n| n < LIMIT as usize) && fdinfo_has_flock(&info, dev, ino) && same()
     }
 
     fn pidfd_send(pidfd: &OwnedFd, sig: i32, flags: u32) -> io::Result<()> {
@@ -1100,4 +1102,16 @@ mod tests {
             assert!(linux::parse(bad.as_bytes()).is_none(), "{bad:?}");
         }
     }
+}
+
+#[test]
+fn read_only_reacquisition_is_not_an_inherited_writable_lock() {
+    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("witness");
+    std::fs::write(&path, []).unwrap();
+    let reopened = std::fs::File::open(&path).unwrap();
+    let meta = reopened.metadata().unwrap();
+    rustix::fs::flock(&reopened, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    assert!(!has_fd_flock(rustix::process::getpid(), reopened.as_raw_fd(), &path, meta.dev(), meta.ino()));
 }

@@ -1163,6 +1163,9 @@ impl Shell {
                 if self.layout == self.shipped.0
                     && kit.theme.name == "ghostty"
                     && let Some(rail) = self.atlas_rail()
+                    // Only bundled columns share the header and rail geometry used by the mask.
+                    && self.panels.values().filter(|panel| matches!(panel.manifest.slot.as_str(), "sidebar" | "ide" | "work" | "inspector"))
+                        .all(|panel| panel.origin == Origin::Bundled && panel.view.is_ok())
                     && let Some(atlas) = kit.palette().area(deckhand_kit::Area::Atlas)
                 {
                     // Paint after all columns, so their clip rectangles cannot split the glow.

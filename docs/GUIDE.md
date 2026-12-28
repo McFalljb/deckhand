@@ -77,15 +77,13 @@ Drag a column divider to resize it; double-click to reset its width.
   older ones. **Chats** finds conversations outside projects.
   Opening either library leaves your current session running. **Folders** lists recent folders
   you opened without adding them as projects.
-- **New…** (⌘N) starts work. **Atlas** (⌘J) opens Deckhand's assistant with **Chat**, **Inbox**,
+- Press **⌘N** to start a session. **Atlas** (⌘J) opens Deckhand's assistant with **Chat**, **Inbox**,
   **Memory** and **Activity & Audit**. Press ⌘J again to return.
 - While sessions need you, a line above the list says how many (**2 need you**): click it for
   **Fleet**, activity across machines, or **Next** (⌥⌘A) to visit the next one. The **bell**
   opens [Notifications](#notifications), a history of events.
 - Click the magnifying glass beside **Atlas** for **Search**: open and saved sessions, projects and chats
-  by name. Use **Show more** for a group with more than 30 matches. **Commands** opens **Quick switch** (⌘K).
-  The **…** beside it opens **Bridge actions**: **Search**, **Fleet**, **Notifications**,
-  **Usage**, **Inspect UI** and **Deck**.
+  by name. Use **Show more** for a group with more than 30 matches. Press **⌘K** for the command palette.
 
 Below the session list you'll find [Dry Docks](#dry-docks), **Projects**, **Chats**,
 [**Machines**](#work-on-another-machine), **Open in IDE**, **All jobs**, [Mods](#the-mods-page), [Services](#services), [Usage](#usage) and **Global settings** (⌘,). In a short window, hover over the icons

@@ -304,7 +304,10 @@ impl Render for ImageView {
         let root = v_flex().size_full().bg(cx.theme().background).track_focus(&self.focus);
         let picture = match &self.load {
             Load::Shown(picture) => picture,
-            Load::Loading => return root,
+            Load::Loading => {
+                let status = div().id("image-loading").role(gpui_kit::Role::Status).child("Loading image…");
+                return root.items_center().justify_center().text_color(cx.theme().muted_foreground).child(status);
+            }
             Load::Failed(why) => return root.items_center().justify_center().p_4().text_color(cx.theme().muted_foreground).child(why.clone()),
         };
         let at = self.place.bounds(picture.side(), self.pane.size);

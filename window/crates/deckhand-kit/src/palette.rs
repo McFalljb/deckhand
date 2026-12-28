@@ -358,11 +358,7 @@ impl Render for CommandPalette {
             .on_action(cx.listener(|this, enter: &Enter, window, cx| this.enter(enter.secondary, window, cx)))
             .child(div().flex_none().p(px(s.md)).bg(p.bg.panel.hsla()).border_b_1().border_color(p.border.subtle.hsla()).child(SearchInput::new(&self.query).size(crate::ControlSize::Lg)))
             .child(if count == 0 {
-                if self.stale {
-                    EmptyState::new("Searching…").into_any_element()
-                } else {
-                    EmptyState::new("No matches").description("Try a shorter name or clear the search.").into_any_element()
-                }
+                if self.stale { EmptyState::new("Searching…").into_any_element() } else { EmptyState::new("No matches").description("Try a shorter name or clear the search.").into_any_element() }
             } else {
                 let rows = uniform_list("palette-results", count, cx.processor(|this, range: Range<usize>, _, cx| range.filter_map(|place| this.row(place, cx)).collect::<Vec<_>>()));
                 div().relative().flex_1().min_h_0().px(px(s.sm)).pb(px(s.sm)).child(rows.track_scroll(&self.scroll).size_full()).vertical_scrollbar(&self.scroll).into_any_element()

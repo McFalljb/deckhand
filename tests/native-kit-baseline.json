@@ -3,7 +3,7 @@
     "no-raw-size": 2
   },
   "window/crates/deckhand-browser/src/view.rs": {
-    "no-raw-size": 9
+    "no-raw-size": 4
   },
   "window/crates/deckhand-editor/src/code_editor.rs": {
     "no-raw-size": 7

@@ -160,10 +160,12 @@ impl ContextMenu {
             .gap(px(s.sm))
             .rounded(cx.kit().radius_sm())
             .role(Role::MenuItem)
+            .when(item.checked, |this| this.role(Role::MenuItemCheckBox).aria_toggled(gpui_kit::Toggled::True))
             .aria_label(item.label.clone())
+            .aria_disabled(item.disabled)
             .text_size(px(t.sm))
             .text_color(ink.hsla())
-            .when(self.selected == Some(index), |this| this.bg(p.bg.selected.hsla()))
+            .when(self.selected == Some(index), |this| this.aria_active_descendant().bg(p.bg.selected.hsla()))
             .map(|this| {
                 if item.disabled {
                     return this.opacity(0.5);

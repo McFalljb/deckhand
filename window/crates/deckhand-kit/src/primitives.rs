@@ -1069,9 +1069,7 @@ impl RenderOnce for EmptyState {
             .justify_center()
             .gap(px(s.sm))
             .p(px(s.xl))
-            .when_some(self.icon, |this, icon| {
-                this.child(div().p(px(s.sm)).rounded(cx.kit().radius_lg()).bg(p.bg.subtle.hsla()).child(icon.large().text_color(p.text.secondary.hsla())))
-            })
+            .when_some(self.icon, |this, icon| this.child(div().p(px(s.sm)).rounded(cx.kit().radius_lg()).bg(p.bg.subtle.hsla()).child(icon.large().text_color(p.text.secondary.hsla()))))
             .child(div().text_center().text_size(px(t.lg)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(p.text.primary.hsla()).child(read(self.title)))
             .when_some(self.description, |this, text| this.child(div().max_w(px(360.)).text_center().text_size(px(t.sm)).text_color(p.text.secondary.hsla()).child(read(text))))
             .when_some(self.action, |this, action| this.child(div().pt(px(s.xs)).child(action)))

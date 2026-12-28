@@ -2359,10 +2359,13 @@ as it does anywhere else.
   A single-line selection pre-fills the query. Toggle `Aa` for case sensitivity and `.*` for
   regular expressions; **Enter** / **⌘G** (or **↓**) jumps to the next match, **Shift+Enter** /
   **⇧⌘G** (or **↑**) to the previous match, scrolling scrollback into view and highlighting matches
-  on the grid. **Esc** or **×** closes the bar and returns focus to the terminal.
+  on the grid. The arrows are disabled when there are no matches. **Esc** or **×** closes the bar
+  and returns focus to the terminal.
 - **Jump between prompts**: press **⇧⌘↑** (**Previous prompt**) or **⇧⌘↓** (**Next prompt**) to
   jump between shell prompts marked with OSC 133 semantic prompt integration.
-- **To scroll**, use the wheel or trackpad (pi handles its own scrolling).
+- **To scroll**, use the wheel or trackpad (pi handles its own scrolling). When you're in scrollback,
+  click **↓** (**Jump to bottom**) or focus it and press **Return** or **Space**. The keyboard returns
+  to the terminal without sending that key to the program.
 - **To make the text bigger or smaller**, press ⌘+ or ⌘− (⌘0: back to the look's size), or use
   the View menu. It sets the terminals' and the editor's text size and is remembered.
 - **Links**: hold **⌘** over a web link or local file path to underline it and see where it goes
@@ -2499,7 +2502,8 @@ Deckhand has a small code editor with syntax highlighting.
   Tab goes to **Replace with**; Enter there replaces one match, ⌘Enter all of them, as one undo step. At
   most 10,000 matches are marked; **Replace all** replaces every one. A Markdown preview has ⌘F for the text of its
   page, and a diff for the lines it shows.
-- **Go to line** ⌘L (or ⌃G). Undo ⌘Z, redo ⇧⌘Z.
+- **Go to line** ⌘L (or ⌃G). Enter a line (`12`) or a line and column (`12:5`). If the entry isn't
+  valid, it stays open for correction without moving the caret. Undo ⌘Z, redo ⇧⌘Z.
 - **The toolbar** has icons for undo, redo, find, replace, **Wrap** (⌥Z; Markdown starts wrapped, code does
   not), Diff with HEAD, and for a `.md` file its preview, then **Save** and **More** (…), which has the rest and
   all that does not fit a narrow pane. Between them it shows how many cursors there are when there are several, the language,

@@ -73,8 +73,14 @@ pub(crate) fn overlay_layer(overlays: &Entity<Overlays>, id: OverlayId, dock: Do
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                     elsewhere.update(cx, |overlays, cx| overlays.request_close(id, window, cx));
                 })
-                .child(anchored().position(at).snap_to_window_with_margin(margin).child(trapped("card", card.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()), &handle, label))),
-            _ => this.child(trapped("card", card, &handle, label)),
+                .child(anchored().position(at).snap_to_window_with_margin(margin).child(trapped(
+                    "card",
+                    card.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()),
+                    &handle,
+                    Role::Menu,
+                    label,
+                ))),
+            _ => this.child(trapped("card", card, &handle, Role::Dialog, label)),
         })
         .children(discard);
     // Placed in the window, so it covers all of it from wherever its owner renders it.
@@ -82,8 +88,8 @@ pub(crate) fn overlay_layer(overlays: &Entity<Overlays>, id: OverlayId, dock: Do
 }
 
 /// A card that keeps Tab, clicks and scrolling to itself.
-fn trapped(id: &'static str, card: Div, handle: &FocusHandle, label: SharedString) -> impl IntoElement {
-    card.occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).focus_trap(id, handle).role(Role::Dialog).aria_label(label)
+fn trapped(id: &'static str, card: Div, handle: &FocusHandle, role: Role, label: SharedString) -> impl IntoElement {
+    card.occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).focus_trap(id, handle).role(role).aria_label(label)
 }
 
 fn discard_question(overlays: &Entity<Overlays>, handle: &FocusHandle, cx: &App) -> AnyElement {
@@ -110,7 +116,7 @@ fn discard_question(overlays: &Entity<Overlays>, handle: &FocusHandle, cx: &App)
         .bg(cx.kit().palette().bg.overlay.hsla())
         // A click outside the question answers nothing: it must not reach the form's own scrim.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(trapped("discard", card, handle, title))
+        .child(trapped("discard", card, handle, Role::Dialog, title))
         .into_any_element()
 }
 

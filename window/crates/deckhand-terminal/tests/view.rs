@@ -511,6 +511,23 @@ fn a_blinking_cursor_costs_no_rows() {
 // ---- input ----
 
 #[test]
+fn jumping_to_the_bottom_returns_the_keyboard_without_typing() {
+    let mut d = Desk::new(20, 4, "line\r\n".repeat(30).as_bytes());
+    for key in ["enter", "space"] {
+        d.with(|v, _, cx| v.scroll_to_top(cx));
+        d.draw();
+        d.with(|v, window, cx| {
+            assert!(!v.terminal().unwrap().scrollbar().at_bottom());
+            window.focus_next(cx);
+            assert!(!v.focus_handle(cx).is_focused(window));
+        });
+        d.key(key);
+        assert!(d.with(|v, window, cx| v.terminal().unwrap().scrollbar().at_bottom() && v.focus_handle(cx).is_focused(window)));
+        assert_eq!(d.typed(), "");
+    }
+}
+
+#[test]
 fn typing_reaches_the_program() {
     let lines = "line\r\n".repeat(30);
     let mut d = Desk::new(20, 4, lines.as_bytes());

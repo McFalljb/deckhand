@@ -1190,11 +1190,7 @@ impl Render for ProtectedHostLayer {
             let corner = div().absolute().top(panel.top()).left(panel.left()).w(panel.size.width).h(panel.size.height).flex().justify_end();
             let compact = own && panel.size.width < px(100.);
             let s = &self.look.spacing;
-            corner
-                .when(own, |this| this.items_end())
-                .when(!own, |this| this.items_start())
-                .p(px(if compact { s.xxs } else { s.xs }))
-                .child(origin_badge(&label.origin, &self.look, palette, compact))
+            corner.when(own, |this| this.items_end()).when(!own, |this| this.items_start()).p(px(if compact { s.xxs } else { s.xs })).child(origin_badge(&label.origin, &self.look, palette, compact))
         });
         // The last child, in every round: it is drawn after whatever the content defers, however deep and at
         // any priority.
@@ -1314,7 +1310,8 @@ impl Render for ProtectedOverlay {
         let buttons = prompt.choices().into_iter().enumerate().map(|(i, (choice, label))| {
             let (selected, hovered, pressed) =
                 (if asked.is_some() { choice == Choice::Approve } else { i == layer_state.selected }, layer_state.hovered == Some(choice), layer_state.pressed == Some((serial, choice)));
-            let danger = choice != Choice::Cancel && asked.is_none();
+            let just_close = choice == Choice::Approve && matches!(prompt, Prompt::Quit(q) if !q.loses_work() && q.then.is_none());
+            let danger = choice != Choice::Cancel && asked.is_none() && !just_close;
             let s = &palette.status;
             let (rest, over, down, ink) = if danger {
                 (s.danger_solid, s.danger_solid_hover, s.danger_solid_active, s.on_danger)
@@ -1435,7 +1432,7 @@ impl Render for ProtectedOverlay {
             };
             let (before, after) = typed.text.split_at(typed.caret);
             let line = |text: String| div().whitespace_nowrap().child(text);
-            let hint = (typed.text.is_empty() && typed.marked.is_empty()).then(|| line(hint).text_color(palette.text.muted.hsla()));
+            let tail = if typed.text.is_empty() && typed.marked.is_empty() { line(hint).text_color(palette.text.muted.hsla()) } else { line(visible_text(after, false)) };
             div()
                 .id("mod-prompt-field")
                 .role(Role::TextInput)
@@ -1454,7 +1451,7 @@ impl Render for ProtectedOverlay {
                 // the caret stays in sight: what does not fit before it goes out on the left
                 .child(div().flex().min_w_0().justify_end().overflow_hidden().child(line(visible_text(before, false))).child(line(visible_text(&typed.marked, false)).underline()))
                 .child(div().flex_none().w(px(1.)).h(px(16.)).bg(palette.text.primary.hsla()))
-                .child(div().flex_1().min_w_0().overflow_hidden().children(hint).child(line(visible_text(after, false))))
+                .child(div().flex_1().min_w_0().overflow_hidden().child(tail))
                 .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)).absolute().top_0().left_0().size_full())
         });
         let items = asked.and_then(|p| if let Wants::OneOf(items) = &p.wants { Some((p, items)) } else { None }).map(|(p, items)| {

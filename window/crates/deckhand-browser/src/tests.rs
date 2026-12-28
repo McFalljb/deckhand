@@ -933,6 +933,16 @@ mod window {
             self.d.settle();
         }
 
+        fn width(&mut self, width: f32) {
+            let pane = self.pane.clone();
+            self.d.cx.update(|cx| {
+                pane.update(cx, |pane, cx| {
+                    pane.width = Some(width);
+                    cx.notify();
+                })
+            });
+        }
+
         fn shot(&mut self) -> RgbaImage {
             self.d.settle();
             self.d.cx.capture_screenshot(self.window).expect("capture_screenshot")
@@ -1395,6 +1405,51 @@ mod window {
     }
 
     #[test]
+    fn a_narrow_browser_keeps_its_controls_and_find_results_in_the_pane() {
+        use gpui_kit::test::TestWindowExt as _;
+
+        for width in [260.0, 320.0] {
+            let mut s = Shown::new(false);
+            s.width(width);
+            s.d.document(9, json!({ "id": "F", "url": "https://a.b/x" }));
+            s.d.call(USER, 0, json!({ "browser_zoom": { "tab_id": 9, "step": "in" } }));
+            s.d.call(PI, 5, json!({ "browser_read": { "tab_id": 9 } }));
+            s.d.call(USER, 0, json!({ "browser_find": { "tab_id": 9, "text": "preview" } }));
+            s.d.say(9, Report::Find { count: 0, active: 0, last: true });
+            let texts = s.texts();
+            let count = texts.iter().find(|t| t.text() == "No matches").expect("the result count");
+            assert!(count.visible() && count.bounds().right() <= px(width), "{width}: {:?}", count.bounds());
+            let control = |s: &mut Shown, id: &'static str| {
+                let at = s.d.cx.update_window(s.window, |_, window, _| window.find(id).bounds()).unwrap();
+                assert!(at.left() >= px(0.) && at.right() <= px(width) && at.size.width > px(0.), "{id} at {width}: {at:?}");
+                at.center()
+            };
+            for id in ["browser-more", "browser-annotate", "browser-zoom", "browser-agent-stop", "browser-find-previous", "browser-find-close"] {
+                control(&mut s, id);
+            }
+            let next = control(&mut s, "browser-find-next");
+            s.click(next);
+            assert!(s.commands().is_empty(), "no match to go to");
+            s.d.say(9, Report::Find { count: 2, active: 1, last: true });
+            s.draw();
+            s.click(next);
+            assert_eq!(s.commands(), [json!({ "type": "browser_find", "tab_id": 9, "text": "preview", "back": false })]);
+
+            let toggle = control(&mut s, "browser-agent-control");
+            s.click(toggle);
+            let take = |on| json!({ "type": "browser_agent_take_over", "tab_id": 9, "on": on });
+            assert_eq!(s.commands().last(), Some(&take(true)));
+            s.d.call(USER, 0, json!({ "browser_agent_take_over": { "tab_id": 9, "on": true } }));
+            s.draw();
+            s.click(toggle);
+            assert_eq!(s.commands().len(), 2, "a second click must not hand control back");
+            s.wait(1000);
+            s.click(toggle);
+            assert_eq!(s.commands().last(), Some(&take(false)));
+        }
+    }
+
+    #[test]
     fn a_narrow_browser_shows_what_the_user_is_answering_above_the_buttons() {
         let site = "https://documentation.development-preview.services.example.org:8443";
         let file = "project-archive-and-release-checklist.zip";
@@ -1408,14 +1463,8 @@ mod window {
             ),
         ] {
             let mut s = Shown::new(false);
-            let pane = s.pane.clone();
             let width = 260.0;
-            s.d.cx.update(|cx| {
-                pane.update(cx, |pane, cx| {
-                    pane.width = Some(width);
-                    cx.notify();
-                })
-            });
+            s.width(width);
             s.d.say(9, report);
             let texts = s.texts();
             let request = texts.iter().find(|t| t.text() == message.as_str()).unwrap_or_else(|| panic!("missing {message}"));
@@ -1440,13 +1489,7 @@ mod window {
             let title = "A session about a great many things, and with a title that goes on and on ".repeat(4);
             let session = SessionRecord { id: 1, title, tabs: vec![TabRecord { tab_id: 9, url: origin.into(), ..Default::default() }], panes: BTreeMap::from([(50, 1), (9, 2)]), ..Default::default() };
             s.d.update(|t, cx| t.set_sessions(vec![session], cx));
-            let pane = s.pane.clone();
-            s.d.cx.update(|cx| {
-                pane.update(cx, |pane, cx| {
-                    pane.width = Some(width);
-                    cx.notify();
-                })
-            });
+            s.width(width);
             s.d.say(9, Report::Address(format!("{origin}/upload")));
             s.d.document(9, json!({ "id": "F", "url": format!("{origin}/upload") }));
             *s.d.engine.answers.borrow_mut() = Some(Box::new(|_| json!({ "x": 10, "y": 20, "hit": {}, "multiple": true })));

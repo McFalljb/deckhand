@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use deckhand_kit::{Button, ButtonVariant, IconButton, IconName, Input, KitThemeExt as _, Tone, read};
+use deckhand_kit::{Button, ButtonVariant, ControlSize, IconButton, IconName, Input, KitThemeExt as _, Tone, Tooltip, read};
 use deckhand_surfaces::{SurfaceFit, SurfaceLayout};
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
@@ -703,9 +703,11 @@ impl BrowserView {
             .flex_none()
             .items_center()
             .w_full()
-            .h(px(32.0))
+            .min_h(ControlSize::Md.height() + px(spacing.xs))
             .px(px(spacing.md))
-            .gap(px(spacing.sm))
+            .py(px(spacing.xxs) / 2.)
+            .gap_x(px(spacing.sm))
+            .gap_y(px(spacing.xs))
             .overflow_hidden()
             .bg(palette.bg.elevated.hsla())
             .border_b_1()
@@ -723,7 +725,7 @@ impl BrowserView {
     }
 
     /// The whole request precedes the decision. Neither an input nor a long origin can push the buttons off the right edge.
-    fn request(&self, id: &'static str, message: String, actions: Div, cx: &App) -> gpui_kit::Stateful<Div> {
+    fn request(&self, id: &'static str, tone: Tone, message: String, actions: Div, cx: &App) -> gpui_kit::Stateful<Div> {
         let spacing = cx.kit().spacing();
         self.row(id, cx)
             .h_auto()
@@ -739,7 +741,7 @@ impl BrowserView {
                     .w_full()
                     .items_start()
                     .gap(px(spacing.sm))
-                    .child(div().pt(px(spacing.sm)).child(Self::dot(Tone::Warning, cx)))
+                    .child(div().pt(px(spacing.sm)).child(Self::dot(tone, cx)))
                     .child(div().flex_1().min_w_0().whitespace_normal().child(message.clone()).test_text(message)),
             )
             .child(actions.flex().flex_none().w_full().items_center().justify_end().gap(px(spacing.sm)))
@@ -810,9 +812,22 @@ impl BrowserView {
         let plain = |id: &'static str, icon, label: &'static str, name: &'static str, on: bool, cx: &Context<Self>| {
             IconButton::new(id, icon, label).disabled(!on).on_click(cx.listener(move |view, _, _, cx| view.command(name, json!({}), cx)))
         };
+        // Wrap whole groups, not individual navigation or takeover buttons. Nothing here depends
+        // on the page's last layout: resizing the page can't change which groups fit.
+        let kit = cx.kit();
+        let em = px(kit.typography().md);
+        let group = || div().flex().items_center().gap(px(kit.spacing().sm)).max_w_full();
+        let flexible = || group().flex_1().flex_basis(em * 14.).min_w_0();
+        let mut bar = self.row("browser-bar", cx).flex_wrap().justify_end();
+        let palette = kit.palette();
+        if !page.opened_by.is_empty() {
+            let by = format!("Opened by mod {}", one_line(&page.opened_by));
+            bar = bar.child(
+                div().id("browser-opened-by").max_w_full().truncate().text_color(palette.text.secondary.hsla()).child(read(by.clone())).tooltip(move |w, cx| Tooltip::new(by.clone()).build(w, cx)),
+            );
+        }
         let commenting = page.overlay.on;
-        let mut bar = self
-            .row("browser-bar", cx)
+        let nav = flexible()
             .child(plain("browser-back", IconName::ChevronLeft, "Back", "browser_back", page.can_back, cx))
             .child(plain("browser-forward", IconName::ChevronRight, "Forward", "browser_forward", page.can_forward, cx))
             .child(if page.loading {
@@ -820,18 +835,14 @@ impl BrowserView {
             } else {
                 plain("browser-reload", IconName::RotateCw, "Reload", "browser_reload", page.message != NOT_BUILT_IN, cx)
             });
-        let palette = cx.kit().palette().clone();
-        if !page.opened_by.is_empty() {
-            bar = bar.child(div().flex_none().text_color(palette.text.secondary.hsla()).child(read(format!("Opened by mod {}", one_line(&page.opened_by)))));
-        }
-        // (the bar keeps its height: the page is not resized when the mode changes)
-        bar = if commenting {
+        // The hint occupies the address's place, so switching mode doesn't move the page.
+        bar = bar.child(if commenting {
             let hint = if page.overlay.world.is_some() { "Click an element or drag over an area to comment · Esc leaves" } else { "Waiting for the page…" };
-            bar.child(Self::dot(Tone::Accent, cx)).child(div().flex_1().min_w_0().truncate().child(read(hint)))
+            nav.child(Self::dot(Tone::Accent, cx)).child(div().id("browser-annotate-hint").flex_1().min_w_0().truncate().child(read(hint)).tooltip(move |w, cx| Tooltip::new(hint).build(w, cx)))
         } else {
             let address = self.fields.as_ref().map(|f| Input::new(&f.address).accessibility_label("Web address").invalid(!self.address_error.is_empty()));
-            bar.child(div().flex_1().min_w(px(80.0)).children(address))
-        };
+            nav.child(div().flex_1().min_w_0().children(address))
+        });
         if !self.address_error.is_empty() && !commenting {
             bar = bar.child(div().min_w_0().truncate().text_color(palette.status.danger.hsla()).child(read(self.address_error.clone())));
         }
@@ -845,14 +856,17 @@ impl BrowserView {
                     view.command("browser_agent_take_over", json!({ "on": !taken }), cx);
                 }
             }));
-            bar = bar
-                .child(Self::dot(if taken { Tone::Warning } else { Tone::Accent }, cx))
-                .child(div().min_w_0().max_w(px(260.0)).truncate().child(read(words)))
-                .child(toggle)
-                .child(Button::new("browser-agent-stop").label("Stop").on_click(cx.listener(|view, _, _, cx| view.command("browser_agent_stop", json!({}), cx))));
-        }
-        if page.message.is_empty() {
             bar = bar.child(
+                flexible()
+                    .child(Self::dot(if taken { Tone::Warning } else { Tone::Accent }, cx))
+                    .child(div().id("browser-agent-state").flex_1().min_w_0().truncate().child(read(words.clone())).tooltip(move |w, cx| Tooltip::new(words.clone()).build(w, cx)))
+                    .child(toggle)
+                    .child(Button::new("browser-agent-stop").label("Stop").on_click(cx.listener(|view, _, _, cx| view.command("browser_agent_stop", json!({}), cx)))),
+            );
+        }
+        let mut actions = group().flex_wrap().justify_end();
+        if page.message.is_empty() {
+            actions = actions.child(
                 Button::new("browser-annotate")
                     .label("Annotate ⇧⌘.")
                     .variant(if commenting { ButtonVariant::Primary } else { ButtonVariant::default() })
@@ -860,15 +874,15 @@ impl BrowserView {
             );
         }
         if page.browser.is_some() && (zoom_factor(page.bars.zoom) - 1.0).abs() > 0.001 {
-            bar = bar.child(
+            actions = actions.child(
                 Button::new("browser-zoom")
                     .label(zoom_percent(page.bars.zoom))
                     .tooltip("Actual size")
                     .on_click(cx.listener(|view, _, _, cx| view.command("browser_zoom", json!({ "step": "reset" }), cx))),
             );
         }
-        bar.child(IconButton::new("browser-more", IconName::Ellipsis, "More").on_click(cx.listener(|view, e: &gpui_kit::ClickEvent, window, cx| view.more(e.position(), window, cx))))
-            .into_any_element()
+        let more = IconButton::new("browser-more", IconName::Ellipsis, "More").on_click(cx.listener(|view, e: &gpui_kit::ClickEvent, window, cx| view.more(e.position(), window, cx)));
+        bar.child(actions.child(more)).into_any_element()
     }
 
     /// The bars under the toolbar: what the page or an agent asks, and what became of it.
@@ -889,21 +903,21 @@ impl BrowserView {
             let answer = |id: &'static str, label, ok, cx: &Context<Self>| Button::new(id).label(label).on_click(cx.listener(move |view, _, _, cx| view.answer_dialog(ok, cx)));
             debug_assert!(leave == (yes != "OK"));
             let actions = div().children(field).when(d.kind != ALERT, |bar| bar.child(answer("browser-dialog-cancel", no, false, cx))).child(answer("browser-dialog-ok", yes, true, cx).primary());
-            bars.push(self.request("browser-dialog", dialog_text(d.kind, &d.message, &d.origin, &page.url), actions, cx));
+            bars.push(self.request("browser-dialog", Tone::Warning, dialog_text(d.kind, &d.message, &d.origin, &page.url), actions, cx));
         }
         if let Some((bits, from)) = &b.permission {
             let message = format!("{} wants to {}", text::spelled_out(&origin(from)), permission_phrase(*bits));
             let actions = div()
                 .child(self.does("browser-permission-block", "Block", "browser_permission", json!({ "allow": false }), cx))
                 .child(self.does("browser-permission-allow", "Allow", "browser_permission", json!({ "allow": true }), cx).primary());
-            bars.push(self.request("browser-permission", message, actions, cx));
+            bars.push(self.request("browser-permission", Tone::Warning, message, actions, cx));
         }
         if let Some((id, name)) = &b.ask {
             let message = format!("{} wants to download {}", text::spelled_out(&origin(&page.url)), text::spelled_out(name));
             let actions = div()
                 .child(self.does("browser-download-block", "Block", "browser_download", json!({ "download_id": id, "op": "block" }), cx))
                 .child(self.does("browser-download-allow", "Allow", "browser_download", json!({ "download_id": id, "op": "allow" }), cx).primary());
-            bars.push(self.request("browser-download-ask", message, actions, cx));
+            bars.push(self.request("browser-download-ask", Tone::Warning, message, actions, cx));
         }
         let tabs = self.tabs.read(cx);
         if let Some((who, files, to)) = page.upload_words() {
@@ -913,24 +927,23 @@ impl BrowserView {
         }
         if !b.blocked.is_empty() {
             let what = if b.popups > 1 { format!("{} popups blocked", b.popups) } else { "Popup blocked".into() };
-            bars.push(
-                self.bar("browser-popup", Tone::Neutral, format!("{what}: {}", one_line(&text::public(&b.blocked))), cx)
-                    .child(self.does("browser-popup-close", "Dismiss", "browser_popup", json!({ "open": false }), cx))
-                    .child(self.does("browser-popup-open", "Open", "browser_popup", json!({ "open": true }), cx).primary()),
-            );
+            let actions = div()
+                .child(self.does("browser-popup-close", "Dismiss", "browser_popup", json!({ "open": false }), cx))
+                .child(self.does("browser-popup-open", "Open", "browser_popup", json!({ "open": true }), cx).primary());
+            bars.push(self.request("browser-popup", Tone::Neutral, format!("{what}: {}", one_line(&text::public(&b.blocked))), actions, cx));
         }
         let download = tabs.downloads().bar(self.tab_id).map(|d| (d.id, d.state, d.open_refusal().is_none(), download_words(d, &d.path.parent().map(|p| tabs.places().shown(p)).unwrap_or_default())));
         if let Some((id, state, opens, (tone, words))) = download {
             let does = |button: &'static str, label, op, cx: &Context<Self>| self.does(button, label, "browser_download", json!({ "download_id": id, "op": op }), cx);
-            let mut bar = self.bar("browser-download", tone, words, cx);
+            let mut actions = div().flex_wrap();
             if state == DownloadState::Going {
-                bar = bar.child(does("browser-download-cancel", "Cancel", "cancel", cx));
+                actions = actions.child(does("browser-download-cancel", "Cancel", "cancel", cx));
             }
             if state == DownloadState::Done {
                 let reveal = does("browser-download-reveal", "Show in Finder", "reveal", cx);
-                bar = if opens { bar.child(reveal).child(does("browser-download-open", "Open", "open", cx).primary()) } else { bar.child(reveal.primary()) };
+                actions = if opens { actions.child(reveal).child(does("browser-download-open", "Open", "open", cx).primary()) } else { actions.child(reveal.primary()) };
             }
-            bars.push(bar.child(does("browser-download-close", "Dismiss", "dismiss", cx)));
+            bars.push(self.request("browser-download", tone, words, actions.child(does("browser-download-close", "Dismiss", "dismiss", cx)), cx));
         }
         if let (Some(find), Some(fields)) = (&b.find, &self.fields) {
             let count = match find.matches {
@@ -938,25 +951,32 @@ impl BrowserView {
                 0 => "No matches".into(),
                 n => format!("{} of {n}", find.active),
             };
-            let step = |id: &'static str, icon, label: &'static str, back, cx: &Context<Self>| IconButton::new(id, icon, label).on_click(cx.listener(move |view, _, _, cx| view.find_step(back, cx)));
-            bars.push(
-                self.row("browser-find", cx)
-                    .child(div().w(px(260.0)).child(Input::new(&fields.find).accessibility_label("Find in page")))
-                    .child(div().flex_1().min_w_0().truncate().text_color(cx.kit().palette().text.muted.hsla()).child(read(count)))
-                    .child(step("browser-find-previous", IconName::ChevronUp, "Previous match", true, cx))
-                    .child(step("browser-find-next", IconName::ChevronDown, "Next match", false, cx))
-                    .child(IconButton::new("browser-find-close", IconName::Close, "Close").on_click(cx.listener(|view, _, _, cx| view.command("browser_find_close", json!({}), cx)))),
-            );
+            let step = |id: &'static str, icon, label: &'static str, back, cx: &Context<Self>| {
+                IconButton::new(id, icon, label).disabled(find.matches <= 0).on_click(cx.listener(move |view, _, _, cx| view.find_step(back, cx)))
+            };
+            let kit = cx.kit();
+            let em = px(kit.typography().md);
+            let field = div().flex_1().flex_basis(em * 9.).min_w_0().max_w(px(260.0)).child(Input::new(&fields.find).accessibility_label("Find in page"));
+            let results = div()
+                .flex()
+                .items_center()
+                .gap(px(kit.spacing().sm))
+                .flex_1()
+                .flex_basis(em * 14.)
+                .min_w_0()
+                .child(div().flex_1().min_w_0().truncate().text_color(kit.palette().text.muted.hsla()).child(count.clone()).test_text(count))
+                .child(step("browser-find-previous", IconName::ChevronUp, "Previous match", true, cx))
+                .child(step("browser-find-next", IconName::ChevronDown, "Next match", false, cx))
+                .child(IconButton::new("browser-find-close", IconName::Close, "Close").on_click(cx.listener(|view, _, _, cx| view.command("browser_find_close", json!({}), cx))));
+            bars.push(self.row("browser-find", cx).flex_wrap().child(field).child(results));
         }
         if let (Some(draft), Some(fields)) = (&page.overlay.draft, &self.fields) {
-            bars.push(
-                self.row("browser-comment", cx)
-                    .child(Self::dot(Tone::Accent, cx))
-                    .child(div().flex_none().max_w(px(220.0)).truncate().child(read(format!("Comment on {}:", draft.pick.head()))))
-                    .child(div().flex_1().min_w(px(80.0)).child(Input::new(&fields.comment).accessibility_label("Comment")))
-                    .child(Button::new("browser-comment-cancel").label("Cancel").on_click(cx.listener(|view, _, window, cx| view.drop_comment(window, cx))))
-                    .child(Button::new("browser-comment-add").label("Add").primary().on_click(cx.listener(|view, _, window, cx| view.add_comment(window, cx)))),
-            );
+            let target = format!("Comment on {}:", draft.pick.head());
+            let actions = div()
+                .child(div().flex_1().min_w_0().child(Input::new(&fields.comment).accessibility_label("Comment")))
+                .child(Button::new("browser-comment-cancel").label("Cancel").on_click(cx.listener(|view, _, window, cx| view.drop_comment(window, cx))))
+                .child(Button::new("browser-comment-add").label("Add").primary().on_click(cx.listener(|view, _, window, cx| view.add_comment(window, cx))));
+            bars.push(self.request("browser-comment", Tone::Accent, target, actions, cx));
         }
         bars.into_iter().map(IntoElement::into_any_element).collect()
     }

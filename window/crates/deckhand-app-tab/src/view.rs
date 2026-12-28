@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use deckhand_kit::{Button, Input, KitThemeExt as _, Tone};
+use deckhand_kit::{Button, Input, KitThemeExt as _, Tone, Tooltip};
 use deckhand_surfaces::{FrameRing, Polled, SurfaceLayout, SurfaceSlot, frame_service};
 use deckhand_wire::commands::{AppSocketOp, CommentSource, WindowCommand};
 use deckhand_wire::facts::{AppView, TabFacts};
@@ -1033,6 +1033,8 @@ impl AppTabView {
     /// Where the comment is written, over the bottom of the frame: the bar is at its top.
     fn comment_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let draft = self.draft.as_ref()?;
+        let target = format!("Comment on {}", draft.on.label);
+        let tip = target.clone();
         let kit = cx.kit();
         let (palette, spacing, typography) = (kit.palette(), kit.spacing(), kit.typography());
         Some(
@@ -1056,8 +1058,8 @@ impl AppTabView {
                 .text_color(palette.text.primary.hsla())
                 .on_action(cx.listener(|tab, _: &Escape, window, cx| tab.drop_comment(window, cx)))
                 .child(div().flex_none().size(px(spacing.sm)).rounded_full().bg(Tone::Accent.colors(cx).0.hsla()))
-                .child(div().flex_none().max_w(relative(0.3)).truncate().child(format!("Comment on {}:", draft.on.label)))
-                .child(div().flex_1().min_w_0().child(Input::new(&draft.field).disabled(draft.sent.is_some()).accessibility_label("Comment")))
+                .child(div().id("app-comment-target").flex_none().max_w(relative(0.3)).truncate().tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)).child(draft.on.label.clone()))
+                .child(div().flex_1().min_w_0().child(Input::new(&draft.field).disabled(draft.sent.is_some()).accessibility_label(target)))
                 .child(Button::new("app-comment-cancel").label("Cancel").on_click(cx.listener(|tab, _, window, cx| tab.drop_comment(window, cx))))
                 .child(Button::new("app-comment-add").label("Add").primary().disabled(draft.sent.is_some()).on_click(cx.listener(|tab, _, _, cx| tab.add_comment(cx)))),
         )

@@ -667,7 +667,7 @@ impl ProtectedHostLayer {
             inspect: None,
             focus: cx.focus_handle(),
             focus_before: None,
-            look: ThemeRegistry::builtin().get(DEFAULT_THEME).expect("the default look ships").clone(),
+            look: ThemeRegistry::shipped(DEFAULT_THEME).expect("the default look ships").clone(),
             labels: Vec::new(),
             queue: VecDeque::new(),
             last_serial: 0,

@@ -126,6 +126,7 @@ fn layout_keys_and_themes_keep_their_last_good_version() {
     assert_eq!(shown(&mut rig).0, "mine");
     assert!(rig.user_file("themes/mine.error").is_some());
     rig.edit(&[("themes/mine.json", "")]);
+    assert_eq!(shown(&mut rig).0, deckhand_kit::DEFAULT_THEME, "same appearance, no stale theme");
     assert_eq!((rig.user_file("themes/mine.error"), rig.problems()), (None, json!({})));
 }
 
@@ -511,9 +512,9 @@ fn a_view_in_a_panel_fails_as_the_panel() {
         };
         let mut rig = Rig::new(&in_slot("own", "work", &mine), &[in_slot("mine", "work", &mine), in_slot("other", "work", &good)].concat());
         rig.full(json!({ "jobs": { "unread": 1 } }));
-        rig.mods(vec![a_mod("tidy", "h", &[("main.js", &mine)])]);
+        rig.mods(vec![a_mod("tidy", "h", &[("main.js", &mine.replace("s.views.jobs?.unread", "s.views.plugins?.tidy?.data.tick"))])]);
         assert_eq!(rig.problems(), json!({}), "{what}");
-        rig.delta(2, json!({ "jobs": { "unread": 2 } }));
+        rig.tick(2);
         // a pane is drawn only where a panel shows it
         let Some(Pane::View(pane)) = rig.update(|shell, _, _| shell.pane("tidy", "main")) else { panic!("{what}") };
         rig.cx.update_window(rig.window, |_, window, cx| gpui_shell::ShellRuntime::trial_render(&pane, window, cx).ok()).unwrap();
@@ -600,4 +601,14 @@ fn the_guides_examples_work() {
     rig.delta(2, json!({ "sessions": { "ses_1": session(1, "One") } }));
     assert!(rig.tree("list").contains("StatusPill"), "{}", rig.tree("list"));
     assert_eq!(rig.problems(), json!({}));
+}
+
+#[test]
+fn a_theme_must_read_in_both_appearances() {
+    let shipped = include_str!("../../../../defaults/themes/deckhand.json");
+    for appearance in ["light", "dark"] {
+        let mut theme: Value = serde_json::from_str(shipped).unwrap();
+        theme[appearance]["text"]["primary"] = theme[appearance]["bg"]["base"].clone();
+        assert!(crate::shell::check_theme("themes/deckhand", &theme.to_string()).unwrap_err().contains(appearance));
+    }
 }

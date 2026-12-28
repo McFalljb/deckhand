@@ -84,7 +84,7 @@ pub fn plugin_is_live(bundle: &PluginBundle, views: &Views) -> bool {
         && row.capabilities == bundle.capabilities
         && bundle.manifest.capabilities == bundle.capabilities
         && row.archived != Some(true)
-        && matches!(row.state, PluginState::Running | PluginState::WaitingForReview)
+        && (row.state == PluginState::WaitingForReview || (row.state == PluginState::Running && row.package == bundle.package))
         && views.settings.as_ref().is_none_or(|s| s.plugins_on && !s.plugins_paused)
 }
 

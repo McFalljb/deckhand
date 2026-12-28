@@ -391,8 +391,25 @@ pub fn standing<'a>(model: &'a Model, project: &'a ProjectId, role: AgentRole) -
     model[Policy].set().standing(project, role)
 }
 
+/// No visitor may ask the local window, even through an agent it started here.
+fn may_ask_here(model: &Model, agent: &AgentId) -> bool {
+    let origins = &model[Policy].origins;
+    let mut current = *agent;
+    for _ in 0..origins.len() {
+        if current.machine.is_some() {
+            return false;
+        }
+        match origins.get(&current).map(|origin| &origin.by) {
+            Some(StartedBy::User { .. }) => return true,
+            Some(StartedBy::Agent { agent, .. }) => current = *agent,
+            Some(StartedBy::Elsewhere(_)) | None => return false,
+        }
+    }
+    false
+}
+
 /// What it does for the engine.
-pub const FOR_ENGINE: above::Rights = above::Rights { stands, everywhere: |model| model[Policy].everywhere() };
+pub const FOR_ENGINE: above::Rights = above::Rights { stands, may_ask_here, everywhere: |model| model[Policy].everywhere() };
 
 impl Domain for Policy {
     const FOR_ENGINE: ForEngine = ForEngine::Rights(FOR_ENGINE);

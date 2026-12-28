@@ -130,14 +130,16 @@ impl<'a> Cx<'a> {
             Verdict::Ask => true,
             Verdict::Allow | Verdict::Granted => false,
         };
-        if matches!(asked.caller, Caller::Agent { agent, .. } if agent.machine.is_some()) && (asks || warning.is_some()) {
+        if (asks || warning.is_some())
+            && let Caller::Agent { agent, .. } = &asked.caller
+            && !(self.model.above().rights.may_ask_here)(self.model, agent)
+        {
             return Err(Refusal::new(ErrorCode::UserOnly, "The user must do this from the window."));
         }
         // For a local agent, an `Ask` about a local `LibraryItem` (except `skill.verify`) or `agent.send` becomes a proposal.
-        // Visiting remote agents (`agent.machine.is_some()`) never route into local proposals.
         // Even if `warns` is present, nobody is asked twice: the user sees any warning on approval.
         if asks
-            && matches!(asked.caller, Caller::Agent { agent, .. } if agent.machine.is_none())
+            && matches!(asked.caller, Caller::Agent { .. })
             && matches!(whose, Whose::Ours(_))
             && proposes(asked.command.name())
             && (matches!(about.is, Is::LibraryItem { .. }) || asked.command.name() == deckhand_protocol::command::CommandName::AgentSend)

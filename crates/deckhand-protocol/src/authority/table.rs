@@ -393,7 +393,7 @@ pub const fn of(command: CommandName) -> Row {
         PluginApproveRemotePanel | PluginRevokeRemotePanel => trust_root(HERE),
         PluginDisable | PluginRevert => user(ALL),
         PluginPauseAll | PluginOpen => user(ALL).about(Extent),
-        PluginAction => workspace(Workspace, Itself).plugin(Display),
+        PluginAction => workspace(Workspace, Itself).users(OWNER).plugin(Display),
         PluginPromptReply => user(HERE),
         PluginBarSet | PluginStyleSet => shows(Thing),
         // (its own, also where it doesn't reach any more)

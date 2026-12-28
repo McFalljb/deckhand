@@ -380,11 +380,15 @@ impl Cx<'_> {
     }
 }
 impl Question {
+    /// Another machine can answer only questions about its own requests.
+    fn for_reader(&self, who: &Caller) -> bool {
+        !matches!(who, Caller::UserElsewhere { .. }) || self.asked.caller == *who
+    }
     /// For this reader. The token is there only if they may say yes.
     pub fn told(&self, see: &See<'_>) -> AskedToConfirm {
         let words = see.words(&self.words);
         let shown = words.floor_char_boundary(words.len().min(4 << 10));
-        let token = AcceptToken::told_to(see.who.asker(&Given(see.model)), self.asked.command.name(), &self.seen.about, self.token.clone());
+        let token = if self.for_reader(see.who) { AcceptToken::told_to(see.who.asker(&Given(see.model)), self.asked.command.name(), &self.seen.about, self.token.clone()) } else { None };
         AskedToConfirm {
             command: OrNew::Known(self.asked.command.name()),
             summary: Text::new(&words[..shown]).expect("a short text"),
@@ -398,7 +402,7 @@ impl Question {
     fn may_cancel(&self, model: &Model, who: &Caller) -> bool {
         let given = Given(model);
         let asker = who.asker(&given);
-        if matches!(who, Caller::UserElsewhere { .. }) && self.asked.caller != *who {
+        if !self.for_reader(who) {
             return false;
         }
         let its = self.asked.caller == *who || matches!(who, Caller::UserHere {}) || may_answer(asker, self.asked.command.name(), &self.seen.about);
@@ -429,11 +433,13 @@ fn answered() -> Refusal {
 
 impl Handle<Own> for ConfirmAccept {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let Some(Question { asked, seen, token, .. }) = cx.model.engine.asks.remove(&self.ask) else {
+        let Some(question) = cx.model.engine.asks.remove(&self.ask) else {
             return (cx.model.above().machines.answer)(cx, self.ask, Some(self.token)).unwrap_or_else(|| Err(answered()));
         };
+        let eligible = question.for_reader(cx.caller);
+        let Question { asked, seen, token, .. } = question;
         let right = tokens_match(self.token.reveal(), token.reveal());
-        if matches!(cx.caller, Caller::UserElsewhere { .. }) && asked.caller != *cx.caller || !right || !may_answer(cx.caller.asker(&Given(cx.model)), asked.command.name(), &seen.about) {
+        if !eligible || !right || !may_answer(cx.caller.asker(&Given(cx.model)), asked.command.name(), &seen.about) {
             return Err(Refusal::new(ErrorCode::UserOnly, "Only somebody who was asked can agree to it."));
         }
         cx.waits_no_more(&asked.caller, self.ask);

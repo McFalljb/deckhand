@@ -1204,9 +1204,16 @@ fn no_place_of_the_user_gets_more_than_the_window() {
             let (here, browser, elsewhere) = (gets(Asker::UserHere), gets(Asker::UserInBrowser), gets(Asker::UserElsewhere));
             assert!(here != 1 && browser <= here && elsewhere <= here, "{command} {target:?}");
             less += usize::from(browser < here) + usize::from(elsewhere < here);
-            // What goes on to another machine is looked at there once more, and then comes from elsewhere.
+            // A forwarded action runs there under the approved plugin's identity, never as the remote user.
             if target.at == Reach::PairedMachines {
-                let there = decide(Asker::UserElsewhere, *command, &Target { at: Reach::AllLocal, ..target });
+                let local = Target { at: Reach::AllLocal, ..target };
+                let caller = if *command == PluginAction {
+                    assert_eq!(rank(&decide(Asker::UserElsewhere, *command, &local)), 0);
+                    Asker::Plugin(&[PluginCapability::Display])
+                } else {
+                    Asker::UserElsewhere
+                };
+                let there = decide(caller, *command, &local);
                 assert_eq!((here, elsewhere), (rank(&there), 0), "{command} {target:?}");
             }
         }

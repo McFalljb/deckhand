@@ -96,6 +96,8 @@ above! {
     rights: Rights {
         /// `None`: nobody knows this agent.
         fn stands<'a>(model: &'a Model, agent: &AgentId) -> Result<&'a AgentRights, Option<&'a Stranded>> { Err(None) }
+        /// The agent and all its starters are from this machine.
+        fn may_ask_here(model: &Model, agent: &AgentId) -> bool { false }
         fn everywhere<'a>(model: &'a Model) -> &'a Policy {
             static STRICTEST: LazyLock<Policy> = LazyLock::new(Policy::unread);
             &STRICTEST

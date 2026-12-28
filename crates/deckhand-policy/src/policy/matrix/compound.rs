@@ -38,7 +38,14 @@ const NAMES_NOTHING: &str = "\
     plugin.list plugin.check plugin.revoke_remote_panel plugin.set_enabled plugin.pause_all plugin.allow_hide_rows plugin.register_action \
     plugin.prompt plugin.exec plugin.style_clear plugin.store";
 /// These name something there, and are about what is shown here.
-const DONE_HERE: [CommandName; 5] = [CommandName::ProjectSelect, CommandName::SessionFocus, CommandName::ConversationResumeCopy, CommandName::TerminalCopySelection, CommandName::TerminalOpenLink];
+const DONE_HERE: [CommandName; 6] = [
+    CommandName::ProjectSelect,
+    CommandName::SessionFocus,
+    CommandName::ConversationResumeCopy,
+    CommandName::TerminalCopySelection,
+    CommandName::TerminalOpenLink,
+    CommandName::PluginApproveRemotePanel,
+];
 
 /// Whoever has something passed on could have had it done there in v1, too, and the user says yes to it here. What this machine
 /// doesn't know of it, it takes for what takes the most.
@@ -194,6 +201,22 @@ fn approving_a_proposal_does_not_approve_a_new_loss() {
     let part = Play { lost: Some("The template has unsaved changes."), ..about.into() };
     assert_eq!(room.sends_as(How::AsAPart, WINDOW, whole, save, part), End::Asked);
     room.is_answered(save, &[WINDOW]);
+}
+
+#[test]
+fn only_the_machine_that_asked_can_answer_from_elsewhere() {
+    let mut room = Room::with_users(&[]);
+    let peer = room.desk.pairs(crate::engine::testing::the_machine(MachineId([8; 8]))).unwrap();
+    let other = room.lets_in(peer);
+    let close = &commands::one_of_each()[&CommandName::SessionClose];
+    let play = Play { lost: Some("There are unsaved changes."), ..Target::easiest(close.name()).into() };
+    assert_eq!(room.sends(MACHINE, close, play), End::Asked);
+    let (ask, tokens) = room.question();
+    assert_eq!(tokens.keys().copied().collect::<Vec<_>>(), USERS);
+    assert_eq!(room.says_yes(other, ask, tokens[&WINDOW].clone()), None);
+    room.has_run(close, &End::Asked);
+    assert_eq!(room.says_yes(MACHINE, ask, tokens[&MACHINE].clone()), Some(End::Done));
+    room.has_run(close, &End::Done);
 }
 
 #[test]

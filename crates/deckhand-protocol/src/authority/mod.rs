@@ -483,17 +483,25 @@ pub fn decide(asker: Asker<'_>, command: CommandName, target: &Target) -> Verdic
 pub fn decide_losing(asker: Asker<'_>, command: CommandName, target: &Target, lost: Option<&str>) -> Verdict {
     let row = row(command);
     assert_eq!(row.about, target.is.about(), "{command}: the core looked up something else");
+    // A forwarded action arrives as the approved plugin, not as a user from elsewhere.
+    let from_elsewhere = row.users.elsewhere && target.is.may_come_from_elsewhere();
+    let user = |allowed: bool| {
+        if allowed && (target.at < Reach::PairedMachines || from_elsewhere || command == CommandName::PluginAction) {
+            return Ok(Verdict::Allow);
+        }
+        Err(users_only("This can only be done in Deckhand's own window, on the machine it is about."))
+    };
     let outcome = match asker {
         Asker::Core => Ok(Verdict::Allow),
-        Asker::UserHere => user(row.users.here, &row, target),
+        Asker::UserHere => user(row.users.here),
         // Another machine's services are for its own window, and for that of a machine it is paired with (D10).
-        Asker::UserInBrowser if row.capability() == Some(Capability::Services) && target.at == Reach::PairedMachines => user(false, &row, target),
+        Asker::UserInBrowser if row.capability() == Some(Capability::Services) && target.at == Reach::PairedMachines => user(false),
         Asker::UserInBrowser => {
-            let may = user(row.users.browser != InBrowser::Never && !target.is.at_the_window(), &row, target);
+            let may = user(row.users.browser != InBrowser::Never && !target.is.at_the_window());
             if row.users.browser == InBrowser::AsksHere { may.map(|_| Verdict::Ask) } else { may }
         }
         // (from there, never on to a third machine)
-        Asker::UserElsewhere => user(row.users.elsewhere && target.is.may_come_from_elsewhere() && target.at < Reach::PairedMachines, &row, target),
+        Asker::UserElsewhere => user(from_elsewhere && target.at < Reach::PairedMachines),
         Asker::Agent(rights) => agent(rights, None, &row, target, lost),
         Asker::Stranded(it) => agent(&it.would, Some(it), &row, target, lost),
         Asker::Script(policy) => script(policy, &row, target),
@@ -571,14 +579,6 @@ type Outcome = Result<Verdict, Refusal>;
 
 fn users_only(message: &str) -> Refusal {
     Refusal::new(ErrorCode::UserOnly, message)
-}
-
-fn user(here: bool, row: &Row, target: &Target) -> Outcome {
-    // Another machine only takes what a user may send from elsewhere.
-    if here && (target.at < Reach::PairedMachines || row.users.elsewhere && target.is.may_come_from_elsewhere()) {
-        return Ok(Verdict::Allow);
-    }
-    Err(users_only("This can only be done in Deckhand's own window, on the machine it is about."))
 }
 
 /// The rules that no setting loosens, for everybody but the user.

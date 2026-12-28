@@ -583,6 +583,90 @@ pub fn check(model: &Model) {
     assert!(it.opened.iter().all(|(_, it)| (1..=FOLDERS_OPEN_MAX).contains(&it.folders.len())), "too much is open, or nothing");
 }
 
+/// Stages a checkout root override for the local window offline without starting workers.
+pub fn brings_tree_root(cx: &mut Cx<'_>, base: Place, folder: Place) -> Result<(), Refusal> {
+    if base == folder {
+        return Err(Refusal::new(ErrorCode::BadArguments, "A tree root must differ from its base folder."));
+    }
+    let it = &mut cx.model[Workspace];
+    if it.trees.has_unread() {
+        return Err(Refusal::new(ErrorCode::CoreOutdated, "Stored tree roots cannot be read."));
+    }
+    for place in [&base, &folder] {
+        if it.is_where_chats_run(place) {
+            return Err(Refusal::new(ErrorCode::WrongKind, "Chats run in that folder."));
+        }
+        if it.own.iter().any(|((of, own), ())| *of == super::Held::Account && (own.way_to(place).is_some() || place.way_to(own).is_some())) {
+            return Err(Refusal::new(ErrorCode::NoAccess, "That folder belongs to a harness account."));
+        }
+    }
+    let key = (None, base);
+    let local_count = it.trees.iter().filter(|((viewer, _), _)| viewer.is_none()).count();
+    if it.trees.get(&key).is_none() && local_count >= TREE_ROOTS_MAX {
+        return Err(Refusal::new(ErrorCode::TooLarge, format!("At most {TREE_ROOTS_MAX} tree roots are kept.")));
+    }
+    let next = it.trees.iter().filter(|((viewer, _), _)| viewer.is_none()).map(|(_, s)| s.at.get()).max().unwrap_or_default() + 1;
+    it.trees.insert(key, super::Shown { folder, at: Count::new(next).unwrap_or(Count::MAX) });
+    Ok(())
+}
+
+/// Stages expanded relative subdirectories for a tree root in the local window offline.
+pub fn brings_opened(cx: &mut Cx<'_>, root: Place, folders: Vec<String>) -> Result<(), Refusal> {
+    if folders.is_empty() {
+        return Err(Refusal::new(ErrorCode::BadArguments, "Give at least one relative folder to expand."));
+    }
+    if folders.len() > FOLDERS_OPEN_MAX {
+        return Err(Refusal::new(ErrorCode::TooLarge, format!("At most {FOLDERS_OPEN_MAX} folders can be open in one tree.")));
+    }
+    let mut seen = BTreeSet::new();
+    for way in &folders {
+        if way.is_empty()
+            || way.starts_with('/')
+            || way.ends_with('/')
+            || way.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part.eq_ignore_ascii_case(".git"))
+            || root.inside(way).is_none()
+            || !seen.insert(way.as_str())
+        {
+            return Err(Refusal::new(ErrorCode::BadArguments, format!("Invalid relative folder path: {way}")));
+        }
+    }
+    let it = &mut cx.model[Workspace];
+    if it.opened.has_unread() {
+        return Err(Refusal::new(ErrorCode::CoreOutdated, "Stored expanded folders cannot be read."));
+    }
+    if it.own.iter().any(|((of, own), ())| *of == super::Held::Account && (own.way_to(&root).is_some() || root.way_to(own).is_some())) {
+        return Err(Refusal::new(ErrorCode::NoAccess, "That folder belongs to a harness account."));
+    }
+    let key = (None, root);
+    let local_count = it.opened.iter().filter(|((viewer, _), _)| viewer.is_none()).count();
+    if it.opened.get(&key).is_none() && local_count >= TREE_ROOTS_MAX {
+        return Err(Refusal::new(ErrorCode::TooLarge, format!("At most {TREE_ROOTS_MAX} expanded trees are kept.")));
+    }
+    let next = it.opened.iter().filter(|((viewer, _), _)| viewer.is_none()).map(|(_, o)| o.at.get()).max().unwrap_or_default() + 1;
+    it.opened.insert(key, Opened { folders, at: Count::new(next).unwrap_or(Count::MAX) });
+    Ok(())
+}
+
+/// Stages whether the local window's file tree hides gitignored entries offline.
+pub fn brings_hides_ignored(cx: &mut Cx<'_>, hide: bool) {
+    let hides = &mut cx.model[Workspace].hides_ignored;
+    if hide {
+        hides.insert(None, ());
+    } else {
+        hides.remove(&None);
+    }
+}
+
+/// Whether this viewer hides gitignored entries in the file tree.
+pub fn hides_ignored(model: &Model, who: &Caller) -> bool {
+    model[Workspace].hides_ignored.get(&viewer(who)).is_some()
+}
+
+/// Relative folders expanded in this viewer's tree rooted at `root`.
+pub fn opened_folders<'a>(model: &'a Model, who: &Caller, root: &Place) -> &'a [String] {
+    model[Workspace].opened.get(&(viewer(who), root.clone())).map_or(&[], |opened| &opened.folders)
+}
+
 /// Expanded folders keep their relative places under a renamed folder, for every viewer.
 pub fn moved(cx: &mut Cx<'_>, from: &Place, to: &Place) {
     let opened = &mut cx.model[Workspace].opened;

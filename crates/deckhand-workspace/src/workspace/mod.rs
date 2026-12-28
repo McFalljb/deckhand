@@ -84,9 +84,11 @@ use crate::{
     views::See,
 };
 pub use checkouts::OneCheckout;
+pub use folders::{brings_recent, recent as recent_folders};
 use projects::Project;
-pub use projects::ensure_listed;
+pub use projects::{BringsProject, ProjectInfo, brings_project, brings_selected, ensure_listed, stored_projects};
 pub use roots::{Bounds, For, Opened, Reached, Root, bounds, reach, reach_opened};
+pub use tree::{brings_hides_ignored, brings_opened, brings_tree_root, hides_ignored, opened_folders};
 
 state! {
     pub struct Workspace {

@@ -125,6 +125,70 @@ fn about(cx: &Cx<'_>, id: ProjectId) -> Result<Target, Refusal> {
     Ok(Target::new(if is_own { Reach::SameProject } else { Reach::AllLocal }, Is::Thing { started: false, taken_over: false }))
 }
 
+/// Staged project attributes for offline import without starting folder scans.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BringsProject {
+    pub folder: Place,
+    pub name: Option<Line>,
+    pub by_hand: bool,
+    pub hidden: bool,
+    pub forgotten: bool,
+}
+
+/// Snapshot of a stored project row for inspection and verification.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectInfo {
+    pub id: ProjectId,
+    pub folder: Place,
+    pub name: Option<Line>,
+    pub by_hand: bool,
+    pub hidden: bool,
+    pub forgotten: bool,
+}
+
+/// Inserts a project row offline with a deterministic fresh id and zero filesystem work.
+/// Refuses Chats/account folders and duplicate folders.
+pub fn brings_project(cx: &mut Cx<'_>, item: BringsProject) -> Result<ProjectId, Refusal> {
+    let it = &cx.model[Workspace];
+    if it.projects.has_unread() {
+        return Err(Refusal::new(ErrorCode::CoreOutdated, "Stored projects cannot be read."));
+    }
+    if it.is_where_chats_run(&item.folder) {
+        return Err(Refusal::new(ErrorCode::WrongKind, "Chats run in that folder. They have their own place in the list."));
+    }
+    if it.own.iter().any(|((of, own), ())| *of == Held::Account && (own.way_to(&item.folder).is_some() || item.folder.way_to(own).is_some())) {
+        return Err(Refusal::new(ErrorCode::NoAccess, "That folder belongs to a harness: its sign-ins and conversations are in there."));
+    }
+    if it.project_at(&item.folder).is_some() {
+        return Err(Refusal::new(ErrorCode::AlreadyExists, format!("{} already has a project row.", item.folder.told())));
+    }
+    let name = item.name.and_then(|line| {
+        let trimmed = line.as_str().trim();
+        (!trimmed.is_empty()).then(|| Line::cleaned(trimmed))
+    });
+    let id = cx.new_id();
+    let project = Project { folder: item.folder.clone(), name, by_hand: item.by_hand, hidden: item.hidden, forgotten: item.forgotten, dock: None, since: Some(cx.now().wall), is: None, main: None };
+    cx.model[Workspace].projects.insert(id, project);
+    cx.show_folder(&item.folder);
+    if !item.forgotten {
+        folders::is_project_now(cx, &item.folder);
+    }
+    Ok(id)
+}
+
+/// Sets the local window's selected project offline without triggering tree scans.
+pub fn brings_selected(cx: &mut Cx<'_>, project: ProjectId) -> Result<(), Refusal> {
+    cx.model[Workspace].listed(project)?;
+    cx.model[Workspace].standalone.remove(&());
+    cx.model[Workspace].selected.insert(None, project);
+    Ok(())
+}
+
+/// All stored project rows, including hidden and forgotten entries.
+pub fn stored_projects(model: &Model) -> Vec<ProjectInfo> {
+    model[Workspace].projects.iter().map(|(id, p)| ProjectInfo { id: *id, folder: p.folder.clone(), name: p.name.clone(), by_hand: p.by_hand, hidden: p.hidden, forgotten: p.forgotten }).collect()
+}
+
 /// Ensures a folder is listed as a project without changing any viewer's selected project.
 /// Refuses folders owned by Deckhand itself (chats or harness account directories).
 pub fn ensure_listed(cx: &mut Cx<'_>, folder: &Place) -> Result<ProjectId, Refusal> {

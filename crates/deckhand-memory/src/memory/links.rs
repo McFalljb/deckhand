@@ -119,6 +119,45 @@ fn near(model: &Model) -> BTreeMap<(ProjectId, ProjectId), Reach> {
     let pairs = all.flat_map(|(ones, others, at)| ones.iter().flat_map(move |one| others.iter().map(move |other| ((*one.min(other), *one.max(other)), at))));
     pairs.filter(|((one, other), _)| one != other).collect()
 }
+/// Stages bidirectional project memory links offline without requiring live folder scans.
+/// Fails closed if any link is invalid, self-referential, or points at Chats or a harness account.
+pub fn brings_links(cx: &mut Cx<'_>, pairs: Vec<(Place, Place)>) -> Result<usize, Refusal> {
+    if cx.model[Memory].links.has_unread() {
+        return Err(Refusal::new(ErrorCode::CoreOutdated, "Stored project links cannot be read."));
+    }
+    let chats = workspace::chats(cx.model).cloned();
+    let accounts: Vec<_> = workspace::account_roots(cx.model).cloned().collect();
+    let mut validated = BTreeSet::new();
+    for (one, other) in pairs {
+        for place in [&one, &other] {
+            if chats.as_ref() == Some(place) {
+                return Err(Refusal::new(ErrorCode::WrongKind, "Chats cannot be linked as a project."));
+            }
+            if accounts.iter().any(|account| account.way_to(place).is_some() || place.way_to(account).is_some()) {
+                return Err(Refusal::new(ErrorCode::NoAccess, "A harness account folder cannot be linked as a project."));
+            }
+        }
+        let pair = Pair::of(one, other).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "A project cannot be linked to itself."))?;
+        validated.insert(pair);
+    }
+    let mut added = 0;
+    for pair in validated {
+        if cx.model[Memory].links.get(&pair).is_none() {
+            cx.model[Memory].links.insert(pair, Link {});
+            added += 1;
+        }
+    }
+    if added > 0 {
+        tells(cx);
+    }
+    Ok(added)
+}
+
+/// All stored project link pairs in canonical order.
+pub fn linked_pairs(model: &Model) -> Vec<(Place, Place)> {
+    model[Memory].links.iter().map(|(Pair(one, other), _)| (one.clone(), other.clone())).collect()
+}
+
 /// An agent has less at once when a link is taken away that whoever started it needs to get to it.
 pub fn tells(cx: &mut Cx<'_>) {
     policy::near(cx, near(cx.model));

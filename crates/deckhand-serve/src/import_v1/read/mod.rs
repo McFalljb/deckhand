@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use deckhand_files::read::{self, Links, Of, ReadError, Stamp};
 
 use super::{Places, is_real};
+pub(super) use fields::Told;
 use fields::{At, Stored, parse};
 use serde_json::Value;
 use workspace::{Folders, Workspace};

@@ -299,6 +299,20 @@ impl Handle<Updates> for UpdateSetCheck {
         Ok(Done {}.into())
     }
 }
+/// Stages the automatic update-check preference offline without host OS restrictions.
+pub fn brings_checks(cx: &mut Cx<'_>, enabled: bool) -> Result<(), Refusal> {
+    if cx.model[Updates].is_a_newer_ones() {
+        return refuse(ErrorCode::CoreOutdated, "A newer Deckhand has written update preferences that this one can't read.");
+    }
+    change_checks(cx, |checks| checks.are_off = !enabled);
+    Ok(())
+}
+
+/// Whether automatic update checks are currently enabled.
+pub fn checks_enabled(model: &Model) -> bool {
+    !model[Updates].checks.get(&()).is_some_and(|checks| checks.are_off)
+}
+
 fn change_checks(cx: &mut Cx<'_>, change: impl FnOnce(&mut Checks)) {
     let checks = &mut cx.model[Updates].checks;
     let (before, mut now) = (checks.get(&()).cloned().unwrap_or_default(), checks.get(&()).cloned().unwrap_or_default());

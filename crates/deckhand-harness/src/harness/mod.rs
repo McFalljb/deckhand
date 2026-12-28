@@ -2,9 +2,9 @@
 //!
 //! | Who | Calls |
 //! |---|---|
-//! | whoever wants an agent: a command, a job, Atlas | `looks`, then `start` in its step (`start.rs`). A command: `warns` in its `Handle::warns`, and `agreed` in its `run` |
+//! | whoever wants an agent: a command, a job, Atlas | `looks`, `effective_launch`, then `start_prepared` in the final step (`start.rs`). A command: `warns` in its `Handle::warns`, and `agreed` in its `run` |
 //! | whoever starts one with a profile | `pick` first: model, tools and bounds for its `Wish` (`pick.rs`) |
-//! | whoever starts one again | the same with `restarts`, and once that program is gone `looks` and `start` |
+//! | whoever starts one again | `restarts_prepared` first, and once that program is gone, prepare afresh |
 //! | whoever wants something of one that runs | `can`, `tell` |
 //! | whoever has a command that starts one | `asks_for` in its `Handle::asks`: a yes is for the account whose folder it was. `is_another_account` in its `about`. If it starts it only later: `account_for`, and `another_account` if that is another one by then |
 //! | whoever has to know what one runs with | `started` |
@@ -60,7 +60,10 @@ pub use install::{InstallTabs, installer, installer_closed};
 pub use manifest::Installs;
 pub use node::{Folder, Keeps};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, on as with_its_profile, pick};
-pub use start::{AtlasLaunch, Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, another_account, looks, restarts, start, warns, warns_of};
+pub use start::{
+    AtlasLaunch, Begun, Chosen, EffectiveLaunch, LaunchInputs, Looks, McpFacts, Program, Saw, Sought, Talk, Wish, agreed, another_account, effective_launch, looks, restarts, restarts_prepared, start,
+    start_prepared, warns, warns_of,
+};
 pub use started::{Started, begins, can, first_pending, has_run, last_delivery, next_delivery, set_first_pending, started, tell, tell_first, writers, writes};
 
 use crate::{
@@ -209,26 +212,55 @@ impl Domain for Harnesses {
 
 /// The harnesses' own homes, whether their programs are installed here or not.
 pub fn homes(model: &Model) -> impl Iterator<Item = (&'static str, crate::model::place::Place)> + '_ {
-    adapter::all(model).iter().filter_map(|it| Some((it.facts().harness, model.engine.home()?.inside(it.facts().home)?)))
+    adapter::all(model).iter().filter_map(|it| Some((it.facts().harness, effective_home(model, it.facts(), true).ok()?)))
+}
+
+/// Resolve what the child will see. A nonempty override never means the ordinary folder, even if invalid.
+fn effective_home(model: &Model, facts: &Facts, inherits: bool) -> Result<Place, deckhand_protocol::error::Refusal> {
+    use deckhand_protocol::error::{ErrorCode, Refusal};
+    let home = model.engine.home().ok_or_else(|| launch::not_now("Deckhand doesn't know your home folder."))?;
+    if let Some(var) = facts.home_var.filter(|_| inherits)
+        && let Some(raw) = launch::users_have(model, var).filter(|raw| !raw.is_empty())
+    {
+        let at = match raw {
+            "~" => Some(home.clone()),
+            _ if raw.starts_with("~/") => home.inside(&raw[2..]),
+            _ => Place::new(raw).ok(),
+        };
+        return at.ok_or_else(|| Refusal::new(ErrorCode::BadArguments, format!("Set {var} to an absolute folder or one below ~/ before starting {}.", facts.name)));
+    }
+    home.inside(facts.home).ok_or_else(|| launch::not_now("The path to the agent's home folder is too long."))
 }
 
 /// Current account roots, with their names. A removed account never becomes the default here.
 pub fn accounts(model: &Model, id: &HarnessId) -> Result<Vec<activity::Account>, deckhand_protocol::error::Refusal> {
+    Ok(accounts_with_default(model, id)?.map(|(account, _)| account).collect())
+}
+fn accounts_with_default(model: &Model, id: &HarnessId) -> Result<impl Iterator<Item = (activity::Account, bool)> + use<>, deckhand_protocol::error::Refusal> {
     let all = accounts::all(model, adapter::of(model, id)?)?;
-    Ok(all.into_iter().filter(|it| !it.is_gone).map(|it| activity::Account { folder: it.folder, name: deckhand_protocol::text::Line::cleaned(it.name.as_str()) }).collect())
+    Ok(all.into_iter().filter(|it| !it.is_gone).map(|it| (activity::Account { folder: it.folder, name: deckhand_protocol::text::Line::cleaned(it.name.as_str()) }, it.is_own)))
 }
 
 /// Every root in the same order for history, usage and the memory index. A name never substitutes for an account folder.
 pub fn account_homes(model: &Model) -> Vec<(HarnessId, Option<activity::Account>, Place)> {
+    account_roots(model).into_iter().filter_map(|(id, account, home, _)| Some((id, account, home?))).collect()
+}
+
+/// The last field marks the harness's own account, even when it has a label or its home was overridden.
+/// Never infer this from the first *remaining* account after removing unavailable ones.
+/// An invalid override leaves no home, but discovery of shared skills is still possible.
+pub fn account_roots(model: &Model) -> Vec<(HarnessId, Option<activity::Account>, Option<Place>, bool)> {
     let mut roots = Vec::new();
-    for (name, home) in homes(model) {
-        let id = name.parse().expect("a harness name");
-        if of(model, &id).is_ok_and(|it| it.facts().accounts.is_some()) {
-            for account in accounts(model, &id).unwrap_or_default() {
-                roots.push((id.clone(), Some(account.clone()), account.folder));
+    for &adapter in adapter::all(model) {
+        let id = adapter::id(adapter);
+        if adapter.facts().accounts.is_some() {
+            if let Ok(accounts) = accounts_with_default(model, &id) {
+                for (account, is_default) in accounts {
+                    roots.push((id.clone(), Some(account.clone()), Some(account.folder), is_default));
+                }
             }
         } else {
-            roots.push((id, None, home));
+            roots.push((id, None, effective_home(model, adapter.facts(), true).ok(), true));
         }
     }
     roots

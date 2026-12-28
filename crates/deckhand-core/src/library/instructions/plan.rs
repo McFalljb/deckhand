@@ -101,7 +101,7 @@ fn is_native(kind: LayerKind, h: &HarnessId) -> bool {
 impl Sources {
     fn new(cx: &Cx<'_>, project: Option<ProjectId>, h: &HarnessId) -> Result<Self, Refusal> {
         let mut layers = vec![];
-        for n in natives(cx)?.into_iter().filter(|n| n.harness == *h && n.account.is_none()) {
+        for n in natives(cx)?.into_iter().filter(|n| n.harness == *h && n.for_preview) {
             layers.push((LayerKind::Native, n.at));
         }
         let shared = (LayerKind::Shared, file(cx, None)?);

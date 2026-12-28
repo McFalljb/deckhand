@@ -76,6 +76,7 @@ pub(super) fn publish(cx: &mut Cx<'_>) {
         ))
     });
     workspace::holds_folders(cx, held);
+    super::AllAbove::publish_roots(cx);
 }
 
 #[derive(Debug, PartialEq)]

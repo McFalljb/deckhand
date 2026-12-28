@@ -75,7 +75,7 @@ const OTHER: &str = "/w/other";
 fn own(name: &str, account: Option<&str>, folder: &str) -> Own {
     let account = account.map(|name| Account { name: line(name), folder: place(&format!("{HOME}/accounts/{name}")) });
     let inside = |what: &str| vec![place(&format!("{HOME}/{folder}/{what}"))];
-    Own { harness: harness(name), account, skills: inside("skills"), profiles: inside("agents"), can_change: true }
+    Own { harness: harness(name), is_default: account.is_none(), shared_skills: None, account, skills: inside("skills"), profiles: inside("agents"), can_change: true }
 }
 fn the_folders() -> Folders {
     let own = vec![own("claude", None, ".claude"), own("claude", Some("work"), "accounts/work"), own("codex", None, ".codex"), own("pi", None, ".pi/agent")];

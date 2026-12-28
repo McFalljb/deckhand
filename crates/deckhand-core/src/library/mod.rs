@@ -39,7 +39,7 @@ mod scan;
 mod scope;
 mod skill;
 
-use deckhand_holder_wire::Moment;
+use deckhand_holder_wire::{ChildKey, Moment};
 use deckhand_protocol::{
     activity::ActivityState,
     command::library::ProfileFields,
@@ -51,13 +51,13 @@ use deckhand_protocol::{
 use crate::{
     activity::{self, Account},
     engine::{Cx, Now, UnitNo},
-    ledger,
+    launch, ledger,
     model::{self, Domain, Model, place::Place, rows::state},
     workspace,
 };
 pub use give::{
     ExportFile, ExportPlan, GatherGive, GatheredGive, GiveRequest, GiveScope, Given, GivenInstructions, GivenProfile, GivenPrompt, GivenSkill, HARNESS_DIFFERENCES, HarnessDiffRow, LaunchDelivery,
-    LiveMount, LoadedReport, Omission, PendingMount, ProfileOrigin, StageGive, StageReservationId, StagedGive, TMP_GRACE_SECS, UNTRACKED_GRACE_SECS, VerifiedDelivery, VerifyDelivery, export_given,
+    LiveMount, LoadedReport, Omission, PendingMount, ProfileOrigin, Reserved, StageGive, StageReservationId, StagedGive, TMP_GRACE_SECS, VerifiedDelivery, VerifyDelivery, export_given,
     forget_session, gather_for_launch, note_loaded, pin_delivery, preview_profile_export, release_stage, resolve_given, stage_for_launch, verify_for_handoff,
 };
 pub use list::{Searchable, for_search, library};
@@ -92,8 +92,8 @@ state! {
         give_reservation_seq: Live<(), u64>,
         /// In-flight staged directories reserved between `stage_for_launch` and `pin_delivery`/`release_stage`.
         pending_mounts: Live<give::StageReservationId, give::PendingMount>,
-        /// Active staged mounts pinned by live sessions so GC never removes an in-use folder.
-        live_mounts: Live<AgentId, give::LiveMount>,
+        /// One per child, committed with its launch. An older writer can outlive its agent's replacement.
+        live_mounts: Kept<ChildKey, give::LiveMount> = "library_mounts",
         /// Verified agent reports matching a live mount's exact digest (`ToolState::Loaded`).
         loaded_reports: Live<AgentId, give::LoadedReport>,
     }
@@ -111,16 +111,30 @@ pub struct Folders {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Own {
     pub harness: HarnessId,
-    /// `None`: the harness's own, and the only one that some have.
+    /// `None` for a harness without accounts. Keep the folder even for its default account.
     pub account: Option<Account>,
+    pub is_default: bool,
+    /// Discovery only: adoption and removal must never gain a writable root from this.
+    pub shared_skills: Option<Place>,
     pub skills: Vec<Place>,
     pub profiles: Vec<Place>,
     /// Deckhand may move what is in there. (Not where the harness wouldn't find it any more, or that others own.)
     pub can_change: bool,
 }
 impl Own {
+    fn discovered_skills(&self) -> impl Iterator<Item = &Place> {
+        self.skills.iter().chain(&self.shared_skills)
+    }
     fn folder(&self) -> Option<Place> {
         self.account.as_ref().map(|account| account.folder.clone())
+    }
+    fn home_dir(&self) -> Option<Place> {
+        if let Some(account) = &self.account {
+            return Some(account.folder.clone());
+        }
+        // A shared skills directory isn't a second home. The profiles folder still identifies the first.
+        let dir = self.skills.first().or_else(|| self.profiles.first())?.folder()?;
+        if self.harness.as_str() == "antigravity" && dir.name() == "antigravity" { dir.folder() } else { Some(dir) }
     }
     fn is_of(&self, harness: &HarnessId, account: Option<&Place>) -> bool {
         self.harness == *harness && self.account.as_ref().map(|it| &it.folder) == account
@@ -128,6 +142,11 @@ impl Own {
     fn name(&self) -> Option<Line> {
         self.account.as_ref().map(|account| account.name.clone())
     }
+}
+
+/// Pi can shadow a managed skill only if the launcher leaves native discovery enabled.
+fn pi_native_skills_active(harness: &HarnessId, policy: &deckhand_protocol::command::library::ManagedOnly, is_atlas: bool) -> bool {
+    harness.as_str() == "pi" && (is_atlas || !policy.on)
 }
 
 /// The same among skills.
@@ -141,6 +160,13 @@ pub enum News {
     Read,
 }
 impl Domain for Library {
+    fn start(cx: &mut Cx<'_>) {
+        let mounts = &cx.model[Library].live_mounts;
+        let gone: Vec<_> = mounts.iter().map(|(child, _)| *child).chain(mounts.unread()).filter(|child| launch::may_run(cx.model, *child) == launch::MayRun::No).collect();
+        for child in gone {
+            give::gone(cx, child);
+        }
+    }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         if let Some(event) = news.of::<ledger::News>() {
             adopt::hear(cx, event);
@@ -154,7 +180,7 @@ impl Domain for Library {
             let mut places = Vec::new();
             if let Some(folders) = cx.model[Library].folders.get(&()) {
                 places.extend(folders.skills.clone());
-                places.extend(folders.own.iter().flat_map(|own| own.skills.iter().cloned()));
+                places.extend(folders.own.iter().flat_map(|own| own.discovered_skills().cloned()));
             }
             if !places.is_empty() {
                 scan::changed(cx, &places);
@@ -173,6 +199,9 @@ impl Domain for Library {
                 give::bump_revision(cx);
             }
             _ => {}
+        }
+        if let Some(launch::News::Gone(child)) = news.of() {
+            give::gone(cx, *child);
         }
         match news.of::<activity::News>() {
             Some(activity::News::Gone(agent)) | Some(activity::News::Changed { agent, to: ActivityState::Exited(_), .. }) => {
@@ -198,9 +227,30 @@ impl Domain for Library {
 
 // ---- what others tell
 
+/// Setup owns Main and publishes Chats to workspace. Each native library belongs to the account folder, not its label.
+pub(crate) fn publish_roots(cx: &mut Cx<'_>, main: Option<&Place>, homes: Vec<(HarnessId, Option<Account>, Option<Place>, bool)>) {
+    let mut own = Vec::new();
+    let private_profiles = cx.model.engine.data().inside("antigravity/profiles");
+    let shared = cx.model.engine.home().and_then(|home| home.inside(".agents/skills"));
+    for (harness, account, home, is_default) in homes {
+        // These profiles contain private account state, not user-editable library roots.
+        if home.as_ref().is_some_and(|home| private_profiles.as_ref().is_some_and(|dir| dir.way_to(home).is_some())) {
+            continue;
+        }
+        let (skills, profiles) = match harness.as_str() {
+            "antigravity" => ("antigravity/skills", "antigravity/agents"),
+            "claude" | "codex" | "copilot" | "pi" => ("skills", "agents"),
+            _ => continue,
+        };
+        let can_change = harness.as_str() != "copilot";
+        let shared_skills = shared.clone().filter(|_| matches!(harness.as_str(), "pi" | "codex"));
+        let skills = home.as_ref().and_then(|home| home.inside(skills)).filter(|at| Some(at) != shared.as_ref()).into_iter().collect();
+        own.push(Own { harness, account, is_default, shared_skills, skills, profiles: home.and_then(|home| home.inside(profiles)).into_iter().collect(), can_change });
+    }
+    reads_from(cx, Folders { skills: main.and_then(|at| at.inside("skills")), instructions: main.and_then(|at| at.inside("instructions")), own });
+}
 /// Where all of it is, in place of what was said before. What was read elsewhere is forgotten, and what is still being read there counts no more.
 pub fn reads_from(cx: &mut Cx<'_>, folders: Folders) {
-    give::bump_revision(cx);
     scan::reads_from(cx, folders);
 }
 /// Something changed right in these folders: whoever did it here says so.

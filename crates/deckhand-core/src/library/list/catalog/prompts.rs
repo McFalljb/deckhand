@@ -32,13 +32,13 @@ impl Prompts {
         if let Some(p) = reader.project {
             self.0.insert((Some(p), None, directory(cx, Some(p))?));
         }
-        for own in owns(cx.model).filter(|o| reader.has_own(o) && (reader.only().is_some() || o.account.is_none())) {
+        for own in owns(cx.model).filter(|o| reader.has_own(o) && (reader.only().is_some() || o.is_default)) {
             let name = match own.harness.as_str() {
                 "pi" => "prompts",
                 "claude" => "commands",
                 _ => continue,
             };
-            if let Some(dir) = own.folder().or_else(|| own.skills.first().and_then(Place::folder)) {
+            if let Some(dir) = own.home_dir() {
                 self.0.insert((None, Some(own.harness.clone()), inside(&dir, name)?));
             }
             if let Some(p) = reader.project {

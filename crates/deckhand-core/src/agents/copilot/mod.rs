@@ -45,6 +45,7 @@ const FACTS: Facts = Facts {
         versions: None,
     },
     home: ".copilot",
+    home_var: None,
     accounts: Some(&Accounts { var: Some("COPILOT_HOME"), marks: &["session-state"], sign_ins: &[], beside: &[], nested: false, shared: None }),
     flags: &harness::COPILOTS_FLAGS,
     ways: &[Way {

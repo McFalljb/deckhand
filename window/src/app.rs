@@ -20,6 +20,7 @@ use deckhand_editor::diff_view::DiffView;
 use deckhand_editor::settings::EditorSettings;
 use deckhand_kit::{ACTIONS, ActionSpec, ActiveTheme, CodeCommand, ThemeAppearance, ThemeRegistry, Toast, Tone};
 use deckhand_protocol::command::desk::{TabFocus, ViewFocus};
+use deckhand_protocol::command::library::{ProposalApprove, ProposalDismiss};
 use deckhand_protocol::command::{Command, CommandName};
 use deckhand_protocol::error::ErrorCode;
 use deckhand_protocol::id::{ProjectId, RequestId, SessionId, StoreEpoch, TabId};
@@ -236,6 +237,11 @@ enum Does {
     Match(bool),
     Close,
     Gallery,
+    /// The question sheet, not an answer to the agent.
+    AnswerItem,
+    /// The proposal the Inbox is showing, for protected review.
+    Proposal(Command),
+    SettingsRefresh,
     /// the tools of the project on screen, a page of Settings
     ProjectTools,
     InspectUi,
@@ -1006,6 +1012,21 @@ impl DeckhandApp {
             "take_back" => return matches!(self.connection, ConnectionState::ViewedElsewhere(_)).then_some(Does::TakeBack),
             // (the core's own Files tab, which the drawer does not need, would take the session's place and open the left column)
             "show_files" => return Some(Does::Explorer("focus")),
+            "files_reveal_finder" => return (self.is_live() && now.project_root().is_some() && now.may(CommandName::FileRevealOutside)).then_some(Does::Explorer("finder")),
+            "settings_refresh" => return (self.is_live() && now.project_root().is_some()).then_some(Does::SettingsRefresh),
+            "answer_action_item" => {
+                let shown = now.views.navigation.as_ref()?.right_open;
+                return (self.is_live() && (shown || now.may(CommandName::ViewLayout)) && now.can_answer()).then_some(Does::AnswerItem);
+            }
+            "atlas_inbox_approve" | "atlas_inbox_dismiss" | "atlas_inbox_dismiss_once" => {
+                let selected: ProposalApprove = serde_json::from_value(self.shell.read(cx).state()["ui"]["atlas_proposal"].clone()).ok()?;
+                let command = if id == "atlas_inbox_approve" {
+                    Command::ProposalApprove(selected)
+                } else {
+                    Command::ProposalDismiss(ProposalDismiss { proposal: selected.proposal, remember: (id == "atlas_inbox_dismiss").then_some(true), reason: None })
+                };
+                return (self.is_live() && now.proposal(&command).is_some()).then_some(Does::Proposal(command));
+            }
             "files_reveal_active" => return editor.then_some(Does::Explorer("reveal")),
             "files_collapse_all" | "files_refresh" => return now.project_root().is_some().then_some(Does::Explorer(if id == "files_refresh" { "refresh" } else { "collapse" })),
             id if UserFiles::has(id) => return self.is_live().then(|| Does::UserFile(id.into())),
@@ -1100,6 +1121,15 @@ impl DeckhandApp {
                     self.asks(command, by, opened.map_or(After::Nothing, After::Opened), cx);
                 }
             },
+            Does::Proposal(_) | Does::AnswerItem if script.is_some() => self.toast(Tone::Danger, "Only you can do this here.", cx),
+            Does::Proposal(command) => self.review_proposal(command, Origin::Bundled, None, cx),
+            Does::AnswerItem => {
+                if !self.now(cx).views.navigation.as_ref().is_some_and(|at| at.right_open) {
+                    self.command(commands::command(json!({ "type": "view.layout", "right_open": true })), After::Nothing, cx);
+                }
+                self.set_ui("answer_open", true.into(), cx);
+            }
+            Does::SettingsRefresh => self.look_up_files(cx),
             Does::Replace => {
                 self.search_steps += 1;
                 let partial = json!({ "ide_open": true, "ide_tab": "search", "ide_search_text": self.selected_words(&script, cx), "ide_replace_focus": self.search_steps });
@@ -1399,6 +1429,16 @@ impl DeckhandApp {
     fn answered(&mut self, answer: &Answer, window: &mut Window, cx: &mut Context<Self>) {
         let yes = answer.choice() == Choice::Approve;
         match answer.prompt() {
+            Prompt::Proposal(review) => {
+                let current = self.is_live() && self.shell.read(cx).shown().core() == Some(review.core) && self.now(cx).proposal(&review.command) == Some(&review.row);
+                if yes && current {
+                    self.asks(review.command.clone(), review.by.clone(), review.request.map_or(After::Nothing, After::Script), cx);
+                } else if let Some(request) = review.request {
+                    self.ends(request, if yes { refused(ErrorCode::Stale, "The proposal changed or closed.") } else { refused(ErrorCode::Declined, "You cancelled the review.") }, cx);
+                } else if yes {
+                    self.toast(Tone::Warning, "The proposal changed or closed.", cx);
+                }
+            }
             Prompt::Look(picker) => self.picked(picker, answer.choice(), window, cx),
             Prompt::Quit(notice) if notice.then.is_some() => {
                 let Some((command, after, by)) = self.ending.take() else { return };
@@ -1729,7 +1769,7 @@ impl DeckhandApp {
     }
 }
 
-fn origin_of(origin: Origin) -> crate::protected::Origin {
+pub(crate) fn origin_of(origin: Origin) -> crate::protected::Origin {
     use crate::protected::Origin as Shown;
     match origin {
         Origin::Bundled => Shown::Bundled,

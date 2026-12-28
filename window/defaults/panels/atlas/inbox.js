@@ -2,7 +2,7 @@
 
 import { div } from "gpui-kit";
 import { Badge, Card, Divider, EmptyState, Kbd, Row, ScrollArea, Section, SegmentedControl, Stack, StatusPill, Text } from "deckhand-ui";
-import { store, toast } from "deckhand";
+import { setUi, store, toast } from "deckhand";
 import { harnessName } from "../modals/parts.js";
 import { waitsOf } from "./bar.js";
 import { clash, facts, line, note, plural, press, sentence } from "./words.js";
@@ -43,6 +43,8 @@ export class Inbox {
   }
 
   hidden() {
+    this.open = "";
+    this.select(0);
     this.inspected = "";
     this.ignored.clear();
   }
@@ -81,17 +83,24 @@ export class Inbox {
     });
   }
 
+  /** The window's shortcuts need the same selection. The host looks up the proposal and reviews it itself. */
+  select(index) {
+    this.scope = index;
+    const scope = this.scopes[index]?.[1];
+    setUi({ atlas_proposal: this.open ? { proposal: this.open, ...(scope && { scope }) } : null });
+  }
+
   /** Opens a proposal to be read, or closes it. @param {import("gpui-kit").Context} cx @param {Proposal} one */
   review(cx, { proposal, scope }) {
     this.open = this.open === proposal ? "" : proposal;
     const { desk, projects, sessions } = store.getState().views;
     const project = (desk?.session && sessions?.[desk.session]?.project) || desk?.project;
     const { projects: only = [], ...rest } = "all" in scope ? {} : scope;
-    this.scope = 0;
     this.scopes = [["As proposed"]];
     // (the harnesses and models it was proposed for stay)
     if (only.length > 0) this.scopes.push(["Every project", Object.keys(rest).length > 0 ? rest : { all: true }]);
     if (projects?.[project] && !(only.length === 1 && only[0] === project)) this.scopes.push([`Only ${projects[project].name}`, { ...rest, projects: [project] }]);
+    this.select(0);
     this.keys.focus();
     cx.notify();
   }
@@ -214,7 +223,7 @@ export class Inbox {
           .when(one.preview, (el) => el.child(Text.new(one.preview).size("sm").mono().wrap()))
           .when(one.command, (el) => el.child(line(`Runs ${one.command}`)))
           .when(like, (el) => el.child(note(`Like: ${this.atlas.views.atlas.proposals.find((other) => other.proposal === like)?.summary ?? like}`)))
-          .when(this.scopes.length > 1, (el) => el.child(SegmentedControl.new(`proposal-scope-${id}`, this.scopes.map(([label]) => label)).index(this.scope).on_select((scope, cx) => ((this.scope = scope), cx.notify())))),
+          .when(this.scopes.length > 1, (el) => el.child(SegmentedControl.new(`proposal-scope-${id}`, this.scopes.map(([label]) => label)).index(this.scope).on_select((scope, cx) => (this.select(scope), cx.notify())))),
       )
       .children([one.conflict, one.room, one.locked && "It is locked: nobody changes it before you unlock it."].filter(Boolean).map((text) => line(text, "warning")))
       .child(

@@ -205,8 +205,30 @@ pub struct LookPicker {
     pub rows: Wants,
 }
 
+/// The proposal as the core showed it and the precise decision that is up for review.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ProposalReview {
+    pub core: deckhand_shown::CoreIs,
+    pub row: deckhand_protocol::command::library::ProposalRow,
+    pub command: Command,
+    pub by: deckhand_shell::Origin,
+    pub request: Option<u64>,
+}
+
+impl ProposalReview {
+    fn action(&self) -> &'static str {
+        match &self.command {
+            Command::ProposalApprove(_) => "Approve",
+            Command::ProposalDismiss(it) if it.remember == Some(true) => "Dismiss and Remember",
+            Command::ProposalDismiss(_) => "Dismiss Once",
+            _ => unreachable!("only a proposal decision is reviewed"),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Prompt {
+    Proposal(Box<ProposalReview>),
     Look(Box<LookPicker>),
     Confirmation(Confirmation),
     ModReview(Ticket, ModReview),
@@ -218,6 +240,7 @@ pub enum Prompt {
 /// What makes two prompts the same question.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PromptKey {
+    Proposal,
     Look,
     Confirmation(AskId),
     ModReview(String),
@@ -288,7 +311,7 @@ impl Prompt {
             Self::Confirmation(c) => Some(c.ticket),
             Self::ModPrompt(p) => Some(p.ticket),
             Self::ModReview(t, _) => Some(*t),
-            Self::Quit(_) | Self::Core(_) | Self::Look(_) => None,
+            Self::Quit(_) | Self::Core(_) | Self::Look(_) | Self::Proposal(_) => None,
         }
     }
     fn input(&self) -> Option<&Wants> {
@@ -301,6 +324,7 @@ impl Prompt {
 
     pub fn key(&self) -> PromptKey {
         match self {
+            Self::Proposal(_) => PromptKey::Proposal,
             Self::Look(_) => PromptKey::Look,
             Self::Confirmation(c) => PromptKey::Confirmation(c.id),
             Self::ModReview(_, m) => PromptKey::ModReview(m.id.to_string()),
@@ -312,6 +336,7 @@ impl Prompt {
 
     fn title(&self) -> String {
         match self {
+            Self::Proposal(_) => "Review Atlas proposal".into(),
             Self::Look(_) => "Appearance & UI · Choose one change".into(),
             Self::Confirmation(_) => "Confirm this action?".into(),
             Self::ModReview(_, m) if m.held.is_some() && m.approved.is_some() => format!("Turn the mod {} on again?", one_line(&m.id.to_string())),
@@ -326,6 +351,7 @@ impl Prompt {
 
     pub(crate) fn origin(&self) -> Origin {
         match self {
+            Self::Proposal(review) => crate::app::origin_of(review.by.clone()),
             Self::Confirmation(c) => c.origin.clone(),
             Self::ModReview(_, m) => Origin::Mod(m.id.to_string()),
             Self::ModPrompt(p) => Origin::Mod(p.mod_id.clone()),
@@ -348,6 +374,7 @@ impl Prompt {
     /// The buttons, in order. The first is always [`Choice::Cancel`].
     fn choices(&self) -> Vec<(Choice, &'static str)> {
         match self {
+            Self::Proposal(review) => vec![(Choice::Cancel, "Cancel"), (Choice::Approve, review.action())],
             Self::Confirmation(c) => {
                 let mut choices = vec![(Choice::Cancel, if c.may_cancel { "Cancel" } else { "Dismiss" })];
                 if c.token.is_some() {
@@ -1012,9 +1039,11 @@ impl ProtectedHostLayer {
             "down" => self.scroll_by(px(-20.), cx),
             "pageup" => self.scroll_by(page, cx),
             "pagedown" => self.scroll_by(-page, cx),
-            "escape" => self.answer(Choice::Cancel, window, cx),
-            "enter" | "space" => self.answer(choices[self.selected].0, window, cx),
-            _ => {}
+            _ => match pending_action(key).map(|action| action.id) {
+                Some("cancel_pending") => self.answer(Choice::Cancel, window, cx),
+                Some("confirm_pending") => self.answer(choices[self.selected].0, window, cx),
+                _ => {}
+            },
         }
     }
 
@@ -1114,6 +1143,15 @@ impl ProtectedHostLayer {
 /// Edges may touch (GPUI's `is_contained_within` does not let them).
 fn within(inner: &Bounds<Pixels>, outer: &Bounds<Pixels>) -> bool {
     inner.left() >= outer.left() && inner.top() >= outer.top() && inner.right() <= outer.right() && inner.bottom() <= outer.bottom()
+}
+
+/// Only fixed physical keys name these actions. Neither the keymap nor a script dispatches them.
+pub(crate) fn pending_action(key: &str) -> Option<&'static deckhand_kit::ActionSpec> {
+    deckhand_kit::action(match key {
+        "escape" => "cancel_pending",
+        "enter" | "space" => "confirm_pending",
+        _ => return None,
+    })
 }
 
 fn is_emergency_reset(keystroke: &Keystroke) -> bool {
@@ -1564,6 +1602,39 @@ fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoEl
     };
     let column = div().flex().flex_col().gap(px(8.)).w_full();
     match prompt {
+        Prompt::Proposal(review) => {
+            let row = &review.row;
+            let scope = match &review.command {
+                Command::ProposalApprove(it) => it.scope.as_ref().unwrap_or(&row.scope),
+                _ => &row.scope,
+            };
+            let scope = match scope {
+                OrAll::All(_) => "Every project".into(),
+                OrAll::This(which) => serde_json::to_string(which).expect("a scope is JSON"),
+            };
+            let reason = match &review.command {
+                Command::ProposalDismiss(it) => it.reason.as_ref(),
+                _ => None,
+            };
+            column
+                .child(fact("Proposal", row.proposal.to_string()))
+                .child(fact("Kind", one_line(row.kind.as_str())))
+                .children(reason.map(|text| fact("Reason", one_line(text.as_str()))))
+                .child(fact("Change", one_line(row.summary.as_str())))
+                .child(fact("Scope", visible(&scope)))
+                .children(row.target.iter().map(|target| fact("Target", one_line(target.as_str()))))
+                .children(row.command.iter().map(|command| {
+                    fact(
+                        "Runs",
+                        match command {
+                            OrNew::Known(name) => name.as_str().into(),
+                            OrNew::New(name) => one_line(name),
+                        },
+                    )
+                }))
+                .children(row.preview.iter().map(|preview| fact("Preview", visible(preview.as_str()))))
+                .children(row.conflict.iter().chain(&row.room).map(|warning| fact("Warning", one_line(warning.as_str()))))
+        }
         Prompt::Confirmation(c) => column
             .child(div().w_full().p(px(10.)).rounded(px(6.)).bg(palette.bg.base.hsla()).child(deckhand_kit::read(visible(&c.summary))))
             .child(fact("Asked by", one_line(&c.caller)))

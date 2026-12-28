@@ -382,10 +382,7 @@ cli_mac_x64.tar.gz agy.tar.gz .tar.gz DECKHAND_PI_DIR agents.md changelog.md cla
 license.md readme.md skill.md c- c-%d-%d.png comment- comment-%d-%d.png subagent- subagent-%d-%s.md deckhand-
 deckhand-%s.toml .mod-mem- deckhand-modexec- pi-shell-
 """.split()}
-OPEN_ACTIONS = set("""
-answer_action_item atlas_inbox_approve atlas_inbox_dismiss atlas_inbox_dismiss_once attach_window cancel_pending
-confirm_pending detach_window files_reveal_finder settings_refresh use_previous_core
-""".split())
+OPEN_ACTIONS = {"attach_window", "detach_window", "use_previous_core"}
 
 # Frozen membership by replacement, including group names and every inventory fingerprint.
 # Changing a disposition (even after erasing `plan` or `into`) requires another audit, not a lane edit.
@@ -509,6 +506,12 @@ def check_actions(p, report, final=False):
     app = rust("window/src/app.rs").partition("fn does(")[2].partition("fn act(")[0]
     arms = commands.partition("fn json_of(")[2].partition("fn step(")[0] + commands.partition("fn numbered(")[2].partition("fn rows")[0] + app
     dispatched = {id_ for arm in re.findall(r'^\s*("\w+"(?:\s*\|\s*"\w+")*)(?: if [^\n]*)? =>', arms, re.M) for id_ in re.findall(r'"(\w+)"', arm)}
+    # These keys are intentionally not callable from the app's menu or a panel's run().
+    protected = rust("window/src/protected.rs")
+    keys = protected.partition("fn on_key_down(")[2].partition("fn on_prompt_key(")[0]
+    if "pending_action(key)" in keys:
+        bound = set(re.findall(r'=> "(\w+)",', protected.partition("fn pending_action(")[2].partition("}")[0]))
+        dispatched.update(bound.intersection(re.findall(r'Some\("(\w+)"\) => self.answer\(', keys)))
     dispatched.update(re.findall(r'\("(\w+)",', commands.partition("const FOCUS:")[2].partition("];")[0]))
     if "CodeCommand::of(id)" in app:
         dispatched.update(re.findall(r'row\(C::\w+, "(\w+)"', rust("window/crates/deckhand-kit/src/code/mod.rs")))
@@ -1139,6 +1142,7 @@ class Tree:
         guide = "## First\nWords.\n````markdown\n## Prompt\n```sh\n```\n````\n"
         real.signoffs = [dict(section="First", reviewer="Test", date="2026-01-01", sha256=hashlib.sha256(guide.encode()).hexdigest())]
         fixtures = {ACTIONS: 'ACTIONS: &[ActionSpec] = &[a("add_cursor_above", "Add cursor above", C::Editor, "", "", "Editor tabs"),];',
+                    "window/src/protected.rs": "",
                     "window/src/commands.rs": 'const FOCUS: &[(&str, &str)] = &[("add_cursor_above", "cursor")];',
                     DOCS: "raise SystemExit(0)\n", GUIDE: guide}
         for path, text in {**CODE, **fixtures, COMMANDS: json.dumps(dict.fromkeys(json.loads((REPO / COMMANDS).read_text())))}.items():

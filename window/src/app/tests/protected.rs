@@ -67,8 +67,7 @@ fn a_panel_may_request_review_but_cannot_choose_the_package_or_approve_it() {
 #[test]
 fn a_notification_waits_for_the_views_and_never_leaves_a_draft() {
     let mut desk = Desk::new(json!([]));
-    let agent =
-        json!({"agent":"agt_1","run":1,"harness":"pi","role":"tab_agent","activity":{"state":"working"},"placement":"host","confinement":"none","session":"ses_1","tab":"tab_7","conversation":"conv_first"});
+    let agent = json!({"agent":"agt_1","run":1,"harness":"pi","role":"tab_agent","activity":{"state":"working"},"placement":"host","confinement":"none","session":"ses_1","tab":"tab_7","conversation":"conv_first"});
     let tab = tab("tab_7", json!({"kind":"agent","agent":"agt_1","action_items":[{"asked":{"item":"q|1","question":"Which?"},"state":{"state":"open"},"rev":2,"free_text":true}]}));
     desk.views(json!({"tabs":{"tab_7":tab},"agents":{"agt_1":agent}}));
     let notice = json!({"kind":"waiting","title":"Waiting","body":"Which?","shown":true,"in_front":true,"sound":"none","session":"ses_1","tab":"tab_7","agent":"agt_1","item":"q|1","rev":2});
@@ -207,7 +206,9 @@ fn uncorrelated_and_agent_confirmations_keep_their_true_origin() {
     let origin = |desk: &Desk| desk.cx.read_entity(&layer(&desk.cx, &desk.view), |l, _| l.current().map(|p| p.origin()));
     assert_eq!(origin(&desk), Some(ShownOrigin::Caller("This window (source unknown)".into())));
     // Sending an unrelated bundled command while ask_1 is open must not flip ask_1 to Bundled or drop Approve.
-    desk.cx.update(|cx| desk.view.update(cx, |app, cx| app.command(deckhand_protocol::command::desk::ViewFocus { widget: deckhand_protocol::text::Line::cleaned("") }, crate::app::asked::After::Nothing, cx)));
+    desk.cx.update(|cx| {
+        desk.view.update(cx, |app, cx| app.command(deckhand_protocol::command::desk::ViewFocus { widget: deckhand_protocol::text::Line::cleaned("") }, crate::app::asked::After::Nothing, cx))
+    });
     let _ = desk.hears();
     assert_eq!(origin(&desk), Some(ShownOrigin::Caller("This window (source unknown)".into())));
     answer(&mut desk.cx, desk.handle, &desk.view, Choice::Approve);
@@ -224,4 +225,85 @@ fn uncorrelated_and_agent_confirmations_keep_their_true_origin() {
     desk.settle();
     assert!(matches!(origin(&desk), Some(ShownOrigin::Caller(ref who)) if !who.is_empty()));
     assert_ne!(origin(&desk), Some(ShownOrigin::Bundled));
+}
+
+#[test]
+fn offline_reset_survives_restart_and_syncs_only_on_the_live_epoch() {
+    let mut desk = Desk::new(json!([]));
+    let data = tempfile::tempdir().unwrap();
+    let user = data.path().join("ui");
+    fixture_view(&user, "mine", "work", "deckhand.setUi({ ran: true });", "div()");
+    let source = user.join("panels/mine/main.js");
+    let before = std::fs::read(&source).unwrap();
+    let settings_at = |epoch| of(settings(json!([])), json!({"ui_look":{"theme":{"kind":"user","name":"mine"},"layout":{"kind":"auto"},"panels":{},"reset_epoch":epoch}}));
+    let restart = |protected: bool| {
+        let (mut cx, _, view) = open_with_data(defaults_with(|_| false).path(), Launch::None, Some(&user), WINDOW_MIN, Some(data.path().to_owned()));
+        shows(&mut cx, &view, json!({"settings":settings_at(7)}));
+        cx.read_entity(&view, |v, cx| assert_eq!(v.shell.read(cx).ui("ran").is_none(), protected));
+        assert_eq!(std::fs::read(&source).unwrap(), before);
+    };
+    restart(false);
+    desk.views(json!({"settings":settings_at(7)}));
+    desk.cx.update(|cx| {
+        desk.view.update(cx, |v, cx| {
+            v.data_dir = Some(data.path().to_owned());
+            v.set_ui("job_form", "new unsaved".into(), cx);
+        })
+    });
+    desk.core.is_cut(&mut desk.cx);
+    desk.cx
+        .update_window(desk.handle, |_, w, cx| {
+            let keystroke = Keystroke::parse("ctrl-alt-shift-escape").unwrap();
+            w.dispatch_event(KeyDownEvent { keystroke, is_held: false, prefer_character_input: false }.to_platform_input(), cx);
+        })
+        .unwrap();
+    draw(&mut desk.cx, desk.handle);
+    assert_eq!(desk.ui("job_form"), "new unsaved");
+    let marker = data.path().join("ui-reset.json");
+    let saved = || serde_json::from_slice::<Value>(&std::fs::read(&marker).unwrap()).unwrap();
+    assert_eq!(saved(), json!({"epoch":8,"pending":true}));
+    restart(true);
+    desk.shown["settings"] = settings_at(6);
+    desk.core.welcomes(1, &desk.shown);
+    assert!(desk.settle().is_empty());
+    let sent = desk.views(json!({"settings":settings_at(7)}));
+    assert_eq!(sent, [json!({"type":"ui.look.set","reset_epoch":7,"change":{"emergency_reset":true}})]);
+    // Uninstall also increments the epoch. That alone cannot acknowledge our reset.
+    assert_eq!(desk.views(json!({"settings":settings_at(8)})), [json!({"type":"ui.look.set","reset_epoch":8,"change":{"emergency_reset":true}})]);
+    assert_eq!(saved(), json!({"epoch":9,"pending":true}));
+    let mut cleared = settings_at(9);
+    cleared["ui_look"] = json!({"theme":{"kind":"shipped"},"layout":{"kind":"shipped"},"panels":{"status_bar":{"kind":"shipped"}},"reset_epoch":9});
+    assert!(desk.views(json!({"settings":cleared})).is_empty());
+    assert_eq!(saved(), json!({"epoch":9,"pending":false}));
+    assert!(desk.views(json!({"settings":settings_at(7)})).is_empty());
+    restart(true);
+    std::fs::write(&marker, "{").unwrap();
+    restart(true);
+    std::fs::remove_file(&marker).unwrap();
+    std::os::unix::fs::symlink(&source, &marker).unwrap();
+    restart(true);
+}
+
+#[test]
+fn a_failed_reset_write_does_not_delay_fallback_or_lose_the_retry() {
+    let mut desk = Desk::new(json!([]));
+    let data = tempfile::tempdir().unwrap();
+    let file = data.path().join("personal");
+    let marker = data.path().join("ui-reset.json");
+    std::fs::write(&file, "keep").unwrap();
+    std::os::unix::fs::symlink(&file, &marker).unwrap();
+    desk.cx.update(|cx| desk.view.update(cx, |v, _| v.data_dir = Some(data.path().to_owned())));
+    let look = of(settings(json!([])), json!({"ui_look":{"theme":{"kind":"shipped"},"layout":{"kind":"auto"},"panels":{},"reset_epoch":3}}));
+    desk.views(json!({"settings":look}));
+    let before = desk.toasts();
+    let request = json!({"type":"ui.look.set","reset_epoch":3,"change":{"emergency_reset":true}});
+    assert_eq!(desk.press("ctrl-alt-shift-escape"), [request.clone()]);
+    assert!(desk.toasts() > before);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
+    desk.cx.read_entity(&desk.view, |app, cx| assert!(app.shell.read(cx).state()["panels"].get("panes").is_none()));
+    std::fs::remove_file(&marker).unwrap();
+    desk.core.is_cut(&mut desk.cx);
+    desk.core.welcomes(1, &desk.shown);
+    assert_eq!(desk.settle(), [request]);
+    assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(marker).unwrap()).unwrap(), json!({"epoch":4,"pending":true}));
 }

@@ -241,3 +241,16 @@ fn the_generation_counts_the_reloads_that_took() {
     rig.mods(vec![a_mod("tidy", "h1", &[("main.js", &panel("", "text('tidy')"))])]);
     assert_eq!(generation(&mut rig), first + 4);
 }
+
+#[test]
+fn management_is_drawn_once_above_a_layout_without_work_or_layers() {
+    let mut defaults = Vec::new();
+    for (name, slot) in [("plugins", "work"), ("settings", "overlays"), ("overlays", "overlays")] {
+        defaults.extend(in_slot(name, slot, &panel("", &format!("ui.Text.new('{name}')"))));
+    }
+    let mut rig = Rig::new(&defaults, &[("layouts/main.json".into(), r#"{"name":"tiny","root":{"slot":"status_bar"}}"#.into())]);
+    rig.inspect(true);
+    for name in ["plugins", "settings", "overlays"] {
+        assert_eq!(rig.nodes().iter().filter(|n| n.visible == name && n.provider == "bundled:deckhand").count(), 1, "{name}");
+    }
+}

@@ -174,6 +174,13 @@ impl ScriptView {
 }
 
 impl ShellRuntime {
+    /// DECKHAND: recovery keeps drafts but a hidden view must not keep running
+    /// tasks or hold the keyboard through its layers.
+    pub fn park(&self, layers: &[&str]) {
+        scheduler::shutdown(self);
+        self.component_states.borrow_mut().release_kinds(layers);
+    }
+
     /// An isolated runtime under the host's `options`.
     pub fn new_embedded(options: &EmbedOptions) -> Result<Rc<Self>> {
         let runtime = JsRuntime::new().map_err(|error| anyhow!("failed to start the JavaScript runtime: {error}"))?;

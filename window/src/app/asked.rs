@@ -23,6 +23,8 @@ pub(crate) enum After {
     Opened([&'static str; 2]),
     /// The project of the folder that Deckhand was started with.
     Launch { dir: String, claude: bool },
+    /// The epoch this protected reset compared against.
+    Reset(deckhand_protocol::number::Count),
     /// The user answered in protected chrome.
     Decision { ticket: Ticket, text: Option<String> },
     /// A notification answer stays here for Copy Reply until delivery is known.
@@ -184,6 +186,12 @@ impl DeckhandApp {
                     Some(why) => self.reply_failed(text, &why, cx),
                     None => self.toast(Tone::Success, if working { "Reply queued for the end of the turn" } else { "Reply sent" }, cx),
                 };
+            }
+            After::Reset(sent) => {
+                // A concurrent change may have advanced the epoch while this request was in flight.
+                if self.look_epoch(cx).is_some_and(|now| now > sent) {
+                    self.sync_reset(cx);
+                }
             }
             After::Decision { ticket, text } => {
                 if let Some(why) = &why {

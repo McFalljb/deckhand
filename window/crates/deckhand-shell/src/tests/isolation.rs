@@ -910,3 +910,24 @@ fn a_plugin_theme_is_registered_by_the_host_but_cannot_select_itself() {
     rig.delta(3, json!({"settings": {"plugins_paused": true}}));
     assert!(registered(&mut rig).is_none());
 }
+
+#[test]
+fn a_plugin_layout_cannot_write_the_job_draft() {
+    let mut rig = Rig::new(&[], &[]);
+    let mut one = a_mod("tidy", "h", &[("layout.json", r#"{"name":"tiny","root":{"row":[{"slot":"ide","size":{"from":"ui.job_form","min":200,"max":400,"default":300}}]}}"#)]);
+    one.bundle.manifest.panes = None;
+    one.bundle.manifest.layouts = Some(serde_json::from_value(json!([{"id":"compact","title":"Compact","file":"ui/layout.json"}])).unwrap());
+    let look = deckhand_protocol::settings::PluginLook { plugin: one.bundle.plugin.clone(), package: one.bundle.package, id: deckhand_protocol::text::Line::cleaned("compact") };
+    let mut valid = a_mod("tidy", "h", &[("layout.json", r#"{"name":"tiny","root":{"slot":"status_bar"}}"#)]);
+    valid.bundle.manifest = one.bundle.manifest.clone();
+    let found = |rig: &mut Rig| rig.update(|shell, _, _| shell.plugin_layout(&look).is_some());
+    rig.mods(vec![valid.clone()]);
+    assert!(found(&mut rig));
+    assert_eq!(rig.update(|shell, _, _| shell.state()["layout"].clone()), "main", "registration isn't activation");
+    rig.mods(vec![one]);
+    assert!(!found(&mut rig));
+    assert!(rig.problems()["mod:tidy"].as_str().unwrap_or_default().contains("ui.job_form"));
+    rig.update(Shell::reset_to_shipped);
+    rig.mods(vec![valid]);
+    assert!(!found(&mut rig));
+}

@@ -311,6 +311,49 @@ impl Folder {
     }
 }
 
+/// The local recovery latch lives beside `ui/`, never in the tree of editable panels.
+/// `epoch` is the minimum reset epoch that could acknowledge this request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResetMarker {
+    pub epoch: deckhand_protocol::number::Count,
+    pub pending: bool,
+}
+
+impl ResetMarker {
+    const NAME: &str = "ui-reset.json";
+
+    pub fn read(data: &Path) -> io::Result<Option<Self>> {
+        Self::from_dir(&Folder::open(data)?)
+    }
+
+    fn from_dir(dir: &Folder) -> io::Result<Option<Self>> {
+        if !dir.has(Self::NAME)? {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        dir.read(Self::NAME)?.take(129).read_to_end(&mut bytes)?;
+        let marker: Self = serde_json::from_slice(&bytes)?;
+        if bytes.len() > 128 || marker.epoch.get() == 0 {
+            return Err(io::Error::other("invalid UI reset marker"));
+        }
+        Ok(Some(marker))
+    }
+
+    /// Atomic across a process crash, not a power cut. Never write through a link or
+    /// replace an unrecognized file, or roll back a newer window's reset.
+    pub fn save(self, data: &Path) -> io::Result<()> {
+        debug_assert!(self.epoch.get() > 0);
+        let dir = Folder::open(data)?;
+        if let Some(old) = Self::from_dir(&dir)?
+            && (old.epoch > self.epoch || old.epoch == self.epoch && !old.pending && self.pending)
+        {
+            return Err(io::Error::other("a newer UI reset was saved"));
+        }
+        dir.put(Self::NAME, &serde_json::to_vec(&self)?)
+    }
+}
+
 /// Writes, or clears, `<name>.error` in the user's folder: what is wrong with the file beside it.
 pub(crate) fn report(root: &Path, name: &str, error: Option<&str>) {
     let name = format!("{name}.error");

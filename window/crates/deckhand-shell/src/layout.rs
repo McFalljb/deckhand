@@ -168,6 +168,48 @@ fn path(path: &str) -> Result<(), String> {
 }
 
 impl Layout {
+    /// Plugin layouts arrange content, never the window's layers. A width is also a write
+    /// target, so a readable field is not automatically safe to use in a resize handle.
+    pub(crate) fn plugin(source: &str) -> Result<Self, String> {
+        fn content(node: &Node, row: bool) -> Result<(), String> {
+            if let Some(when) = &node.when
+                && !matches!(when.strip_prefix('!').unwrap_or(when), "navigation.left_open" | "ui.inspector_shown" | "ui.ide_open")
+            {
+                return Err(format!("a plugin layout cannot follow {when}"));
+            }
+            if let Some((from, _, [min, max])) = node.bound() {
+                let allowed = match (node.kind(), from) {
+                    (Kind::Slot("sidebar"), "navigation.left_width") => min >= 200. && max <= 480.,
+                    (Kind::Slot("ide"), "ui.ide_width") => min >= 200. && max <= 560.,
+                    (Kind::Slot("inspector"), "navigation.right_width") => min >= 240. && max <= 560.,
+                    _ => false,
+                };
+                if !row || !allowed {
+                    return Err(format!("a plugin layout cannot resize {from} here"));
+                }
+            }
+            if matches!(node.size, Some(Size::Fixed(n)) if !n.is_finite()) || node.collapsed_size.is_some_and(|n| !n.is_finite()) {
+                return Err("a size must be finite".into());
+            }
+            match node.kind() {
+                Kind::Slot("sidebar" | "ide" | "work" | "inspector" | "status_bar") => Ok(()),
+                Kind::Slot(slot) => Err(format!("{slot} belongs to the window")),
+                Kind::Row(nodes) | Kind::Column(nodes) => {
+                    if nodes.is_empty() {
+                        return Err("an empty row or column".into());
+                    }
+                    nodes.iter().try_for_each(|child| content(child, node.row.is_some()))
+                }
+            }
+        }
+        let layout = Self::parse(source)?;
+        if !layout.layers.is_empty() {
+            return Err("the window owns the layers above a plugin layout".into());
+        }
+        content(&layout.root, false)?;
+        Ok(layout)
+    }
+
     pub fn parse(source: &str) -> Result<Self, String> {
         let this: Self = serde_json::from_str(source).map_err(|error| error.to_string())?;
         let mut seen = BTreeSet::new();
@@ -256,6 +298,28 @@ mod tests {
         assert_eq!(layout.placed(), SLOTS.map(String::from).into());
         assert_eq!(layout.slots, SLOTS, "in the frozen order");
         assert_eq!(layout.name, "main");
+    }
+
+    #[test]
+    fn plugin_layouts_bind_only_the_baseline_visibility_and_widths() {
+        let layout = |node: Value| Layout::plugin(&json!({"name":"mine", "root":{"row":[node]}}).to_string());
+        for (slot, visible, width) in
+            [("sidebar", "navigation.left_open", "navigation.left_width"), ("ide", "ui.ide_open", "ui.ide_width"), ("inspector", "ui.inspector_shown", "navigation.right_width")]
+        {
+            let mut node = json!({"slot":slot,"when":format!("!{visible}"),"size":{"from":width,"default":280,"min":240,"max":480}});
+            assert!(layout(node.clone()).is_ok());
+            for field in ["ui.job_form", "ui.settings_open", "navigation.drawer_width", visible] {
+                node["size"]["from"] = json!(field);
+                assert!(layout(node.clone()).is_err(), "{field}");
+            }
+            for field in ["ui.job_form", "navigation.right_open", "desk.atlas_open", width] {
+                assert!(layout(json!({"slot":slot,"when":field})).is_err(), "{field}");
+            }
+        }
+        for slot in ["overlays", "kit_gallery", "update_bar"] {
+            assert!(layout(json!({"slot":slot})).is_err());
+        }
+        assert!(Layout::plugin(r#"{"name":"tiny","root":{"slot":"work"},"layers":[{"slot":"sidebar"}]}"#).is_err());
     }
 
     #[test]

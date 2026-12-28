@@ -8,15 +8,17 @@
 //! - R6 (terminals): `InputStream`, `OutputStream`, `OutputTake`, `InputChunk`, `TERMINAL_CREDIT_MAX`
 //! - R7 (SSH pairing & repair): `begin_pair_with_identity`, `accept_pair_offer`, `commit_pair_local`, `commit_pair_remote`,
 //!   `cancel_pair`, `pending_pair_of`, `pending_handle_of`, `complete_login`, `clean_target`, `validate_target`
-//! - R8 (updates): `Record::update`, `UpdateProgress`, `set_update_progress`
-//! - R9 (pages) & R10 (copy): `is_current_gen`, `link_state`, `record_of`
+//! - R8 (updates): `update_hello`, `take_update`, `update_current`, `switch_update`, `update_stopped`.
+//! - R9 (pages): `take_page`, `page_bound`, `page_current`, `page_ended`. R10 uses ordinary link messages.
 
 mod alerts;
 mod consent;
+mod copy;
 mod envelope;
 mod gate;
 mod link;
 mod mirror;
+mod pages;
 mod pairing;
 mod pass_on;
 #[cfg(test)]
@@ -26,6 +28,7 @@ mod record;
 mod resume;
 mod shown;
 mod terminals;
+mod update;
 
 use std::{collections::BTreeSet, net::SocketAddr, time::Duration};
 
@@ -51,6 +54,7 @@ pub use self::{
     gate::{FULL_RETRY_WAIT, GateAction, MIRROR_DELTA_BUDGET_MAX, ViewGate, is_safe_remote_file_arg, sanitize_untrusted, sanitize_untrusted_delta, sanitize_untrusted_views, validate_reply_boundary},
     link::{ConnGen, DueOutcome, IDLE_STALE_AFTER, LinkEffects, LiveLink, MachineJournal, RECONNECT_AFTER, STALE_AFTER, mirror_subscribe, state_for_refusal},
     mirror::fill,
+    pages::{PageForward, page_bound, page_current, page_ended, take_page},
     pairing::{PENDING_PAIRS_MAX, PairCommit, PairHandle, PairKey, PairOffer, PairSide, PairStage, PendingPair, check_not_self},
     pass_on::{about, pass_on},
     questions::in_confirmations,
@@ -64,11 +68,12 @@ pub use self::{
     },
     shown::{in_settings, in_start, workspaces},
     terminals::{TerminalChange, TerminalCredit, TerminalInput, TerminalOutput, TerminalReceipt, TerminalStream, close_terminal, on_terminal_frame, open_terminal},
+    update::{ArchiveUpdate, UpdatePeer, switch_update, take_update, update_current, update_hello, update_stopped},
 };
 use crate::{
     engine::{self, Cx, Handle, Now, Outcome, Warning, above, command::stubs},
     model::{Domain, Model, rows::state},
-    policy, sessions,
+    plugins, policy, sessions,
 };
 
 /// Concrete link effect queued by domain timers or commands for R2/transport to execute.
@@ -161,6 +166,9 @@ state! {
         questions: Live<AskId,questions::Question>,
         consent: Live<(), consent::Consent>,
         fans: Live<RequestId,pass_on::Fan>,
+        pages: Live<deckhand_protocol::id::TabId,pages::Lease>,
+        page_tabs: Kept<deckhand_protocol::id::TabId,()> = "machine_page_tabs",
+        updates: Live<MachineId,(ArchiveUpdate,update::Stage)>,
         ssh: Live<MachineId, SshStatus>,
     }
 }
@@ -206,6 +214,7 @@ fn ensure_link<'a>(cx: &'a mut Cx<'_>, machine: MachineId) -> &'a mut LiveLink {
 
 impl Domain for Machines {
     fn start(cx: &mut Cx<'_>) {
+        pages::start(cx);
         // Restore offline LiveLink entries for every stored paired machine with a fresh live ClientId
         // and durable ConnGen + request obligation slots.
         let ids: Vec<MachineId> = cx.model[Machines].records.iter().map(|(id, _)| *id).collect();
@@ -215,6 +224,7 @@ impl Domain for Machines {
     }
 
     fn hear(cx: &mut Cx<'_>, news: &crate::model::News) {
+        pages::hear(cx, news);
         if let Some(crate::workspace::News::ChoseProject(client)) = news.of() {
             mirror::clear(cx, client.map_or(sessions::Viewer::Window, sessions::Viewer::Client));
         }
@@ -274,6 +284,7 @@ impl Domain for Machines {
                 Some(link) => link.on_due(now.mono, now.wall, can_dial),
                 None => continue,
             };
+            mirror::offers(cx, id);
             if let Some((old_gen, next_state)) = outcome.disconnected {
                 publish_disconnect(cx, id, old_gen, next_state);
             }
@@ -291,10 +302,15 @@ impl Domain for Machines {
 
     fn keeps_awake(model: &Model, _: Now) -> bool {
         let state = &model[Machines];
-        state.is_reachable() || state.is_enabled() && state.links.iter().any(|(id, link)| state.records.get(id).is_some_and(|r| r.enabled) && link.keeps_awake())
+        state.is_reachable()
+            || !state.updates.is_empty()
+            || !state.pages.is_empty()
+            || state.is_enabled() && state.links.iter().any(|(id, link)| state.records.get(id).is_some_and(|r| r.enabled) && link.keeps_awake())
     }
 
     fn check(model: &Model) {
+        pages::check(model);
+        update::check(model);
         let state = &model[Machines];
         let self_id = model.engine.machine();
         assert!(state.records.len() <= MACHINES_MAX, "too many paired machines stored");
@@ -345,6 +361,16 @@ pub(crate) const TERMINALS: above::Terminals = terminals::FOR_ENGINE;
 pub const FOR_ENGINE: above::Machines =
     above::Machines { lets_in, warning: pass_on::warning, about, pass_on, agent_command, plugin_command: envelope::plugin_command, visitor: envelope::visitor, answer: questions::answer };
 
+fn window(cx: &Cx<'_>) -> Result<engine::LinkId, Refusal> {
+    cx.link().filter(|id| matches!(cx.caller, Caller::UserHere {}) && Some(*id) == cx.model.engine.window()).ok_or_else(|| Refusal::new(ErrorCode::UserOnly, "Only the local window can do this."))
+}
+fn online(model: &Model, machine: MachineId) -> Result<ConnGen, Refusal> {
+    let record = record_of(model, machine).ok_or_else(not_paired)?;
+    if !is_enabled(model) || !record.enabled {
+        return Err(Refusal::new(ErrorCode::NotAccepting, "Connections to this machine are disabled."));
+    }
+    current_gen(model, machine).filter(|_| link_state(model, machine) == Some(MachineState::Online)).ok_or_else(|| Refusal::new(ErrorCode::MachineOffline, "That machine is offline."))
+}
 fn not_paired() -> Refusal {
     Refusal::new(ErrorCode::NotAccepting, "This machine isn't paired with that one.")
 }
@@ -659,6 +685,7 @@ pub fn set_machine_enabled(cx: &mut Cx<'_>, machine: MachineId, enabled: bool) -
     let key = rec.public_key;
     rec.enabled = enabled;
     if !enabled {
+        plugins::forget_remote(cx, machine);
         consent::invalidate(cx, machine);
         bump_peer_revoke(cx, key);
         end_incoming(cx, Some(machine), "Connections from this machine are turned off.");
@@ -1076,7 +1103,12 @@ pub fn on_link_health(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, vi
         return;
     }
     let now = cx.now();
-    cx.model[Machines].links.change(&machine).expect("current").monitor_health(viewer_attached, heard_at, now.mono, now.wall);
+    let link = cx.model[Machines].links.change(&machine).expect("current");
+    let was = link.state;
+    link.monitor_health(viewer_attached, heard_at, now.mono, now.wall);
+    if link.state != was {
+        mirror::offers(cx, machine);
+    }
 }
 
 /// Atomically adopts a new outbound connection to `machine`, bumping durable `ConnGen` in one unit.
@@ -1097,6 +1129,9 @@ pub fn adopt_connection(cx: &mut Cx<'_>, machine: MachineId) -> Result<(ConnGen,
     let setup = cx.model.engine.setup();
     let (local_name, local_version) = (setup.name.clone(), setup.version.clone());
     let now = cx.now().mono;
+    pages::cut(cx, machine);
+    update::cut(cx, machine);
+    plugins::remote_offers(cx, machine, Default::default());
     pass_on::cut(cx, machine, false);
     let (conn_gen, hello) = {
         let link = ensure_link(cx, machine);
@@ -1139,6 +1174,7 @@ pub fn on_core_message(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, m
     if !cx.model[Machines].links.get(&machine).is_some_and(|l| l.is_current(conn_gen)) {
         return Ok(LinkEffects { ignored: true, ..LinkEffects::default() });
     }
+    let refresh = matches!(&msg, CoreMessage::ViewFull(_) | CoreMessage::ViewDelta(_)) || link_state(cx.model, machine) == Some(MachineState::Stale);
     let answer = match &msg {
         CoreMessage::Result(it) => Some(it.id),
         CoreMessage::Finished(it) => Some(it.id),
@@ -1167,11 +1203,15 @@ pub fn on_core_message(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, m
         rec.version = info.version.clone();
         rec.managed = info.managed;
         rec.runs_without_login = info.runs_without_login;
+        update::confirmed(cx, machine);
     }
     if let Some((old_gen, next_state)) = effects.disconnected {
         publish_disconnect(cx, machine, old_gen, next_state);
     } else {
         sync_journal(cx, machine);
+    }
+    if refresh {
+        mirror::offers(cx, machine);
     }
     if effects.mirror_updated {
         mirror::refreshed(cx, machine);
@@ -1194,6 +1234,7 @@ pub fn on_view_broken(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen) {
     }
     let now = cx.now().mono;
     cx.model[Machines].links.change(&machine).expect("checked").gate.fail_full(now);
+    mirror::offers(cx, machine);
 }
 
 /// Processes a completed `ViewLarge` payload from `machine` on `conn_gen`.
@@ -1204,6 +1245,7 @@ pub fn on_view_large(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, at:
     let now = cx.now().mono;
     let effects = cx.model[Machines].links.change(&machine).expect("checked").on_view_large(conn_gen, at, bytes, now);
     sync_journal(cx, machine);
+    mirror::offers(cx, machine);
     if effects.mirror_updated {
         mirror::refreshed(cx, machine);
         alerts::refreshed(cx, machine);
@@ -1389,6 +1431,9 @@ impl Handle<Machines> for MachineRepair {
         }
         if record_of(cx.model, peer).is_some_and(|rec| !rec.enabled) {
             return Err(Refusal::new(ErrorCode::NotAccepting, "This machine is disabled."));
+        }
+        if cx.model[Machines].updates.get(&peer).is_some() {
+            return Err(Refusal::new(ErrorCode::Busy, "An update is already in progress."));
         }
         if matches!(cx.model[Machines].ssh.get(&peer), Some(SshStatus::Queued | SshStatus::Running(_))) {
             return Err(Refusal::new(ErrorCode::AlreadyExists, "Pairing or repair is already under way."));
@@ -1584,6 +1629,9 @@ impl Handle<Machines> for MachineRemove {
         if !had_record && !had_pending {
             return Err(no_such_machine(self.machine));
         }
+        pages::cut(cx, self.machine);
+        update::cut(cx, self.machine);
+        plugins::forget_remote(cx, self.machine);
         consent::invalidate(cx, self.machine);
         if let Some(key) = removed_key {
             bump_peer_revoke(cx, key);
@@ -1724,6 +1772,9 @@ fn publish_disconnect(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, ne
     if matches!(next_state, MachineState::Refused | MachineState::NeedsLogin) {
         terminals::removed(cx, machine);
     }
+    pages::cut(cx, machine);
+    update::cut(cx, machine);
+    plugins::remote_offers(cx, machine, Default::default());
     pass_on::cut(cx, machine, false);
     clear_conn_effects(cx, machine, conn_gen);
     sync_journal(cx, machine);
@@ -1812,10 +1863,7 @@ fn alloc_client_run(cx: &mut Cx<'_>) -> ClientId {
     ClientId(random_u64(cx).max(1))
 }
 
-stubs! {
-    Machines;
-    desk: MachineUpdate MachineOpenPage ConversationResumeCopy;
-}
+stubs! {}
 
 #[cfg(test)]
 mod ssh_tests {

@@ -148,9 +148,11 @@ fn record_row(see: &See<'_>, record: &Record, link: Option<&super::link::LiveLin
     let address = record.how.target().or_else(|| record.addresses.first()).and_then(|addr| see.here(addr.clone()));
     let problem = link.and_then(|l| l.problem.clone()).or_else(|| (starts_at_login == Some(false)).then(|| startup_warning(&os)));
     let said = link.and_then(|l| l.said.clone()).and_then(|text| see.here(text));
-    let doing = link.and_then(|l| l.doing.clone()).or_else(|| record.update.as_ref().map(|u| u.stage.clone()).filter(|s| !s.as_str().is_empty()));
+    let update = see.model[Machines].updates.get(&record.machine);
+    let doing = link.and_then(|l| l.doing.clone()).or_else(|| update.map(|(_, stage)| stage.label())).or_else(|| record.update.as_ref().map(|u| u.stage.clone()).filter(|s| !s.as_str().is_empty()));
     let seen = link.and_then(|l| l.since);
-    let can_update = (state == MachineState::NeedsUpdate).then_some(record.managed);
+    let can_update =
+        matches!(state, MachineState::Online | MachineState::NeedsUpdate).then(|| update.is_none() && record.update.is_none() && super::update::versions(see.model, record.machine).is_some());
 
     MachineRow { machine: record.machine, name: record.name.clone(), state, os, arch, version, problem, said, address, doing, core, can_update, starts_at_login, seen }
 }

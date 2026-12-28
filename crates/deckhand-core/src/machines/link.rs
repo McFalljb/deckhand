@@ -300,6 +300,18 @@ impl LiveLink {
         (new_gen, hello)
     }
 
+    /// The authenticated update-only exchange never becomes a command link.
+    pub(super) fn update_only(&mut self, generation: ConnGen, now: Moment) -> Result<(), Refusal> {
+        if !self.is_current(generation) || self.welcome_by.is_none_or(|until| now >= until) {
+            return Err(Refusal::new(ErrorCode::Stale, "The update connection was replaced."));
+        }
+        self.welcome_by = None;
+        self.state = MachineState::NeedsUpdate;
+        self.remote_core = None;
+        self.problem = None;
+        Ok(())
+    }
+
     /// Dispatches a command on `conn_gen`, allocating one slot inside `RequestResume` (`slots.len() < IN_FLIGHT_MAX`).
     pub fn dispatch(&mut self, conn_gen: ConnGen, command: Command) -> Result<(RequestId, ClientMessage), Refusal> {
         if !self.is_current(conn_gen) {
@@ -316,7 +328,7 @@ impl LiveLink {
     /// If `conn_gen` is not the active generation (including after disconnect!), returns
     /// `Ok(LinkEffects { ignored: true, .. })` without mutating any state.
     pub fn on_core_message(&mut self, conn_gen: ConnGen, msg: CoreMessage, encoded_bytes: usize, now: Moment, wall: Wall, enabled: bool) -> Result<LinkEffects, PeerViolation> {
-        if !self.is_current(conn_gen) {
+        if !self.is_current(conn_gen) || self.state == MachineState::NeedsUpdate {
             return Ok(LinkEffects { ignored: true, ..LinkEffects::default() });
         }
         if self.welcome_by.is_some_and(|at| now >= at) {
@@ -392,7 +404,7 @@ impl LiveLink {
 
     /// Processes a completed `ViewLarge` byte stream on `conn_gen`.
     pub fn on_view_large(&mut self, conn_gen: ConnGen, at: ViewRev, bytes: &[u8], now: Moment) -> LinkEffects {
-        if !self.is_current(conn_gen) {
+        if !self.is_current(conn_gen) || self.state == MachineState::NeedsUpdate {
             return LinkEffects { ignored: true, ..LinkEffects::default() };
         }
         self.last_heard = Some(now);

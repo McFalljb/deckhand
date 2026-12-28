@@ -27,7 +27,7 @@ use super::{
 };
 use crate::engine::{
     io::{Event, LinkId, Peer},
-    testing::{Desk, Ends, Heard, Someone, setup},
+    testing::{ALL, Cast, Desk, Ends, Heard, Someone, setup},
 };
 
 pub(super) fn line(s: &str) -> Line {
@@ -71,18 +71,28 @@ pub(super) struct TwoCores {
 
 impl TwoCores {
     pub fn new() -> Self {
+        Self::with(None, None, false, &ALL)
+    }
+    fn pi() -> Self {
+        static PI: Cast = Cast { domains: &crate::tables::WITH_PI, ..ALL };
+        Self::with(None, None, false, &PI)
+    }
+    fn with(here: Option<Line>, there: Option<Line>, managed: bool, cast: &'static Cast) -> Self {
         let mut s_a = setup();
+        s_a.version = here;
         s_a.name = line("Mac-A");
         s_a.os = line("macos");
         s_a.arch = line("arm64");
         let mut a = Desk::of(s_a, &crate::engine::testing::ALL);
 
         let mut s_b = setup();
+        s_b.version = there;
+        s_b.managed = managed;
         s_b.name = line("Linux-B");
         s_b.os = line("linux");
         s_b.arch = line("x86_64");
         // Seed B's world with a distinct machine id in its store before starting.
-        let mut b = Desk::of(s_b, &crate::engine::testing::ALL);
+        let mut b = Desk::of(s_b, cast);
         {
             let mut w = b.there.0.borrow_mut();
             w.store.insert(("store".into(), "null".into()), r#"{"epoch":"0000000000000002","run":"1","machine":"1020304050607080"}"#.into());

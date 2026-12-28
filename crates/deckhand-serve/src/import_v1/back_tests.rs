@@ -12,7 +12,7 @@ use deckhand_os::places::Folders;
 use deckhand_protocol::error::ErrorCode;
 use serde_json::json;
 
-use super::back::{ReturnChoice, ReturnStatus, go_back, inspect_return, keep_v2, record_profile_backup, set_keep_v2_before_open_hook, take_over_from_v1};
+use super::back::{ReturnChoice, ReturnStatus, go_back, inspect_return, keep_v2, record_profile_backup, set_before_profile_restore_hook, set_keep_v2_before_open_hook, take_over_from_v1};
 use super::into::machines::import_machines;
 use super::into::notes::open_offline;
 use super::look::{self, Identity, Process, Processes, Role};
@@ -713,4 +713,66 @@ fn active_failed_takeover_interrupted_rollback_retry_restores_original_profile_b
         assert_eq!(rep.profiles_restored, vec![h.profile_path.clone()]);
         assert_eq!(fs::read(&h.profile_path).unwrap(), orig_bytes);
     }
+}
+
+#[test]
+fn profile_edit_saved_between_preflight_and_restore_is_preserved() {
+    let h = BackHome::new();
+    let mut sys = DummySystem::default();
+    let gen1 = initial_switch_to_v2(&h, &mut sys);
+
+    let orig_bytes = fs::read(&h.profile_path).unwrap();
+    let rewritten_bytes = b"---\nmode: read-only\n---\nv2 rewritten before editor save\n".to_vec();
+    let editor_saved_bytes = b"---\nmode: read-only\n---\nuser edit saved between preflight and restore\n".to_vec();
+    record_profile_backup(&h.places[0], gen1, &h.profile_path, &orig_bytes, &rewritten_bytes).unwrap();
+    fs::write(&h.profile_path, &rewritten_bytes).unwrap();
+
+    // Preflight sees `rewritten_bytes`, then an editor saves `editor_saved_bytes` right before restore writes.
+    let saved_clone = editor_saved_bytes.clone();
+    set_before_profile_restore_hook(Some(Box::new(move |target| fs::write(target, &saved_clone))));
+    let rep = go_back(&h.places, gen1, &mut sys).unwrap();
+    set_before_profile_restore_hook(None);
+
+    assert_eq!(fs::read(&h.profile_path).unwrap(), editor_saved_bytes, "user edit saved after preflight must never be clobbered");
+    assert!(rep.profiles_restored.is_empty());
+    assert_eq!(rep.profiles_kept_edited, vec![h.profile_path.clone()]);
+    assert!(rep.names.contains(&h.profile_path.to_string_lossy().into_owned()));
+}
+
+#[test]
+fn gen2_profile_backup_after_failed_takeover_and_keep_v2_carries_forward_gen1_profile() {
+    let h = BackHome::new();
+    let mut sys = DummySystem::default();
+    let gen1 = initial_switch_to_v2(&h, &mut sys);
+
+    // 1. Gen 1 rewrites profile A.
+    let orig_a = fs::read(&h.profile_path).unwrap();
+    let rewritten_a = b"---\nmode: read-only\n---\nv2 gen1 profile A\n".to_vec();
+    record_profile_backup(&h.places[0], gen1, &h.profile_path, &orig_a, &rewritten_a).unwrap();
+    fs::write(&h.profile_path, &rewritten_a).unwrap();
+
+    // Prepare profile B for gen 2.
+    let profile_b = h.main_dir.join("instructions/agents/planner.md");
+    let orig_b = b"---\nmode: read-only\n---\nv1 original profile B\n".to_vec();
+    let rewritten_b = b"---\nmode: read-only\n---\nv2 gen2 profile B\n".to_vec();
+    fs::write(&profile_b, &orig_b).unwrap();
+
+    // 2. v1 changes -> failed takeover (gen 2 Started) -> Keep v2 (gen 2 Active, still owning gen 1 profile A).
+    fs::write(h.main_dir.join("memory/FORGOTTEN.md"), "- changed before gen2\n").unwrap();
+    let before_takeover = inspect_return(&h.places, &mut sys).unwrap();
+    assert!(take_over_from_v1(&h.places, &before_takeover.report, 16 << 20, &mut sys, |_, _| Err(deckhand_protocol::error::Refusal::new(ErrorCode::BadArguments, "injected failure"))).is_err());
+    let after_fail = inspect_return(&h.places, &mut sys).unwrap();
+    let kept = keep_v2(&h.places, &after_fail.report, &mut sys).unwrap();
+    assert_eq!(kept.generation, 2);
+
+    // 3. Gen 2 records backup for profile B -> must carry forward gen 1 profile A into profiles-2!
+    record_profile_backup(&h.places[0], 2, &profile_b, &orig_b, &rewritten_b).unwrap();
+    fs::write(&profile_b, &rewritten_b).unwrap();
+
+    // 4. Go-back for gen 2 MUST restore BOTH profile A and profile B to their exact v1 original bytes!
+    let rep = go_back(&h.places, 2, &mut sys).unwrap();
+    assert_eq!(fs::read(&h.profile_path).unwrap(), orig_a, "gen 1 profile A must be carried forward and restored");
+    assert_eq!(fs::read(&profile_b).unwrap(), orig_b, "gen 2 profile B must be restored");
+    assert!(rep.profiles_restored.contains(&h.profile_path));
+    assert!(rep.profiles_restored.contains(&profile_b));
 }

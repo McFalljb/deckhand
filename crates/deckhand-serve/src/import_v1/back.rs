@@ -394,14 +394,24 @@ struct ResolvedProfileBackup {
     original: Vec<u8>,
     parent_dir: File,
     file_name: String,
-    current: Vec<u8>,
-    mode: u32,
+}
+
+fn next_backup_rel(manifest: &ProfileBackupManifest) -> String {
+    let mut n = manifest.entries.len() + 1;
+    loop {
+        let candidate = format!("profile-{n}.orig");
+        if !manifest.entries.iter().any(|e| e.backup_rel == candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
 }
 
 /// Records an original profile file under `<data dir>/backups/profiles-<generation>/` before a v2
 /// profile rewrite so `go_back` can restore the exact original bytes safely.
-/// Serializes with switch-record writers via `Locks::serialize`, captures the approved base directory's
-/// `(dev, ino)` from its opened descriptor, and durably advances `Record.profile_generation`.
+/// Serializes with switch-record writers via `Locks::serialize`, carries forward any earlier
+/// `Record.profile_generation` entries not newly recorded in `generation`, captures the approved
+/// base directory's `(dev, ino)` from its opened descriptor, and durably advances `Record.profile_generation`.
 pub fn record_profile_backup(place: &Places, generation: u64, target: &Path, original: &[u8], rewritten: &[u8]) -> io::Result<RewrittenProfile> {
     safe(target);
     if generation == 0 {
@@ -433,6 +443,43 @@ pub fn record_profile_backup(place: &Places, generation: u64, target: &Path, ori
         Err(e) if e.kind() == io::ErrorKind::NotFound => ProfileBackupManifest::default(),
         Err(e) => return Err(e),
     };
+    let mut manifest_dirty = false;
+
+    // Carry forward any earlier generation's recorded backups for paths not newly recorded in `generation`
+    // before advancing `record.profile_generation = Some(generation)`.
+    if let Some(prev_gen) = record.profile_generation
+        && prev_gen != generation
+    {
+        let prev_dir = open_profile_backup_dir(&data, prev_gen, false)?.ok_or_else(|| io::Error::other(format!("prior profile backup directory missing for generation {prev_gen}")))?;
+        let (prev_manifest_bytes, _) = read_regular_at(prev_dir.as_fd(), PROFILE_BACKUP_MANIFEST, euid, MAX_PROFILE_BYTES)?;
+        let prev_manifest: ProfileBackupManifest = serde_json::from_slice(&prev_manifest_bytes).map_err(io::Error::other)?;
+        for prev_entry in prev_manifest.entries {
+            if prev_entry.target == target || manifest.entries.iter().any(|e| e.target == prev_entry.target) {
+                continue;
+            }
+            if Path::new(&prev_entry.backup_rel).components().count() != 1 || !matches!(Path::new(&prev_entry.backup_rel).components().next(), Some(Component::Normal(_))) {
+                return Err(io::Error::other("invalid prior profile backup filename"));
+            }
+            let (prev_original, _) = read_regular_at(prev_dir.as_fd(), &prev_entry.backup_rel, euid, MAX_PROFILE_BYTES)?;
+            if digest(&prev_original) != prev_entry.original_sha256 {
+                return Err(io::Error::other(format!("prior profile backup digest mismatch for {}", prev_entry.target.display())));
+            }
+            let backup_rel = next_backup_rel(&manifest);
+            write_atomic_at(gen_dir.as_fd(), &gen_dir, &backup_rel, &prev_original, 0o600, euid, false)?;
+            let (verify_bytes, _) = read_regular_at(gen_dir.as_fd(), &backup_rel, euid, MAX_PROFILE_BYTES)?;
+            if digest(&verify_bytes) != prev_entry.original_sha256 {
+                return Err(io::Error::other("carried profile backup verification failed"));
+            }
+            manifest.entries.push(RewrittenProfile {
+                backup_rel,
+                target: prev_entry.target,
+                base_id: prev_entry.base_id,
+                original_sha256: prev_entry.original_sha256,
+                rewritten_sha256: prev_entry.rewritten_sha256,
+            });
+            manifest_dirty = true;
+        }
+    }
 
     let original_sha256 = digest(original);
     let rewritten_sha256 = digest(rewritten);
@@ -443,7 +490,7 @@ pub fn record_profile_backup(place: &Places, generation: u64, target: &Path, ori
             return Err(io::Error::other(format!("conflicting profile backup already exists for {}", target.display())));
         }
     } else {
-        let backup_rel = format!("profile-{}.orig", manifest.entries.len() + 1);
+        let backup_rel = next_backup_rel(&manifest);
         write_atomic_at(gen_dir.as_fd(), &gen_dir, &backup_rel, original, 0o600, euid, false)?;
         let (verify_bytes, _) = read_regular_at(gen_dir.as_fd(), &backup_rel, euid, MAX_PROFILE_BYTES)?;
         if digest(&verify_bytes) != original_sha256 {
@@ -452,10 +499,14 @@ pub fn record_profile_backup(place: &Places, generation: u64, target: &Path, ori
 
         let entry = RewrittenProfile { backup_rel, target: target.to_path_buf(), base_id, original_sha256, rewritten_sha256 };
         manifest.entries.push(entry.clone());
-        let raw = serde_json::to_vec(&manifest).map_err(io::Error::other)?;
-        write_atomic_at(gen_dir.as_fd(), &gen_dir, PROFILE_BACKUP_MANIFEST, &raw, 0o600, euid, false)?;
+        manifest_dirty = true;
         entry
     };
+
+    if manifest_dirty {
+        let raw = serde_json::to_vec(&manifest).map_err(io::Error::other)?;
+        write_atomic_at(gen_dir.as_fd(), &gen_dir, PROFILE_BACKUP_MANIFEST, &raw, 0o600, euid, false)?;
+    }
 
     locks.verify(&pair)?;
     if record.profile_generation != Some(generation) {
@@ -495,8 +546,8 @@ fn load_and_validate_profile_backups(place: &Places, v1: &V1, data: &Path, owner
             return Err(io::Error::other(format!("profile backup digest mismatch for {}", entry.target.display())));
         }
         let (parent_dir, file_name, _base_id) = open_confined_profile_parent(place, v1, &entry.target, Some(entry.base_id))?;
-        let (current, mode) = read_regular_at(parent_dir.as_fd(), &file_name, euid, MAX_PROFILE_BYTES)?;
-        resolved.push(ResolvedProfileBackup { entry, original, parent_dir, file_name, current, mode });
+        let _ = read_regular_at(parent_dir.as_fd(), &file_name, euid, MAX_PROFILE_BYTES)?;
+        resolved.push(ResolvedProfileBackup { entry, original, parent_dir, file_name });
     }
     Ok(resolved)
 }
@@ -504,7 +555,13 @@ fn load_and_validate_profile_backups(place: &Places, v1: &V1, data: &Path, owner
 fn restore_resolved_profiles(backups: Vec<ResolvedProfileBackup>, report: &mut GoBackReport) -> io::Result<()> {
     let euid = rustix::process::geteuid().as_raw();
     for item in backups {
-        let current_hash = digest(&item.current);
+        #[cfg(test)]
+        run_before_profile_restore_hook(&item.entry.target)?;
+
+        // Re-read the live profile through the pinned parent descriptor immediately before restoring so
+        // any user edit saved after preflight is preserved and never clobbered.
+        let (current, mode) = read_regular_at(item.parent_dir.as_fd(), &item.file_name, euid, MAX_PROFILE_BYTES)?;
+        let current_hash = digest(&current);
         if current_hash == item.entry.original_sha256 {
             report.profiles_already_original.push(item.entry.target);
             continue;
@@ -516,7 +573,7 @@ fn restore_resolved_profiles(backups: Vec<ResolvedProfileBackup>, report: &mut G
             continue;
         }
 
-        let restore_mode = if item.mode == 0 { 0o600 } else { item.mode };
+        let restore_mode = if mode == 0 { 0o600 } else { mode };
         write_atomic_at(item.parent_dir.as_fd(), &item.parent_dir, &item.file_name, &item.original, restore_mode, euid, true)?;
         let (after_bytes, _) = read_regular_at(item.parent_dir.as_fd(), &item.file_name, euid, MAX_PROFILE_BYTES)?;
         if digest(&after_bytes) != item.entry.original_sha256 {
@@ -583,15 +640,16 @@ impl PinnedV2Db {
 }
 
 #[cfg(test)]
-type KeepV2Hook = Box<dyn FnOnce(&Path) -> io::Result<()>>;
+type PathHook = Box<dyn FnOnce(&Path) -> io::Result<()>>;
 
 #[cfg(test)]
 std::thread_local! {
-    static KEEP_V2_BEFORE_OPEN_HOOK: std::cell::RefCell<Option<KeepV2Hook>> = std::cell::RefCell::new(None);
+    static KEEP_V2_BEFORE_OPEN_HOOK: std::cell::RefCell<Option<PathHook>> = std::cell::RefCell::new(None);
+    static BEFORE_PROFILE_RESTORE_HOOK: std::cell::RefCell<Option<PathHook>> = std::cell::RefCell::new(None);
 }
 
 #[cfg(test)]
-pub(super) fn set_keep_v2_before_open_hook(hook: Option<KeepV2Hook>) {
+pub(super) fn set_keep_v2_before_open_hook(hook: Option<PathHook>) {
     KEEP_V2_BEFORE_OPEN_HOOK.with(|slot| *slot.borrow_mut() = hook);
 }
 
@@ -599,6 +657,17 @@ pub(super) fn set_keep_v2_before_open_hook(hook: Option<KeepV2Hook>) {
 fn run_keep_v2_before_open_hook(v2_dir: &Path) -> io::Result<()> {
     let hook = KEEP_V2_BEFORE_OPEN_HOOK.with(|slot| slot.borrow_mut().take());
     if let Some(hook) = hook { hook(v2_dir) } else { Ok(()) }
+}
+
+#[cfg(test)]
+pub(super) fn set_before_profile_restore_hook(hook: Option<PathHook>) {
+    BEFORE_PROFILE_RESTORE_HOOK.with(|slot| *slot.borrow_mut() = hook);
+}
+
+#[cfg(test)]
+fn run_before_profile_restore_hook(target: &Path) -> io::Result<()> {
+    let hook = BEFORE_PROFILE_RESTORE_HOOK.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook { hook(target) } else { Ok(()) }
 }
 
 fn plan_for_existing_v2(after: Id, v1_sources: Option<String>) -> io::Result<publish::Plan> {

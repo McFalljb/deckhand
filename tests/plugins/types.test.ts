@@ -1,11 +1,12 @@
 // Check the examples and small scripts in the same two environments, without running any plugin.
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const worker = `
 deck.call({ type: "plugin.approve", plugin: "bell", package: "hash" }); // error
+deck.call({ type: "ui.look.set", reset_epoch: 1, change: { emergency_reset: true } }); // error
 deck.call({ type: "plugin.report", ended: { how: "well" } }); // error
 deck.call({ type: "setting.set", setting: { name: "keep_sessions", value: false } }); // error
 deck.call({ type: "setting.set", setting: { name: "reduce_motion", value: false } });
@@ -42,10 +43,13 @@ deck.action({ id: "fetch", title: "Fetch", async handler() {
 import { action } from "deckhand"; // error
 `;
 
+const manifest = Bun.TOML.parse(readFileSync(join(import.meta.dir, "../../examples/plugins/next-up/plugin.toml"), "utf8"));
 const panel = `
 import { store, watch, action } from "deckhand";
 import { command } from "deckhand"; // error
 import { run } from "deckhand"; // error
+import { Surface } from "deckhand"; // error
+import { ModSlot } from "deckhand"; // error
 import { View } from "gpui-kit";
 import { Button } from "deckhand-ui";
 deck.state(); // error
@@ -53,7 +57,23 @@ store.getState().views.confirmations; // error
 watch(s => s.views.chat); // error
 action("fetch", "other-plugin"); // error
 const result = watch(s => s.views.plugins?.fetch?.data.result);
-store.subscribe(s => s.views.sessions);
+store.subscribe(s => s.views.sessions); // error
+watch(s => s.views.desk); // error
+watch(s => s.ui); // error
+watch(s => s.mods); // error
+/** @type {import("deckhand").PluginManifest & Required<Pick<import("deckhand").PluginAdds, "themes" | "layouts" | "panel_overrides">>} */
+const adds = ${JSON.stringify(manifest)};
+const pin = { plugin: adds.id, package: "a".repeat(64) };
+/** @type {import("deckhand").UiLook} */
+const look = {
+  theme: { kind: "plugin", ...pin, id: adds.themes[0].id }, layout: { kind: "plugin", ...pin, id: adds.layouts[0].id },
+  panels: { status_bar: { kind: "plugin", ...pin, pane: adds.panel_overrides[0].pane } }, reset_epoch: 1,
+};
+/** @type {import("deckhand").UiLookSet} */
+const change = { reset_epoch: look.reset_epoch, change: { panel: { panel: "status_bar", source: look.panels.status_bar } } };
+look.theme = { kind: "plugin", plugin: "sample", id: "sea" }; // error
+look.layout = { kind: "plugin", ...pin, pane: "small" }; // error
+look.panels.status_bar = { kind: "plugin", plugin: "sample", pane: "bar" }; // error
 export default class extends View {
   render() {
     return Button.new("fetch").label(String(result.value)).on_click(async () => {

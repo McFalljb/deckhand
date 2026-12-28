@@ -1,0 +1,38 @@
+id = "next-up"
+version = "1.0.0"
+api = 1
+name = "Next Up"
+description = "Focus the next session that needs you, from a pane or an optional status bar."
+capabilities = ["display", "focus", "ui_override"]
+
+[[actions]]
+id = "next"
+title = "Focus next session needing you"
+
+[[panes]]
+id = "main"
+title = "Next Up"
+kind = "panel"
+entry = "ui/main.js"
+
+[[panes]]
+id = "bar"
+title = "Next Up bar"
+kind = "panel"
+entry = "ui/main.js"
+
+[[panel_overrides]]
+panel = "status_bar"
+pane = "bar"
+title = "Next Up"
+description = "Replace the status bar with a focus button and the last result."
+
+[[themes]]
+id = "signal"
+title = "Signal"
+file = "ui/signal.json"
+
+[[layouts]]
+id = "focus"
+title = "Focus"
+file = "ui/focus.json"

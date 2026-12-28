@@ -5929,6 +5929,14 @@ Stopping it restores the fallback; removing it forgets the selections. Reset ret
 shipped choices without changing your own files. Browsers get plugin cards, actions,
 bars and styles, not the contents of a plugin's store.
 
+[Next Up](../examples/plugins/next-up/) is a source example, not installed by default.
+Its ordinary pane and optional `status_bar` use the same button. A click asks the worker
+to focus the next session needing you. It needs `focus`, not `read_state`, and shares only
+the last outcome through its store. Neither pane can read the desk or choose its own placement.
+After reviewing the local package, choose **Next Up**, the **Signal** theme or the **Focus**
+layout independently in **Help → Appearance & UI…**. Choose **Status bar · Shipped** to
+restore the built-in bar without turning off the ordinary pane.
+
 Deckhand isolates mods and scripted runs (`deckhand do`) behind a dedicated `mod` caller identity
 with ephemeral, in-memory per-mod tokens (never written to `tokens.json`) and an explicit
 capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`, `file_write`,

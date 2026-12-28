@@ -46,6 +46,12 @@ describe("the explorer", () => {
     expect(tabs().args[1]).toEqual(["Explorer", "Changes 3", "History", "Search"]);
     last(tabs(), "on_select")(3, cx);
     expect([store.getState().ui.ide_tab, last(tabs(), "index")]).toEqual(["search", 3]);
+    const resize = (width: number) => last(draw()[0], "on_size_change")({ width, height: 480 }, cx);
+    resize(200); // narrower than the saved width
+    expect(last(button("ide-view-search"), "selected")).toBe(true);
+    press("ide-view-history");
+    resize(300);
+    expect([store.getState().ui.ide_tab, last(tabs(), "index")]).toEqual(["history", 2]);
     press("ide-close");
     expect(store.getState().ui.ide_open).toBe(false);
   });
@@ -2553,7 +2559,11 @@ describe("replacing what the search found", () => {
     expect(last(button("search-replace-all"), "disabled")).toBe(true); // what is shown is for the old words
     press("search-replace-all");
     act("a.rs:1:1", "replace");
-    expect(replaces).toEqual([]);
+    act("a.rs:1:8", "take");
+    const before = sent.length;
+    last(named("RowList")[0], "on_open")("a.rs:1:1", false, cx);
+    await settle();
+    expect([replaces, sent.slice(before), row("a.rs:1:8").off]).toEqual([[], [], true]);
     await answer(8);
     expect([all(), row("a.rs:1:8").off]).toEqual(["Replace 3 in 2 files", true]);
     press("search-replace-all");

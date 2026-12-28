@@ -25,7 +25,7 @@ const OWNERS = [["none", "Standalone"], ["atlas", "Atlas"], ["chats", "Chats"]];
 const ACCESS = [["read", "Read only"], ["full", "Full"]];
 const NOTIFY = [["always", "Always"], ["attention", "Needs attention"], ["never", "Never"]];
 /** What each step's empty editor asks for. @type {Record<Kind, string>} */
-const ASKS = { script: "gh pr list --json number,title", prompt: "What should pi do, and what should it report?", "follow-up": "What should pi do next?", handoff: "What should each session do with its item?" };
+const ASKS = { script: "gh pr list", prompt: "Write a prompt…", "follow-up": "Write a follow-up…", handoff: "Write instructions…" };
 /** The settings that are typed, and what an empty one shows. */
 const TYPED = {
   schedule: "every 30m, 0 7 * * 1-5 or manual", hours: "07-22", folder: "Its owner’s folder", touches: "src/, docs/", worktree: "", model: "pi default", timeout: "Default", max_turns: "Default", max_cost: "No limit",
@@ -48,12 +48,15 @@ export class JobForm {
    * @param {(id: string, cx: AnyContext) => void} saved
    * @param {(cx: AnyContext) => void} closed  the dialog of a new job
    * @param {() => void} stopped  the edit in place
+   * @param {() => void} overview  bring the draft back from Runs before revealing a field
    */
-  constructor(cx, saved, closed, stopped) {
+  constructor(cx, saved, closed, stopped, overview) {
+    this.cx = cx;
     this.keys = cx.focus_handle();
     this.saved = saved;
     this.closed = closed;
     this.stopped = stopped;
+    this.overview = overview;
     this.turn = 0; // of what was begun last: an answer to anything before it is of a draft that is gone
     this.loading = ""; // job id whose note is being read to open the editor
     this.overlay = OverlayState.new("modal"); // of a new job
@@ -78,6 +81,7 @@ export class JobForm {
     this.steps = [];
     this.made = 0; // how many there were: each has its own key
     this.at = ""; // the step that is shown, by its key; "" for the settings
+    this.folded = false; // scan the draft without leaving it
     this.adding = false; // whether the kinds of steps are offered
     /** @type {{ step: Slot, at: number } | null} */
     this.removed = null; // the last one that was, while it can come back
@@ -165,16 +169,25 @@ export class JobForm {
   }
   clear() {
     this.release(...this.steps, ...(this.removed ? [this.removed.step] : []));
-    Object.assign(this, { steps: [], removed: null, adding: false, at: "" });
+    Object.assign(this, { steps: [], removed: null, adding: false, folded: false, at: "" });
   }
 
   chosen() {
     return this.steps.findIndex(({ key }) => key === this.at);
   }
 
+  toggle(cx, key) {
+    if (this.folded || this.at !== key) return this.choose(cx, key);
+    this.folded = true;
+    this.keys.focus();
+    cx.notify();
+  }
+
   /** Shows a step, or the settings for "", with the keyboard in it. */
   choose(cx, key, part = "text") {
+    if (this.editing) this.overview();
     this.at = key;
+    this.folded = false;
     this.adding = false;
     const step = this.steps.find((one) => one.key === key);
     if (step) step[part === "name" ? "name" : "text"].focus();
@@ -211,7 +224,9 @@ export class JobForm {
   }
 
   move(cx, at, by) {
-    if (movable(this.steps, at, by)) this.arrange(cx, moved(this.steps, at, by));
+    if (!movable(this.steps, at, by)) return;
+    if (this.editing) this.overview();
+    this.arrange(cx, moved(this.steps, at, by));
   }
 
   remove(cx, at) {
@@ -219,7 +234,7 @@ export class JobForm {
     this.removed = { step: this.steps[at], at };
     this.arrange(cx, this.steps.filter((_, i) => i !== at));
     this.choose(cx, (this.steps[at] ?? this.steps[at - 1])?.key ?? "");
-    this.adding = this.steps.length === 0;
+    this.folded = this.adding = this.steps.length === 0;
   }
 
   /** Puts the step that was removed last back. */
@@ -246,7 +261,7 @@ export class JobForm {
     else if (errors.steps) {
       const { at, part } = errors.steps[0];
       this.choose(cx, this.steps[at]?.key ?? "", part);
-      this.adding = at < 0;
+      this.folded = this.adding = at < 0;
     } else {
       this.choose(cx, "");
       const [key] = Object.keys(errors);
@@ -307,7 +322,7 @@ export class JobForm {
   }
 
   /** Opens the note of a job of this Mac as it is on disk now, never what the list shows of it, at one of its steps. @param {AnyContext} cx @param {JobRow} job @param {ProjectChoice[]} projects */
-  edit(cx, job, projects, step = 0) {
+  edit(cx, job, projects, /** @type {number | "settings" | "add"} */ step = 0) {
     if (this.sending || this.is_open() || this.loading === job.job) return;
     if (!canSend("job.list") || !canSend("job.save")) return;
     this.turn++;
@@ -324,8 +339,8 @@ export class JobForm {
         this.fill(form);
         this.editing = job.job;
         this.tell();
-        this.choose(cx, (this.steps[step] ?? this.steps[0])?.key ?? ""); // the button that was pressed is gone
-        this.adding = this.steps.length === 0;
+        this.choose(cx, typeof step === "number" ? (this.steps[step] ?? this.steps[0])?.key ?? "" : "");
+        this.folded = this.adding = step === "add" || this.steps.length === 0;
       },
       (why) => {
         this.loading = "";
@@ -357,6 +372,7 @@ export class JobForm {
 
   submit(cx) {
     if (this.sending) return;
+    if (this.editing) this.overview();
     const form = this.values();
     this.tried = true;
     this.refusal = "";
@@ -376,6 +392,8 @@ export class JobForm {
       this.sending = false;
       this.tell();
       this.refusal = why;
+      if (this.editing) this.overview();
+      this.folded = false;
       this.isStale = ended?.end === "refused" && ended.refusal.code === "stale";
       if (ended?.end === "refused" && ended.refusal.code === "bad_arguments") {
         // the core says which step or setting it means (`crates/deckhand-core/src/jobs/{edit,note}.rs`)
@@ -439,6 +457,11 @@ export class JobForm {
     return !!this.note && this.isStale;
   }
 
+  ownerName() {
+    const folder = this.owner.value();
+    return this.projects.find(([value]) => value === folder)?.[1] || OWNERS.find(([value]) => value === folder)?.[1] || folder || "Not set";
+  }
+
   /** When it runs, in a few words. */
   when() {
     const said = this.typed.schedule.value().trim();
@@ -468,9 +491,9 @@ export class JobForm {
     });
   }
 
-  /** The job that is edited, in the room of its page. @param {(cx: AnyContext) => void} cancel @param {(cx: AnyContext) => void} asNote */
-  inline(cancel, asNote) {
-    return inline(this, cancel, asNote);
+  /** Edits share the detail pane with run history. @param {(cx: AnyContext) => void} cancel @param {(cx: AnyContext) => void} asNote */
+  inline(cancel, asNote, context) {
+    return inline(this, cancel, asNote, context);
   }
 
   /** The note as it is now, in place of what was typed: the only way on when it changed. */

@@ -5,7 +5,7 @@
 import { standIn, LATER } from "./core";
 import type { CommandName, Views, ChangeRow, WorktreeRow, SessionRow, TabRow } from "../../../schema/v2/protocol.gen.js";
 import { readdirSync, readFileSync } from "node:fs";
-import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
+import { all, Background, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
 let connection = await standIn();
 export let { store, core } = connection;
 export const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
@@ -176,6 +176,7 @@ export let notified = 0;
 export let copied = "";
 export let keyboard: any = null;
 export const cx = {
+  theme: () => ({ colors: { primary: "primary", surface: "surface", background: "background" } }),
   notify: () => void notified++,
   write_to_clipboard: (text: string) => void (copied = text),
   stop_propagation() {},
@@ -253,7 +254,7 @@ export const WINDOW = {
 };
 
 export const [{ default: Ide }, { changeGroups, folderOf, repoRoot, uncommitted }, { Ops }, { pathsToType }] = await load(
-  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: WINDOW },
+  { "gpui-kit": { Background, View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: WINDOW },
   "panels/ide/main.js", "panels/ide/model.js", "panels/ide/ops.js", "lib/paths.js",
 );
 

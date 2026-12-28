@@ -148,7 +148,7 @@ export function stepErrors(steps) {
 
     // a Script that had no command in an old note is left as it is, and does nothing
     const idle = !text && step.kind === "script" && step.from > 0 && !step.was && old;
-    if (!text && !idle) say("text", step.kind === "script" ? "Write a command, or remove the step." : "Write what it says, or remove the step.");
+    if (!text && !idle) say("text", step.kind === "script" ? "Enter a command or remove this step." : "Enter instructions or remove this step.");
     else if (holdsHeading(text)) say("text", "It cannot hold a step’s heading, such as ## Script. Add a step instead.");
     else if (step.kind === "script" && text.split("\n").some((line) => trim(line).startsWith("```"))) say("text", "Write the command alone, without ``` lines.");
     else say("text", ahead(steps, at));

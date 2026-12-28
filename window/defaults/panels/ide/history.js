@@ -28,7 +28,7 @@ export class History {
   constructor(cx, rootOf) {
     this.cx = cx;
     this.rootOf = rootOf;
-    this.words = InputState.new("Words, an author or a hash");
+    this.words = InputState.new("Search commits");
     this.words.on("change", (_, cx) => this.typed(cx));
     this.words.on("submit", () => (this.waiting || this.error ? this.start() : this.list.open_selected()));
     this.list = RowListState.new("Commits");
@@ -209,7 +209,7 @@ export class History {
     const small = (id, icon, label) => IconButton.new(`history-${id}`, icon, label).size("sm").variant("ghost");
     const none = error
       ? EmptyState.new("No history to show").icon("git-commit-horizontal").description(error).action(Button.new("history-again").label("Try again").on_click(() => this.start()))
-      : EmptyState.new(this.looking || !this.asked ? "Reading the commits…" : searched ? "No matches" : "No commits yet").icon("git-commit-horizontal");
+      : EmptyState.new(this.looking || !this.asked ? "Loading history…" : searched ? "No matches" : "No commits yet").icon("git-commit-horizontal").description(searched && !this.looking ? "Try another message, author or commit hash." : "");
     return [
       Stack.new()
         .flex_none()

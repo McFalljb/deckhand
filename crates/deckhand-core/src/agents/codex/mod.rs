@@ -156,6 +156,25 @@ impl Harness for Codex {
         }
         Ok(Own { args, sets: Default::default(), conversation: None, confinement: Confinement::NotKnown, shell: true })
     }
+    fn plan_with_library(&self, ready: &Ready<'_>, inputs: &harness::LaunchInputs<'_>) -> Result<Own, Refusal> {
+        let mut own = self.plan(ready)?;
+        if self.plain_terminal(ready.way).is_some() || ready.program.version.is_none_or(|release| release < INTEGRATED) {
+            return Err(Refusal::new(ErrorCode::Unsupported, "A staged library requires a verified Codex release of at least 0.163.0."));
+        }
+        let mut words = inputs.args.iter();
+        while let Some(flag) = words.next() {
+            if flag != "-c" || !words.next().is_some_and(|setting| library_setting(inputs.stage_dir, setting)) {
+                return Err(Refusal::new(ErrorCode::BadArguments, "Invalid staged Codex configuration."));
+            }
+        }
+        let sets = inputs.environment(FACTS.harness)?;
+        if !ready.way.terminal && !sets.is_empty() {
+            return Err(Refusal::new(ErrorCode::Unsupported, "Codex app-server cannot receive staged instructions without session hooks."));
+        }
+        own.sets.extend(sets);
+        own.args.extend_from_slice(inputs.args);
+        Ok(own)
+    }
     fn check_resume(&self, folder: &Place, chat: &harness::Conversation) -> Result<(), Refusal> {
         if chat.folder.as_ref() != Some(folder) {
             return Err(Refusal::new(ErrorCode::Gone, "Resume this Codex thread in its original folder."));
@@ -196,6 +215,17 @@ impl Harness for Codex {
         let Do::Prompt(text) = what else { return Err(Refusal::new(ErrorCode::Unsupported, "Use Codex's terminal for this.")) };
         Ok(harness::until_taken(harness::give(cx, agent, Give { what: What::Prompt(text), within: None })?, Duration::from_secs(3600)))
     }
+}
+// Never forward arbitrary -c settings: sandbox, approvals, hooks and Deckhand's MCP server are not library choices.
+fn library_setting(stage: &Place, setting: &str) -> bool {
+    let identifier = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+    if let Some(name) = setting.strip_prefix("mcp_servers.").and_then(|s| s.strip_suffix(".enabled=false")) {
+        return identifier(name) && name != "deckhand";
+    }
+    if let Some((role, value)) = setting.strip_prefix("agents.deckhand_").and_then(|s| s.split_once(".config_file=")) {
+        return identifier(role) && stage.inside(&format!("agents/deckhand-{role}.toml")).is_some_and(|file| serde_json::to_string(&file).is_ok_and(|quoted| quoted == value));
+    }
+    setting == "skills.bundled.enabled=false"
 }
 fn uuid(id: &ConversationId) -> Result<&str, Refusal> {
     let name = id.local.as_str();

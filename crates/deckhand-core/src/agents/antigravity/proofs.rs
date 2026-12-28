@@ -474,3 +474,20 @@ fn shared_profile_accepts_a_linked_ancestor_but_rechecks_its_destination() {
     settle(&mut d);
     assert!(launch_it(&mut d, &wish(2, resume())).is_err());
 }
+
+#[test]
+fn staged_plugins_require_a_real_mount_in_both_modes() {
+    for terminal in [true, false] {
+        let mut d = desk("1.5.18", "{}");
+        let mut w = wish(1, Talk::New);
+        w.size = terminal.then_some(Size { columns: 80, rows: 24, width: 0, height: 0 });
+        let look = d.tries(|cx| harness::looks(cx, &w)).unwrap();
+        let saw = look.work(&mut a_worker(d.there.0.borrow().files.files())).unwrap();
+        let facts = d.tries(|cx| harness::effective_launch(cx, &w, &saw)).unwrap();
+        let inputs = harness::LaunchInputs { stage_dir: &Place::new("/stage").unwrap(), args: &[], env: &[], codex_skills_catalog: None, delivery_digest: deckhand_protocol::text::Sha256([3; 32]) };
+        let why = d.tries(|cx| harness::start_prepared(cx, &w, &saw, &facts, &inputs)).unwrap_err();
+        assert_eq!(why.code(), ErrorCode::Unsupported);
+        assert!(why.message().contains("Antigravity") && why.message().contains("plugin"));
+        assert!(d.there.0.borrow().holder.starting().is_empty());
+    }
+}

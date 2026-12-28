@@ -219,7 +219,7 @@ fn library_setting(stage: &Place, setting: &str) -> bool {
         return identifier(name) && name != "deckhand";
     }
     if let Some((role, value)) = setting.strip_prefix("agents.deckhand_").and_then(|s| s.split_once(".config_file=")) {
-        return identifier(role) && stage.inside(&format!("agents/deckhand-{role}.toml")).is_some_and(|file| json!(file).to_string() == value);
+        return identifier(role) && stage.inside(&format!("agents/deckhand-{role}.toml")).is_some_and(|file| serde_json::to_string(&file).is_ok_and(|quoted| quoted == value));
     }
     setting == "skills.bundled.enabled=false"
 }

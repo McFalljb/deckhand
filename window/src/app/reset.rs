@@ -79,7 +79,9 @@ impl DeckhandApp {
             .ui_look(cx)
             .filter(|look| {
                 let acknowledged = self.reset.is_some_and(|m| !m.pending && look.reset_epoch == m.epoch && shipped(look));
-                self.is_live() && !self.reset_dirty && (!recovery || acknowledged)
+                // Two picks against the same reset epoch could both commit but neither match the resulting look.
+                let picking = self.acknowledged_look.is_some() || self.asked.values().any(|it| matches!(it.after, After::Look(_)));
+                self.is_live() && !self.reset_dirty && (!recovery || (acknowledged && !picking))
             })
             .cloned();
         let options = if current.is_some() { shell.look_options() } else { Vec::new() };

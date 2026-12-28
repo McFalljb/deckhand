@@ -421,6 +421,13 @@ fn the_appearance_picker_needs_a_fresh_host_selection_and_acknowledgment() {
     open(&mut desk);
     choose(&mut desk);
     let sent = desk.hears().into_iter().find(|m| m["type"] == "command").unwrap();
+    // Until the answer arrives another selection would compare against the same reset epoch.
+    open(&mut desk);
+    desk.cx.read_entity(&layer(&desk.cx, &desk.view), |layer, _| {
+        let Some(Prompt::Look(p)) = layer.current() else { panic!("the host chooser") };
+        assert!(p.options.is_empty(), "a second pick would race the pending recovery choice");
+    });
+    answer(&mut desk.cx, desk.handle, &desk.view, Choice::Cancel);
     current["ui_look"]["layout"] = target;
     desk.shown["settings"] = current;
     // Core committed, but the link died before either the view or the answer came back.

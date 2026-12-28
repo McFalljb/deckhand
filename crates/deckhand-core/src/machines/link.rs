@@ -25,10 +25,11 @@ use super::{
     resume::{Answer, PeerViolation, ReleasedResult, RequestResume, ResumeBatch, SavedSlot, TerminalOutcome},
 };
 
-/// Heartbeat staleness thresholds (plan §3.6): stale at 3 s, reconnecting at 5 s with viewer, 15 s idle.
+/// Match the transport's stale thresholds: allow three seconds beyond the 15 s idle cadence.
 pub const STALE_AFTER: Duration = Duration::from_secs(3);
 pub const RECONNECT_AFTER: Duration = Duration::from_secs(5);
-pub const IDLE_STALE_AFTER: Duration = Duration::from_secs(15);
+pub const IDLE_STALE_AFTER: Duration = Duration::from_secs(18);
+const WELCOME_LIMIT: Duration = Duration::from_secs(5);
 /// Allow the transport's 30 s idle timeout and its election to finish before retiring a lost monitor.
 const MONITOR_LIMIT: Duration = Duration::from_secs(40);
 
@@ -184,7 +185,9 @@ pub struct LiveLink {
     /// Currently active connection generation (`None` while offline/disconnected).
     active_gen: Option<ConnGen>,
     /// A pending initial dial owns no generation and cannot overlap an active link or its retry timer.
-    pub(super) dial: Option<u64>,
+    pub(super) dial: Option<super::Dial>,
+    /// Fixed at adoption. Transport heartbeats do not constitute a protocol welcome.
+    welcome_by: Option<Moment>,
     /// Some when the transport monitors and races replacements. Only observed progress advances this clock.
     monitor: Option<Moment>,
     /// Highest generation ever issued for this machine (durable across removal + re-pair and restarts).
@@ -221,6 +224,7 @@ impl LiveLink {
             machine,
             active_gen: None,
             dial: None,
+            welcome_by: None,
             monitor: None,
             last_gen,
             state: MachineState::Offline,
@@ -279,6 +283,7 @@ impl LiveLink {
         self.last_gen = new_gen.0;
         self.active_gen = Some(new_gen);
         self.dial = None;
+        self.welcome_by = Some(now.after(WELCOME_LIMIT));
         self.monitor = None;
         self.viewer_attached = true;
         self.state = MachineState::Connecting;
@@ -314,6 +319,10 @@ impl LiveLink {
         if !self.is_current(conn_gen) {
             return Ok(LinkEffects { ignored: true, ..LinkEffects::default() });
         }
+        if self.welcome_by.is_some_and(|at| now >= at) {
+            self.on_disconnect(conn_gen, MachineState::Offline, None, None, now, wall, enabled);
+            return Ok(LinkEffects { ignored: true, disconnected: Some((conn_gen, MachineState::Offline)), ..LinkEffects::default() });
+        }
         self.last_heard = Some(now);
         let mut effects = LinkEffects::default();
 
@@ -329,6 +338,7 @@ impl LiveLink {
                 cleaned_core.os = os;
                 cleaned_core.arch = arch;
                 self.remote_core = Some(cleaned_core.clone());
+                self.welcome_by = None;
                 self.state = MachineState::Online;
                 self.since = Some(wall);
                 self.problem = None;
@@ -403,6 +413,7 @@ impl LiveLink {
             return false;
         }
         self.active_gen = None;
+        self.welcome_by = None;
         self.monitor = None;
         self.resume.on_disconnect(conn_gen);
         self.gate.on_disconnect();
@@ -488,14 +499,18 @@ impl LiveLink {
         let full_retry = if online { self.gate.full_retry_at() } else { None };
         let outcome_poll = if online { self.resume.next_poll_deadline() } else { None };
         let heartbeat = self.heartbeat_deadline();
-        [retry, full_retry, outcome_poll, heartbeat].into_iter().flatten().min()
+        [self.dial.map(|d| d.until), self.welcome_by, retry, full_retry, outcome_poll, heartbeat].into_iter().flatten().min()
     }
 
     /// Advances any due timers at `now` / `wall` and returns concrete effects for the domain to emit.
     pub fn on_due(&mut self, now: Moment, wall: Wall, enabled: bool) -> DueOutcome {
         let mut out = DueOutcome::default();
+        if self.dial.is_some_and(|d| now >= d.until) {
+            self.dial_failed(now, wall);
+            return out;
+        }
         if let Some(active) = self.active_gen
-            && self.monitor.is_some_and(|last| now.since(last) >= MONITOR_LIMIT)
+            && (self.welcome_by.is_some_and(|at| now >= at) || self.monitor.is_some_and(|last| now.since(last) >= MONITOR_LIMIT))
         {
             self.on_disconnect(active, MachineState::Offline, None, None, now, wall, enabled);
             out.disconnected = Some((active, MachineState::Offline));
@@ -515,10 +530,11 @@ impl LiveLink {
             if let Some(last) = self.monitor.or(self.last_heard) {
                 let elapsed = now.since(last);
                 if self.monitor.is_none() && self.viewer_attached && elapsed >= RECONNECT_AFTER {
-                    self.on_disconnect(active, MachineState::Reconnecting, None, None, now, wall, false);
+                    let state = if enabled { MachineState::Reconnecting } else { MachineState::Offline };
+                    self.on_disconnect(active, state, None, None, now, wall, false);
                     out.subscribe_whole = None;
                     out.send = None;
-                    out.disconnected = Some((active, MachineState::Reconnecting));
+                    out.disconnected = Some((active, state));
                     out.should_reconnect = enabled;
                 } else if elapsed >= self.stale_after() && self.state == MachineState::Online {
                     self.state = MachineState::Stale;
@@ -543,6 +559,7 @@ impl LiveLink {
     /// Checks all invariants on this live link.
     pub fn check(&self) {
         assert!(self.dial.is_none() || (self.state == MachineState::Reconnecting && self.active_gen.is_none() && self.retry_at.is_none()));
+        assert_eq!(self.welcome_by.is_some(), self.active_gen.is_some() && self.state == MachineState::Connecting);
         assert!(self.monitor.is_none() || self.active_gen.is_some());
         if let Some(active) = self.active_gen {
             assert!(active.0 >= 1, "active ConnGen must be >= 1");

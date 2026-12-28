@@ -26,19 +26,20 @@ mod resume;
 mod shown;
 mod terminals;
 
-use std::{collections::BTreeSet, net::SocketAddr};
+use std::{collections::BTreeSet, net::SocketAddr, time::Duration};
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     caller::Caller,
     command::{
-        Command,
+        Command, CommandName,
         desk::{CountReply, Done, MachineConnect, MachinePair, MachineRemove, MachineRename, MachineRepair, MachineReply, MachineSetEnabled, MachineSetReachable, SessionMarkAllRead},
     },
-    error::{ErrorCode, Refusal},
+    error::{ErrorCode, Liftable, Refusal},
     hello::Hello,
     id::{AgentId, AskId, ClientId, ConversationId, MachineId, RequestId},
     message::{ClientMessage, CoreMessage},
+    policy::{Lift, SettingRef, SwitchSetting},
     text::{Line, Text},
     view::{MachineState, ViewRev, Views},
 };
@@ -235,34 +236,17 @@ impl Domain for Machines {
     }
 
     fn next(model: &Model, _: Now) -> Option<Moment> {
-        let state = &model[Machines];
-        let enabled = state.is_enabled();
-        state
-            .links
-            .iter()
-            .filter_map(|(id, link)| {
-                let rec = state.records.get(id)?;
-                link.next_deadline(enabled && rec.enabled)
-            })
-            .min()
+        model[Machines].links.iter().filter_map(|(id, link)| link.next_deadline(link.retry_at.is_some() && outbound_peer(model, *id).is_some())).min()
     }
 
     fn due(cx: &mut Cx<'_>) {
         let now = cx.now();
-        let enabled = cx.model[Machines].is_enabled();
         // Only touch links whose deadline is actually due so unrelated timer passes never clone mirrors.
-        let due_ids: Vec<(MachineId, bool)> = cx.model[Machines]
-            .links
-            .iter()
-            .filter_map(|(id, link)| {
-                let rec_enabled = cx.model[Machines].records.get(id).is_some_and(|r| r.enabled);
-                let eff_enabled = enabled && rec_enabled;
-                link.next_deadline(eff_enabled).filter(|&at| now.mono >= at).map(|_| (*id, eff_enabled))
-            })
-            .collect();
-        for (id, eff_enabled) in due_ids {
+        let due_ids: Vec<_> = cx.model[Machines].links.iter().filter_map(|(id, link)| link.next_deadline(true).filter(|&at| now.mono >= at).map(|_| *id)).collect();
+        for id in due_ids {
+            let can_dial = outbound_peer(cx.model, id).is_some();
             let outcome = match cx.model[Machines].links.change(&id) {
-                Some(link) => link.on_due(now.mono, now.wall, eff_enabled),
+                Some(link) => link.on_due(now.mono, now.wall, can_dial),
                 None => continue,
             };
             if let Some((old_gen, next_state)) = outcome.disconnected {
@@ -308,6 +292,9 @@ impl Domain for Machines {
         for (id, link) in state.links.iter() {
             assert_eq!(link.machine, *id, "live link machine id mismatch");
             assert!(state.records.get(id).is_some(), "live link exists for removed/unpaired machine {id}");
+            if link.dial.is_some() || link.retry_at.is_some() || state.pending_effects.get(id).is_some_and(|batch| batch.reconnect_due) {
+                assert!(outbound_peer(model, *id).is_some(), "cannot dial an ineligible peer");
+            }
             link.check();
         }
     }
@@ -321,15 +308,27 @@ fn not_paired() -> Refusal {
     Refusal::new(ErrorCode::NotAccepting, "This machine isn't paired with that one.")
 }
 
+/// Only the native user can turn the global switch back on.
+fn machines_off(cx: &Cx<'_>) -> Refusal {
+    if !matches!(cx.caller, Caller::UserHere {}) {
+        return Refusal::new(ErrorCode::NotAccepting, "Machines are turned off.");
+    }
+    let lift = Lift { setting: SettingRef::Switch(SwitchSetting { command: CommandName::MachineSetEnabled }), also: vec![], capability: None };
+    Refusal::liftable(Liftable::SwitchedOff, "Turn on Machines in Settings first.", lift)
+}
+
 /// Whether this machine accepts an incoming connection from `machine` (the edge has pinned its key).
 pub fn lets_in(model: &Model, machine: MachineId) -> Result<(), Refusal> {
     let state = &model[Machines];
+    if !state.is_enabled() {
+        return Err(Refusal::new(ErrorCode::NotAccepting, "Machines are turned off."));
+    }
     if let Some(record) = state.records.get(&machine) {
         if !state.is_reachable() {
             return Err(Refusal::new(ErrorCode::NotAccepting, "This machine doesn't allow other machines to connect."));
         }
         if !record.enabled {
-            return Err(Refusal::new(ErrorCode::SwitchedOff, "Connections from this machine are turned off."));
+            return Err(Refusal::new(ErrorCode::NotAccepting, "Connections from this machine are turned off."));
         }
         return Ok(());
     }
@@ -501,6 +500,7 @@ pub fn set_machine_enabled(cx: &mut Cx<'_>, machine: MachineId, enabled: bool) -
     rec.enabled = enabled;
     if !enabled {
         bump_peer_revoke(cx, key);
+        end_incoming(cx, Some(machine), "Connections from this machine are turned off.");
         let wall = cx.now().wall;
         cx.model[Machines].pending_effects.remove(&machine);
         let old = cx.model[Machines].links.change(&machine).and_then(|link| link.stop_for_disabled(wall));
@@ -520,7 +520,7 @@ pub fn begin_pair_with_identity(cx: &mut Cx<'_>, peer: MachineId, peer_key: Publ
     let local_key = cx.model[Machines].local_key.get(&()).copied();
     pairing::check_not_self(self_id, local_key, peer, peer_key)?;
     if !cx.model[Machines].is_enabled() {
-        return Err(Refusal::new(ErrorCode::SwitchedOff, "Turn on Machines in Settings first."));
+        return Err(machines_off(cx));
     }
     let clean = validate_name(name)?;
     let key = PairKey { local: self_id, peer };
@@ -715,10 +715,7 @@ pub fn commit_pair_local(cx: &mut Cx<'_>, handle: &PairHandle, commit: PairCommi
         cx.model[Machines].ssh.remove(&handle.key.peer);
     }
     cx.model[Machines].pending.remove(&handle.key);
-    cx.model[Machines].records.insert(commit.responder_machine, record);
-    let _ = ensure_link(cx, commit.responder_machine);
-    sync_journal(cx, commit.responder_machine);
-    tell_news(cx, News::Paired(commit.responder_machine));
+    publish_pair(cx, record);
     Ok(commit.responder_machine)
 }
 
@@ -774,11 +771,29 @@ pub fn commit_pair_remote(cx: &mut Cx<'_>, handle: &PairHandle, expected_removal
         update: existing.and_then(|r| r.update.clone()),
     };
     cx.model[Machines].pending.remove(&handle.key);
+    publish_pair(cx, record);
+    Ok(peer)
+}
+
+/// Both commits pin the same identity on repair. Addresses belong to the race, not the
+/// authenticated connection. A pending retry reads the new candidates when its timer fires.
+fn publish_pair(cx: &mut Cx<'_>, record: Record) {
+    let peer = record.machine;
+    let changed = record_of(cx.model, peer).is_some_and(|old| old.addresses != record.addresses);
     cx.model[Machines].records.insert(peer, record);
-    let _ = ensure_link(cx, peer);
+    let can_dial = outbound_peer(cx.model, peer).is_some();
+    let wall = cx.now().wall;
+    let link = ensure_link(cx, peer);
+    if changed && link.current_gen().is_none() {
+        if !can_dial && (link.retry_at.is_some() || link.state == MachineState::Reconnecting) {
+            link.stop_for_disabled(wall);
+            cx.model[Machines].pending_effects.remove(&peer);
+        } else if link.dial.take().is_some() {
+            queue_reconnect(cx, peer);
+        }
+    }
     sync_journal(cx, peer);
     tell_news(cx, News::Paired(peer));
-    Ok(peer)
 }
 
 /// Cancels a pending pairing exchange ONLY if its attempt token still matches `handle.attempt`,
@@ -842,11 +857,13 @@ pub fn seed_reconnects(cx: &mut Cx<'_>) {
 pub struct Dial {
     machine: MachineId,
     number: u64,
+    until: Moment,
 }
 
-/// Claim a drained Reconnect in the writer unit that hands it to the driver.
+/// Claim a drained Reconnect. The initial race gets 15 seconds in total, not per candidate.
 pub fn begin_dial(cx: &mut Cx<'_>, machine: MachineId) -> Option<Dial> {
     outbound_peer(cx.model, machine)?;
+    let until = cx.now().mono.after(Duration::from_secs(15));
     let state = &mut cx.model[Machines];
     let link = state.links.get(&machine)?;
     if link.state != MachineState::Reconnecting || link.dial.is_some() || link.retry_at.is_some() || state.pending_effects.get(&machine).is_some_and(|batch| batch.reconnect_due) {
@@ -854,13 +871,14 @@ pub fn begin_dial(cx: &mut Cx<'_>, machine: MachineId) -> Option<Dial> {
     }
     let number = state.last_dial.get(&()).copied().unwrap_or(0).checked_add(1).expect("dial number overflow");
     state.last_dial.insert((), number);
-    state.links.change(&machine).expect("paired").dial = Some(number);
-    Some(Dial { machine, number })
+    let dial = Dial { machine, number, until };
+    state.links.change(&machine).expect("paired").dial = Some(dial);
+    Some(dial)
 }
 
 /// Check ownership before offering a candidate or committing the winner.
 pub fn dial_current(model: &Model, dial: Dial) -> bool {
-    model[Machines].links.get(&dial.machine).is_some_and(|link| link.dial == Some(dial.number)) && outbound_peer(model, dial.machine).is_some()
+    model[Machines].links.get(&dial.machine).is_some_and(|link| link.dial == Some(dial)) && outbound_peer(model, dial.machine).is_some()
 }
 
 /// A lost race has no ConnGen to close and no requests to mark uncertain.
@@ -875,7 +893,7 @@ pub fn on_dial_failed(cx: &mut Cx<'_>, dial: Dial) -> bool {
 
 /// Adopt only after the entire race succeeds. Send the hello only after this unit commits.
 pub fn adopt_dial(cx: &mut Cx<'_>, dial: Dial) -> Result<(ConnGen, Hello), Refusal> {
-    if !dial_current(cx.model, dial) {
+    if cx.now().mono >= dial.until || !dial_current(cx.model, dial) {
         return Err(Refusal::new(ErrorCode::Stale, "This connection attempt is no longer current."));
     }
     adopt_connection(cx, dial.machine)
@@ -894,13 +912,13 @@ pub fn on_link_health(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, vi
 /// Atomically adopts a new outbound connection to `machine`, bumping durable `ConnGen` in one unit.
 pub fn adopt_connection(cx: &mut Cx<'_>, machine: MachineId) -> Result<(ConnGen, Hello), Refusal> {
     if !cx.model[Machines].is_enabled() {
-        return Err(Refusal::new(ErrorCode::SwitchedOff, "Machines are turned off in Settings."));
+        return Err(machines_off(cx));
     }
     let Some(rec) = cx.model[Machines].records.get(&machine) else {
         return Err(no_such_machine(machine));
     };
     if !rec.enabled {
-        return Err(Refusal::new(ErrorCode::SwitchedOff, "This machine is disabled."));
+        return Err(Refusal::new(ErrorCode::NotAccepting, "This machine is disabled."));
     }
     if matches!(cx.model[Machines].ssh.get(&machine), Some(SshStatus::Stopped(MachineState::Offline, _))) {
         cx.model[Machines].ssh.remove(&machine);
@@ -960,7 +978,7 @@ pub fn on_core_message(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, m
         return Err(PeerViolation(Refusal::new(ErrorCode::BadMessage, "That request has not left this machine.")));
     }
     let now = cx.now();
-    let enabled = cx.model[Machines].is_enabled() && cx.model[Machines].records.get(&machine).is_some_and(|r| r.enabled);
+    let enabled = outbound_peer(cx.model, machine).is_some();
     let mut effects = cx.model[Machines].links.change(&machine).expect("checked").on_core_message(conn_gen, msg, encoded_bytes, now.mono, now.wall, enabled)?;
     if effects.core_info.is_some() {
         let updates = envelope::updates(cx.model, machine);
@@ -1017,7 +1035,7 @@ pub fn on_disconnect(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, nex
         return false;
     }
     let now = cx.now();
-    let enabled = cx.model[Machines].is_enabled() && cx.model[Machines].records.get(&machine).is_some_and(|r| r.enabled);
+    let enabled = outbound_peer(cx.model, machine).is_some();
     let applied = cx.model[Machines].links.change(&machine).expect("checked").on_disconnect(conn_gen, next_state, problem, said, now.mono, now.wall, enabled);
     if applied {
         publish_disconnect(cx, machine, conn_gen, next_state);
@@ -1176,7 +1194,10 @@ impl Handle<Machines> for MachineRepair {
             return Ok(Done {}.into());
         }
         if !is_enabled(cx.model) {
-            return Err(Refusal::new(ErrorCode::SwitchedOff, "Turn on Machines in Settings first."));
+            return Err(machines_off(cx));
+        }
+        if record_of(cx.model, peer).is_some_and(|rec| !rec.enabled) {
+            return Err(Refusal::new(ErrorCode::NotAccepting, "This machine is disabled."));
         }
         if matches!(cx.model[Machines].ssh.get(&peer), Some(SshStatus::Queued | SshStatus::Running(_))) {
             return Err(Refusal::new(ErrorCode::AlreadyExists, "Pairing or repair is already under way."));
@@ -1187,7 +1208,7 @@ impl Handle<Machines> for MachineRepair {
             cx.model[Machines].pending.insert(key, pair);
         } else {
             let record = record_of(cx.model, peer).cloned().ok_or_else(|| no_such_machine(peer))?;
-            if !record.enabled || record.how.target().is_none() || cx.model[Machines].pending.find(&key).is_some() {
+            if record.how.target().is_none() || cx.model[Machines].pending.find(&key).is_some() {
                 return Err(Refusal::new(ErrorCode::BadArguments, "This machine cannot be repaired over SSH."));
             }
             begin_pair_with_identity(cx, peer, record.public_key, record.name.as_str(), record.how, &record.addresses)?;
@@ -1207,6 +1228,7 @@ impl Handle<Machines> for MachineSetEnabled {
         }
         if !self.on {
             bump_global_revoke(cx);
+            end_incoming(cx, None, "Machines are turned off in Settings.");
             cx.model[Machines].ssh.remove_each(|_, _| true);
             cx.model[Machines].pending.remove_each(|_, pending| pending.side == PairSide::Responder);
         }
@@ -1254,11 +1276,7 @@ impl Handle<Machines> for MachineSetReachable {
             bump_global_revoke(cx);
             // A re-enable must not revive an unconfirmed incoming offer.
             cx.model[Machines].pending.remove_each(|_, pending| pending.side == PairSide::Responder);
-            // Close any active incoming machine links right away.
-            let incoming: Vec<_> = cx.model.engine.links().filter_map(|(id, link)| matches!(link.caller, Some(Caller::UserElsewhere { .. })).then_some(*id)).collect();
-            for link in incoming {
-                cx.end_link(link, Refusal::new(ErrorCode::NotAccepting, "This machine no longer allows other machines to connect."));
-            }
+            end_incoming(cx, None, "This machine no longer allows other machines to connect.");
         }
         tell_news(cx, News::SettingsChanged { enabled: settings.enabled, reachable: settings.reachable });
         Ok(Done {}.into())
@@ -1268,7 +1286,7 @@ impl Handle<Machines> for MachineSetReachable {
 impl Handle<Machines> for MachinePair {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<MachineReply> {
         if !cx.model[Machines].is_enabled() {
-            return Err(Refusal::new(ErrorCode::SwitchedOff, "Turn on Machines in Settings first."));
+            return Err(machines_off(cx));
         }
         let cleaned_target = clean_target(self.target.as_str());
         let target = validate_target(&cleaned_target)?;
@@ -1389,11 +1407,7 @@ impl Handle<Machines> for MachineRemove {
         cx.model[Machines].links.remove(&self.machine);
         cx.model[Machines].pending_effects.remove(&self.machine);
 
-        // Close any active incoming links from the removed machine.
-        let incoming: Vec<_> = cx.model.engine.links().filter_map(|(id, link)| matches!(link.caller, Some(Caller::UserElsewhere { machine }) if machine == self.machine).then_some(*id)).collect();
-        for link in incoming {
-            cx.end_link(link, Refusal::new(ErrorCode::NotAccepting, "This machine was removed."));
-        }
+        end_incoming(cx, Some(self.machine), "This machine was removed.");
 
         tell_news(cx, News::Removed(self.machine));
         Ok(Done {}.into())
@@ -1429,13 +1443,13 @@ impl Handle<Machines> for MachineRename {
 impl Handle<Machines> for MachineConnect {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         if !cx.model[Machines].is_enabled() {
-            return Err(Refusal::new(ErrorCode::SwitchedOff, "Turn on Machines in Settings first."));
+            return Err(machines_off(cx));
         }
         let Some(rec) = cx.model[Machines].records.get(&self.machine) else {
             return Err(no_such_machine(self.machine));
         };
         if !rec.enabled {
-            return Err(Refusal::new(ErrorCode::SwitchedOff, "This machine is disabled."));
+            return Err(Refusal::new(ErrorCode::NotAccepting, "This machine is disabled."));
         }
         if outbound_peer(cx.model, self.machine).is_none() {
             return Err(Refusal::new(ErrorCode::MachineOffline, "This machine has no usable address."));
@@ -1452,6 +1466,14 @@ impl Handle<Machines> for MachineConnect {
 impl Handle<Machines> for SessionMarkAllRead {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<CountReply> {
         pass_on::mark_all(cx)
+    }
+}
+
+fn end_incoming(cx: &mut Cx<'_>, peer: Option<MachineId>, reason: &'static str) {
+    let incoming: Vec<_> =
+        cx.model.engine.links().filter_map(|(id, link)| matches!(link.caller, Some(Caller::UserElsewhere { machine }) if peer.is_none_or(|p| p == machine)).then_some(*id)).collect();
+    for link in incoming {
+        cx.end_link(link, Refusal::new(ErrorCode::NotAccepting, reason));
     }
 }
 

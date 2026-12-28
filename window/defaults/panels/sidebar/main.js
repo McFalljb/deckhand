@@ -2,7 +2,7 @@
 // filter, and the other pages below them. Shut it is a rail of icons. The lists are made in model.js, what
 // the menus offer in menus.js, and the dialogs are in dialogs.js.
 
-import { View, div } from "gpui-kit";
+import { Background, View, div } from "gpui-kit";
 import { Area, Badge, BrandMark, Button, CommandPalette, Divider, DropArea, EmptyState, FormModal, Icon, IconButton, InputState, OverlayState, PaletteState, Panel, Row, ScrollArea, SearchInput, SegmentedControl, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
 import { run, setUi, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
@@ -868,13 +868,14 @@ export default class Sidebar extends View {
       .when(s.pinned === true, (row) => row.child(Icon.new("star-fill").size("sm").ink("muted")));
   }
 
-  header(at) {
+  header(at, colors) {
     const { inbox, unread, approvals } = this.numbers.value;
     const agent = at.sessions.agent_name || "Atlas";
     return Stack.new()
       .flex_none()
       .spacing("sm")
       .inset("sm")
+      .bg(Background.linear_gradient(118, colors.primary, colors.surface).opacity(0.13))
       .child(
         Row.new()
           .spacing("xs")
@@ -906,7 +907,7 @@ export default class Sidebar extends View {
    * What else there is, each with its number, and a mark when something there needs the user. The first of
    * them, and Usage, open over the window; the pages open beside this column. The sessions stay listed.
    */
-  nav(at) {
+  nav(at, colors) {
     const { jobs, jobsUnread, mods, modsNeed, running, failed } = this.numbers.value;
     const left = this.leftTab.value;
     const page = (tab) => () => {
@@ -929,7 +930,7 @@ export default class Sidebar extends View {
         .label([label, n > 0 && n, mark && mark[1]].filter(Boolean).join(", "))
         .selected(on)
         .on_click((_, cx) => go(cx))
-        .child(Icon.new(icon).ink(on || fresh ? "accent" : ink))
+        .child(Icon.new(icon).ink(ink))
         .child(Text.new(label).size("sm").weight(on ? "semibold" : "normal").min_w_0().when(!end.length, (text) => text.flex_1()))
         .when(!!mark, (row) => row.child(Icon.new("circle-alert").size("sm").ink(/** @type {any} */ (mark)[0])))
         .when(n > 0, (row) => row.child(fresh ? Badge.new(short(n)).tone("accent") : quiet(short(n)).mono()))
@@ -937,15 +938,16 @@ export default class Sidebar extends View {
     return Stack.new()
       .flex_none()
       .inset("xs")
+      .bg(Background.linear_gradient(80, colors.primary, colors.surface).opacity(0.055))
       .child(Area.new("dock").child(item("dry-dock", "accent", "Dry Docks", docks, () => setUi({ dry_dock_open: true }))))
-      .child(item("folder", "secondary", "Projects", projects, () => run("show_projects")))
-      .child(item("inbox", "secondary", "Chats", chats, () => run("show_chats")))
-      .child(item("server", "secondary", "Machines", machines, () => setUi({ machines_open: true })))
-      .child(item("folder-open", "secondary", "Open in IDE", 0, (cx) => this.openFolder(cx)))
-      .child(item("calendar", "secondary", "All jobs", jobs, page("all_jobs"), { on: left === "all_jobs", fresh: jobsUnread > 0 }))
-      .child(item("palette", "secondary", "Mods", mods, page("mods"), { on: left === "mods", mark: modsNeed > 0 && ["warning", modsNeed === 1 ? "1 needs you" : `${modsNeed} need you`] }))
-      .child(item("network", "secondary", "Services", running, page("services"), { on: left === "services", mark: failed > 0 && ["danger", `${failed} failed`] }))
-      .child(item("chart-pie", "secondary", "Usage", 0, () => run("usage_page")))
+      .child(item("folder", "accent", "Projects", projects, () => run("show_projects")))
+      .child(item("inbox", "link", "Chats", chats, () => run("show_chats")))
+      .child(item("server", "info", "Machines", machines, () => setUi({ machines_open: true })))
+      .child(item("folder-open", "link", "Open in IDE", 0, (cx) => this.openFolder(cx)))
+      .child(item("calendar", "warning", "All jobs", jobs, page("all_jobs"), { on: left === "all_jobs", fresh: jobsUnread > 0 }))
+      .child(item("palette", "info", "Mods", mods, page("mods"), { on: left === "mods", mark: modsNeed > 0 && ["warning", modsNeed === 1 ? "1 needs you" : `${modsNeed} need you`] }))
+      .child(item("network", "success", "Services", running, page("services"), { on: left === "services", mark: failed > 0 && ["danger", `${failed} failed`] }))
+      .child(item("chart-pie", "accent", "Usage", 0, () => run("usage_page")))
       .child(Divider.new())
       .child(item("settings", "muted", "Global settings", 0, () => run("settings"), { end: [quiet("⌘,")] }));
   }
@@ -966,7 +968,7 @@ export default class Sidebar extends View {
       .child(item("plus", "New…", (cx) => this.openMenu(cx, newMenu(this, at)), "accent"))
       .when(!this.noPi.value, (el) => el.child(Area.new("atlas").child(item("bot", inbox > 0 ? `${agent}, ${inbox} for you` : agent, () => run("toggle_agent"), "accent", this.homeOpen.value))))
       .child(item("search", "Search sessions, projects and chats", (cx) => this.openSearch(cx)))
-      .child(item("folder", "Projects", () => run("show_projects")))
+      .child(item("folder", "Projects", () => run("show_projects"), "accent"))
       .child(item("layout-dashboard", needing > 0 ? `Fleet, ${needYou(needing)}` : "Fleet", () => setUi({ fleet_open: true }), needing > 0 ? "warning" : "secondary"))
       .child(Stack.new().flex_1())
       .child(item("bell", bellTip(this.numbers.value), () => run("notifications"), approvals > 0 ? "warning" : unread > 0 ? "accent" : "secondary"))
@@ -974,9 +976,9 @@ export default class Sidebar extends View {
       .child(Stack.new().flex_none().inset("sm")); // keep the last action above the host's override label
   }
 
-  bridge(at) {
+  bridge(at, colors) {
     const tab = this.tab.value === "projects" ? "projects" : "sessions";
-    return [this.header(at), tab === "projects" ? this.projectList(at) : this.sessionList(at), Divider.new(), this.nav(at)];
+    return [this.header(at, colors), tab === "projects" ? this.projectList(at) : this.sessionList(at), Divider.new(), this.nav(at, colors)];
   }
 
   /** Folders of the Finder become projects. Files alone open, as they do anywhere else. */
@@ -985,7 +987,7 @@ export default class Sidebar extends View {
     if (folders.length === 0) for (const path of files) await send({ type: "open_workspace", path });
   }
 
-  render() {
+  render(cx) {
     const found = this.read();
     const at = { ...found, query: "" }; // what is typed is for the search alone
     this.first = null;
@@ -995,7 +997,7 @@ export default class Sidebar extends View {
       .child(
         DropArea.new("sidebar-drop")
           .on_outside((folders, files) => void this.dropped(folders, files))
-          .child(Stack.new().size_full().spacing("none").children(this.open.value ? this.bridge(at) : [this.rail(at)])),
+          .child(Stack.new().size_full().spacing("none").children(this.open.value ? this.bridge(at, cx.theme().colors) : [this.rail(at)])),
       )
       .child(this.searchDialog(found))
       .child(CommandPalette.new(this.menu).on_run((id, cx) => this.choose(id, cx)))

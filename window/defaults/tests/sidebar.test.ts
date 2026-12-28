@@ -6,7 +6,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
+import { Background, all, load } from "./load";
 
 const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 const { applyViewDelta, applyViewFull, createDeckhandStore, store } = lib;
@@ -106,6 +106,7 @@ let toasts: string[] = [];
 let answers: Record<string, any> = {};
 let tasks: Promise<unknown>[] = [];
 const cx: any = {
+  theme: () => ({ colors: { primary: "primary", surface: "surface" } }),
   notify() {},
   stop_propagation() {},
   sleep: async () => {},
@@ -164,7 +165,7 @@ const DECKHAND = {
 };
 
 const [{ default: Sidebar }, { default: DryDocks, ...form }, { default: StatusBar, CORE }, { default: UpdateBar }, model, { newSession, starts }, { startIn }] = await load(
-  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
+  { "gpui-kit": { Background, View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
   "panels/sidebar/main.js", "panels/dry_dock/main.js", "panels/status_bar/main.js", "panels/update_bar/main.js", "panels/sidebar/model.js", "panels/sidebar/menus.js", "panels/sidebar/act.js",
 );
 
@@ -1329,6 +1330,9 @@ describe("the pages at the bottom", () => {
 
   test("are named, each with its number", () => {
     expect(nav()).toEqual(["Dry Docks, 2", "Projects, 3", "Chats, 1", "Machines", "Open in IDE", "All jobs, 3", "Mods, 2", "Services, 2", "Usage", "Global settings"]);
+    const labels = nav();
+    const icons = named("Row").filter((row) => labels.includes(last(row, "label"))).map((row) => all({ drawn: row }).find((one) => one.component === "Icon")!);
+    expect(icons.slice(5, 9).map((icon) => last(icon, "ink"))).toEqual(["warning", "info", "success", "accent"]);
     expect(texts()).toEqual(expect.arrayContaining([...NAV, "⌘,"]));
   });
 

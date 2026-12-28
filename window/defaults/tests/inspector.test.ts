@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
+import { Background, all, load } from "./load";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const REPO = `${ROOT}../../`;
@@ -69,11 +69,11 @@ let watchers: { select: any; equal: any; value: any }[] = [];
 let listeners: { select: any; hear: any; value: any }[] = [];
 let spawned: Promise<void>[] = [];
 const tell = (what: string, result?: () => any) => (...args: any[]) => (told.push({ what, args }), result?.());
-const cx: any = { notify() {}, spawn: (work: any) => void spawned.push(work(cx)), theme: () => ({ colors: { border: "border" } }) };
+const cx: any = { notify() {}, spawn: (work: any) => void spawned.push(work(cx)), theme: () => ({ colors: { border: "border", primary: "primary", surface: "surface" } }) };
 
 const make = (names: string[], of: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => of(name, args) }]));
 const MODULES: Record<string, any> = {
-  "gpui-kit": { View: class {}, div: () => element("div", []) },
+  "gpui-kit": { Background, View: class {}, div: () => element("div", []) },
   "deckhand-ui": { ...make(COMPONENTS, element), ...make(["InputState", "TextAreaState"], input), ...make(["OverlayState"], overlay) },
   deckhand: {
     ...make(["ModSlot"], element),

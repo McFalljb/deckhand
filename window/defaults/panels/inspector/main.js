@@ -2,7 +2,7 @@
 // session.js draws it; this has what is watched, what is folded and open, and the one field that is
 // written in at a time. While it is shut, the work has a slim rail in its place (panels/work/rail.js).
 
-import { View, div } from "gpui-kit";
+import { Background, View, div } from "gpui-kit";
 import { Button, Divider, IconButton, Input, InputState, OverlayState, Panel, Row, ScrollArea, Section, Stack, Text } from "deckhand-ui";
 import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
@@ -148,8 +148,10 @@ export default class Inspector extends View {
   // ---- the panel ----
 
   /** The way to shut it, as high as the header of the session beside it. */
-  header() {
+  header(cx) {
+    const { primary, surface } = cx.theme().colors;
     return Stack.new()
+      .bg(Background.linear_gradient(108, primary, surface).opacity(0.1))
       .flex_none()
       .child(
         Row.new().h(44).inset("sm", "none").spacing("sm")
@@ -162,7 +164,7 @@ export default class Inspector extends View {
   render(cx) {
     if (this.wanted.value) Promise.resolve().then(() => this.wanted.value && this.answerFirst());
     const panel = Panel.new()
-      .child(this.header())
+      .child(this.header(cx))
       .child(ScrollArea.new("inspector-session").child(sessionTab(this, cx)))
       .child(detail(this, cx))
       .child(this.answer.render());

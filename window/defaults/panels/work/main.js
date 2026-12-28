@@ -1,7 +1,7 @@
 // The work area: the session on screen, with its name and actions, a strip of tabs over each of its
 // panes, and in the panes the terminals, editors and pages, which the window draws itself.
 
-import { View, div } from "gpui-kit";
+import { Background, View, div } from "gpui-kit";
 import { Area, Badge, Button, Divider, DropArea, EmptyState, FormModal, HeaderBar, Icon, IconButton, Input, InputState, OverlayState, Row, Stack, Text, Tooltip } from "deckhand-ui";
 import { ModSlot, Surface, command, run, setUi, store, toast, watch } from "deckhand";
 import { pathsToType } from "../../lib/paths.js";
@@ -576,7 +576,7 @@ export default class Work extends View {
       .h_full()
       .max_w(260)
       .overflow_hidden()
-      .when(active && focused, (box) => box.bg(this.colors.surface))
+      .when(active && focused, (box) => box.bg(Background.linear_gradient(0, this.colors.primary, this.colors.surface).opacity(0.16)))
       .when(active, (box) => box.child(div().absolute().bottom_0().left_0().right_0().h(UNDERLINE).child(focused ? Divider.new().accent() : div().size_full().bg(this.colors.border))));
   }
 

@@ -1017,6 +1017,7 @@ shows none). On a phone, **Bridge** opens the actions above the vertical list.
 selected project when available. Opening a session restores your Inspector layout. Use **New…**
 for other ways to start.
 
+The focused tab has a tinted background and an underline in your theme’s accent color.
 Long tab titles shorten before the status marks and close button. Hover over a tab for details.
 In the tab strip, a bell means unread output, not necessarily a finished turn. A question mark
 means an open question; an hourglass marks a wait. The active tab has an underline, while the

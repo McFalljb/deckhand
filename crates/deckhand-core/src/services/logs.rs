@@ -96,27 +96,21 @@ impl Work for Logs {
             let (id, len) = (is.id, is.size);
             // Neither the name nor ctime survives rotation. The first line also catches a cut and
             // regrowth with a different start, without invalidating a cursor on every append.
-            let mut run = format!("{:x}-{:x}-{:x}", id.dev, id.ino, id.born);
-            // A reader that saw the file before even its first line had an end keeps the same id.
-            if self.request.after.as_ref().is_none_or(|p| p.run != run) {
-                let head = files.part(age, 0, len.min(128) as usize)?;
-                let line = head.iter().position(|&b| b == b'\n').map_or(head.len(), |n| n + 1);
-                if line == 128 || head.contains(&b'\n') {
-                    run = format!("{run}-{}", Sha256(sha2::Sha256::digest(&head[..line]).into()));
-                }
-            }
-            sections.push(Section { age, start: size, len, run });
+            let bare = format!("{:x}-{:x}-{:x}", id.dev, id.ino, id.born);
+            let head = files.part(age, 0, len.min(128) as usize)?;
+            let line = head.iter().position(|&b| b == b'\n').map(|n| n + 1).or_else(|| (head.len() == 128).then_some(128));
+            let run = match line {
+                Some(n) => format!("{bare}-{}", Sha256(sha2::Sha256::digest(&head[..n]).into())),
+                None => bare.clone(),
+            };
+            sections.push(Section { age, start: size, len, bare, run });
             size += len;
         }
         if sections.is_empty() {
             return Ok(empty(&self.request));
         }
-        if sections.windows(2).any(|pair| pair[0].age != pair[1].age + 1) {
-            return Err(changed()); // Never splice a line across a missing file.
-        }
-        let mut snapshot = Snapshot { files, sections, size };
-        let reply = window(&mut snapshot, self.request)?;
-        let age = snapshot.sections.iter().find(|s| s.run == reply.from.run).map_or(0, |s| s.age);
+        let reply = read(&mut *files, &mut sections, &self.request)?;
+        let age = sections.iter().find(|s| s.run == reply.from.run).map_or(0, |s| s.age);
         Ok((reply, age))
     }
 }
@@ -131,19 +125,31 @@ fn changed() -> Refusal {
     Refusal::new(ErrorCode::Stale, "The service log changed while it was being read. Try again.")
 }
 
-// Arithmetic inside one snapshot uses a single byte range. Only file-local offsets leave it.
+// Each contiguous segment has its own byte range. Only file-local offsets leave it.
 struct Section {
     age: usize,
     start: u64,
     len: u64,
+    bare: String,
     run: String,
 }
-struct Snapshot<'a> {
-    files: Box<dyn OpenLogs + 'a>,
-    sections: Vec<Section>,
-    size: u64,
+impl Section {
+    fn accepts(&self, p: &StreamPlace) -> bool {
+        // Only a reader still at the start may upgrade the identity it saw before the first line.
+        if p.run == self.bare { p.offset.get() == 0 } else { p.run == self.run && p.offset.get() <= self.len }
+    }
 }
-impl Snapshot<'_> {
+struct Snapshot<'a> {
+    files: &'a mut dyn OpenLogs,
+    sections: &'a [Section],
+    size: u64,
+    uncertain: bool,
+}
+impl<'a> Snapshot<'a> {
+    fn new(files: &'a mut dyn OpenLogs, sections: &'a [Section], uncertain: bool) -> Self {
+        let last = sections.last().expect("a nonempty segment");
+        Self { files, sections, size: last.start + last.len, uncertain }
+    }
     fn section(&self, at: u64) -> &Section {
         self.sections.iter().rev().find(|s| s.start <= at).expect("the first section starts at zero")
     }
@@ -153,15 +159,15 @@ impl Snapshot<'_> {
         StreamPlace { run: section.run.clone(), offset: Count::new(at - section.start).expect("within one file") }
     }
     fn offset(&self, p: &StreamPlace) -> Option<u64> {
-        let s = self.sections.iter().find(|s| p.run == s.run)?;
-        (p.offset.get() <= s.len).then(|| s.start + p.offset.get())
+        let s = self.sections.iter().find(|s| s.accepts(p))?;
+        Some(s.start + p.offset.get())
     }
 }
 
 fn part(file: &mut Snapshot<'_>, from: u64, end: u64) -> Result<Vec<u8>, Refusal> {
     assert!(from <= end && end <= file.size && end - from <= PAGE);
     let mut bytes = Vec::with_capacity((end - from) as usize);
-    for s in &file.sections {
+    for s in file.sections {
         let low = from.max(s.start);
         let high = end.min(s.start + s.len);
         if low < high {
@@ -198,14 +204,51 @@ fn line_start(file: &mut Snapshot<'_>, mut end: u64) -> Result<u64, Refusal> {
     Ok(0)
 }
 
-fn window(file: &mut Snapshot<'_>, request: ServiceLogs) -> Result<ServiceLogsReply, Refusal> {
+// A stopped writer can leave .1 renamed to .2 but current still in place. We know the order,
+// not whether those bytes are adjacent. Never join a line or normalize an EOF across that cut.
+fn read(files: &mut dyn OpenLogs, sections: &mut [Section], request: &ServiceLogs) -> Result<ServiceLogsReply, Refusal> {
+    if let [old, current] = sections
+        && (old.age, current.age) == (2, 0)
+    {
+        current.start = 0;
+        let mut previous = Snapshot::new(files, std::slice::from_ref(old), true);
+        let older = request.after.as_ref().map_or(request.log == Some(LogStream::Previous), |p| !current.accepts(p));
+        let page = if older { Some(window(&mut previous, request)?) } else { None };
+        let mut latest = Snapshot::new(files, std::slice::from_ref(current), true);
+        if let Some(mut page) = page
+            && (page.after.is_some() || !page.text.is_empty() || request.after.is_none())
+        {
+            if page.after.is_none() && more(&mut latest, 0, true)? {
+                page.after = Some(page.next.clone());
+            }
+            return Ok(page);
+        }
+        let mut page = window(&mut latest, request)?;
+        if page.next.run.is_empty() {
+            // No known line start yet. A blank cursor would replay the older segment on the next poll.
+            page.next = StreamPlace { run: old.run.clone(), offset: Count::new(old.len).unwrap() };
+        }
+        return Ok(page);
+    }
+    // The first step of the same seal can leave two full files after .2 was removed.
+    let uncertain = sections[0].age == 2 || matches!(sections, [Section { age: 1, len: TURN, .. }, Section { age: 0, len: TURN, .. }]);
+    window(&mut Snapshot::new(files, sections, uncertain), request)
+}
+
+fn more(file: &mut Snapshot<'_>, from: u64, torn: bool) -> Result<bool, Refusal> {
+    let Some(next) = newline(file, from, file.size)? else { return Ok(false) };
+    Ok(!torn || newline(file, next, file.size)?.is_some())
+}
+
+fn window(file: &mut Snapshot<'_>, request: &ServiceLogs) -> Result<ServiceLogsReply, Refusal> {
     let size = file.size;
     let limit = match request.max_bytes.unwrap_or(0) {
         0 => 64 * 1024,
         n => PAGE.min(u64::from(n)),
     };
     let previous = request.after.is_none() && request.log == Some(LogStream::Previous);
-    let end = if previous { file.sections.iter().find(|s| s.age == 1).map_or(0, |s| s.start + s.len) } else { size };
+    let selected = file.sections.iter().rev().find(|s| !previous || s.age != 0);
+    let end = selected.map_or(0, |s| s.start + s.len);
     let known = request.after.as_ref().and_then(|p| file.offset(p));
     let mut gap = false;
     let mut start = match &request.after {
@@ -215,15 +258,14 @@ fn window(file: &mut Snapshot<'_>, request: ServiceLogs) -> Result<ServiceLogsRe
             0
         }),
         None => {
-            let first = file.sections.iter().find(|s| s.age == usize::from(previous)).map_or(0, |s| s.start);
+            let first = selected.map_or(0, |s| s.start);
             let tail = end.saturating_sub(limit);
             // A line can start before a rotation, even in the middle of a UTF-8 character.
             if first > tail { line_start(file, first)?.max(tail) } else { tail }
         }
     };
-    // With no predecessor for .2 we cannot prove its first fragment starts a line. Only a
-    // retained cursor at that boundary proves it. Never issue such a cursor for a torn prefix.
-    let unknown_start = file.sections[0].age == 2 && known != Some(0);
+    // Only a retained cursor proves an uncertain boundary starts a line.
+    let unknown_start = file.uncertain && known != Some(0);
     let waiting = |file: &mut Snapshot<'_>, at, gap| {
         let from = file.place(at);
         let mut next = from.clone();
@@ -231,7 +273,7 @@ fn window(file: &mut Snapshot<'_>, request: ServiceLogs) -> Result<ServiceLogsRe
         if torn {
             next.run.clear();
         }
-        let after = newline(file, end, size)?.map(|_| next.clone());
+        let after = more(file, end, torn)?.then(|| next.clone());
         let bytes = Count::new(file.section(at).len).unwrap();
         Ok(ServiceLogsReply { text: String::new(), from, next, gap: gap || torn, bytes, after, path: None })
     };

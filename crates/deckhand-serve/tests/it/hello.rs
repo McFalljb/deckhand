@@ -64,6 +64,7 @@ use serde_json::{Value, json};
 
 /// What is still to come after this never comes. No test waits for less, or measures who is faster.
 const SOON: Duration = Duration::from_secs(50);
+const LAST_WORDS: Duration = Duration::from_millis(500);
 
 // ---- a core
 
@@ -206,7 +207,7 @@ struct Home {
     /// How long its core needs for its store.
     starts_in: Duration,
     /// How long its core gave to what was in the middle of something, at its end.
-    lasts: Arc<Mutex<Vec<Duration>>>,
+    lasts: Arc<Mutex<Vec<(Instant, Duration)>>>,
     /// How its core finds a session holder, if there is one.
     holder: Option<Looks>,
 }
@@ -266,7 +267,7 @@ impl Home {
     fn lives(&self, begun: impl FnOnce(&Links), is_over: Box<dyn Fn() -> bool>) -> Result<End, String> {
         let Some(lock) = the_lock(&self.data, Duration::from_millis(200))? else { return Ok(End::ThereIsOne) };
         serve(&self.run, lock, |links| {
-            links.set_last_words(Duration::from_millis(500));
+            links.set_last_words(LAST_WORDS);
             begun(links);
             thread::sleep(self.starts_in);
             let text = |text: &str| Line::new(text).unwrap();
@@ -308,7 +309,7 @@ impl Home {
                 }),
                 around: Around { now: mono, ended, is_told_to_end: is_over, gives_way: None, holder, machines: None, edge: None },
                 last: Box::new(move |within| {
-                    lasts.lock().unwrap().push(within);
+                    lasts.lock().unwrap().push((Instant::now(), within));
                     true
                 }),
             })
@@ -1366,7 +1367,7 @@ fn a_core_ends_in_time_for_the_next_one() {
     let core = home.core();
     assert_eq!(core.ends(), Ok(End::Over));
     let lasts = std::mem::take(&mut *home.lasts.lock().unwrap());
-    assert!(lasts.len() == 2 && lasts[0].is_zero() && !lasts[1].is_zero(), "nothing begins any more, and then there is time: {lasts:?}");
+    assert!(lasts.len() == 2 && lasts[0].1.is_zero() && !lasts[1].1.is_zero(), "nothing begins any more, and then there is time: {lasts:?}");
 
     let core = home.core();
     let (here, there) = sock::pair().unwrap();
@@ -1380,8 +1381,15 @@ fn a_core_ends_in_time_for_the_next_one() {
     let mut other = Client::at(&home, true);
     other.hello(program(&token)).unwrap();
     (0..4000).for_each(|n| other.is_there(n));
+    let told = Instant::now();
     assert_eq!(core.ends(), Ok(End::Over));
-    assert_eq!(*home.lasts.lock().unwrap(), [Duration::ZERO; 2], "whoever doesn't read has taken all of it");
+    let lasts = home.lasts.lock().unwrap();
+    let &[(first, stop), (last, left)] = lasts.as_slice() else { panic!("expected two shutdown calls: {lasts:?}") };
+    assert!(stop.is_zero());
+    // Links start their last words before the workers are stopped, while screens are being kept.
+    // Only that head start can be left over, never a fresh worker budget after the link wait.
+    assert!(last.duration_since(told) >= LAST_WORDS, "the silent link didn't get its time: {lasts:?}");
+    assert!(left < LAST_WORDS && left <= first.duration_since(told), "the two waits didn't share their time: {lasts:?}");
 }
 
 /// Another one begins in the same runtime folder just when this one ends. Whose the names there are by then, nobody can say.

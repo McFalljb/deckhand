@@ -285,6 +285,8 @@ key escape
 eventually
 assert_no_node overlay-0/*
 key k cmd
+eventually
+assert_focused overlay-0/*
 type new chat
 eventually
 assert_node palette-results/new_chat New chat|Outside your projects

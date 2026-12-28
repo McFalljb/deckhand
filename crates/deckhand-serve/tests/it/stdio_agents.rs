@@ -150,6 +150,7 @@ fn run(root: &Path, mode: &str, agy: bool) {
         arch: Line::cleaned("test"),
         version: None,
         installed: None,
+        integrations: None,
         failed_version: None,
         is_tried: false,
         gives_way: false,

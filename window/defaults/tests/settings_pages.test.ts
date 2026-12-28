@@ -367,6 +367,6 @@ describe("the pages of these", () => {
         await escape();
       }
     }
-    expect([...types].sort()).toEqual(["agent.reload", "agent.restart", "app.open", "browser.open", "file.reveal_outside", "folder.set", "project.rescan", "set_editor", "setting.set", "setup.open", "setup.refresh_shell_env", "update.check", "update.download", "update.later", "update.set_check", "update.skip", "view.layout", "workspace.open"]);
+    expect([...types].sort()).toEqual(["agent.reload", "agent.restart", "app.open", "browser.open", "choose_ui", "file.reveal_outside", "folder.set", "project.rescan", "set_editor", "setting.set", "setup.open", "setup.refresh_shell_env", "update.check", "update.download", "update.later", "update.set_check", "update.skip", "view.layout", "workspace.open"]);
   });
 });

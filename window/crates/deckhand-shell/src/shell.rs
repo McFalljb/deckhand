@@ -460,9 +460,9 @@ impl Shell {
 
     /// The look the settings name, in the appearance they or the system ask for and the user's sizes.
     fn follow_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = self.views().settings.as_ref();
+        let Some(settings) = &self.views().settings else { return };
         let (mut name, mut wanted, mut sizes, mut still) = (deckhand_kit::DEFAULT_THEME, Appearance::System, (TextSize::default(), 0.), false);
-        for setting in settings.into_iter().flat_map(|s| &s.settings.0) {
+        for setting in &settings.settings.0 {
             match setting {
                 Setting::Theme(theme) if !self.recovering => name = theme.as_str(),
                 Setting::Appearance(appearance) => wanted = *appearance,

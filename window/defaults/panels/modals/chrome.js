@@ -7,7 +7,7 @@ import { Badge, Button, Divider, EmptyState, FormModal, HeaderBar, Icon, IconBut
 /** How wide each kind is: Settings, one with a list on its left, one with numbers in it, one list, and one thing to write. */
 export const WIDTHS = { settings: 1120, split: 960, report: 860, feed: 760, note: 560 };
 /** The list on the left: how wide it is, and how far it can be dragged. */
-export const RAIL = /** @type {const} */ ([264, 240, 340]);
+export const RAIL = /** @type {const} */ ([224, 192, 340]);
 /** As wide as a card of settings gets (`SettingsGroup`). */
 const COLUMN = 820;
 
@@ -28,9 +28,11 @@ export const header = ({ id, icon, title, about = "", count = 0, close }, ...act
       .inset("lg", "md")
       .spacing("sm")
       .child(Icon.new(icon).ink("accent"))
-      .child(Text.new(title).size("lg").weight("semibold").min_w_0())
-      .when(count > 0, (row) => row.child(Badge.new(String(count))))
-      .child(Text.new(about).size("sm").ink("muted").flex_1().min_w_0())
+      .child(
+        Stack.new().flex_1().min_w_0().spacing("xxs")
+          .child(Row.new().spacing("sm").child(Text.new(title).size("lg").weight("semibold").min_w_0()).when(count > 0, (row) => row.child(Badge.new(String(count)))))
+          .when(!!about, (stack) => stack.child(Text.new(about).size("sm").ink("muted").wrap())),
+      )
       .children(present(actions))
       .child(IconButton.new(`${id}-close`, "close", "Close (Esc)").on_click((_, cx) => void close(cx))),
   );
@@ -71,7 +73,7 @@ export const railRow = ({ icon, name, about = "", label = name, selected = false
       Stack.new()
         .flex_1()
         .min_w_0()
-        .child(Text.new(name).weight(selected ? "medium" : "normal"))
+        .child(Text.new(name).weight(selected ? "semibold" : "normal").ink(selected ? "accent" : "primary"))
         .children(about ? [Text.new(about).size("xs").ink(alert ? "warning" : "muted")] : []),
     )
     .children(present(marks));

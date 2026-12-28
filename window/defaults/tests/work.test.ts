@@ -1460,7 +1460,8 @@ describe("nothing on screen", () => {
     expect(named("BrandMark").map((one) => last(one, "size"))).toEqual(["lg"]);
     // three buttons do not fit side by side in a narrow window
     const actions = last(named("EmptyState")[0], "action").drawn;
-    expect([actions.component, actions.calls.some((call: Call) => call.name === "flex_wrap"), all({ drawn: actions }).filter((one) => one.component === "Button").length]).toEqual(["Row", true, 3]);
+    expect(actions.component).toBe("Stack");
+    expect(all({ drawn: actions }).filter((one) => one.component === "Button").map((one) => last(one, "label"))).toEqual(["New session", "Open project", "Command palette"]);
     await press("home-chat");
     await press("home-palette");
     expect((store.getState() as any).ui).toEqual({ new_menu_open: true, palette_open: true });

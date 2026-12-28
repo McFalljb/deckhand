@@ -2123,7 +2123,7 @@ describe("Inbox", () => {
     ]);
     slice("atlas", { inbox: { items: [] }, mods: {}, undo: {} });
     slice("settings", { skills: [], harness_overlays: [] });
-    expect(texts()).toContain("Nothing waits for you");
+    expect(texts()).toContain("No pending reviews");
   });
 
   test("a, d and x answer the proposal that is read, and only that one", async () => {

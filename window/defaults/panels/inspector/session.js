@@ -21,13 +21,13 @@ export function sessionTab(view, cx) {
   const session = view.session.value;
   const doc = view.doc.value;
   if (!session && !doc) {
-    return EmptyState.new("No session on screen").icon("terminal").description("What a session is, and what its agents ask and run, is shown here.").action(Button.new("session-new").label("New session").variant("primary").on_click(() => run("new_session")));
+    return EmptyState.new("No session on screen").icon("terminal").description("Choose a session in the Bridge to see tasks and questions.").action(Button.new("session-new").label("New session").variant("primary").on_click(() => run("new_session")));
   }
   const agents = !session || session.offline ? [] : view.agents.value;
   // over a file of the project's the workers of its agents are out of place
   const panels = doc && !doc.own ? [] : inFront(agents, session?.tab).flatMap((agent) => (agent.panels ?? []).map((panel) => ({ agent, panel, kind: panelKind(panel) })));
   const parts = [
-    ...(session?.offline ? [Text.new(`${session.machine} is offline. Connect it again to see what runs now.`).size("sm").ink("muted").wrap()] : []),
+    ...(session?.offline ? [Text.new(`${session.machine} is offline. Reconnect in Machines to see live activity.`).size("sm").ink("warning").wrap()] : []),
     ...(doc ? document(view, doc) : []),
     ...questions(view, agents),
     ...KINDS.flatMap((kind) => panels.filter((one) => one.kind === kind).map(({ agent, panel }) => GROUPS[kind](view, cx, agent, panel))),
@@ -36,7 +36,7 @@ export function sessionTab(view, cx) {
     ...(session?.handoff?.length > 0 ? [handoff(view, session.handoff)] : []),
     ...panesOf(view.mods.value ?? []).map((pane) => modPane(view, pane)),
   ];
-  const quiet = Text.new("Todos, subagents and action items of this session show up here.").size("sm").ink("muted").wrap();
+  const quiet = Text.new("No activity yet. Tasks, subagents and questions will appear here.").size("sm").ink("muted").wrap();
   return Stack.new().spacing("lg").inset("md").children(parts.length > 0 ? parts : [quiet]);
 }
 

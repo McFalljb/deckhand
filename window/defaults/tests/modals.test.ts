@@ -843,7 +843,7 @@ describe("the usage", () => {
     expect(texts()).toEqual(expect.arrayContaining(["$1.00", "1.2k tokens · 3 turns", "$10.00", "$40.00", "4.0M tokens · 3 turns", "Claude Code · .claude-work", "Read 5m ago", "5h window", "Resets in 2h", "opus · Weekly"]));
     expect(named("Badge").map((one) => [one.args[0], last(one, "tone")])).toEqual([["Max", undefined], ["96% used", "danger"], ["Unknown", "neutral"]]);
     expect(named("StatusPill").map((one) => one.args)).toEqual([["danger", "Limit reached"]]);
-    expect(facts()).toEqual([["Used", "1.2k tokens · $1.00"], ["Credits", "$4 left"], ["Extra spend", "extra usage $2"], ["opus", "1.0k tokens · $0.90"], ["Status", "Signed out"], ["Used", "0 tokens · $0.00"]]);
+    expect(facts()).toEqual([["Used", "1.2k tokens · $1.00"], ["Credits", "$4 left"], ["Extra spend", "extra usage $2"], ["opus", "1.0k tokens · $0.90"], ["Status", "Signed out"], ["Used", "Not reported"]]);
     pick("usage-models", 2);
     expect(facts().slice(3, 5)).toEqual([["opus", "3.0M tokens · $35.00"], ["haiku", "1.0k tokens · $1.00"]]);
   });
@@ -852,8 +852,14 @@ describe("the usage", () => {
     const reading = () => last(button("usage-refresh"), "loading");
     press("usage-refresh");
     expect([sent, open(), reading()]).toEqual([[{ type: "refresh_usage" }], ["Usage"], false]);
-    change((v) => (v.usage.items[0].reading = true));
+    change((v) => (v.usage.items = [{ source: "pi", failed: true, reading: true }]));
     expect(reading()).toBe(true);
+    expect(named("StatusPill").map((one) => one.args)).toEqual([["accent", "Refreshing"]]);
+    expect(facts()).toContainEqual(["Used", "Not reported"]);
+    change((v) => Object.assign(v.usage.items[0], { reading: false, today: { tokens: 0, cost: 0 } }));
+    expect(facts()).toContainEqual(["Used", "0 tokens · $0.00"]);
+    expect(named("StatusPill").map((one) => one.args)).toEqual([["danger", "Refresh failed"]]);
+    expect(texts()).toContain("Select Refresh to try again.");
     change((v) => (v.usage = { items: [], totals: {} }));
     expect(named("EmptyState").map((one) => one.args[0])).toEqual(["No usage reported yet"]);
   });

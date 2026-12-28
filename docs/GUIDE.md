@@ -1271,6 +1271,8 @@ On a phone, open **Tabs → Action items**. If the question changes, review it a
 Choose **Usage** below the Bridge session list to open the dashboard. The button
 becomes an icon in short windows. You can also choose
 **Usage** from **Bridge actions** or the command palette (⌘K).
+If an account says **Refresh failed**, select **Refresh** to try again. While it refreshes,
+previously reported figures stay visible. **Not reported** means no figure is available, not zero.
 
 The dashboard shows plan limits and recent token counts and costs on this Mac:
 one card per Codex account (Settings › Harnesses › Codex), once Codex is

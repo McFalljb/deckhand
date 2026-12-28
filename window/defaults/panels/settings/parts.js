@@ -57,7 +57,7 @@ export const block = (title, description, ...children) =>
   );
 
 /** Beside each other and as wide as each other; under each other where one would be less than `least` wide. */
-export const columns = (least, ...all) => Row.new().align("stretch").spacing("sm").flex_wrap().children(present(all).map((one) => Stack.new().flex_1().min_w(least).child(one)));
+export const columns = (least, ...all) => Row.new().align("stretch").spacing("sm").flex_wrap().children(present(all).map((one) => Stack.new().flex_1().flex_basis(least).min_w_0().child(one)));
 
 /** One of a few things to choose from, as a card that says what it is. */
 export const option = (label, selected, choose, ...children) =>

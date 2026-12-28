@@ -82,8 +82,8 @@ export class Inbox {
               ),
             ),
           )
-          .when(atlas.inbox?.error, (el) => el.child(line(`The proposals could not be read: ${atlas.inbox.error}`, "danger")))
-          .when(found.count === 0 && !atlas.inbox?.error, (el) => el.child(EmptyState.new("Nothing waits for you").icon("circle-check").description("What Atlas and your agents want to change comes here first.")))
+          .when(atlas.inbox?.error, (el) => el.child(line(`Couldn’t load proposals: ${atlas.inbox.error}`, "danger")))
+          .when(found.count === 0 && !atlas.inbox?.error, (el) => el.child(EmptyState.new("No pending reviews").icon("circle-check").description("Changes that need your approval appear here.")))
           .children(this.groups(found)),
       ),
     );

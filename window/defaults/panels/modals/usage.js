@@ -10,7 +10,7 @@ import { amount, money, note, words } from "./parts.js";
 export const PERIODS = [["today", "Today"], ["week", "Last 7 days"], ["month", "Last 30 days"]];
 const SOURCES = { pi: ["pi", "pi"], claude: ["Claude Code", "claude"], codex: ["Codex", "codex"], antigravity: ["Antigravity", "antigravity"], copilot: ["Copilot", "copilot"] };
 
-const used = (one) => words(`${amount(one?.tokens)} tokens`, money(one?.cost));
+const used = (one) => one ? words(`${amount(one.tokens)} tokens`, money(one.cost)) : "Not reported";
 
 /** What a limit is over: `Weekly`, `5h window`; with its name, when it has one. */
 export function spanOf({ name, window_mins: minutes = 0 }) {
@@ -60,8 +60,8 @@ export class Usage {
         !!one.age && note(`Read ${one.age}`),
         !!one.plan && Badge.new(one.plan),
         !!one.limit_hit && StatusPill.new("danger", "Limit reached"),
-        !!one.failed && StatusPill.new("danger", "Could not be read"),
-        !!one.reading && StatusPill.new("accent", "Reading"),
+        !!one.failed && !one.reading && StatusPill.new("danger", "Refresh failed"),
+        !!one.reading && StatusPill.new("accent", "Refreshing"),
       ),
       (one.bars ?? []).map((bar) => this.limit(bar, one.stale)),
       inside(Stack.new().children([...facts, ...models.map((model) => [model.model, used(model[period])])].map(([key, value]) => KeyValueRow.new(key, value)))),
@@ -75,11 +75,11 @@ export class Usage {
       page(
         cx,
         header(
-          { id: "usage", icon: "chart-pie", title: "Usage", about: "What the accounts on this Mac used.", close: () => this.host.end("usage") },
+          { id: "usage", icon: "chart-pie", title: "Usage", about: "Accounts on this Mac", close: () => this.host.end("usage") },
           Button.new("usage-refresh").label("Refresh").icon("refresh-cw").variant("primary").loading(reading).on_click(() => void send({ type: "refresh_usage" })),
         ),
         toolbar(
-          note("Accounts and their models over"),
+          note("Account activity"),
           SegmentedControl.new("usage-models", PERIODS.map(([, label]) => label))
             .index(this.period)
             .on_select((index, cx) => {
@@ -101,6 +101,7 @@ export class Usage {
                   .child(note(totals[id] ? words(`${amount(totals[id].tokens)} tokens`, `${totals[id].turns ?? 0} turns`) : "Not reported")),
               ),
             ),
+          !reading && items.some((one) => one.failed) && note("Select Refresh to try again."),
           items.map((one) => this.account(one)),
           items.length === 0 && empty("chart-pie", "No usage reported yet", "Refresh to read the accounts on this Mac."),
         ]),

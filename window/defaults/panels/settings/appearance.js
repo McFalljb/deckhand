@@ -1,6 +1,6 @@
 // Appearance: the look, the text, and what moves. Inspector & Layout: the columns, and the window's own files.
 
-import { Badge, Card, Icon, Kbd, Select, Stack, Text } from "deckhand-ui";
+import { Card, Icon, Kbd, Select, Stack, Text } from "deckhand-ui";
 import * as deckhand from "deckhand";
 import { setUi, toast } from "deckhand";
 import { LOOKS, lookNow, stepText, titled } from "./model.js";
@@ -32,14 +32,14 @@ function themes(v) {
   const now = lookNow(v.s.theme);
   const all = !now || LOOKS.some(([name]) => name === now) ? LOOKS : [...LOOKS, [now, titled(now), "Your own, from your UI folder."]];
   return columns(
-    300,
+    264,
     all.map(([name, label, about]) =>
       option(
         `${label} theme`,
         name === now,
         (cx) => v.do(cx, { type: "set_theme", name }),
-        Stack.new().flex_1().min_w_0().spacing("xxs").child(Text.new(label).weight("medium")).child(note(about)),
-        name === now && [Badge.new("Active").tone("accent"), Icon.new("check").ink("accent")],
+        Stack.new().flex_1().min_w_0().spacing("xs").child(Text.new(label).weight(name === now ? "semibold" : "medium").wrap()).child(note(about)),
+        name === now && Icon.new("check").ink("accent"),
       ),
     ),
   );
@@ -50,7 +50,7 @@ export function appearance(v) {
   const pt = s.term_text_pt ?? 0;
   const resize = (by) => (cx) => v.do(cx, { type: "set_terminal_text_size", pt: by === 0 ? 0 : stepText(pt, by) });
   return [
-    block("Theme", "The window, terminals and editor follow it.", spot("look", themes(v))),
+    block("Theme", "Applies to the window, terminals and editor.", spot("look", themes(v))),
     group("", "", row("appearance", "Mode", "System follows macOS.", pick("appearance-mode", MODES, s.appearance ?? "system", (mode, cx) => v.do(cx, { type: "set_appearance", mode })))),
     group(
       "Typography",
@@ -62,7 +62,7 @@ export function appearance(v) {
         "9 to 28 points.",
         beside(
           button("term-text-less", "−", resize(-1), { disabled: pt === 0 }),
-          Text.new(pt ? `${pt} pt` : "The theme's").mono(),
+          Text.new(pt ? `${pt} pt` : "Default").mono(),
           button("term-text-more", "+", resize(1), { disabled: pt >= 28 }),
           button("term-text-reset", "Reset", resize(0), { variant: "ghost", disabled: pt === 0 }),
         ),

@@ -291,6 +291,7 @@ struct Closing {
     snapshot: Snapshot,
     saved: usize,
     stopped: usize,
+    closed: usize,
     /// Tabs still waiting for a `DocState` flush from the window.
     pending_docs: Vec<TabId>,
     unsaved: Vec<DocDecision>,
@@ -301,7 +302,7 @@ impl Step for Closing {
     type Came = DocStateReply;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<DocStateReply, Refusal>) -> Outcome<Done> {
-        came?;
+        came.map_err(|why| self.fail(why))?;
         self.resume(cx)
     }
 }
@@ -316,8 +317,8 @@ impl Step for Saved {
     type Came = Result<(), Refusal>;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
-        came?.or_else(|why| if self.then == UnsavedFate::Save { Err(why) } else { Ok(()) })?;
         let mut closing = self.closing;
+        came.and_then(|inner| inner.or_else(|why| if self.then == UnsavedFate::Save { Err(why) } else { Ok(()) })).map_err(|why| closing.fail(why))?;
         closing.saved += usize::from(self.then == UnsavedFate::Save);
         closing.resume(cx)
     }
@@ -332,8 +333,8 @@ impl Step for Stopped {
     type Came = Option<Exit>;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Option<Exit>, Refusal>) -> Outcome<Done> {
-        came?;
         let mut closing = self.closing;
+        came.map_err(|why| closing.fail(why))?;
         closing.stopped += 1;
         closing.resume(cx)
     }
@@ -355,13 +356,22 @@ impl Step for Inspected {
 impl Closing {
     fn start(cx: &mut Cx<'_>, snapshot: Snapshot, unsaved: Vec<DocDecision>, cleanup_worktree: Option<(workspace::CheckedWorktree, WorktreeGit)>) -> Outcome<Done> {
         let pending_docs = snapshot.sets.iter().flat_map(|s| s.tabs.iter().copied()).filter(|tab| cx.model[Docs].is_shown_in(*tab)).collect();
-        Self { snapshot, pending_docs, unsaved, cleanup_worktree, saved: 0, stopped: 0 }.next(cx, true)
+        Self { snapshot, pending_docs, unsaved, cleanup_worktree, saved: 0, stopped: 0, closed: 0 }.next(cx, true)
+    }
+    fn summary(saved: usize, stopped: usize, closed: usize) -> Option<String> {
+        if saved == 0 && stopped == 0 && closed == 0 {
+            return None;
+        }
+        Some(format!("Saved {saved} document(s), stopped {stopped} program(s), and closed {closed} session(s)."))
     }
     fn interrupted(&self, why: Refusal) -> Refusal {
-        if self.saved == 0 && self.stopped == 0 {
-            return why;
+        match Self::summary(self.saved, self.stopped, self.closed) {
+            Some(done) => Refusal::new(ErrorCode::Interrupted, format!("{done} {}", why.message())),
+            None => why,
         }
-        Refusal::new(ErrorCode::Interrupted, format!("Saved {} document(s) and stopped {} program(s). {}", self.saved, self.stopped, why.message()))
+    }
+    fn fail(&self, why: Refusal) -> Refusal {
+        if self.cleanup_worktree.is_some() { self.interrupted(why) } else { why }
     }
     fn check(&self, cx: &Cx<'_>) -> Result<(), Refusal> {
         let now = if let Some((checked, _)) = &self.cleanup_worktree {
@@ -383,7 +393,7 @@ impl Closing {
         Ok(())
     }
     fn resume(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        self.check(cx).map_err(|why| if self.cleanup_worktree.is_some() { self.interrupted(why) } else { why })?;
+        self.check(cx).map_err(|why| self.fail(why))?;
         self.next(cx, false)
     }
     fn next(mut self, cx: &mut Cx<'_>, fresh: bool) -> Outcome<Done> {
@@ -398,19 +408,18 @@ impl Closing {
         }
         self.go(cx)
     }
-    fn go(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let closing = self;
-        let all_tabs: Vec<_> = closing.snapshot.sets.iter().flat_map(|s| s.tabs.iter().copied()).collect();
+    fn go(mut self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let all_tabs: Vec<_> = self.snapshot.sets.iter().flat_map(|s| s.tabs.iter().copied()).collect();
         let lost_docs = cx.model[Docs].lost_with_tabs(&all_tabs);
         // Check every unsaved doc decision up front before saving/discarding any of them.
-        let decisions: Vec<(DocId, UnsavedFate)> = lost_docs.iter().map(|&doc| Ok((doc, docs::decided(cx, doc, &closing.unsaved)?))).collect::<Result<_, Refusal>>()?;
+        let decisions: Vec<(DocId, UnsavedFate)> = lost_docs.iter().map(|&doc| Ok((doc, docs::decided(cx, doc, &self.unsaved)?))).collect::<Result<_, Refusal>>().map_err(|why| self.fail(why))?;
         for (doc, then) in decisions {
             let waits = match then {
-                UnsavedFate::Save => docs::save(cx, doc).map(|()| true)?,
+                UnsavedFate::Save => docs::save(cx, doc).map(|()| true).map_err(|why| self.fail(why))?,
                 UnsavedFate::Discard => docs::discard(cx, doc),
             };
             if waits {
-                return cx.wait(on::word(docs::SAVE_WAIT), Saved { closing, doc, then });
+                return cx.wait(on::word(docs::SAVE_WAIT), Saved { closing: self, doc, then });
             }
         }
         // Stop any foreground programs tracked in `Terminals::running` before closing tabs.
@@ -420,14 +429,16 @@ impl Closing {
         });
         if let Some((tab, child)) = running {
             terminal::stop(cx, child);
-            return cx.wait(on::word(STOP_WAIT), Stopped { closing, tab });
+            return cx.wait(on::word(STOP_WAIT), Stopped { closing: self, tab });
         }
-        for set in closing.snapshot.sets {
+        let mut closed = 0;
+        for set in std::mem::take(&mut self.snapshot.sets) {
             if let Some(session) = set.session {
                 let project = cx.model[Sessions].session(session).ok().and_then(|s| s.works_in()).and_then(|w| w.project);
                 let main = shown::main_agent(cx.model, session).and_then(|a| harness::started(cx.model, a)).cloned();
                 let emptied = set.tabs.is_empty();
-                change(cx, session, Change::Close(set))?;
+                change(cx, session, Change::Close(set)).map_err(|why| self.fail(why))?;
+                closed += 1;
                 cx.happened(Happened::SessionClosed(SessionClosed {
                     session,
                     by: cx.caller.clone(),
@@ -437,12 +448,13 @@ impl Closing {
                     conversation: main.and_then(|it| it.conversation),
                 }));
             } else if let Some(&tab) = set.tabs.first() {
-                let session = cx.model[Sessions].tab(tab)?.session;
-                change(cx, session, Change::Close(set))?;
+                let session = cx.model[Sessions].tab(tab).map_err(|why| self.fail(why))?.session;
+                change(cx, session, Change::Close(set)).map_err(|why| self.fail(why))?;
             }
         }
-        if let Some((checked, seen)) = closing.cleanup_worktree {
-            return workspace::finish_clean_up(cx, checked, seen);
+        if let Some((checked, seen)) = self.cleanup_worktree.take() {
+            let done_before = Self::summary(self.saved, self.stopped, self.closed + closed);
+            return workspace::finish_clean_up(cx, checked, seen, done_before).map_err(|why| self.interrupted(why));
         }
         Ok(Done {}.into())
     }

@@ -160,6 +160,7 @@ struct Checkout {
     agreed: Option<WorktreeGit>,
     within: Duration,
     git: UsersGit,
+    done_before: Option<String>,
 }
 impl Checkout {
     fn verify(&self, files: &mut dyn Files) -> Result<(), Refusal> {
@@ -192,7 +193,12 @@ impl Step for Checkout {
     type Came = ();
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
-        came?;
+        if let Err(why) = came {
+            return Err(match self.done_before {
+                Some(done) => Refusal::new(ErrorCode::Interrupted, format!("{done} {}", why.message())),
+                None => why,
+            });
+        }
         checkouts::changed(cx, &self.at);
         folders::look_at_all(cx);
         Ok(Done {}.into())
@@ -208,7 +214,7 @@ fn act(cx: &mut Cx<'_>, at: &Place, add: Option<(Place, Option<Line>)>, cleanup:
     if changes::is_acting(cx, at) {
         return Err(Refusal::new(ErrorCode::Busy, "Git is working in this checkout."));
     }
-    let job = Checkout { at: at.clone(), id: one.are.1, common: one.common, repo: one.are.0, add, cleanup, git: launch::git(cx)?, agreed: None, within: BUDGET };
+    let job = Checkout { at: at.clone(), id: one.are.1, common: one.common, repo: one.are.0, add, cleanup, git: launch::git(cx)?, agreed: None, within: BUDGET, done_before: None };
     if job.add.is_some() {
         return cx.wait(on::work(job.clone()), job);
     }
@@ -288,7 +294,7 @@ pub fn inspect_clean_up(cx: &Cx<'_>, at: &Place) -> Result<(InspectCheckout, Che
         return Err(Refusal::new(ErrorCode::Busy, "Git is working in this checkout."));
     }
     place::free(cx, at)?;
-    let job = Checkout { at: at.clone(), id: one.are.1, common: one.common, repo: one.are.0, add: None, cleanup: true, git: launch::git(cx)?, agreed: None, within: BUDGET };
+    let job = Checkout { at: at.clone(), id: one.are.1, common: one.common, repo: one.are.0, add: None, cleanup: true, git: launch::git(cx)?, agreed: None, within: BUDGET, done_before: None };
     let started = cx.now().mono;
     Ok((InspectCheckout(job.clone(), started), CheckedWorktree { job, started }))
 }
@@ -305,13 +311,14 @@ pub fn may_remove_after_sessions(cx: &Cx<'_>, at: &Place) -> Result<(), Refusal>
     Ok(())
 }
 /// Executes a checkout cleanup that has already been confirmed with the user and whose sessions are closed.
-pub fn finish_clean_up(cx: &mut Cx<'_>, mut checked: CheckedWorktree, seen: WorktreeGit) -> Outcome<Done> {
+pub fn finish_clean_up(cx: &mut Cx<'_>, mut checked: CheckedWorktree, seen: WorktreeGit, done_before: Option<String>) -> Outcome<Done> {
     unused(cx, &checked.job.at)?;
     if changes::is_acting(cx, &checked.job.at) {
         return Err(refuse("Git is working in this checkout."));
     }
     checked.job.agreed = Some(seen);
     checked.job.within = BUDGET.saturating_sub(cx.now().mono.since(checked.started));
+    checked.job.done_before = done_before;
     cx.wait(on::work(checked.job.clone()), checked.job)
 }
 /// Make a linked checkout of a known repository. A missing branch means detached HEAD.

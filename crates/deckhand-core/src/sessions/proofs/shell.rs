@@ -861,3 +861,59 @@ fn viewer_enter_fences_prompt_replay_and_stale_front_after_restart() {
         assert_eq!(super::super::shell::state(desk.model(), shell.tab), ShellState::AtPrompt);
     }
 }
+
+#[test]
+fn controlled_send_text_refuses_unknown_shell_state() {
+    let (mut desk, mut window, session) = shell_desk();
+    desk.does(|cx| may(cx, 20, Level::Free, Some(Reach::AllLocal)));
+    let mut other_agent = desk.program(for_agent(20));
+
+    desk.asks(&mut window, ShellOpen { session, folder: None, pane: None, size: None });
+    let (shell, child) = finish_shell_start(&mut desk, &mut window);
+    desk.hears(&mut window);
+
+    // Non-OSC shell running a builtin/script (`own: true, same_program: true, line_editing: false`).
+    // Expire STARTUP_LIMIT without draining the holder's FrontIs answer yet so core has front == None -> Unknown.
+    desk.there.0.borrow_mut().holder.set_front(child, record::Front { group: 1, own: true, same_program: true, line_editing: false });
+    desk.later(Duration::from_secs(4));
+    assert_eq!(desk.model()[terminal::Terminals].front(child), None);
+    assert_eq!(super::super::shell::state(desk.model(), shell.tab), ShellState::Unknown);
+
+    // Case 1: front == None (ShellState::Unknown) -> controlled send MUST be refused, nothing written.
+    desk.asks(&mut other_agent, TerminalSendText { tab: shell.tab, text: Text::new("echo injected-no-front").unwrap(), submit: Some(true), generated: None });
+    assert_eq!(desk.answer(&mut other_agent), Refused(ErrorCode::NotNow), "controlled send must refuse ShellState::Unknown when front == None");
+    desk.holder(|h| h.reads_all());
+    assert!(desk.there.0.borrow().holder.got(child).0.is_empty(), "nothing may be written when front == None");
+
+    // Case 2: front == Some(own=true, same_program=true, line_editing=false) (ShellState::Unknown) -> controlled send MUST be refused, nothing written.
+    assert_eq!(desk.model()[terminal::Terminals].front(child), Some(record::Front { group: 1, own: true, same_program: true, line_editing: false }));
+    assert_eq!(super::super::shell::state(desk.model(), shell.tab), ShellState::Unknown);
+    desk.asks(&mut other_agent, TerminalSendText { tab: shell.tab, text: Text::new("echo injected-no-line-edit").unwrap(), submit: Some(true), generated: None });
+    assert_eq!(desk.answer(&mut other_agent), Refused(ErrorCode::NotNow), "controlled send must refuse ShellState::Unknown when line_editing == false");
+    desk.holder(|h| h.reads_all());
+    assert!(desk.there.0.borrow().holder.got(child).0.is_empty(), "nothing may be written when line_editing == false");
+
+    // Contrast: once the non-OSC shell enters line_editing == true (ShellState::AtPrompt),
+    // controlled send requires Needs::LineEditing on the holder and succeeds when line editing holds.
+    desk.there.0.borrow_mut().holder.set_front(child, record::Front { group: 1, own: true, same_program: true, line_editing: true });
+    desk.does(|cx| _ = terminal::ask_front(cx, child));
+    desk.holder(|h| h.reads_all());
+    assert_eq!(super::super::shell::state(desk.model(), shell.tab), ShellState::AtPrompt);
+
+    // Flip line_editing to false on the holder right before InputIfIdle runs -> Needs::LineEditing refuses!
+    desk.there.0.borrow_mut().holder.set_front(child, record::Front { group: 1, own: true, same_program: true, line_editing: false });
+    desk.asks(&mut other_agent, TerminalSendText { tab: shell.tab, text: Text::new("echo raced").unwrap(), submit: Some(false), generated: None });
+    assert_eq!(desk.answer(&mut other_agent), Pending);
+    desk.holder(|h| h.reads_all());
+    assert_eq!(desk.answer(&mut other_agent), finished(Refused(ErrorCode::NotNow)), "non-OSC AtPrompt must require Needs::LineEditing");
+    assert!(desk.there.0.borrow().holder.got(child).0.is_empty());
+
+    // Restore line_editing == true on the holder -> controlled send succeeds on non-OSC AtPrompt.
+    desk.there.0.borrow_mut().holder.set_front(child, record::Front { group: 1, own: true, same_program: true, line_editing: true });
+    assert_eq!(super::super::shell::state(desk.model(), shell.tab), ShellState::AtPrompt);
+    desk.asks(&mut other_agent, TerminalSendText { tab: shell.tab, text: Text::new("echo ok").unwrap(), submit: Some(true), generated: None });
+    assert_eq!(desk.answer(&mut other_agent), Pending);
+    desk.holder(|h| h.reads_all());
+    assert_eq!(desk.answer(&mut other_agent), finished(Done));
+    assert_eq!(desk.there.0.borrow().holder.got(child).0, b"echo ok\r");
+}

@@ -383,13 +383,14 @@ fn inspection(desk: &Desk, main: &str, wt: &str, branch: &str, condition: &'stat
     let common = format!("{main}/.git");
     let wt_s = wt.to_owned();
     let lock = if condition == "locked" { "locked\0" } else { "" };
-    let list = format!("worktree {main}\0HEAD aaaa\0branch refs/heads/main\0\0worktree {wt}\0HEAD bbbb\0branch refs/heads/{branch}\0{lock}\0");
+    let commit = if condition == "stale" { "cccc" } else { "bbbb" };
+    let list = format!("worktree {main}\0HEAD aaaa\0branch refs/heads/main\0\0worktree {wt}\0HEAD {commit}\0branch refs/heads/{branch}\0{lock}\0");
     git.to(&format!("find {wt}"), move || Ok(Some(git_repo(&wt_s, &wt_git, &common))));
     git.to(&format!("{wt}: worktree list --porcelain -z"), move || git_ok(&list));
     let main_s = main.to_owned();
     let common = format!("{main}/.git");
     git.to(&format!("find {main}"), move || Ok(Some(git_repo(&main_s, &common, &common))));
-    if condition == "locked" {
+    if matches!(condition, "locked" | "stale") {
         return;
     }
     git.to(&format!("{wt}: status --porcelain=v1 -z --untracked-files=all --ignored=matching"), move || git_ok(if condition == "dirty" { "?? file\0" } else { "" }));
@@ -847,4 +848,266 @@ fn repro_two_pending_opens_in_same_unit_keep_distinct_tickets() {
     assert!(desk.model()[Sessions].session(session).is_ok(), "second pending open in same unit must keep empty file-only session alive");
     desk.does(|cx| finish_open(cx, session, t2).unwrap());
     assert!(desk.model()[Sessions].session(session).is_err(), "finishing second ticket reaps the empty file-only session");
+}
+
+fn finished_refusal<C: deckhand_protocol::command::CommandArgs>(desk: &mut Desk, window: &mut Someone) -> deckhand_protocol::error::Refusal {
+    let mut got = desk.hears(window).into_iter().filter_map(|m| match m {
+        CoreMessage::Result(ResultMessage { result: Said::Final(Finally { answer }), .. }) | CoreMessage::Finished(Finished { answer, .. }) => Some(answer),
+        _ => None,
+    });
+    got.next().expect("expected final or finished refusal").read::<C>().expect_err("expected refusal")
+}
+
+#[test]
+fn worktree_remove_reports_interrupted_on_late_checkout_refusal_after_closing_sessions() {
+    let mut desk = Desk::new();
+    let disk = ws_test::files(&desk);
+    ws_test::repository(&disk, "/w/repo", &["/w/wt-dirty", "/w/wt-stale", "/w/wt-empty"]);
+    desk.does(|cx| launch::users_environment(cx, [("PATH".into(), "/usr/bin:/bin".into())].into()));
+    let mut window = looks(&mut desk);
+    desk.watch(&mut window, &[ViewName::Sessions, ViewName::Confirmations]);
+    ws_test::adds(&mut desk, &mut window, "/w/repo").unwrap();
+
+    // Subcase 1: idle session closed, then Checkout fails late with NotNow (worktree became dirty).
+    let mut idle_session = None;
+    desk.does(|cx| {
+        let s = begin(cx, false);
+        works_in(cx, s, OpenIn { folder: Place::new("/w/wt-dirty").unwrap(), project: None, alone: true });
+        idle_session = Some(s);
+    });
+    let idle_session = idle_session.unwrap();
+    script_inspect(&desk, "/w/repo", "/w/wt-dirty", "wt-dirty");
+    script_inspect(&desk, "/w/repo", "/w/wt-dirty", "wt-dirty");
+    inspection(&desk, "/w/repo", "/w/wt-dirty", "wt-dirty", "dirty");
+    desk.asks(&mut window, WorktreeRemove { path: FileArg::new("/w/wt-dirty").unwrap(), unsaved: None });
+    assert_eq!(desk.answer(&mut window), Pending);
+    desk.works("InspectCheckout");
+    let (ask, _, token) = desk.question(&mut window).expect("expected checkout warning");
+    desk.asks(&mut window, ConfirmAccept { ask, token });
+    assert_eq!(desk.answer(&mut window), Done);
+    desk.works("InspectCheckout");
+    assert!(desk.model()[Sessions].session(idle_session).is_err(), "session closed before Checkout runs");
+    desk.works("Checkout {");
+    let why = finished_refusal::<WorktreeRemove>(&mut desk, &mut window);
+    assert_eq!(why.code(), ErrorCode::Interrupted, "late NotNow after closing session must be Interrupted: {why:?}");
+    assert!(why.message().contains("closed 1 session(s)"), "must report closed session count: {}", why.message());
+    assert!(why.message().contains("changed, untracked or ignored files"), "must preserve git refusal reason: {}", why.message());
+
+    // Subcase 2: 1 saved doc + 1 stopped program + 1 closed session, then Checkout fails late with Stale.
+    let child = ChildKey::new(91).unwrap();
+    let mut rich_session = None;
+    desk.does(|cx| {
+        cx.model[Terminals].put(child, "npm");
+        let s = begin(cx, false);
+        works_in(cx, s, OpenIn { folder: Place::new("/w/wt-stale").unwrap(), project: None, alone: true });
+        opens_one(cx, s, 81, a_tab(s, Kind::Doc, false), Front::Keys);
+        opens_one(cx, s, 82, Tab { session: s, title: Words::new("dev"), child: Some(91), kind: Kind::Shell, stays: true, agent: None }, Front::Shown);
+        cx.model[Docs].put(DocId::here(1), Place::new("/w/repo/a.md").unwrap(), "saved-text", 1, on_disk(None), tab(81));
+        rich_session = Some(s);
+    });
+    let rich_session = rich_session.unwrap();
+    for _ in 0..5 {
+        script_inspect(&desk, "/w/repo", "/w/wt-stale", "wt-stale");
+    }
+    inspection(&desk, "/w/repo", "/w/wt-stale", "wt-stale", "stale");
+    let unsaved = Some(vec![DocDecision { doc: DocId::here(1), rev: 1.into(), then: UnsavedFate::Save }]);
+    desk.asks(&mut window, WorktreeRemove { path: FileArg::new("/w/wt-stale").unwrap(), unsaved });
+    assert_eq!(desk.answer(&mut window), Pending);
+    desk.works("InspectCheckout");
+    let (ask, _, token) = desk.question(&mut window).expect("expected combined warning");
+    desk.asks(&mut window, ConfirmAccept { ask, token });
+    assert_eq!(desk.answer(&mut window), Done);
+    desk.works("InspectCheckout");
+    let Called(call) = desk.answer(&mut window) else { panic!("expected DocState call") };
+    let state = r#"{"doc":"doc_1","path":"/w/repo/a.md","rev":1,"line_end":"lf","readonly":false,"disk":"same","lines":1,"bytes":10}"#;
+    desk.answers(&window, call, Final::ok::<DocState>(&serde_json::from_str(state).unwrap()));
+    desk.works("InspectCheckout");
+    desk.works("Save");
+    desk.works("InspectCheckout");
+    assert!(desk.model()[Terminals].is_stopping(child));
+    desk.does(|cx| terminal::exited(cx, child, Exit::Code(0)));
+    desk.works("InspectCheckout");
+    assert!(desk.model()[Sessions].session(rich_session).is_err(), "session closed before Checkout runs");
+    desk.works("Checkout {");
+    let why = finished_refusal::<WorktreeRemove>(&mut desk, &mut window);
+    assert_eq!(why.code(), ErrorCode::Interrupted, "late Stale after progress must be Interrupted: {why:?}");
+    assert!(
+        why.message().contains("Saved 1 document(s)") && why.message().contains("stopped 1 program(s)") && why.message().contains("closed 1 session(s)"),
+        "must report saved, stopped, and closed counts: {}",
+        why.message()
+    );
+    assert_eq!(disk.get("/w/repo/a.md").unwrap(), b"saved-text");
+
+    // Subcase 3: zero sessions / zero progress -> late Checkout refusal remains raw NotNow (not Interrupted).
+    script_inspect(&desk, "/w/repo", "/w/wt-empty", "wt-empty");
+    script_inspect(&desk, "/w/repo", "/w/wt-empty", "wt-empty");
+    inspection(&desk, "/w/repo", "/w/wt-empty", "wt-empty", "dirty");
+    desk.asks(&mut window, WorktreeRemove { path: FileArg::new("/w/wt-empty").unwrap(), unsaved: None });
+    assert_eq!(desk.answer(&mut window), Pending);
+    desk.works("InspectCheckout");
+    let (ask, _, token) = desk.question(&mut window).expect("expected checkout warning");
+    desk.asks(&mut window, ConfirmAccept { ask, token });
+    assert_eq!(desk.answer(&mut window), Done);
+    desk.works("InspectCheckout");
+    desk.works("Checkout {");
+    let why = finished_refusal::<WorktreeRemove>(&mut desk, &mut window);
+    assert_eq!(why.code(), ErrorCode::NotNow, "with no prior progress, late NotNow must stay raw NotNow: {why:?}");
+}
+
+#[test]
+fn worktree_remove_reports_interrupted_on_late_save_or_stop_failure_after_progress() {
+    // Subcase 1: Saved::go_on fails (Conflict) on doc 2 after doc 1 was saved.
+    {
+        let mut desk = Desk::new();
+        let disk = ws_test::files(&desk);
+        ws_test::repository(&disk, "/w/repo", &["/w/wt-save"]);
+        disk.put("/w/repo/d2.md", b"base");
+        desk.does(|cx| launch::users_environment(cx, [("PATH".into(), "/usr/bin:/bin".into())].into()));
+        let mut window = looks(&mut desk);
+        desk.watch(&mut window, &[ViewName::Sessions, ViewName::Confirmations]);
+        ws_test::adds(&mut desk, &mut window, "/w/repo").unwrap();
+
+        let d2_disk = on_disk(disk.get("/w/repo/d2.md").as_deref());
+        let mut session = None;
+        desk.does(|cx| {
+            let s = begin(cx, false);
+            works_in(cx, s, OpenIn { folder: Place::new("/w/wt-save").unwrap(), project: None, alone: true });
+            opens_one(cx, s, 81, a_tab(s, Kind::Doc, false), Front::Keys);
+            opens_one(cx, s, 82, a_tab(s, Kind::Doc, false), Front::Shown);
+            cx.model[Docs].put(DocId::here(1), Place::new("/w/repo/d1.md").unwrap(), "one", 1, on_disk(None), tab(81));
+            cx.model[Docs].put(DocId::here(2), Place::new("/w/repo/d2.md").unwrap(), "two", 1, d2_disk, tab(82));
+            session = Some(s);
+        });
+        let session = session.unwrap();
+        for _ in 0..5 {
+            script_inspect(&desk, "/w/repo", "/w/wt-save", "wt-save");
+        }
+        let unsaved = Some(vec![DocDecision { doc: DocId::here(1), rev: 1.into(), then: UnsavedFate::Save }, DocDecision { doc: DocId::here(2), rev: 1.into(), then: UnsavedFate::Save }]);
+        desk.asks(&mut window, WorktreeRemove { path: FileArg::new("/w/wt-save").unwrap(), unsaved });
+        assert_eq!(desk.answer(&mut window), Pending);
+        desk.works("InspectCheckout");
+        let (ask, _, token) = desk.question(&mut window).expect("expected warning");
+        desk.asks(&mut window, ConfirmAccept { ask, token });
+        assert_eq!(desk.answer(&mut window), Done);
+        desk.works("InspectCheckout");
+        let Called(call1) = desk.answer(&mut window) else { panic!("expected DocState 1") };
+        let s1 = r#"{"doc":"doc_1","path":"/w/repo/d1.md","rev":1,"line_end":"lf","readonly":false,"disk":"same","lines":1,"bytes":3}"#;
+        desk.answers(&window, call1, Final::ok::<DocState>(&serde_json::from_str(s1).unwrap()));
+        let Called(call2) = desk.answer(&mut window) else { panic!("expected DocState 2") };
+        let s2 = r#"{"doc":"doc_2","path":"/w/repo/d2.md","rev":1,"line_end":"lf","readonly":false,"disk":"same","lines":1,"bytes":3}"#;
+        desk.answers(&window, call2, Final::ok::<DocState>(&serde_json::from_str(s2).unwrap()));
+        desk.works("InspectCheckout");
+        // Doc 1 saves cleanly.
+        desk.works("Save");
+        assert_eq!(disk.get("/w/repo/d1.md").unwrap(), b"one");
+        // External edit conflicts with doc 2 before doc 2's save executes.
+        disk.put("/w/repo/d2.md", b"theirs");
+        desk.works("InspectCheckout");
+        desk.works("Save");
+        let why = finished_refusal::<WorktreeRemove>(&mut desk, &mut window);
+        assert_eq!(why.code(), ErrorCode::Interrupted, "second doc Save conflict after saving doc 1 must be Interrupted: {why:?}");
+        assert!(why.message().contains("Saved 1 document(s)"), "{}", why.message());
+        assert!(desk.model()[Sessions].session(session).is_ok() && !desk.is_at_work("Checkout {"));
+    }
+
+    // Subcase 2: Closing::go fails (UnsavedChanges) on doc 2 decision after doc 1 was saved.
+    {
+        let mut desk = Desk::new();
+        let disk = ws_test::files(&desk);
+        ws_test::repository(&disk, "/w/repo", &["/w/wt-go"]);
+        desk.does(|cx| launch::users_environment(cx, [("PATH".into(), "/usr/bin:/bin".into())].into()));
+        let mut window = looks(&mut desk);
+        desk.watch(&mut window, &[ViewName::Sessions, ViewName::Confirmations]);
+        ws_test::adds(&mut desk, &mut window, "/w/repo").unwrap();
+
+        let mut session = None;
+        desk.does(|cx| {
+            let s = begin(cx, false);
+            works_in(cx, s, OpenIn { folder: Place::new("/w/wt-go").unwrap(), project: None, alone: true });
+            opens_one(cx, s, 81, a_tab(s, Kind::Doc, false), Front::Keys);
+            opens_one(cx, s, 82, a_tab(s, Kind::Doc, false), Front::Shown);
+            cx.model[Docs].put(DocId::here(1), Place::new("/w/repo/g1.md").unwrap(), "one", 1, on_disk(None), tab(81));
+            cx.model[Docs].put(DocId::here(2), Place::new("/w/repo/g2.md").unwrap(), "two", 1, on_disk(None), tab(82));
+            session = Some(s);
+        });
+        let session = session.unwrap();
+        for _ in 0..5 {
+            script_inspect(&desk, "/w/repo", "/w/wt-go", "wt-go");
+        }
+        let unsaved = Some(vec![DocDecision { doc: DocId::here(1), rev: 1.into(), then: UnsavedFate::Save }, DocDecision { doc: DocId::here(2), rev: 1.into(), then: UnsavedFate::Save }]);
+        desk.asks(&mut window, WorktreeRemove { path: FileArg::new("/w/wt-go").unwrap(), unsaved });
+        assert_eq!(desk.answer(&mut window), Pending);
+        desk.works("InspectCheckout");
+        let (ask, _, token) = desk.question(&mut window).expect("expected warning");
+        desk.asks(&mut window, ConfirmAccept { ask, token });
+        assert_eq!(desk.answer(&mut window), Done);
+        desk.works("InspectCheckout");
+        let Called(call1) = desk.answer(&mut window) else { panic!("expected DocState 1") };
+        let s1 = r#"{"doc":"doc_1","path":"/w/repo/g1.md","rev":1,"line_end":"lf","readonly":false,"disk":"same","lines":1,"bytes":3}"#;
+        desk.answers(&window, call1, Final::ok::<DocState>(&serde_json::from_str(s1).unwrap()));
+        let Called(call2) = desk.answer(&mut window) else { panic!("expected DocState 2") };
+        let s2 = r#"{"doc":"doc_2","path":"/w/repo/g2.md","rev":1,"line_end":"lf","readonly":false,"disk":"same","lines":1,"bytes":3}"#;
+        desk.answers(&window, call2, Final::ok::<DocState>(&serde_json::from_str(s2).unwrap()));
+        desk.works("InspectCheckout");
+        desk.works("Save");
+        assert_eq!(disk.get("/w/repo/g1.md").unwrap(), b"one");
+        // User types more into doc 2 while doc 1 was saving -> doc 2 rev moves past the decision.
+        desk.does(|cx| {
+            cx.model[Docs].put(DocId::here(2), Place::new("/w/repo/g2.md").unwrap(), "two-more", 2, on_disk(None), tab(82));
+        });
+        desk.works("InspectCheckout");
+        let why = finished_refusal::<WorktreeRemove>(&mut desk, &mut window);
+        assert_eq!(why.code(), ErrorCode::Interrupted, "Closing::go UnsavedChanges after saving doc 1 must be Interrupted: {why:?}");
+        assert!(why.message().contains("Saved 1 document(s)"), "{}", why.message());
+        assert!(desk.model()[Sessions].session(session).is_ok() && !desk.is_at_work("Checkout {"));
+    }
+
+    // Subcase 3: Stopped::go_on times out after doc 1 was saved.
+    {
+        let mut desk = Desk::new();
+        let disk = ws_test::files(&desk);
+        ws_test::repository(&disk, "/w/repo", &["/w/wt-stop"]);
+        desk.does(|cx| launch::users_environment(cx, [("PATH".into(), "/usr/bin:/bin".into())].into()));
+        let mut window = looks(&mut desk);
+        desk.watch(&mut window, &[ViewName::Sessions, ViewName::Confirmations]);
+        ws_test::adds(&mut desk, &mut window, "/w/repo").unwrap();
+
+        let child = ChildKey::new(92).unwrap();
+        let mut session = None;
+        desk.does(|cx| {
+            cx.model[Terminals].put(child, "npm");
+            let s = begin(cx, false);
+            works_in(cx, s, OpenIn { folder: Place::new("/w/wt-stop").unwrap(), project: None, alone: true });
+            opens_one(cx, s, 81, a_tab(s, Kind::Doc, false), Front::Keys);
+            opens_one(cx, s, 82, Tab { session: s, title: Words::new("dev"), child: Some(92), kind: Kind::Shell, stays: true, agent: None }, Front::Shown);
+            cx.model[Docs].put(DocId::here(1), Place::new("/w/repo/s1.md").unwrap(), "one", 1, on_disk(None), tab(81));
+            session = Some(s);
+        });
+        let session = session.unwrap();
+        for _ in 0..4 {
+            script_inspect(&desk, "/w/repo", "/w/wt-stop", "wt-stop");
+        }
+        let unsaved = Some(vec![DocDecision { doc: DocId::here(1), rev: 1.into(), then: UnsavedFate::Save }]);
+        desk.asks(&mut window, WorktreeRemove { path: FileArg::new("/w/wt-stop").unwrap(), unsaved });
+        assert_eq!(desk.answer(&mut window), Pending);
+        desk.works("InspectCheckout");
+        let (ask, _, token) = desk.question(&mut window).expect("expected warning");
+        desk.asks(&mut window, ConfirmAccept { ask, token });
+        assert_eq!(desk.answer(&mut window), Done);
+        desk.works("InspectCheckout");
+        let Called(call) = desk.answer(&mut window) else { panic!("expected DocState") };
+        let s1 = r#"{"doc":"doc_1","path":"/w/repo/s1.md","rev":1,"line_end":"lf","readonly":false,"disk":"same","lines":1,"bytes":3}"#;
+        desk.answers(&window, call, Final::ok::<DocState>(&serde_json::from_str(s1).unwrap()));
+        desk.works("InspectCheckout");
+        desk.works("Save");
+        assert_eq!(disk.get("/w/repo/s1.md").unwrap(), b"one");
+        desk.works("InspectCheckout");
+        assert!(desk.model()[Terminals].is_stopping(child));
+        // Program fails to stop within STOP_WAIT (10s).
+        desk.later(Duration::from_secs(11));
+        let why = finished_refusal::<WorktreeRemove>(&mut desk, &mut window);
+        assert_eq!(why.code(), ErrorCode::Interrupted, "Stopped::go_on timeout after saving doc 1 must be Interrupted: {why:?}");
+        assert!(why.message().contains("Saved 1 document(s)"), "{}", why.message());
+        assert!(desk.model()[Sessions].session(session).is_ok() && !desk.is_at_work("Checkout {"));
+    }
 }

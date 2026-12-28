@@ -539,7 +539,7 @@ impl SendTextWait {
             let payload = payload_for(&self.text, self.submit, stands.takes_pastes)?;
             let enter = self.submit || !stands.takes_pastes && self.text.contains(['\r', '\n']);
             if !cx.caller.is_user() {
-                if agent_needs_user(cx.model, row.session) || !matches!(st, ShellState::AtPrompt | ShellState::Unknown) {
+                if agent_needs_user(cx.model, row.session) || st != ShellState::AtPrompt {
                     return Err(not_now("This shell is no longer ready for input."));
                 }
                 let needs = needs_for_shell(cx.model, self.tab, self.child);

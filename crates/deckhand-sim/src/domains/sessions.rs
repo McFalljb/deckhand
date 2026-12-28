@@ -186,7 +186,7 @@ impl Sessions {
                 h.over().contains(&attempt.child) && !h.ran.iter().any(|it| it.key == attempt.child)
             };
             let asked = &run.judge.book[attempt.req];
-            if failed && asked.is_heard && asked.refused() == Some(ErrorCode::NotFound) {
+            if failed && asked.is_heard && asked.refused().is_some() {
                 run.reached("a shell start failed and cleaned up");
             }
             false
@@ -302,6 +302,14 @@ impl Sessions {
             && let Some(child) = run.desk.model()[SessionsDomain].tab(tab).ok().and_then(|row| row.child).and_then(ChildKey::new)
         {
             self.shell_opens.push(ShellOpenAttempt { req: n, tab, child });
+            // Other children compete for the general failure step. Also exercise failure of this
+            // particular spawn before any other command can close its provisional tab.
+            if dice.below(4) == 0 && run.desk.there.0.borrow().holder.linked {
+                run.desk.holder(|h| h.reads_all());
+                if run.desk.there.0.borrow().holder.starting().contains(&child) {
+                    run.holder_says(|h| h.fails(child, deckhand_holder_wire::record::Step::Program, 2));
+                }
+            }
         }
         Some(())
     }

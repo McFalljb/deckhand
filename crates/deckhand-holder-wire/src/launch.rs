@@ -66,6 +66,9 @@ pub enum Role {
     Stdio,
 }
 
+/// Require at least this holder revision before submitting `Role::ReceiptedService`. Never retry without its constraint.
+pub const SERVICE_RECEIPT_REVISION: u32 = 3;
+
 /// A private, never-reused directory created before submitting a service start.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,15 +123,43 @@ struct Written {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     service: Option<Service>,
     /// Always there, so that a misspelled one is missing and not ignored.
-    confinement: Option<Limits>,
+    #[serde(default, deserialize_with = "object")]
+    confinement: Limits,
 }
 
 // Never put the receipt in `service`: an older holder would silently ignore it there.
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum Limits {
-    Receipt { service_receipt: Attempt },
+    #[default]
+    Missing,
+    Receipt {
+        #[serde(deserialize_with = "object")]
+        service_receipt: Attempt,
+    },
     Other(serde_json::Map<String, serde_json::Value>),
+}
+
+// Serde also accepts a struct as a positional array. Here the field names are part of the safety check.
+fn object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(de: D) -> Result<T, D::Error> {
+    use serde::de::{
+        MapAccess, Visitor,
+        value::{MapAccessDeserializer, UnitDeserializer},
+    };
+    struct Object<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("named limits")
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<T, E> {
+            T::deserialize(UnitDeserializer::new())
+        }
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+    de.deserialize_any(Object(std::marker::PhantomData))
 }
 
 impl Launch {
@@ -153,7 +184,7 @@ impl Launch {
             }
             Role::Stdio => (None, None),
         };
-        let written = Written { argv, env, cwd, label, size, service, confinement: Some(limits) };
+        let written = Written { argv, env, cwd, label, size, service, confinement: limits };
         let data = serde_json::to_vec(&written).map_err(|_| bad("a launch that can't be written"))?;
         if data.len() > DATA_MAX { Err(bad("the arguments and the environment are too long")) } else { Ok(data) }
     }
@@ -162,8 +193,8 @@ impl Launch {
         let kind = Kind::of(kind)?; // first: of a kind it doesn't know it can't judge the rest
         let w: Written = serde_json::from_slice(data).map_err(|_| bad("a launch that can't be read"))?;
         let attempt = match w.confinement {
-            Some(Limits::Other(c)) if c.is_empty() => None,
-            Some(Limits::Receipt { service_receipt }) if kind == Kind::Service => Some(service_receipt),
+            Limits::Other(c) if c.is_empty() => None,
+            Limits::Receipt { service_receipt } if kind == Kind::Service => Some(service_receipt),
             _ => return Err(Fault(Code::Confinement, "a limit this holder doesn't know, or none stated")),
         };
         let role = match kind {

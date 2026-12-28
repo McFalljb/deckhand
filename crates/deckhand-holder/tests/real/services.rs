@@ -98,6 +98,7 @@ fn receipted(rig: &Rig, id: u64, action: &[&str]) -> (Attempt, Launch) {
 fn receipt_fences_exec() {
     let mut rig = isolated();
     let mut core = Core::new(&mut rig);
+    assert!(core.attached.as_ref().unwrap().holder.revision >= launch::SERVICE_RECEIPT_REVISION);
     let log = "data/services/proof/current.log";
     for n in 1..=4 {
         let (attempt, mut launch) = receipted(&rig, n, &["about"]);

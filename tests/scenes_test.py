@@ -357,8 +357,17 @@ signal.pause()
             self.assertEqual(scenes.run_child(self.tmp / 'launch.json', record), 124)
 
     def test_a_killed_scene_is_not_retried(self):
-        cmd = '''sh -c 'trap "" TERM; echo blocked > "$DECKHAND_SCRIPT_STEP"; exec sleep 4' '''
-        res = self.run_scenes(cmd, timeout=.4)['a']
+        # Startup under load can take longer than the short timeout. Check that the
+        # guard armed the real timer across exec, then shorten it only once ready.
+        body = '''import os, signal
+from pathlib import Path
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if not 0 < signal.getitimer(signal.ITIMER_REAL)[0] <= 5:
+    raise SystemExit('missing scene deadline')
+Path(os.environ['DECKHAND_SCRIPT_STEP']).write_text('blocked')
+signal.setitimer(signal.ITIMER_REAL, .025)
+signal.pause()'''
+        res = self.run_scenes(shlex.join([sys.executable, '-I', '-c', body]), timeout=5)['a']
         self.assertEqual((res['result'], res['killed'], len(res['times']), res['step']), ('FAIL', True, 1, 'blocked'))
         self.assertIn('killed after', (self.tmp / 'a.log').read_text())
 

@@ -752,7 +752,7 @@ export class Explorer {
     const small = (id, icon, label, on) => IconButton.new(id, icon, label).size("sm").variant("ghost").on_click(on);
     return Row.new()
       .flex_none()
-      .spacing("xxs")
+      .spacing("xs").flex_wrap()
       .inset("sm", "sm")
       .child(
         SearchInput.new(this.filter)
@@ -764,13 +764,14 @@ export class Explorer {
             this.list.focus();
             if (this.at(this.cursor) < 0) this.step(1, false);
           })
-          .flex_1()
+          .flex_1().flex_basis(132)
           .min_w_0(),
       )
-      .child(small("files-new-file", "file-plus", "New file (⌘N in the list)", () => void this.startNew("file")))
-      .child(small("files-new-folder", "folder-plus", "New folder", () => void this.startNew("folder")))
-      .child(small("files-collapse", "chevrons-down-up", "Collapse all folders", () => this.tree.collapse()))
-      .child(small("files-more", "ellipsis", "View and undo", (_, cx) => this.showViewMenu(cx)));
+      .child(Row.new().spacing("xxs").flex_none()
+        .child(small("files-new-file", "file-plus", "New file (⌘N in the list)", () => void this.startNew("file")))
+        .child(small("files-new-folder", "folder-plus", "New folder", () => void this.startNew("folder")))
+        .child(small("files-collapse", "chevrons-down-up", "Collapse all folders", () => this.tree.collapse()))
+        .child(small("files-more", "ellipsis", "View and undo", (_, cx) => this.showViewMenu(cx))));
   }
 
   render() {

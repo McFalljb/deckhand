@@ -351,13 +351,13 @@ export class Search {
         .when(on.replace, (stack) => stack.child(Input.new(this.with).label("Replace with").clearable()))
         .child(
           Row.new()
-            .spacing("xxs")
+            .spacing("xxs").flex_wrap()
             .child(toggle("case", "case-sensitive", "Match case"))
             .child(toggle("word", "whole-word", "Whole words"))
             .child(toggle("regex", "asterisk", "Regular expression"))
             .child(toggle("files", "ellipsis", "Which files").selected(on.files || narrowed))
             .child(toggle("replace", "replace", "Replace, ⇧⌘H"))
-            .child(Text.new(this.summary()).size("xs").ink("muted").flex_1().min_w_0().text_right())
+            .child(Text.new(this.summary()).size("xs").ink("muted").flex_1().min_w_0().wrap().text_right())
             .when(hits.size > 0, (row) =>
               row
                 .child(button("fold", this.folded ? "chevron-right" : "chevron-down", this.folded ? "Unfold all files" : "Fold all files").on_click(() => this.fold(!this.folded)))
@@ -377,7 +377,7 @@ export class Search {
       hits.size > 0 || (empty && this.past.length > 0)
         ? Stack.new().flex_1().min_h_0().inset("xs", "none").child(RowList.new(this.list).flex_1().min_h_0().on_open((id, aside) => this.open(id, aside)).on_act((id, button) => this.act(id, button)))
         : empty
-          ? EmptyState.new("Search this project").icon("search")
+          ? EmptyState.new("Search this project").icon("search").description("Enter text above. Use the file filters to narrow your search.")
           : this.stale || this.looking
             ? EmptyState.new("Searching…").icon("search")
             : EmptyState.new(error ? "Nothing was searched" : "No matches").icon("search").description(!error && narrowed ? "Only some files were looked in." : ""),

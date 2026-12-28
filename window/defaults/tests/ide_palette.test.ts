@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
+import { Background, all, load } from "./load";
 
 const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 const { applyViewDelta, applyViewFull, store } = lib;
@@ -212,6 +212,7 @@ let notified = 0;
 let copied = "";
 let keyboard: any = null;
 const cx = {
+  theme: () => ({ colors: { primary: "primary", surface: "surface" } }),
   notify: () => void notified++,
   write_to_clipboard: (text: string) => void (copied = text),
   stop_propagation() {},
@@ -319,7 +320,7 @@ const WINDOW = {
 };
 
 const [{ default: Ide }, { default: Overlays }, { changeGroups, folderOf, repoRoot, uncommitted }, { Ops }, { pathsToType }, model, { machineRows }, { EDITOR_KEYS }] = await load(
-  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: WINDOW, "../../lib/store.js": lib },
+  { "gpui-kit": { Background, View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: WINDOW, "../../lib/store.js": lib },
   "panels/ide/main.js", "panels/overlays/main.js", "panels/ide/model.js", "panels/ide/ops.js", "lib/paths.js", "panels/overlays/model.js", "panels/overlays/machines.js", "panels/settings/shortcuts.js",
 );
 
@@ -467,6 +468,18 @@ describe("the explorer", () => {
     expect([store.getState().ui.ide_tab, last(tabs(), "index")]).toEqual(["search", 3]);
     press("ide-close");
     expect(store.getState().ui.ide_open).toBe(false);
+  });
+
+  test("all four IDE views stay reachable at minimum width, with the same selection after resizing", async () => {
+    await open();
+    setUi({ ide_width: 200 });
+    for (const tab of ["changes", "history", "tree", "search"]) {
+      press(`ide-view-${tab}`);
+      expect(store.getState().ui.ide_tab).toBe(tab);
+      expect(last(button(`ide-view-${tab}`), "selected")).toBe(true);
+    }
+    setUi({ ide_width: 420 });
+    expect(last(named("Tabs", "ide-tabs")[0], "index")).toBe(3);
   });
 
   test("git's word is on the files, and on the folders they are in, by their path from the repository", async () => {

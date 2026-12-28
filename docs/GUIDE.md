@@ -2626,6 +2626,9 @@ project when no session is open. Use **Session** to go back.
 - **The checkout** appears in the header when known. **Changes** opens the session's
   [Changes tab](#the-changes-tab). In the Mac window the branch's name opens a menu: the other
   checkouts, what to do in this one, and [its branches](#branches-fetch-pull-and-push).
+When the IDE drawer is narrow, its four tabs switch to icons. Hover to see a tool's name,
+the full branch name, or a changed file’s path. Widening the drawer keeps the same tool selected.
+
 - **Explorer**: type part of a name or path in **Filter files** to find files in the whole
   checkout. Enter opens the best match; ↓ goes to the list. With no project, **Open a project**
   is offered.

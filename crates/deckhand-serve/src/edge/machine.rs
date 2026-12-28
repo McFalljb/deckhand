@@ -372,13 +372,13 @@ impl MachineEdge {
     }
 
     /// Apply a new authorized snapshot (with monotonic revocation epochs) without blocking the core writer.
-    fn apply_auth(self: &Arc<Self>, auth: AuthSnapshot) {
+    fn apply_auth(self: &Arc<Self>, snapshot: AuthSnapshot) {
         let mut state = self.state.lock().unwrap();
         if state.shutting_down {
             return;
         }
-        let non_empty = !auth.is_empty();
-        self.authorized.send_replace(auth);
+        let non_empty = !snapshot.is_empty();
+        self.authorized.send_replace(snapshot);
         state.start_failures = 0;
         state.next_start_retry = None;
         if non_empty && !state.running {
@@ -1157,10 +1157,10 @@ mod tests {
         for via in [Transport::Tcp, Transport::Quic] {
             let (mut client, incoming) = tokio::try_join!(dial.connect(via), async { server.accept().await?.finish().await }).unwrap();
             let Incoming::Machine(link) = incoming else { panic!() };
-            let auth = AuthSnapshot { global_epoch: 1, peers: Arc::from([(a.public(), 1)]) };
-            let (mut mailbox, input, output) = Mailbox::pair(a.public(), auth.clone());
-            let (revoke, changes) = watch::channel(auth.clone());
-            let mut pump = Box::pin(Pump { link, input, output, waker: None }.run(auth, changes));
+            let snapshot = AuthSnapshot { global_epoch: 1, peers: Arc::from([(a.public(), 1)]) };
+            let (mut mailbox, input, output) = Mailbox::pair(a.public(), snapshot.clone());
+            let (revoke, changes) = watch::channel(snapshot.clone());
+            let mut pump = Box::pin(Pump { link, input, output, waker: None }.run(snapshot, changes));
             // Half-close without a hello, but hold the transport open after receiving FIN.
             let mut control = client.take_control().unwrap();
             control.shutdown().await.unwrap();

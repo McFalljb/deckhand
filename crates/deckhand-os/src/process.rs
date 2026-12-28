@@ -1107,11 +1107,9 @@ mod tests {
 #[test]
 fn read_only_reacquisition_is_not_an_inherited_writable_lock() {
     use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
-    let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("witness");
-    std::fs::write(&path, []).unwrap();
-    let reopened = std::fs::File::open(&path).unwrap();
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let reopened = std::fs::File::open(file.path()).unwrap();
     let meta = reopened.metadata().unwrap();
     rustix::fs::flock(&reopened, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
-    assert!(!has_fd_flock(rustix::process::getpid(), reopened.as_raw_fd(), &path, meta.dev(), meta.ino()));
+    assert!(!has_fd_flock(rustix::process::getpid(), reopened.as_raw_fd(), file.path(), meta.dev(), meta.ino()));
 }

@@ -190,7 +190,13 @@ impl Start {
             && let Talk::GoesOn { conversation, .. } = &wish.talk
         {
             let chat = super::history::find(&cx.see(), conversation)?;
-            let changed = chat.folder(cx.model) != &wish.folder || chat.harness != wish.harness || chat.project(cx.model) != wish.project;
+            let chat_project = chat.project(cx.model);
+            let project_changed = match (chat_project, wish.project) {
+                (Some(p), w) => Some(p) != w,
+                (None, Some(w)) => crate::workspace::is_listed(cx.model, w).is_err(),
+                (None, None) => false,
+            };
+            let changed = chat.folder(cx.model) != &wish.folder || chat.harness != wish.harness || project_changed;
             let different =
                 saw.conversation.as_ref().is_some_and(|found| found.them.iter().any(|it| it.conversation != *conversation || it.folder.as_ref().is_some_and(|folder| *folder != wish.folder)));
             let another_account = chat.account.as_ref().map(|account| account.name.as_str()) != wish.chosen.account.as_ref().map(|name| name.as_str());

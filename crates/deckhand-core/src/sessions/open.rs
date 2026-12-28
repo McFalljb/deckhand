@@ -10,7 +10,7 @@ use deckhand_protocol::{
     caller::Caller,
     command::{
         CommandName,
-        desk::{CountReply, Done, ProjectForgetMissing, SessionOpen, SessionReply, StartSize, WorktreeRemove, WorktreeSession},
+        desk::{CountReply, DocDecision, Done, ProjectForgetMissing, SessionOpen, SessionReply, StartSize, WorktreeGit, WorktreeRemove, WorktreeSession},
         files::{DockCreate, DockReply},
     },
     error::{ErrorCode, Refusal},
@@ -22,13 +22,13 @@ use deckhand_protocol::{
 };
 
 use super::{
-    Change, Closes, Sessions, agents, begin, change, close, history, no_session,
+    Change, Closes, Sessions, agents, begin, change, children, close, history, no_session,
     panes::{self, own_session},
     shown, start, works_in,
 };
 use crate::{
     activity,
-    engine::{Cx, Handle, Outcome, Step, UnitNo, Warning, on},
+    engine::{Cx, Handle, Outcome, Step, Warning, on},
     harness,
     model::{Model, place::Place},
     policy,
@@ -42,11 +42,12 @@ const EMPTY_SESSION_TTL: Duration = Duration::from_secs(30);
 
 /// Marks an in-flight open into `session` so closing its last tab won't delete the session while
 /// the open is under way. Never resurrects a session that has already been closed.
-pub fn begin_open(cx: &mut Cx<'_>, session: SessionId) -> Result<UnitNo, Refusal> {
+pub fn begin_open(cx: &mut Cx<'_>, session: SessionId) -> Result<u64, Refusal> {
     if cx.model[Sessions].session(session).is_err() {
         return Err(no_session(session));
     }
-    let ticket = cx.unit();
+    let ticket = cx.model[Sessions].next_open_ticket.get(&()).copied().unwrap_or(0) + 1;
+    cx.model[Sessions].next_open_ticket.insert((), ticket);
     let deadline = cx.now().mono.after(EMPTY_SESSION_TTL);
     let mut list = cx.model[Sessions].pending_opens.get(&session).cloned().unwrap_or_default();
     list.push((ticket, deadline));
@@ -57,7 +58,7 @@ pub fn begin_open(cx: &mut Cx<'_>, session: SessionId) -> Result<UnitNo, Refusal
 /// Finishes an in-flight open into `session`. Refuses (never resurrects) if `session` was closed
 /// while the open was under way; if `session` is still empty and unkept with no other pending
 /// opens, reaps it immediately.
-pub fn finish_open(cx: &mut Cx<'_>, session: SessionId, ticket: UnitNo) -> Result<(), Refusal> {
+pub fn finish_open(cx: &mut Cx<'_>, session: SessionId, ticket: u64) -> Result<(), Refusal> {
     if let Some(mut list) = cx.model[Sessions].pending_opens.get(&session).cloned() {
         list.retain(|(no, _)| *no != ticket);
         if list.is_empty() {
@@ -159,12 +160,13 @@ impl Step for OpenConversation {
 
 impl Handle<Sessions> for SessionOpen {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
-        if let Some((tab, _, agent)) = live_conversation(cx, &self.conversation) {
+        if let Some((tab, session, agent)) = live_conversation(cx, &self.conversation) {
             if !agents::may_see(&cx.see(), tab) || !activity::is_shown(&cx.see(), agent) {
                 return Err(history::missing());
             }
-            return Ok(Target { harmless: true, ..Target::new(Reach::AllLocal, Is::NewAgent { beside: true, started: false, other_account: false }) });
+            return Ok(Target { harmless: true, ..Target::new(panes::reach(cx, session), Is::NewAgent { beside: true, started: false, other_account: false }) });
         }
+        children::may_start(cx, agents::whose(cx))?;
         let chat = history::find(&cx.see(), &self.conversation)?;
         if chat.gone {
             return Err(history::missing());
@@ -172,9 +174,7 @@ impl Handle<Sessions> for SessionOpen {
         if let Some(project) = self.project {
             workspace::is_listed(cx.model, project)?;
         }
-        let project = chat.project(cx.model).or(self.project);
-        let account = chat.account.as_ref().and_then(|it| it.name.as_str().parse().ok());
-        let other_account = harness::is_another_account(cx, &chat.harness, project, account.as_ref())?;
+        let other_account = chat.other_account(&cx.see());
         Ok(Target::new(chat.at(&cx.see()), Is::NewAgent { beside: true, started: false, other_account }))
     }
     fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
@@ -220,6 +220,44 @@ impl Handle<Sessions> for ProjectForgetMissing {
 
 // ---- worktree.remove
 
+fn check_worktree_sessions(cx: &Cx<'_>, open: &[SessionId]) -> Result<(), Refusal> {
+    for &session in open {
+        if !agents::may_see_session(&cx.see(), session) {
+            return Err(Refusal::new(ErrorCode::NotNow, "A session works in this checkout that you cannot close."));
+        }
+        if !cx.caller.is_user() && own_session(cx) == Some(session) {
+            return Err(Refusal::new(ErrorCode::UserOnly, "Whoever runs in a checkout cannot remove it. Only the user removes it."));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct InspectWorktree {
+    at: Place,
+    checked: workspace::CheckedWorktree,
+    unsaved: Vec<DocDecision>,
+}
+impl Step for InspectWorktree {
+    type Came = WorktreeGit;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<WorktreeGit, Refusal>) -> Outcome<Done> {
+        let seen = came?;
+        workspace::may_remove_after_sessions(cx, &self.at)?;
+        let open = close::sessions_in(cx.model, &self.at);
+        check_worktree_sessions(cx, &open)?;
+        let checkout_warn = workspace::checkout_warning(cx, &self.checked, &seen);
+        let sessions_warn = close::lost_for_sessions(cx, &open)?;
+        let combined = Warning::all([Some(checkout_warn), sessions_warn].into_iter().flatten())
+            .expect("checkout warning is always present")
+            .bind(&("worktree_sessions", close::sessions_binding(cx.model, &open)));
+        if let Some(ask) = cx.confirm(combined)? {
+            return Ok(ask);
+        }
+        if open.is_empty() { workspace::finish_clean_up(cx, self.checked, seen) } else { close::close_sessions_then(cx, open, self.unsaved, self.checked, seen) }
+    }
+}
+
 impl Handle<Sessions> for WorktreeRemove {
     const PREFLIGHT: bool = true;
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
@@ -234,30 +272,12 @@ impl Handle<Sessions> for WorktreeRemove {
         }
         Ok(Target { harmless: false, ..Target::new(reached.at, Is::Thing { started: false, taken_over: false }) })
     }
-    fn warns(&self, cx: &Cx<'_>) -> Option<Warning> {
-        let at = cx.place(&self.path, None).ok()?;
-        let open = close::sessions_in(cx.model, &at);
-        if open.is_empty() {
-            return None;
-        }
-        close::lost_for_sessions(cx, &open).ok()?
-    }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let at = cx.place(&self.path, None)?;
-        workspace::one_checkout(cx.model, &at).ok_or_else(|| Refusal::new(ErrorCode::NotFound, "There is no checkout there."))?;
         let open = close::sessions_in(cx.model, &at);
-        if open.is_empty() {
-            return workspace::clean_up(cx, &at);
-        }
-        for &session in &open {
-            if !agents::may_see_session(&cx.see(), session) {
-                return Err(Refusal::new(ErrorCode::NotNow, "A session works in this checkout that you cannot close."));
-            }
-            if !cx.caller.is_user() && own_session(cx) == Some(session) {
-                return Err(Refusal::new(ErrorCode::UserOnly, "Whoever runs in a checkout cannot remove it. Only the user removes it."));
-            }
-        }
-        close::close_sessions_then(cx, open, self.unsaved.unwrap_or_default(), at)
+        check_worktree_sessions(cx, &open)?;
+        let (inspect, checked) = workspace::inspect_clean_up(cx, &at)?;
+        cx.wait(on::work(inspect), InspectWorktree { at, checked, unsaved: self.unsaved.unwrap_or_default() })
     }
 }
 
@@ -281,9 +301,7 @@ impl Step for StartWorktreeSession {
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Place, Refusal>) -> Outcome<SessionReply> {
         let folder = came?;
         workspace::is_listed(cx.model, self.project)?;
-        let project_folder = workspace::folder_of(cx.model, self.project)?.clone();
-        let open = OpenIn { folder: project_folder, project: Some(self.project), alone: false };
-        workspace::is_part_of(cx.model, &open, &folder)?;
+        workspace::is_checkout_of(cx.model, self.project, &folder)?;
         if self.account.is_some_and(|was| harness::account_for(cx.model, &self.harness, Some(self.project), None).is_some_and(|now| now != was)) {
             return Err(harness::another_account());
         }
@@ -293,6 +311,7 @@ impl Step for StartWorktreeSession {
 
 impl Handle<Sessions> for WorktreeSession {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
+        children::may_start(cx, agents::whose(cx))?;
         workspace::is_listed(cx.model, self.project)?;
         let project_folder = workspace::folder_of(cx.model, self.project)?;
         let place = cx.place(&self.path, Some(project_folder))?;

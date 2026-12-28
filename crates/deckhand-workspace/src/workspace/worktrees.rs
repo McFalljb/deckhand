@@ -216,7 +216,7 @@ pub(super) fn unused(cx: &Cx<'_>, at: &Place) -> Result<(), Refusal> {
 }
 /// A user agrees to a checkout at a commit and, for cleanup, the branch that will be lost, not a folder name.
 #[derive(Debug, Clone, PartialEq)]
-struct InspectCheckout(Checkout, deckhand_holder_wire::Moment);
+pub struct InspectCheckout(Checkout, deckhand_holder_wire::Moment);
 impl Work for InspectCheckout {
     type Made = WorktreeGit;
     const POOL: Pool = Pool::Git;
@@ -240,9 +240,7 @@ impl Step for InspectCheckout {
         if changes::is_acting(cx, &job.at) {
             return Err(refuse("Git is working in this checkout."));
         }
-        let branch = seen.branch.as_ref().map_or("detached HEAD", Line::as_str);
-        let what = if job.cleanup { format!("and its merged branch {branch}") } else { format!("({branch}), keeping its branches") };
-        let warning = Warning::new(&(&job.at, job.id, job.repo, &seen, job.cleanup), format!("Remove {} {what}?", cx.see().named(&job.at)));
+        let warning = warning_for(cx, &job, &seen);
         if let Some(ask) = cx.confirm(warning)? {
             return Ok(ask);
         }
@@ -250,6 +248,51 @@ impl Step for InspectCheckout {
         job.within = BUDGET.saturating_sub(cx.now().mono.since(self.1));
         cx.wait(on::work(job.clone()), job)
     }
+}
+fn warning_for(cx: &Cx<'_>, job: &Checkout, seen: &WorktreeGit) -> Warning {
+    let branch = seen.branch.as_ref().map_or("detached HEAD", Line::as_str);
+    let what = if job.cleanup { format!("and its merged branch {branch}") } else { format!("({branch}), keeping its branches") };
+    Warning::new(&(&job.at, job.id, job.repo, seen, job.cleanup), format!("Remove {} {what}?", cx.see().named(&job.at)))
+}
+/// Prepared checkout cleanup awaiting combined confirmation (with open sessions) before execution.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckedWorktree {
+    job: Checkout,
+    started: deckhand_holder_wire::Moment,
+}
+/// Begins read-only git inspection of a checkout to clean up, before closing any open sessions.
+pub fn inspect_clean_up(cx: &Cx<'_>, at: &Place) -> Result<(InspectCheckout, CheckedWorktree), Refusal> {
+    super::reach(cx.model, cx.caller, at, super::For::List)?;
+    let one = super::one_checkout(cx.model, at).ok_or_else(place::missing)?;
+    if changes::is_acting(cx, at) {
+        return Err(Refusal::new(ErrorCode::Busy, "Git is working in this checkout."));
+    }
+    place::free(cx, at)?;
+    let job = Checkout { at: at.clone(), id: one.are.1, common: one.common, repo: one.are.0, add: None, cleanup: true, git: launch::git(cx)?, agreed: None, within: BUDGET };
+    let started = cx.now().mono;
+    Ok((InspectCheckout(job.clone(), started), CheckedWorktree { job, started }))
+}
+/// Confirmation warning for removing this inspected checkout and its merged branch.
+pub fn checkout_warning(cx: &Cx<'_>, checked: &CheckedWorktree, seen: &WorktreeGit) -> Warning {
+    warning_for(cx, &checked.job, seen)
+}
+/// Checks whether git or file operations are busy in this checkout (ignoring open sessions).
+pub fn may_remove_after_sessions(cx: &Cx<'_>, at: &Place) -> Result<(), Refusal> {
+    place::free(cx, at)?;
+    if changes::is_acting(cx, at) {
+        return Err(refuse("Git is working in this checkout."));
+    }
+    Ok(())
+}
+/// Executes a checkout cleanup that has already been confirmed with the user and whose sessions are closed.
+pub fn finish_clean_up(cx: &mut Cx<'_>, mut checked: CheckedWorktree, seen: WorktreeGit) -> Outcome<Done> {
+    unused(cx, &checked.job.at)?;
+    if changes::is_acting(cx, &checked.job.at) {
+        return Err(refuse("Git is working in this checkout."));
+    }
+    checked.job.agreed = Some(seen);
+    checked.job.within = BUDGET.saturating_sub(cx.now().mono.since(checked.started));
+    cx.wait(on::work(checked.job.clone()), checked.job)
 }
 /// Make a linked checkout of a known repository. A missing branch means detached HEAD.
 pub fn make_checkout(cx: &mut Cx<'_>, source: &Place, to: Place, branch: Option<Line>) -> Outcome<Done> {

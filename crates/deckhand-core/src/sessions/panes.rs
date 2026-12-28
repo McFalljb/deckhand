@@ -52,6 +52,17 @@ fn shown_to<'a>(see: &See<'a>, session: SessionId) -> Option<(Cow<'a, Layout>, S
 
 // ---- whose it is, and what is meant
 
+/// Reach from the caller's own session to `session`.
+pub(super) fn reach(cx: &Cx<'_>, session: SessionId) -> Reach {
+    let own = own_session(cx);
+    let project = |session| project_of(cx.model, session);
+    match own {
+        Some(own) if own == session => Reach::OwnSession,
+        Some(own) if project(own).is_some() && project(own) == project(session) => Reach::SameProject,
+        _ => Reach::AllLocal,
+    }
+}
+
 /// Atlas's own tabs only the user arranges.
 pub(super) fn about(cx: &Cx<'_>, session: SessionId) -> Result<Target, Refusal> {
     if !agents::may_see_session(&cx.see(), session) {
@@ -60,14 +71,7 @@ pub(super) fn about(cx: &Cx<'_>, session: SessionId) -> Result<Target, Refusal> 
     if cx.model[Sessions].session(session)?.is_atlas() && !cx.caller.is_user() {
         return Err(Refusal::new(ErrorCode::UserOnly, "Only the user arranges Atlas's tabs."));
     }
-    let own = own_session(cx);
-    let project = |session| project_of(cx.model, session);
-    let at = match own {
-        Some(own) if own == session => Reach::OwnSession,
-        Some(own) if project(own).is_some() && project(own) == project(session) => Reach::SameProject,
-        _ => Reach::AllLocal,
-    };
-    Ok(Target::new(at, Is::Thing { started: false, taken_over: false }))
+    Ok(Target::new(reach(cx, session), Is::Thing { started: false, taken_over: false }))
 }
 fn about_tab(cx: &Cx<'_>, tab: TabId) -> Result<Target, Refusal> {
     about(cx, agents::tab(cx, tab)?.session)

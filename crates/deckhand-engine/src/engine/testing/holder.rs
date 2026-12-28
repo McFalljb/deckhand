@@ -12,8 +12,8 @@ use deckhand_holder_wire::{
     frame::Frame,
     launch::{Kind, Launch, Role, Size},
     limits::{INPUT_HELD_MAX, OUTPUT_HELD_MAX, WIRE},
-    message::{Code, Piece, ToCore, ToHolder},
-    record::{After, ChildRecord, HolderRecord, Input, InputState, Process, Program, Step},
+    message::{Code, InputResult, Needs, Piece, ToCore, ToHolder},
+    record::{After, ChildRecord, Front, HolderRecord, Input, InputState, Process, Program, Step},
 };
 
 use crate::engine::io::ProcessId;
@@ -44,6 +44,8 @@ struct Child {
     printed: Vec<u8>,
     /// How much of that the core there was sent. `None`: it hasn't said yet from where on it wants it.
     sent: Option<u64>,
+    /// Foreground process/termios state reported by `ToHolder::Front` and checked by `ToHolder::InputIfIdle`.
+    front: Front,
 }
 impl Child {
     fn new(launch: Launch, since: u64) -> Self {
@@ -51,7 +53,8 @@ impl Child {
         let state = if launch.kind() == Kind::Service { InputState::Broken } else { InputState::Open };
         let input = Input { state, accepted: 0, written: 0 };
         let record = ChildRecord { label: launch.label.clone(), process: Process::Starting, program: None, input, output_base: 0, told: 0, age_ms: 0, size, adopted: false };
-        Self { launch, since, record, is: Process::Starting, typed: vec![], sizes: vec![], printed: vec![], sent: None }
+        let front = Front { group: 1, own: true, same_program: true, line_editing: false };
+        Self { launch, since, record, is: Process::Starting, typed: vec![], sizes: vec![], printed: vec![], sent: None, front }
     }
     /// The oldest goes that there is no room for. What the core there wasn't sent stays: the program would wait.
     fn keeps(&mut self, most: usize) {
@@ -243,6 +246,29 @@ impl Scripted {
                     vec![]
                 }
             }
+            ToHolder::Front { key, ask } => {
+                self.asked.push(Asked::Other(format!("Front {{ key: {key:?}, ask: {ask} }}")));
+                let front = self.children.get(&key).filter(|c| c.launch.kind() == Kind::Terminal && c.is == Process::Running).map_or(Front::default(), |c| c.front);
+                vec![self::frame(&ToCore::FrontIs { key, ask, front })]
+            }
+            ToHolder::InputIfIdle { key, ask, needs, text } => {
+                self.asked.push(Asked::Other(format!("InputIfIdle {{ {} bytes }}", text.len())));
+                let max_input = self.input_held.unwrap_or(INPUT_HELD_MAX);
+                let result = match self.children.get_mut(&key) {
+                    Some(child) if child.launch.kind() == Kind::Terminal && child.is == Process::Running && child.record.input.state == InputState::Open => {
+                        let has_queued = child.record.input.accepted > child.record.input.written;
+                        let busy = has_queued || text.len() > max_input || !child.front.own || (needs == Needs::LineEditing && !(child.front.same_program && child.front.line_editing));
+                        if busy {
+                            InputResult::Busy
+                        } else {
+                            child.typed.extend_from_slice(text);
+                            InputResult::Written
+                        }
+                    }
+                    _ => InputResult::Gone,
+                };
+                vec![self::frame(&ToCore::InputResult { key, ask, result })]
+            }
             other => {
                 if let ToHolder::Resize { key, size } = &other
                     && let Some(child) = self.children.get_mut(key)
@@ -261,6 +287,10 @@ impl Scripted {
         let count = (*accepted - *written).min(most as u64);
         *written += count;
         if count > 0 { vec![self.says(key)] } else { vec![] }
+    }
+    /// Sets what `ToHolder::Front` reports and `ToHolder::InputIfIdle` checks for this child.
+    pub fn set_front(&mut self, key: ChildKey, front: Front) {
+        self.children.get_mut(&key).expect("it is there").front = front;
     }
     /// All that was typed for it, and all sizes that it was given.
     pub fn got(&self, key: ChildKey) -> (&[u8], &[Size]) {

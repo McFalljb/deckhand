@@ -1,7 +1,7 @@
 //! `deckhand_core::sessions` in the simulator: shells, pane splits, moves, focus, zoom, typing,
 //! copy selection, close confirmations, core crashes/restarts, and holder restarts.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 use deckhand_core::{
     engine::testing::{What as Left, may},
@@ -52,14 +52,28 @@ const RACE_REFUSALS: &[ErrorCode] = &[
     ErrorCode::Stale,
 ];
 
+struct ShellOpenAttempt {
+    req: usize,
+    session: SessionId,
+    before_tabs: BTreeSet<TabId>,
+    provisional_tab: Option<TabId>,
+}
+
+struct SendTextAttempt {
+    req: usize,
+    child: ChildKey,
+    before_bytes: usize,
+    verified: bool,
+}
+
 #[derive(Default)]
 pub struct Sessions {
     /// Atlas session id, once created for protection checks.
     atlas: Option<SessionId>,
     /// Requests we issued that opened a shell or split a pane with a shell.
-    shell_opens: Vec<usize>,
+    shell_opens: Vec<ShellOpenAttempt>,
     pane_splits: Vec<usize>,
-    send_texts: Vec<usize>,
+    send_texts: Vec<SendTextAttempt>,
     tab_closes: Vec<usize>,
     session_closes: Vec<usize>,
 }
@@ -73,8 +87,8 @@ impl Lane for Sessions {
         ("focus_tab", 5, Self::focus_tab),
         ("focus_session", 4, Self::focus_session),
         ("zoom_pane", 4, Self::zoom_pane),
-        ("prompt_mark", 8, Self::prompt_mark),
-        ("send_text", 8, Self::send_text),
+        ("prompt_mark", 12, Self::prompt_mark),
+        ("send_text", 14, Self::send_text),
         ("copy_selection", 3, Self::copy_selection),
         ("close_tab", 5, Self::close_tab),
         ("close_session", 4, Self::close_session),
@@ -122,6 +136,12 @@ impl Lane for Sessions {
         self.record_reached(run);
     }
 
+    fn heals(&mut self, run: &mut Run) {
+        // Settle any pending 3s shell startup clocks and drain holder Front/InputIfIdle replies.
+        run.later(Duration::from_secs(4));
+        run.desk.holder(|h| h.reads_all());
+    }
+
     fn at_rest(&mut self, run: &mut Run) {
         self.record_reached(run);
         let model = run.desk.model();
@@ -139,20 +159,34 @@ impl Lane for Sessions {
                 assert_eq!(tabs_table.0.get(tid).map(|t| t.session), Some(*sid));
             }
         }
-        // No shell tab is stuck in Starting once the system has healed and settled.
+        // No shell tab is stuck in Starting or NotStarted once the system has healed and settled.
         for (tid, tab) in &tabs_table.0 {
             if let TabShows::Shell(shell) = &tab.shows {
                 assert_ne!(shell.state, ShellState::Starting, "shell tab {tid} stuck in Starting at rest");
+                assert_ne!(shell.state, ShellState::NotStarted, "shell tab {tid} orphaned in NotStarted at rest");
             }
         }
     }
 }
 
 impl Sessions {
-    fn record_reached(&self, run: &mut Run) {
-        for &n in &self.shell_opens {
-            let asked = &run.judge.book[n];
-            if asked.is_heard && asked.refused().is_some_and(|code| !matches!(code, ErrorCode::NotNow | ErrorCode::NotFound | ErrorCode::Cancelled | ErrorCode::GivenLess)) {
+    fn record_reached(&mut self, run: &mut Run) {
+        let tabs_table = {
+            let model = run.desk.model();
+            let see = See { model, who: &Caller::UserHere {}, client: None };
+            sessions::tabs(&see)
+        };
+        for attempt in &mut self.shell_opens {
+            if attempt.provisional_tab.is_none() {
+                attempt.provisional_tab =
+                    tabs_table.0.iter().find(|(tid, row)| row.session == attempt.session && !attempt.before_tabs.contains(tid) && matches!(row.shows, TabShows::Shell(_))).map(|(tid, _)| *tid);
+            }
+            let asked = &run.judge.book[attempt.req];
+            if let Some(provisional) = attempt.provisional_tab
+                && asked.is_heard
+                && asked.refused().is_some()
+                && !tabs_table.0.contains_key(&provisional)
+            {
                 run.reached("a shell start failed and cleaned up");
             }
         }
@@ -161,9 +195,16 @@ impl Sessions {
                 run.reached("a pane split opened a shell");
             }
         }
-        for &n in &self.send_texts {
-            if matches!(run.judge.book[n].end, Some(Final::Ok(_))) {
-                run.reached("a shell received text");
+        for attempt in &mut self.send_texts {
+            if !attempt.verified && matches!(run.judge.book[attempt.req].end, Some(Final::Ok(_))) {
+                let delivered = {
+                    let h = &run.desk.there.0.borrow().holder;
+                    (h.running().contains(&attempt.child) || h.over().contains(&attempt.child)) && h.got(attempt.child).0.len() > attempt.before_bytes
+                };
+                if delivered {
+                    attempt.verified = true;
+                    run.reached("a shell received text");
+                }
             }
         }
         for &n in &self.tab_closes {
@@ -198,17 +239,6 @@ impl Sessions {
         sessions::tabs(&see).0.into_iter().filter(|(_, row)| matches!(row.shows, TabShows::Shell(_))).map(|(tid, row)| (tid, row.session)).collect()
     }
 
-    fn live_shell_tabs(&self, run: &Run) -> Vec<(TabId, SessionId)> {
-        let model = run.desk.model();
-        let see = See { model, who: &Caller::UserHere {}, client: None };
-        sessions::tabs(&see)
-            .0
-            .into_iter()
-            .filter(|(_, row)| matches!(&row.shows, TabShows::Shell(s) if matches!(s.state, ShellState::AtPrompt | ShellState::Running | ShellState::Unknown)))
-            .map(|(tid, row)| (tid, row.session))
-            .collect()
-    }
-
     fn live_shell_children(&self, run: &Run) -> Vec<ChildKey> {
         let model = run.desk.model();
         let terminals = &model[Terminals];
@@ -226,7 +256,11 @@ impl Sessions {
             run.does(|cx| {
                 atlas = Some(sessions::begin(cx, true));
             });
-            self.atlas = atlas;
+            if let Some(id) = atlas
+                && run.desk.model()[SessionsDomain].session(id).is_ok()
+            {
+                self.atlas = Some(id);
+            }
         }
         if self.non_atlas_sessions(run).len() >= 3 {
             return None;
@@ -253,11 +287,13 @@ impl Sessions {
         } else {
             dice.one_of(sessions)?
         };
+        let before_tabs: BTreeSet<TabId> = self.shell_tabs(run).into_iter().filter(|(_, s)| *s == session).map(|(t, _)| t).collect();
         let size = if dice.below(3) == 0 { Some(StartSize::NotLaidOut) } else { None };
         let n = run.next_request();
         let asked = run.asks(who, ShellOpen { session, folder: None, pane: None, size }, vec![Does::runs("/bin/sh").perhaps()]);
         asked.in_own_words(RACE_REFUSALS.iter().copied());
-        self.shell_opens.push(n);
+        let provisional_tab = self.shell_tabs(run).into_iter().find(|(t, s)| *s == session && !before_tabs.contains(t)).map(|(t, _)| t);
+        self.shell_opens.push(ShellOpenAttempt { req: n, session, before_tabs, provisional_tab });
         Some(())
     }
 
@@ -335,13 +371,23 @@ impl Sessions {
     }
 
     fn send_text(&mut self, run: &mut Run, dice: &mut Dice) -> Did {
-        let tabs = self.live_shell_tabs(run);
-        let (tab, _) = dice.one_of(if tabs.is_empty() { self.shell_tabs(run) } else { tabs })?;
+        let running_tabs: Vec<_> = {
+            let model = run.desk.model();
+            let running = run.desk.there.0.borrow().holder.running();
+            self.shell_tabs(run).into_iter().filter(|(tid, _)| model[SessionsDomain].tab(*tid).ok().and_then(|row| row.child).and_then(ChildKey::new).is_some_and(|c| running.contains(&c))).collect()
+        };
+        let (tab, _) = dice.one_of(if running_tabs.is_empty() { self.shell_tabs(run) } else { running_tabs })?;
         let who = dice.one_of([WINDOW, WINDOW, AGENT].into_iter().filter(|&w| run.is_here(w)))?;
+        let tracked = run.desk.model()[SessionsDomain].tab(tab).ok().and_then(|row| row.child).and_then(ChildKey::new).and_then(|child| {
+            let h = &run.desk.there.0.borrow().holder;
+            h.running().contains(&child).then(|| (child, h.got(child).0.len()))
+        });
         let n = run.next_request();
-        let asked = run.asks(who, TerminalSendText { tab, text: Text::new("echo ok").expect("text"), submit: Some(true), generated: None }, Does::nothing(WHY));
+        let asked = run.asks(who, TerminalSendText { tab, text: Text::new("echo ok").expect("text"), submit: Some(true), generated: None }, vec![Does::runs("input_if_idle").perhaps()]);
         asked.in_own_words(RACE_REFUSALS.iter().copied());
-        self.send_texts.push(n);
+        if let Some((child, before_bytes)) = tracked {
+            self.send_texts.push(SendTextAttempt { req: n, child, before_bytes, verified: false });
+        }
         Some(())
     }
 

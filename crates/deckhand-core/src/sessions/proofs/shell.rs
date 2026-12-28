@@ -6,7 +6,9 @@ use std::time::Duration;
 use deckhand_holder_wire::{launch::Role, record};
 use deckhand_protocol::{
     caller::{AgentRole, Caller},
-    command::desk::{ConfirmAccept, Direction, Done, NewShell, PaneContent, PaneResize, PaneSplit, SettingSet, ShellOpen, StartSize, TabClose, TabReply, TerminalCopySelection, TerminalSendText},
+    command::desk::{
+        ConfirmAccept, Direction, Done, NewShell, PaneContent, PaneResize, PaneSplit, SessionClose, SettingSet, ShellOpen, StartSize, TabClose, TabReply, TerminalCopySelection, TerminalSendText,
+    },
     error::ErrorCode,
     id::{AgentId, SessionId, TabId},
     message::{ClientMessage, Final, PaneRoom, Panes},
@@ -102,7 +104,14 @@ fn shell_open_starts_as_starting_runs_with_login_env_and_tracks_osc_prompt_and_f
     assert_eq!((reply.tab, reply.session), (tab, session));
     desk.hears(&mut window);
 
-    // Before OSC 133: Unknown.
+    // Immediately after Runs (within STARTUP_LIMIT, before any prompt): Starting.
+    let shows = &window.views.views().tabs.as_ref().unwrap().0[&tab].shows;
+    assert!(matches!(shows, TabShows::Shell(s) if s.state == ShellState::Starting), "{shows:?}");
+
+    // Once STARTUP_LIMIT elapses with no OSC 133 and no line_editing: Unknown.
+    desk.later(Duration::from_secs(4));
+    desk.holder(|h| h.reads_all());
+    desk.hears(&mut window);
     let shows = &window.views.views().tabs.as_ref().unwrap().0[&tab].shows;
     assert!(matches!(shows, TabShows::Shell(s) if s.state == ShellState::Unknown), "{shows:?}");
 
@@ -250,17 +259,19 @@ fn terminal_send_text_enforces_self_atlas_agent_and_prompt_protection() {
     desk.asks(&mut other_agent, TerminalSendText { tab: atlas_tab, text: Text::new("echo hi").unwrap(), submit: Some(true), generated: None });
     assert_eq!(desk.answer(&mut other_agent), Refused(ErrorCode::UserOnly));
 
-    // Outside agent cannot type while shell prompt is Unknown!
-    desk.asks(&mut other_agent, TerminalSendText { tab: shell.tab, text: Text::new("echo hi").unwrap(), submit: Some(true), generated: None });
-    assert_eq!(desk.answer(&mut other_agent), Refused(ErrorCode::NotNow));
+    // Outside agent waits while shell is Starting, and is refused if user types first!
+    desk.asks(&mut other_agent, TerminalSendText { tab: shell.tab, text: Text::new("echo wait").unwrap(), submit: Some(true), generated: None });
+    assert_eq!(desk.answer(&mut other_agent), Pending, "command waits during Starting");
+    desk.does(|cx| cx.tell(terminal::News::Typed { child, by: Caller::UserHere {}, sent_off: None }));
+    assert_eq!(desk.answer(&mut other_agent), finished(Refused(ErrorCode::NotNow)), "user typing first refuses waiting command");
 
-    // User CAN type even when shell state is Unknown, and submit appends '\r'.
+    // User CAN type even when shell is Starting/Unknown, and submit appends '\r'.
     desk.asks(&mut window, TerminalSendText { tab: shell.tab, text: Text::new("echo user").unwrap(), submit: Some(true), generated: None });
     assert_eq!(desk.answer(&mut window), Done);
     desk.holder(|h| h.reads_all());
     assert_eq!(desk.there.0.borrow().holder.got(child).0, b"echo user\r");
 
-    // Once shell reports OSC 133;A (AtPrompt), outside agent CAN type.
+    // Once shell reports OSC 133;A (AtPrompt), outside agent CAN type via holder InputIfIdle!
     // While earlier input has not yet been read by the program, SendTextWait queues until Accepted!
     desk.holder(|h| {
         h.prints(child, b"\x1b]133;A\x07");
@@ -270,12 +281,19 @@ fn terminal_send_text_enforces_self_atlas_agent_and_prompt_protection() {
     desk.asks(&mut other_agent, TerminalSendText { tab: shell.tab, text: Text::new("ls").unwrap(), submit: Some(true), generated: None });
     assert_eq!(desk.answer(&mut other_agent), Pending);
     desk.holder(|h| h.reads_input(child, 1024));
-    assert_eq!(desk.answer(&mut other_agent), finished(Done));
     desk.holder(|h| h.reads_all());
-    desk.holder(|h| h.reads_input(child, 1024));
+    assert_eq!(desk.answer(&mut other_agent), finished(Done));
     assert_eq!(desk.there.0.borrow().holder.got(child).0, b"echo user\rls\r");
 
-    // Once shell enters Running (OSC 133;C), outside agent is refused again!
+    // Even if shell only emitted OSC 133;A (prompt-only OSC shell without 133;C!),
+    // when a foreground program runs (`own: false`), holder's InputIfIdle returns Busy -> refused!
+    desk.there.0.borrow_mut().holder.set_front(child, record::Front { group: 2, own: false, same_program: true, line_editing: false });
+    desk.asks(&mut other_agent, TerminalSendText { tab: shell.tab, text: Text::new("rm -rf").unwrap(), submit: Some(true), generated: None });
+    assert_eq!(desk.answer(&mut other_agent), Pending);
+    desk.holder(|h| h.reads_all());
+    assert_eq!(desk.answer(&mut other_agent), finished(Refused(ErrorCode::NotNow)), "holder InputIfIdle refuses foreground program even on prompt-only OSC shell");
+
+    // Once shell enters Running (OSC 133;C), outside agent is refused immediately!
     desk.holder(|h| {
         h.prints(child, b"\x1b]133;C\x07");
         h.sends(child)
@@ -298,6 +316,19 @@ fn terminal_copy_selection_calls_window_and_protects_atlas() {
     let [Called(call), Pending] = said[..] else { panic!("expected CopySelection call: {said:?}") };
     desk.answers(&window, call, Final::ok::<TerminalCopySelection>(&Done {}));
     assert_eq!(desk.answer(&mut window), finished(Done));
+
+    // Atlas tab is unreachable for non-user TerminalCopySelection!
+    let mut atlas_tab = None;
+    desk.does(|cx| {
+        may(cx, 25, Level::Free, Some(Reach::AllLocal));
+        let atlas = begin(cx, true);
+        let t = TabId::here(889);
+        opens_one(cx, atlas, 889, a_tab(atlas, Kind::Shell, false), Front::Shown);
+        atlas_tab = Some(t);
+    });
+    let mut outside_agent = desk.program(for_agent(25));
+    desk.asks(&mut outside_agent, TerminalCopySelection { tab: atlas_tab.unwrap() });
+    assert_eq!(desk.answer(&mut outside_agent), Refused(ErrorCode::UserOnly), "non-user cannot copy selection from Atlas tab");
 
     // Doc tab has no terminal -> WrongKind.
     let mut doc_tab = None;
@@ -371,37 +402,375 @@ fn shell_survives_core_restart_and_respects_close_confirm_rules() {
 #[test]
 fn closing_a_starting_shell_asks_nothing_under_auto_but_asks_under_always() {
     let (mut desk, mut window, session) = shell_desk();
-    // Open a shell, keep it in Starting (before holder confirms Runs), and even simulate a
-    // startup rc foreground child (`Terminals::put(child, "brew")`).
+    // 1. Open a shell, let the holder confirm `Runs`, and simulate a startup file (e.g. `.zshrc`)
+    // running a foreground program (`front: own = false`) before any prompt appears!
     desk.asks(&mut window, ShellOpen { session, folder: None, pane: None, size: None });
+    let (shell, child) = finish_shell_start(&mut desk, &mut window);
+    desk.there.0.borrow_mut().holder.set_front(child, record::Front { group: 2, own: false, same_program: true, line_editing: false });
+    desk.holder(|h| h.reads_all());
     desk.hears(&mut window);
-    let (&tab, _) = window.views.views().tabs.as_ref().unwrap().0.iter().next().unwrap();
-    let child = {
-        let h = &mut desk.there.0.borrow_mut().holder;
-        h.reads_all();
-        *h.starting().last().expect("starting shell")
-    };
-    desk.does(|cx| cx.model[terminal::Terminals].put(child, "brew"));
+    let shows = &window.views.views().tabs.as_ref().unwrap().0[&shell.tab].shows;
+    assert!(matches!(shows, TabShows::Shell(s) if s.state == ShellState::Starting), "startup rc child must remain Starting within STARTUP_LIMIT: {shows:?}");
 
-    // Under default CloseRule::Auto, closing a Starting shell asks nothing even with an rc child!
-    desk.asks(&mut window, TabClose { tab, comments: None, unsaved: None });
-    assert_eq!(desk.answer(&mut window), Pending, "Starting shell stops rc child directly with NO confirmation under Auto");
-    assert!(desk.model()[terminal::Terminals].is_stopping(child));
-    desk.does(|cx| terminal::exited(cx, child, deckhand_protocol::activity::Exit::Code(0)));
-    let said = desk.heard(&mut window);
-    assert!(said.contains(&finished(Done)), "Starting shell closes cleanly under Auto: {said:?}");
-    assert!(!window.views.views().tabs.as_ref().unwrap().0.contains_key(&tab));
+    // Under default CloseRule::Auto, closing this post-Runs Starting shell asks NOTHING!
+    desk.asks(&mut window, TabClose { tab: shell.tab, comments: None, unsaved: None });
+    assert_eq!(desk.answer(&mut window), Done, "post-Runs Starting shell closes with NO confirmation under Auto");
+    desk.hears(&mut window);
+    assert!(!window.views.views().tabs.as_ref().unwrap().0.contains_key(&shell.tab));
 
-    // Under CloseRule::Always, closing a Starting shell DOES ask!
+    // 2. If the foreground program is STILL running after STARTUP_LIMIT expires, it becomes Running and Auto DOES ask!
+    desk.asks(&mut window, ShellOpen { session, folder: None, pane: None, size: None });
+    let (shell_late, child_late) = finish_shell_start(&mut desk, &mut window);
+    desk.there.0.borrow_mut().holder.set_front(child_late, record::Front { group: 3, own: false, same_program: true, line_editing: false });
+    desk.later(Duration::from_secs(4));
+    desk.holder(|h| h.reads_all());
+    desk.hears(&mut window);
+    let shows = &window.views.views().tabs.as_ref().unwrap().0[&shell_late.tab].shows;
+    assert!(matches!(shows, TabShows::Shell(s) if s.state == ShellState::Running), "after STARTUP_LIMIT, foreground child becomes Running: {shows:?}");
+    desk.asks(&mut window, TabClose { tab: shell_late.tab, comments: None, unsaved: None });
+    let Asks(ask, words, Some(token)) = desk.answer(&mut window) else { panic!("Auto must ask once startup limit elapsed with foreground child") };
+    assert!(words.contains("still runs"), "{words}");
+    desk.asks(&mut window, ConfirmAccept { ask, token });
+    assert_eq!(desk.heard(&mut window), [Done, finished(Done)]);
+
+    // 3. Under CloseRule::Always, closing a post-Runs Starting shell DOES ask!
     desk.asks(&mut window, SettingSet { setting: Setting::CloseConfirm(CloseConfirm { kind: TabKind::Shell, rule: CloseRule::Always, harness: None }) });
     assert_eq!(desk.answer(&mut window), Done);
     desk.asks(&mut window, ShellOpen { session, folder: None, pane: None, size: None });
+    let (shell2, _) = finish_shell_start(&mut desk, &mut window);
     desk.hears(&mut window);
-    let (&tab2, _) = window.views.views().tabs.as_ref().unwrap().0.iter().next().unwrap();
-    desk.asks(&mut window, TabClose { tab: tab2, comments: None, unsaved: None });
+    desk.asks(&mut window, TabClose { tab: shell2.tab, comments: None, unsaved: None });
     let Asks(ask, words, Some(token)) = desk.answer(&mut window) else { panic!("CloseRule::Always must ask even for Starting shell") };
     assert!(words.contains("still open"), "{words}");
     desk.asks(&mut window, ConfirmAccept { ask, token });
     let said = desk.heard(&mut window);
     assert!(said.contains(&Done) && said.contains(&finished(Done)), "{said:?}");
+}
+
+#[test]
+fn repro_shell_open_focuses_tab_and_osc7_uses_setup_hostname() {
+    let (mut desk, mut window, session) = shell_desk();
+    // Move user to a different session first so we verify ShellOpen brings the user back and focuses the shell tab!
+    let mut other_session = None;
+    desk.does(|cx| {
+        let s2 = begin(cx, false);
+        shown::goes_to(cx, s2, None);
+        other_session = Some(s2);
+    });
+    let other_session = other_session.unwrap();
+    desk.hears(&mut window);
+    assert_eq!(shown::at(desk.model(), Viewer::Window).session, Some(other_session));
+
+    desk.asks(&mut window, ShellOpen { session, folder: None, pane: None, size: None });
+    let (shell, child) = finish_shell_start(&mut desk, &mut window);
+    desk.hears(&mut window);
+
+    // 1. User-opened shell must take keyboard focus and reveal its session!
+    assert_eq!(shown::at(desk.model(), Viewer::Window).session, Some(session), "ShellOpen must reveal its session for the user");
+    let pane = desk.model()[Sessions].layout(session).unwrap().pane_of(shell.tab).unwrap();
+    assert_eq!(desk.model()[Sessions].sight(session, Viewer::Window).unwrap().keyboard(), pane, "ShellOpen must give keyboard focus");
+
+    // 2. OSC 7 with host matching setup.name must populate ShellTab.folder!
+    let host = desk.model().engine.setup().name.clone();
+    let osc7 = format!("\x1b]7;file://{host}/w/sub\x07");
+    desk.holder(|h| {
+        h.reads_all();
+        h.prints(child, osc7.as_bytes());
+        h.sends(child)
+    });
+    desk.hears(&mut window);
+    let shows = &window.views.views().tabs.as_ref().unwrap().0[&shell.tab].shows;
+    assert!(matches!(shows, TabShows::Shell(s) if s.folder.as_ref().map(|f| f.as_str()) == Some("/w/sub")), "OSC 7 with hostname {host} must populate folder: {shows:?}");
+}
+
+#[test]
+fn repro_terminal_send_text_file_drop_paste_sanitization_and_retry_needs_user() {
+    // Subcase A: user dropping a file onto an agent tab (`generated: true`) succeeds!
+    let mut hand = super::agents::Hand::new();
+    let started = hand.starts(super::agents::start(None));
+    let agent_tab = started.tab.unwrap();
+    let agent_child = crate::harness::started(hand.desk.model(), started.agent).unwrap().child;
+    hand.desk.asks(&mut hand.window, TerminalSendText { tab: agent_tab, text: Text::new("src/main.rs").unwrap(), submit: None, generated: Some(true) });
+    assert_eq!(hand.desk.answer(&mut hand.window), Done, "user file drop onto agent tab must succeed");
+    hand.desk.holder(|h| h.reads_all());
+    assert_eq!(hand.desk.there.0.borrow().holder.got(agent_child).0, b"src/main.rs");
+
+    // Subcase B: bracketed-paste mode wraps `\r` even without `\n` and rejects embedded `\x1b[201~`!
+    let (mut desk, mut window, session) = shell_desk();
+    desk.asks(&mut window, ShellOpen { session, folder: None, pane: None, size: None });
+    let (shell, child) = finish_shell_start(&mut desk, &mut window);
+    desk.holder(|h| {
+        h.reads_all();
+        h.prints(child, b"\x1b[?2004h\x1b]133;A\x07");
+        h.sends(child)
+    });
+    desk.hears(&mut window);
+
+    // Embedded bracketed-paste end sequence must be refused!
+    desk.asks(&mut window, TerminalSendText { tab: shell.tab, text: Text::new("hi\x1b[201~rm -rf\r").unwrap(), submit: Some(false), generated: None });
+    assert_eq!(desk.answer(&mut window), Refused(ErrorCode::BadArguments), "embedded ESC[201~ must be refused");
+
+    // Standalone CR with submit=false must be wrapped inside bracketed paste!
+    desk.asks(&mut window, TerminalSendText { tab: shell.tab, text: Text::new("foo\rbar").unwrap(), submit: Some(false), generated: None });
+    assert_eq!(desk.answer(&mut window), Done);
+    desk.holder(|h| h.reads_all());
+    assert_eq!(desk.there.0.borrow().holder.got(child).0, b"\x1b[200~foo\rbar\x1b[201~", "CR without LF must be bracketed when takes_pastes is on");
+
+    // Subcase C: SendTextWait must re-check main agent ActivityState::NeedsUser on retry!
+    let mut hand2 = super::agents::Hand::new();
+    let main = hand2.starts(super::agents::start(None));
+    let main_session = main.session.unwrap();
+    hand2.desk.does(|cx| {
+        may(cx, 50, Level::Free, Some(Reach::AllLocal));
+        cx.model[workspace::Workspace].allow(Place::new("/w").unwrap(), true, false);
+    });
+    hand2.desk.asks(&mut hand2.window, ShellOpen { session: main_session, folder: None, pane: None, size: None });
+    let (sh, sh_child) = finish_shell_start(&mut hand2.desk, &mut hand2.window);
+    hand2.desk.holder(|h| {
+        h.reads_all();
+        h.prints(sh_child, b"\x1b]133;A\x07");
+        h.sends(sh_child)
+    });
+    // Put unread user input in holder so other_agent's TerminalSendText queues in SendTextWait.
+    hand2.desk.asks(&mut hand2.window, TerminalSendText { tab: sh.tab, text: Text::new("x").unwrap(), submit: Some(false), generated: None });
+    assert_eq!(hand2.desk.answer(&mut hand2.window), Done);
+    hand2.desk.holder(|h| h.reads_all());
+    let mut other = hand2.desk.program(for_agent(50));
+    hand2.desk.asks(&mut other, TerminalSendText { tab: sh.tab, text: Text::new("echo late").unwrap(), submit: Some(true), generated: None });
+    assert_eq!(hand2.desk.answer(&mut other), Pending);
+    // Main agent now enters NeedsUser BEFORE input drains!
+    let main_child = crate::harness::started(hand2.desk.model(), main.agent).unwrap().child;
+    let fact: deckhand_protocol::agent::Fact = serde_json::from_value(serde_json::json!({ "fact": "dialog_opened", "dialog": "confirm", "question": "Proceed?" })).unwrap();
+    hand2.desk.does(|cx| drop(crate::activity::saw(cx, main.agent, main_child, deckhand_protocol::activity::Seen { began: None, conversation: None, facts: vec![fact] }).unwrap()));
+    hand2.desk.holder(|h| h.reads_input(sh_child, 1024));
+    assert_eq!(hand2.desk.answer(&mut other), finished(Refused(ErrorCode::NotNow)), "SendTextWait must re-check NeedsUser on retry");
+}
+
+#[test]
+fn repro_installer_only_here_preserved_and_childless_shell_cleaned_on_restart() {
+    // Subcase A: installer terminal registered with only_here=true must NOT be overwritten to only_here=false on restart!
+    let (mut desk, mut window, session) = shell_desk();
+    desk.asks(&mut window, ShellOpen { session, folder: None, pane: None, size: None });
+    let (shell, child) = finish_shell_start(&mut desk, &mut window);
+    desk.hears(&mut window);
+    // Simulate installer having registered this shell tab as only_here=true before shell::begins runs.
+    desk.does(|cx| {
+        terminal::shows(cx, shell.tab, Some(child), true);
+        crate::sessions::shell::begins(cx);
+    });
+    // A browser client must NOT be allowed to attach to an only_here=true terminal!
+    let mut browser = desk.browser();
+    let attach: deckhand_protocol::message::TerminalAttach = serde_json::from_value(serde_json::json!({
+        "tab": shell.tab,
+        "attach": 1,
+        "formats": ["vt"],
+    }))
+    .unwrap();
+    desk.says(&browser, &ClientMessage::TerminalAttach(attach));
+    let browser_msgs = desk.hears(&mut browser);
+    assert!(
+        browser_msgs.iter().any(|m| matches!(m, deckhand_protocol::message::CoreMessage::TerminalGone(_))),
+        "shell::begins must not overwrite installer's only_here=true registration: {browser_msgs:?}"
+    );
+
+    // Subcase B: core crash while waiting in LaidOutShell (child: None) must clean up tab instead of orphaning NotStarted!
+    let (mut desk2, mut window2, session2) = shell_desk();
+    desk2.asks(&mut window2, ShellOpen { session: session2, folder: None, pane: None, size: Some(StartSize::NotLaidOut) });
+    desk2.hears(&mut window2);
+    let (&orphan_tab, _) = window2.views.views().tabs.as_ref().unwrap().0.iter().next().unwrap();
+    assert_eq!(desk2.model()[Sessions].tab(orphan_tab).unwrap().child(), None);
+    desk2.restart(Ends::Killed);
+    desk2.attaches();
+    let mut window2 = looks(&mut desk2);
+    desk2.watch(&mut window2, &[ViewName::Tabs]);
+    desk2.hears(&mut window2);
+    assert!(!window2.views.views().tabs.as_ref().unwrap().0.contains_key(&orphan_tab), "childless shell tab must not survive crash as NotStarted orphan");
+}
+
+#[test]
+fn repro_split_shell_keeps_surviving_child_and_binds_layout_to_requester() {
+    let (mut desk, mut window1, session) = shell_desk();
+    desk.asks(&mut window1, ShellOpen { session, folder: None, pane: None, size: None });
+    let (first, _) = finish_shell_start(&mut desk, &mut window1);
+    desk.hears(&mut window1);
+    let main_pane = desk.model()[Sessions].layout(session).unwrap().pane_of(first.tab).unwrap();
+
+    // Subcase A: another client's Panes frame must NOT wake window1's LaidOutShell wait!
+    let window2 = desk.browser();
+    desk.asks(&mut window1, PaneSplit { direction: Direction::Right, content: PaneContent::Shell(NewShell { size: Some(StartSize::NotLaidOut) }), pane: Some(main_pane), focus: Some(true) });
+    desk.hears(&mut window1);
+    let new_tab = desk.model()[Sessions].tabs.iter().map(|(id, _)| *id).find(|&t| t != first.tab).unwrap();
+    let new_pane = desk.model()[Sessions].layout(session).unwrap().pane_of(new_tab).unwrap();
+    desk.says(
+        &window2,
+        &ClientMessage::Panes(Panes {
+            panes: vec![deckhand_protocol::message::PaneSize { pane: new_pane, grid: deckhand_protocol::frame::Grid { cols: 90, rows: 30, width: 900, height: 600 } }],
+            room: None,
+        }),
+    );
+    assert!(desk.there.0.borrow().holder.starting().is_empty(), "unrelated client's Panes must not wake window1's LaidOutShell");
+
+    // Now let window1 report the pane layout -> shell starts.
+    desk.says(
+        &window1,
+        &ClientMessage::Panes(Panes {
+            panes: vec![deckhand_protocol::message::PaneSize { pane: new_pane, grid: deckhand_protocol::frame::Grid { cols: 90, rows: 30, width: 900, height: 600 } }],
+            room: None,
+        }),
+    );
+    let split_child = {
+        let h = &mut desk.there.0.borrow_mut().holder;
+        h.reads_all();
+        *h.starting().last().expect("split shell started after requester reported layout")
+    };
+
+    // Subcase B: close/join the original `main_pane` BEFORE holder confirms `Runs`!
+    // When `Runs` arrives, `PaneSplit::about` fails on missing `main_pane`, triggering `StartingShell::given_up`.
+    // The surviving running shell tab MUST NOT be killed/removed!
+    let first_child = desk.model()[Sessions].tab(first.tab).unwrap().child().unwrap();
+    desk.holder(|h| {
+        h.prints(first_child, b"\x1b]133;A\x07");
+        h.sends(first_child)
+    });
+    desk.asks(&mut window1, TabClose { tab: first.tab, comments: None, unsaved: None });
+    assert_eq!(desk.answer(&mut window1), Done);
+    assert!(desk.model()[Sessions].layout(session).unwrap().side_of(main_pane).is_none(), "original pane is gone");
+
+    desk.holder(|h| vec![h.starts(split_child)]);
+    desk.hears(&mut window1);
+    assert!(desk.model()[Sessions].tab(new_tab).is_ok(), "surviving running shell tab must NOT be removed when PaneSplit::about fails in given_up");
+    assert!(desk.model()[terminal::Terminals].is_live(split_child), "surviving shell child must NOT be released");
+}
+
+#[test]
+fn repro_reach_same_project_and_atlas_copy_selection() {
+    let mut desk = Desk::new();
+    desk.attaches();
+    let users = [("HOME", "/home/ada"), ("PATH", "/usr/bin:/bin"), ("SHELL", "/bin/zsh")];
+    desk.does(|cx| {
+        launch::users_environment(cx, users.map(|(k, v)| (k.into(), v.into())).into());
+        cx.model[workspace::Workspace].allow(Place::new("/w").unwrap(), true, false);
+    });
+    desk.there.0.borrow().files.folder("/w");
+    let mut window = looks(&mut desk);
+    desk.watch(&mut window, &[ViewName::Tabs, ViewName::Sessions]);
+    let project = crate::workspace::testing::adds(&mut desk, &mut window, "/w").unwrap();
+
+    // Two sessions in the SAME project, plus Atlas.
+    let mut ids = None;
+    desk.does(|cx| {
+        let s1 = begin(cx, false);
+        let s2 = begin(cx, false);
+        let atlas = begin(cx, true);
+        works_in(cx, s1, OpenIn { folder: Place::new("/w").unwrap(), project: Some(project), alone: false });
+        works_in(cx, s2, OpenIn { folder: Place::new("/w").unwrap(), project: Some(project), alone: false });
+        let atlas_tab = TabId::here(950);
+        change(cx, atlas, Change::New { tab: atlas_tab, row: a_tab(atlas, Kind::Shell, false), to: To::Side(Side::Main), front: Front::Shown, preview: false }).unwrap();
+        // Agent 30 has ONLY Reach::SameProject (NOT AllLocal!), and sits in session s1!
+        may(cx, 30, Level::Free, Some(Reach::SameProject));
+        ids = Some((s1, s2, atlas_tab));
+    });
+    let (s1, s2, atlas_tab) = ids.unwrap();
+
+    desk.asks(&mut window, ShellOpen { session: s2, folder: None, pane: None, size: None });
+    let (shell, child) = finish_shell_start(&mut desk, &mut window);
+    desk.holder(|h| {
+        h.reads_all();
+        h.prints(child, b"\x1b]133;A\x07");
+        h.sends(child)
+    });
+    desk.hears(&mut window);
+
+    let mut same_project_agent =
+        desk.program(Token { caller: Caller::Agent { agent: AgentId::here(30), role: AgentRole::TabAgent }, gets: Gets::Nothing, tab: None, session: Some(s1), good: always() });
+
+    // 1. Non-user TerminalCopySelection on Atlas tab MUST be refused with UserOnly!
+    desk.asks(&mut same_project_agent, TerminalCopySelection { tab: atlas_tab });
+    assert_eq!(desk.answer(&mut same_project_agent), Refused(ErrorCode::UserOnly));
+
+    // 2. Reach::SameProject agent CAN send text to sibling session s2 in the SAME project!
+    desk.asks(&mut same_project_agent, TerminalSendText { tab: shell.tab, text: Text::new("echo ok").unwrap(), submit: Some(true), generated: None });
+    assert_eq!(desk.answer(&mut same_project_agent), Pending);
+    desk.holder(|h| h.reads_all());
+    assert_eq!(desk.answer(&mut same_project_agent), finished(Done), "SameProject agent must reach sibling session in same project for TerminalSendText");
+
+    // 3. Reach::SameProject agent CAN copy selection from sibling session s2 in the SAME project!
+    desk.asks(&mut same_project_agent, TerminalCopySelection { tab: shell.tab });
+    let said = desk.heard(&mut window);
+    let [Called(call)] = said[..] else { panic!("expected CopySelection call for SameProject agent: {said:?}") };
+    desk.answers(&window, call, Final::ok::<TerminalCopySelection>(&Done {}));
+    assert_eq!(desk.heard(&mut same_project_agent), [Pending, finished(Done)]);
+
+    // 4. Reach::SameProject agent CAN close sibling session s2 in the SAME project!
+    desk.asks(&mut same_project_agent, SessionClose { session: s2, comments: None, unsaved: None });
+    assert_eq!(desk.answer(&mut same_project_agent), Done, "SameProject agent must reach sibling session in same project for SessionClose");
+}
+
+#[test]
+fn repro_post_runs_starting_shell_stays_starting_under_auto_close() {
+    let (mut desk, mut window, session) = shell_desk();
+    desk.asks(&mut window, ShellOpen { session, folder: None, pane: None, size: None });
+    let (shell, child) = finish_shell_start(&mut desk, &mut window);
+    desk.hears(&mut window);
+    // Right after `Runs` (within STARTUP_LIMIT, before any prompt), shell must STILL be Starting!
+    let shows = &window.views.views().tabs.as_ref().unwrap().0[&shell.tab].shows;
+    assert!(matches!(shows, TabShows::Shell(s) if s.state == ShellState::Starting), "shell must stay Starting immediately after Runs before prompt/timeout: {shows:?}");
+
+    // Closing it under CloseRule::Auto must ask NOTHING even if a startup file program runs!
+    desk.does(|cx| cx.model[terminal::Terminals].put(child, "brew"));
+    desk.asks(&mut window, TabClose { tab: shell.tab, comments: None, unsaved: None });
+    assert_eq!(desk.answer(&mut window), Pending, "post-Runs starting shell closes without confirmation under Auto");
+}
+
+#[test]
+fn repro_prompt_only_osc_shell_running_command_and_restart_startup_clock() {
+    let (mut desk, mut window, session) = shell_desk();
+    desk.asks(&mut window, ShellOpen { session, folder: None, pane: None, size: None });
+    let (shell, child) = finish_shell_start(&mut desk, &mut window);
+    // Shell emits OSC 133;A (prompt shown) but NEVER emits 133;C.
+    desk.holder(|h| {
+        h.reads_all();
+        h.prints(child, b"\x1b]133;A\x07$ ");
+        h.sends(child)
+    });
+    desk.hears(&mut window);
+    let shows = &window.views.views().tabs.as_ref().unwrap().0[&shell.tab].shows;
+    assert!(matches!(shows, TabShows::Shell(s) if s.state == ShellState::AtPrompt), "{shows:?}");
+
+    // User runs a command in the prompt-only shell -> foreground process group changes (`own: false`).
+    desk.there.0.borrow_mut().holder.set_front(child, record::Front { group: 99, own: false, same_program: true, line_editing: false });
+    desk.asks(&mut window, TerminalSendText { tab: shell.tab, text: Text::new("sleep 30").unwrap(), submit: Some(true), generated: None });
+    assert_eq!(desk.answer(&mut window), Done);
+    desk.holder(|h| h.reads_all());
+    desk.hears(&mut window);
+    let shows = &window.views.views().tabs.as_ref().unwrap().0[&shell.tab].shows;
+    assert!(matches!(shows, TabShows::Shell(s) if s.state == ShellState::Running), "FrontIs own=false must override prompt-only OSC 133;A: {shows:?}");
+
+    // CloseRule::Auto MUST ask confirmation (cannot silently kill running command in prompt-only OSC shell!).
+    desk.asks(&mut window, TabClose { tab: shell.tab, comments: None, unsaved: None });
+    let Asks(_, words, Some(_)) = desk.answer(&mut window) else { panic!("Auto must confirm closing prompt-only shell with foreground program") };
+    assert!(words.contains("still runs"), "{words}");
+
+    // Restart core when holder reports child age_ms >= 3000ms -> restarted core must NOT reset startup clock!
+    let (mut desk2, mut window2, session2) = shell_desk();
+    desk2.asks(&mut window2, ShellOpen { session: session2, folder: None, pane: None, size: None });
+    let (shell2, child2) = finish_shell_start(&mut desk2, &mut window2);
+    desk2.there.0.borrow_mut().now += 5_000;
+    desk2.restart(Ends::Killed);
+    desk2.attaches();
+    desk2.does(|cx| launch::users_environment(cx, [("HOME".into(), "/home/ada".into()), ("SHELL".into(), "/bin/zsh".into())].into()));
+    let mut window2 = looks(&mut desk2);
+    desk2.watch(&mut window2, &[ViewName::Tabs]);
+    desk2.holder(|h| h.reads_all());
+    desk2.hears(&mut window2);
+    let shows2 = &window2.views.views().tabs.as_ref().unwrap().0[&shell2.tab].shows;
+    assert!(matches!(shows2, TabShows::Shell(s) if s.state == ShellState::Unknown), "restarted core with age_ms=5000 must NOT restart Starting clock: {shows2:?}");
+
+    // Line-editing prompt without OSC 133 -> AtPrompt!
+    desk2.there.0.borrow_mut().holder.set_front(child2, record::Front { group: 1, own: true, same_program: true, line_editing: true });
+    desk2.does(|cx| _ = terminal::ask_front(cx, child2));
+    desk2.holder(|h| h.reads_all());
+    desk2.hears(&mut window2);
+    let shows3 = &window2.views.views().tabs.as_ref().unwrap().0[&shell2.tab].shows;
+    assert!(matches!(shows3, TabShows::Shell(s) if s.state == ShellState::AtPrompt), "own+same_program+line_editing must report AtPrompt without OSC 133: {shows3:?}");
 }

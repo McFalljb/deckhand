@@ -118,8 +118,14 @@ state! {
         going: Live<AgentId, UnitNo>,
         /// Shell tabs whose start is in flight, from tab creation until the holder reports the process ran.
         shell_going: Live<TabId, UnitNo>,
+        /// Provisional shell tabs committed before spawning a child (cleaned up if the core crashes before spawn).
+        shell_starting: Kept<TabId, ()> = "shell_starting",
+        /// Deadline until which a newly started shell stays in `ShellState::Starting` (plan §3.2).
+        shell_startup: Live<TabId, Moment>,
         /// In-flight opens into a session, keeping an empty file-only session alive until they finish or time out.
-        pending_opens: Live<SessionId, Vec<(UnitNo, Moment)>>,
+        pending_opens: Live<SessionId, Vec<(u64, Moment)>>,
+        /// Monotonic ticket generator for `pending_opens` so two opens in one unit never collide.
+        next_open_ticket: Live<(), u64>,
         /// Those that ran until this core began, and don't any more: whether the user has looked at them since. Then they go on.
         resting: Live<TabId, bool>,
         /// Why it couldn't go on.
@@ -365,7 +371,7 @@ impl Domain for Sessions {
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
         let rested = start::rested(model).next().map(|_| now.mono);
-        [rested, again::next(model, now), children::next(model), open::next(model)].into_iter().flatten().min()
+        [rested, again::next(model, now), children::next(model), open::next(model), shell::next(model)].into_iter().flatten().min()
     }
     fn due(cx: &mut Cx<'_>) {
         let rested = start::rested(cx.model).collect();
@@ -373,6 +379,7 @@ impl Domain for Sessions {
         again::due(cx);
         children::due(cx);
         open::due(cx);
+        shell::due(cx);
     }
     fn check(model: &Model) {
         Self::check_layouts(model);

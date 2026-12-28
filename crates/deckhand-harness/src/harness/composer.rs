@@ -346,6 +346,10 @@ pub fn words(why: HeldWhy) -> &'static str {
 pub fn held_count(model: &Model, agent: AgentId) -> usize {
     model[Harnesses].held.iter().filter(|(id, _)| id.0 == agent).count()
 }
+/// Revision of this agent's composer queue (bumps on every addition, removal, or send).
+pub fn held_revision(model: &Model, agent: AgentId) -> Count {
+    model[Harnesses].lines.get(&agent).map_or(Count::default(), |line| line.revision)
+}
 
 pub fn in_tab(see: &See<'_>, mut tab: AgentTab) -> AgentTab {
     tab.held_why = may(see.model, tab.agent).err();

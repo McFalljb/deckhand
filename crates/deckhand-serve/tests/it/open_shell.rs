@@ -46,15 +46,16 @@ use deckhand_protocol::{
     activity::Exit,
     command::{
         Command as WireCommand, CommandArgs,
-        desk::{ConfirmCancel, Done, SessionClose, SetupRefreshShellEnv, ShellOpen, TabClose, TabReply, TerminalSendText},
+        desk::{ConfirmCancel, Direction, Done, NewShell, PaneContent, PaneReply, PaneSplit, SessionClose, SetupRefreshShellEnv, ShellOpen, StartSize, TabClose, TabReply, TerminalSendText},
     },
     error::{ErrorCode, Refusal},
-    frame::{Channel, Frame},
+    frame::{Channel, Frame, Grid},
     hello::{Client as HelloKind, ClientRun, Hello, Welcome, WindowHello, write_hello},
     id::{ClientId, RequestId, SessionId, TabId},
     limits::FRAME_BYTES_MAX,
     message::{
-        ClientMessage, CoreMessage, Final, Finished, FromCore, NeedsConfirmation, PaneRoom, Panes, PictureFormat, Request, ResultMessage, Said, TerminalAttach, ViewSubscribe, read_core, write,
+        ClientMessage, CoreMessage, Final, Finished, FromCore, NeedsConfirmation, PaneRoom, PaneSize, Panes, PictureFormat, Request, ResultMessage, Said, TerminalAttach, ViewSubscribe, read_core,
+        write,
     },
     number::Count,
     text::{Line, Secret, Text, Wall},
@@ -126,6 +127,12 @@ while True:
         print(f"PID_1={os.getpid()}", flush=True)
     elif cmd == "PID_2":
         print(f"PID_2={os.getpid()}", flush=True)
+    elif cmd == "SIZE_1":
+        sz = os.get_terminal_size(0)
+        print(f"SIZE_1={sz.columns}x{sz.lines}", flush=True)
+    elif cmd == "SIZE_2":
+        sz = os.get_terminal_size(0)
+        print(f"SIZE_2={sz.columns}x{sz.lines}", flush=True)
     elif cmd == "OSC_C":
         print("\x1b]133;C\x07RUN_MARK", flush=True)
     elif cmd == "OSC_A":
@@ -535,13 +542,7 @@ impl Holder for HybridIo {
             | ToHolder::Release { .. }
             | ToHolder::Front { .. }
             | ToHolder::Keep { .. } => {}
-            other @ (ToHolder::Hello { .. }
-            | ToHolder::Upgrade { .. }
-            | ToHolder::Stored { .. }
-            | ToHolder::Ping { .. }
-            | ToHolder::Supervise(_)
-            | ToHolder::Goodbye(_)
-            | ToHolder::KeepLock) => {
+            other @ (ToHolder::Hello { .. } | ToHolder::Upgrade { .. } | ToHolder::Stored { .. } | ToHolder::Ping { .. } | ToHolder::Supervise(_) | ToHolder::Goodbye(_) | ToHolder::KeepLock) => {
                 panic!("unexpected ToHolder frame from Core rejected (default-deny): {other:?}");
             }
         }
@@ -690,16 +691,21 @@ fn start_core(sandbox: &Arc<Sandbox>, state: Rc<RefCell<MemState>>, run_id: u64)
     (links, holder_link, core, window)
 }
 
-struct RealDesk {
-    // Drop order is field declaration order (top-to-bottom):
-    // 1. Core and holder link close first while holder and temp root still exist.
+struct LiveCore {
+    // Drop order: Core closes its holder link before `holder_link` and `links` drop.
     core: Core,
     holder_link: holder::Link,
     links: Links,
+    window: WireWindow,
+}
+
+struct RealDesk {
+    // Drop order is field declaration order (top-to-bottom):
+    // 1. Core and holder link close first while holder and temp root still exist.
+    live: Option<LiveCore>,
     // 2. Real holder receives SIGTERM -> end_everything() and is reaped.
     _holder: Reap,
     // 3. In-memory state and sandbox metadata drop next.
-    window: WireWindow,
     state: Rc<RefCell<MemState>>,
     sandbox: Arc<Sandbox>,
     next_run: u64,
@@ -714,22 +720,31 @@ impl RealDesk {
         let holder = Reap::spawn_holder(&sandbox);
         let state = MemState::new(&sandbox);
         let (links, holder_link, core, window) = start_core(&sandbox, Rc::clone(&state), 1);
-        let mut desk = Self { core, holder_link, links, _holder: holder, window, state, sandbox, next_run: 2, _root: root };
+        let mut desk = Self { live: Some(LiveCore { core, holder_link, links, window }), _holder: holder, state, sandbox, next_run: 2, _root: root };
         desk.setup_window();
         desk
+    }
+
+    fn live(&self) -> &LiveCore {
+        self.live.as_ref().expect("live core")
+    }
+
+    fn live_mut(&mut self) -> &mut LiveCore {
+        self.live.as_mut().expect("live core")
     }
 
     fn setup_window(&mut self) {
         let views = [ViewName::Sessions, ViewName::Tabs, ViewName::Panes, ViewName::Confirmations].into_iter().map(|view| Selector::View(OneView { view })).collect();
         self.send(&ClientMessage::ViewSubscribe(ViewSubscribe { views }));
         self.send(&ClientMessage::Panes(Panes { panes: vec![], room: Some(PaneRoom { width: 1200, height: 800, cell_w: 8.0, cell_h: 16.0, around_w: 0.0, around_h: 0.0 }) }));
-        self.wait_until(|d| d.window.views.views().sessions.is_some() && d.window.views.views().tabs.is_some());
+        self.wait_until(|d| d.live().window.views.views().sessions.is_some() && d.live().window.views.views().tabs.is_some());
         let _: Done = self.call(SetupRefreshShellEnv {});
     }
 
     fn seed_session(&mut self) -> SessionId {
         let folder = Place::new(&self.sandbox.text("w")).expect("work place");
         let session = self
+            .live_mut()
             .core
             .try_unit(|cx| {
                 let s = sessions::begin(cx, false);
@@ -738,72 +753,94 @@ impl RealDesk {
             })
             .expect("try_unit")
             .expect("seed session");
-        self.wait_until(|d| d.window.views.views().sessions.as_ref().is_some_and(|s| s.0.contains_key(&session)));
+        self.wait_until(|d| d.live().window.views.views().sessions.as_ref().is_some_and(|s| s.0.contains_key(&session)));
         session
     }
 
     fn restart_core(&mut self) {
-        let keeps = self.core.keeps_sessions();
-        assert!(keeps, "keep_sessions should default to true");
-        self.core.end(Ending::Signal);
-        self.holder_link.leave(Some(Leave::Stay), Some(keeps));
-        let deadline = Instant::now() + SOON;
-        while !self.holder_link.has_left() {
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "timed out waiting for holder Leave::Stay");
-            self.holder_link.wait(Some(left), |most, want| self.links.wait(most, want)).expect("holder leave wait");
-            self.holder_link.hear(true);
+        {
+            let live = self.live_mut();
+            let keeps = live.core.keeps_sessions();
+            assert!(keeps, "keep_sessions should default to true");
+            live.core.end(Ending::Signal);
+            live.holder_link.leave(Some(Leave::Stay), Some(keeps));
+            let deadline = Instant::now() + SOON;
+            while !live.holder_link.has_left() {
+                let left = deadline.saturating_duration_since(Instant::now());
+                assert!(!left.is_zero(), "timed out waiting for holder Leave::Stay");
+                live.holder_link.wait(Some(left), |most, want| live.links.wait(most, want)).expect("holder leave wait");
+                live.holder_link.hear(true);
+            }
         }
+        // Drop Core #1 cleanly before starting Core #2.
+        drop(self.live.take());
         let run_id = self.next_run;
         self.next_run += 1;
         let (links, holder_link, core, window) = start_core(&self.sandbox, Rc::clone(&self.state), run_id);
-        (self.links, self.holder_link, self.core, self.window) = (links, holder_link, core, window);
+        self.live = Some(LiveCore { core, holder_link, links, window });
+        self.setup_window();
+    }
+
+    /// Simulates an abrupt core crash (SIGKILL): drops Core #1 and its holder socket FIRST
+    /// without sending `Leave::Stay` so the holder sees abrupt EOF, then starts Core #2 against
+    /// the same store and reattaches to the holder.
+    fn crash_and_restart_core(&mut self) {
+        drop(self.live.take());
+        let run_id = self.next_run;
+        self.next_run += 1;
+        let (links, holder_link, core, window) = start_core(&self.sandbox, Rc::clone(&self.state), run_id);
+        self.live = Some(LiveCore { core, holder_link, links, window });
         self.setup_window();
     }
 
     fn send(&mut self, msg: &ClientMessage) {
-        self.core.turn(Event::Said { link: self.window.link, bytes: write(msg) }).expect("ClientMessage turn");
+        let live = self.live_mut();
+        live.core.turn(Event::Said { link: live.window.link, bytes: write(msg) }).expect("ClientMessage turn");
     }
 
     fn ask(&mut self, command: impl Into<WireCommand>) -> RequestId {
-        self.window.seq += 1;
-        let id = RequestId { epoch: self.window.welcome.store_epoch, client: self.window.run_id, seq: self.window.seq.into() };
+        let id = {
+            let w = &mut self.live_mut().window;
+            w.seq += 1;
+            RequestId { epoch: w.welcome.store_epoch, client: w.run_id, seq: w.seq.into() }
+        };
         self.send(&ClientMessage::Command(Request { id, command: command.into() }));
         id
     }
 
     fn drain_window(&mut self) -> bool {
         let mut any = false;
+        let live = self.live.as_mut().expect("live core");
         loop {
             let (next, flows_again) = {
                 let mut st = self.state.borrow_mut();
-                let outbox = st.links.entry(self.window.link).or_default();
+                let outbox = st.links.entry(live.window.link).or_default();
                 (outbox.take(), outbox.flows_again())
             };
             if flows_again {
                 any = true;
-                self.core.turn(Event::Flows { link: self.window.link }).expect("Flows turn");
+                live.core.turn(Event::Flows { link: live.window.link }).expect("Flows turn");
             }
             match next {
                 Next::Nothing => return any,
                 Next::AskForView => {
                     any = true;
-                    self.core.turn(Event::Room { link: self.window.link }).expect("Room turn");
+                    live.core.turn(Event::Room { link: live.window.link }).expect("Room turn");
                 }
                 Next::Send(Sending::Message(raw)) => {
                     any = true;
                     let FromCore::Message(msg) = read_core(&raw).expect("valid CoreMessage") else { panic!("unexpected non-message FromCore frame") };
                     match msg {
-                        CoreMessage::ViewFull(full) => self.window.views.full(full),
-                        CoreMessage::ViewDelta(delta) => self.window.views.delta(delta).expect("in-step view delta"),
-                        CoreMessage::ViewLarge(large) => drop(self.window.large_views.insert(large.views.channel, large.at)),
-                        other => self.window.messages.push(other),
+                        CoreMessage::ViewFull(full) => live.window.views.full(full),
+                        CoreMessage::ViewDelta(delta) => live.window.views.delta(delta).expect("in-step view delta"),
+                        CoreMessage::ViewLarge(large) => drop(live.window.large_views.insert(large.views.channel, large.at)),
+                        other => live.window.messages.push(other),
                     }
                 }
                 Next::Send(Sending::Stream(ch, bytes)) => {
                     any = true;
-                    if let Some(at) = self.window.large_views.remove(&ch) {
-                        self.window.views.large(at, &bytes).expect("valid large view");
+                    if let Some(at) = live.window.large_views.remove(&ch) {
+                        live.window.views.large(at, &bytes).expect("valid large view");
                     }
                 }
                 Next::Send(Sending::Frame(raw)) => {
@@ -812,15 +849,15 @@ impl RealDesk {
                     assert_eq!(count, raw.len(), "trailing bytes in Outbox terminal frame");
                     match frame {
                         Frame::Snapshot { channel, bytes, .. } => {
-                            self.window.snapshots.insert(channel);
+                            live.window.snapshots.insert(channel);
                             if !bytes.is_empty() {
-                                self.core.turn(Event::OnChannel { link: self.window.link, channel, said: OnChannel::Took(bytes.len() as u32) }).expect("OnChannel::Took");
+                                live.core.turn(Event::OnChannel { link: live.window.link, channel, said: OnChannel::Took(bytes.len() as u32) }).expect("OnChannel::Took");
                             }
                         }
                         Frame::Data { channel, bytes, .. } => {
-                            self.window.streams.entry(channel).or_default().extend_from_slice(bytes);
+                            live.window.streams.entry(channel).or_default().extend_from_slice(bytes);
                             if !bytes.is_empty() {
-                                self.core.turn(Event::OnChannel { link: self.window.link, channel, said: OnChannel::Took(bytes.len() as u32) }).expect("OnChannel::Took");
+                                live.core.turn(Event::OnChannel { link: live.window.link, channel, said: OnChannel::Took(bytes.len() as u32) }).expect("OnChannel::Took");
                             }
                         }
                         _ => {}
@@ -839,25 +876,28 @@ impl RealDesk {
             let files = Box::new(disk.files());
             let mut outside = SyntheticOutside { disk, files, sandbox: Arc::clone(&self.sandbox), cancelled };
             let made = job.run(&mut outside);
-            self.core.turn(Event::Done { slot, made }).expect("Done turn");
+            self.live_mut().core.turn(Event::Done { slot, made }).expect("Done turn");
         }
-        while let Some(ev) = self.holder_link.next() {
+        loop {
+            let ev = self.live_mut().holder_link.next();
+            let Some(ev) = ev else { break };
             progressed = true;
-            self.core.turn(Event::Holder(ev)).expect("Holder turn");
+            self.live_mut().core.turn(Event::Holder(ev)).expect("Holder turn");
         }
         progressed |= self.drain_window();
-        if self.core.next_deadline().is_some_and(|at| at <= Moment(machine::awake())) {
+        if self.live().core.next_deadline().is_some_and(|at| at <= Moment(machine::awake())) {
             progressed = true;
-            self.core.turn(Event::Deadline).expect("Deadline turn");
+            self.live_mut().core.turn(Event::Deadline).expect("Deadline turn");
         }
         if progressed {
             return;
         }
         let left = deadline.saturating_duration_since(Instant::now());
         assert!(!left.is_zero(), "timed out waiting for core/holder progress");
-        let wait_for = self.core.next_deadline().map_or(left, |at| at.since(Moment(machine::awake())).min(left));
-        self.holder_link.wait(Some(wait_for), |most, want| self.links.wait(most, want)).expect("holder wait");
-        self.holder_link.hear(true);
+        let live = self.live_mut();
+        let wait_for = live.core.next_deadline().map_or(left, |at| at.since(Moment(machine::awake())).min(left));
+        live.holder_link.wait(Some(wait_for), |most, want| live.links.wait(most, want)).expect("holder wait");
+        live.holder_link.hear(true);
     }
 
     fn wait_until(&mut self, mut pred: impl FnMut(&Self) -> bool) {
@@ -870,11 +910,11 @@ impl RealDesk {
     fn wait_final(&mut self, id: RequestId) -> Final {
         let deadline = Instant::now() + SOON;
         loop {
-            if let Some(pos) = self.window.messages.iter().position(|m| match m {
+            if let Some(pos) = self.live().window.messages.iter().position(|m| match m {
                 CoreMessage::Result(ResultMessage { id: mid, result: Said::Final(_), .. }) | CoreMessage::Finished(Finished { id: mid, .. }) => *mid == id,
                 _ => false,
             }) {
-                return match self.window.messages.remove(pos) {
+                return match self.live_mut().window.messages.remove(pos) {
                     CoreMessage::Result(ResultMessage { result: Said::Final(f), .. }) => f.answer,
                     CoreMessage::Finished(Finished { answer, .. }) => answer,
                     _ => unreachable!(),
@@ -892,8 +932,8 @@ impl RealDesk {
     fn wait_confirmation(&mut self, id: RequestId) -> NeedsConfirmation {
         let deadline = Instant::now() + SOON;
         loop {
-            if let Some(pos) = self.window.messages.iter().position(|m| matches!(m, CoreMessage::Result(ResultMessage { id: mid, result: Said::NeedsConfirmation(_), .. }) if *mid == id)) {
-                let CoreMessage::Result(ResultMessage { result: Said::NeedsConfirmation(needs), .. }) = self.window.messages.remove(pos) else { unreachable!() };
+            if let Some(pos) = self.live().window.messages.iter().position(|m| matches!(m, CoreMessage::Result(ResultMessage { id: mid, result: Said::NeedsConfirmation(_), .. }) if *mid == id)) {
+                let CoreMessage::Result(ResultMessage { result: Said::NeedsConfirmation(needs), .. }) = self.live_mut().window.messages.remove(pos) else { unreachable!() };
                 return needs;
             }
             self.pump_once(deadline);
@@ -911,31 +951,32 @@ impl RealDesk {
         self.send(&ClientMessage::TerminalAttach(TerminalAttach { tab, attach: attach_no.into(), formats: vec![PictureFormat::Vt], have: None }));
         let deadline = Instant::now() + SOON;
         let channel = loop {
-            if let Some(pos) = self.window.messages.iter().position(|m| matches!(m, CoreMessage::TerminalAttached(a) if a.tab == tab)) {
-                let CoreMessage::TerminalAttached(attached) = self.window.messages.remove(pos) else { unreachable!() };
-                self.window.streams.entry(attached.channel).or_default();
-                self.core.turn(Event::OnChannel { link: self.window.link, channel: attached.channel, said: OnChannel::Took(256 * 1024) }).expect("initial credit");
+            if let Some(pos) = self.live().window.messages.iter().position(|m| matches!(m, CoreMessage::TerminalAttached(a) if a.tab == tab)) {
+                let live = self.live_mut();
+                let CoreMessage::TerminalAttached(attached) = live.window.messages.remove(pos) else { unreachable!() };
+                live.window.streams.entry(attached.channel).or_default();
+                live.core.turn(Event::OnChannel { link: live.window.link, channel: attached.channel, said: OnChannel::Took(256 * 1024) }).expect("initial credit");
                 break attached.channel;
             }
             self.pump_once(deadline);
         };
         // Wait for the initial VT snapshot before returning so subsequent TerminalSendText output
         // always arrives as clean Frame::Data rather than being folded into the snapshot.
-        self.wait_until(|d| d.window.snapshots.contains(&channel));
+        self.wait_until(|d| d.live().window.snapshots.contains(&channel));
         channel
     }
 
     fn wait_line(&mut self, channel: Channel, prefix: &str) -> String {
-        self.wait_until(|d| d.window.streams.get(&channel).is_some_and(|b| complete_line(&String::from_utf8_lossy(b), prefix).is_some()));
-        complete_line(&String::from_utf8_lossy(&self.window.streams[&channel]), prefix).expect("complete line").to_owned()
+        self.wait_until(|d| d.live().window.streams.get(&channel).is_some_and(|b| complete_line(&String::from_utf8_lossy(b), prefix).is_some()));
+        complete_line(&String::from_utf8_lossy(&self.live().window.streams[&channel]), prefix).expect("complete line").to_owned()
     }
 
     fn wait_output(&mut self, channel: Channel, needle: &str) {
-        self.wait_until(|d| d.window.streams.get(&channel).is_some_and(|b| String::from_utf8_lossy(b).contains(needle)));
+        self.wait_until(|d| d.live().window.streams.get(&channel).is_some_and(|b| String::from_utf8_lossy(b).contains(needle)));
     }
 
     fn shell_tab(&self, tab: TabId) -> Option<(ShellState, Option<&Line>)> {
-        match &self.window.views.views().tabs.as_ref()?.0.get(&tab)?.shows {
+        match &self.live().window.views.views().tabs.as_ref()?.0.get(&tab)?.shows {
             TabShows::Shell(s) => Some((s.state, s.program.as_ref())),
             _ => None,
         }
@@ -980,7 +1021,7 @@ fn real_holder_opens_shell_streams_pty_and_closes_by_prompt() {
     let needs = desk.wait_confirmation(close_running);
     let _: Done = desk.call(ConfirmCancel { ask: needs.ask });
     assert_eq!(desk.wait_refusal(close_running), ErrorCode::Declined);
-    assert!(desk.window.views.views().tabs.as_ref().unwrap().0.contains_key(&shell.tab), "cancelled TabClose must keep shell tab");
+    assert!(desk.live().window.views.views().tabs.as_ref().unwrap().0.contains_key(&shell.tab), "cancelled TabClose must keep shell tab");
 
     // 4. Emit OSC 133;A -> AtPrompt: TabClose closes immediately without confirmation.
     let _: Done = desk.call(TerminalSendText { tab: shell.tab, text: Text::new("OSC_A").unwrap(), submit: Some(true), generated: None });
@@ -988,7 +1029,7 @@ fn real_holder_opens_shell_streams_pty_and_closes_by_prompt() {
     desk.wait_until(|d| d.shell_tab(shell.tab).is_some_and(|(state, _)| state == ShellState::AtPrompt));
 
     let _: Done = desk.call(TabClose { tab: shell.tab, comments: None, unsaved: None });
-    desk.wait_until(|d| !d.window.views.views().tabs.as_ref().unwrap().0.contains_key(&shell.tab));
+    desk.wait_until(|d| !d.live().window.views.views().tabs.as_ref().unwrap().0.contains_key(&shell.tab));
 }
 
 #[test]
@@ -1006,7 +1047,7 @@ fn real_holder_survives_core_restart_with_live_shell() {
     // 2. Cleanly stop Core #1 (Leave::Stay) while the real holder & live PTY stand-in stay alive,
     //    then start Core #2 from the same in-memory store and reattach to the real holder.
     desk.restart_core();
-    desk.wait_until(|d| d.window.views.views().tabs.as_ref().is_some_and(|t| t.0.contains_key(&shell.tab)));
+    desk.wait_until(|d| d.live().window.views.views().tabs.as_ref().is_some_and(|t| t.0.contains_key(&shell.tab)));
 
     // 3. Reattach to the surviving terminal and confirm the exact same OS process answers post-restart
     //    (distinct PID_2 marker ensures it cannot false-match pre-restart snapshot replay).
@@ -1020,5 +1061,61 @@ fn real_holder_survives_core_restart_with_live_shell() {
     desk.wait_output(ch2, "PROMPT_MARK");
     desk.wait_until(|d| d.shell_tab(shell.tab).is_some_and(|(state, _)| state == ShellState::AtPrompt));
     let _: Done = desk.call(SessionClose { session, comments: None, unsaved: None });
-    desk.wait_until(|d| !d.window.views.views().sessions.as_ref().unwrap().0.contains_key(&session));
+    desk.wait_until(|d| !d.live().window.views.views().sessions.as_ref().unwrap().0.contains_key(&session));
+}
+
+#[test]
+fn real_holder_survives_abrupt_core_crash_and_tracks_split_and_resize() {
+    let mut desk = RealDesk::start();
+    let session = desk.seed_session();
+
+    // 1. Open first shell, then split its pane with a second shell using StartSize::NotLaidOut.
+    let first: TabReply = desk.call(ShellOpen { session, folder: None, pane: None, size: None });
+    let first_pane = desk.live_mut().core.try_unit(|cx| Ok(cx.model[sessions::Sessions].layout(session)?.pane_of(first.tab).expect("first pane"))).expect("try_unit").expect("layout");
+
+    let split_req = desk.ask(PaneSplit { direction: Direction::Right, content: PaneContent::Shell(NewShell { size: Some(StartSize::NotLaidOut) }), pane: Some(first_pane), focus: Some(true) });
+    // Wait for the provisional split pane/tab to appear, then report its laid-out grid (70x30).
+    desk.wait_until(|d| d.live().window.views.views().tabs.as_ref().is_some_and(|t| t.0.len() == 2));
+    let split_tab = *desk.live().window.views.views().tabs.as_ref().unwrap().0.keys().find(|&&t| t != first.tab).expect("split tab");
+    let split_pane = desk.live_mut().core.try_unit(|cx| Ok(cx.model[sessions::Sessions].layout(session)?.pane_of(split_tab).expect("split pane"))).expect("try_unit").expect("layout");
+    desk.send(&ClientMessage::Panes(Panes {
+        panes: vec![PaneSize { pane: split_pane, grid: Grid { cols: 70, rows: 30, width: 560, height: 480 } }],
+        room: Some(PaneRoom { width: 1200, height: 800, cell_w: 8.0, cell_h: 16.0, around_w: 0.0, around_h: 0.0 }),
+    }));
+    let split_reply: PaneReply = desk.wait_final(split_req).read::<PaneSplit>().expect("PaneSplit reply");
+    assert_eq!(split_reply.tab, Some(split_tab));
+
+    // 2. Verify the real PTY started at the split leaf grid size (70x30) and record its OS PID.
+    let ch = desk.attach_terminal(split_tab, 1);
+    let _: Done = desk.call(TerminalSendText { tab: split_tab, text: Text::new("SIZE_1").unwrap(), submit: Some(true), generated: None });
+    assert_eq!(desk.wait_line(ch, "SIZE_1="), "SIZE_1=70x30", "split shell must start at reported leaf grid size");
+    let _: Done = desk.call(TerminalSendText { tab: split_tab, text: Text::new("PID_1").unwrap(), submit: Some(true), generated: None });
+    let pid_before = desk.wait_line(ch, "PID_1=").strip_prefix("PID_1=").expect("pid_1").to_owned();
+
+    // 3. Simulate a font/layout resize on the attached terminal channel (110x35) and verify the live PTY updates!
+    {
+        let live = desk.live_mut();
+        live.core.turn(Event::OnChannel { link: live.window.link, channel: ch, said: OnChannel::Fits(Grid { cols: 110, rows: 35, width: 880, height: 560 }) }).expect("OnChannel::Fits");
+    }
+    // Send SIZE_2 after the resize frame has been flushed to the holder (ordered on the same holder socket).
+    let _: Done = desk.call(TerminalSendText { tab: split_tab, text: Text::new("SIZE_2").unwrap(), submit: Some(true), generated: None });
+    assert_eq!(desk.wait_line(ch, "SIZE_2="), "SIZE_2=110x35", "font/pane resize must propagate to real PTY");
+
+    // 4. Crash Core #1 abruptly (NO Leave::Stay!) -> Core #2 reconnects and the exact same PTY survives!
+    desk.crash_and_restart_core();
+    desk.wait_until(|d| d.live().window.views.views().tabs.as_ref().is_some_and(|t| t.0.contains_key(&split_tab)));
+    let ch2 = desk.attach_terminal(split_tab, 1);
+    let _: Done = desk.call(TerminalSendText { tab: split_tab, text: Text::new("PID_2").unwrap(), submit: Some(true), generated: None });
+    let pid_after = desk.wait_line(ch2, "PID_2=").strip_prefix("PID_2=").expect("pid_2").to_owned();
+    assert_eq!(pid_before, pid_after, "PTY process must survive abrupt core crash without Leave::Stay");
+
+    // 5. Mark both shells AtPrompt and close the session cleanly.
+    let ch_first = desk.attach_terminal(first.tab, 2);
+    let _: Done = desk.call(TerminalSendText { tab: first.tab, text: Text::new("OSC_A").unwrap(), submit: Some(true), generated: None });
+    desk.wait_output(ch_first, "PROMPT_MARK");
+    let _: Done = desk.call(TerminalSendText { tab: split_tab, text: Text::new("OSC_A").unwrap(), submit: Some(true), generated: None });
+    desk.wait_output(ch2, "PROMPT_MARK");
+    desk.wait_until(|d| d.shell_tab(first.tab).is_some_and(|(s, _)| s == ShellState::AtPrompt) && d.shell_tab(split_tab).is_some_and(|(s, _)| s == ShellState::AtPrompt));
+    let _: Done = desk.call(SessionClose { session, comments: None, unsaved: None });
+    desk.wait_until(|d| !d.live().window.views.views().sessions.as_ref().unwrap().0.contains_key(&session));
 }

@@ -186,6 +186,7 @@ fn two_sided_pairing_writes_pending_by_both_identities_before_trust_and_cancel_r
     assert_eq!(handle_b.key.peer, cores.id_a);
     assert!(record_of(cores.b.model(), cores.id_a).is_none());
     assert_eq!(lets_in(cores.b.model(), cores.id_a).unwrap_err().code(), ErrorCode::NotAccepting, "uncommitted peer must never be trusted");
+    assert_eq!(crate::machines::machine_for_key(cores.b.model(), cores.key_a), None);
 
     // Suppose A cancels or local save fails before A commits: neither side trusts the other.
     assert!(cores.a.tries(|cx| Ok(cancel_pair(cx, &handle_a))).unwrap());
@@ -211,6 +212,8 @@ fn two_sided_pairing_writes_pending_by_both_identities_before_trust_and_cancel_r
     assert!(pending_pair_of(cores.a.model(), &handle_a2.key).is_none());
     assert!(pending_pair_of(cores.b.model(), &handle_b2.key).is_none());
     assert!(lets_in(cores.b.model(), cores.id_a).is_ok(), "trusted only after both commits");
+    assert_eq!(crate::machines::machine_for_key(cores.b.model(), cores.key_a), Some(cores.id_a));
+    assert!(crate::machines::outbound_peer(cores.b.model(), cores.id_a).is_none(), "no dial addresses");
 }
 
 /// P0 #2 & P0 #3: pairing commits are strictly bound to identity, key, side/stage, unique attempt token, and responder_removal_rev.
@@ -668,6 +671,267 @@ fn reachable_is_off_by_default_asks_when_turned_on_and_browser_can_only_connect(
     cores.a.asks(&mut browser, MachineConnect { machine: cores.id_b });
     assert_eq!(cores.a.answer(&mut browser), Heard::Done, "paired browser may call machine.connect");
     assert!(pending_effects_of(cores.a.model(), cores.id_b).contains(&LinkEffect::Reconnect(cores.id_b)));
+}
+
+#[test]
+fn disabling_machines_revokes_established_and_new_engine_clients() {
+    let mut t = TwoCores::new();
+    t.pair_both_and_reach();
+    for global in [true, false] {
+        let (live, messages) = t.connect_b_to_a_hello();
+        assert!(messages.iter().any(|m| matches!(m, CoreMessage::Welcome(_))));
+        let switch = |t: &mut TwoCores, on| {
+            if global {
+                t.a.asks(&mut t.win_a, MachineSetEnabled { on });
+                assert_eq!(t.a.answer(&mut t.win_a), Heard::Done);
+            } else {
+                t.a.commits(|cx| crate::machines::set_machine_enabled(cx, t.id_b, on)).unwrap();
+            }
+        };
+        switch(&mut t, false);
+        assert!(t.a.reads(live).iter().any(|m| matches!(m, CoreMessage::Refused(_))));
+        assert!(t.connect_b_to_a_hello().1.iter().any(|m| matches!(m, CoreMessage::Refused(r) if r.refusal.code() == ErrorCode::NotAccepting)));
+        switch(&mut t, true);
+    }
+}
+
+#[test]
+fn disabled_machine_refusals_only_offer_the_local_global_switch() {
+    use deckhand_protocol::command::{Command, desk::MachineRepair};
+    let mut t = TwoCores::new();
+    t.pair_both();
+    let machine = t.id_b;
+    let mut browser = t.a.browser();
+    t.a.asks(&mut t.win_a, MachineSetEnabled { on: false });
+    assert_eq!(t.a.answer(&mut t.win_a), Heard::Done);
+    for command in [Command::from(MachinePair { target: line("peer.invalid"), name: None }), MachineRepair { machine, cancel: None }.into(), MachineConnect { machine }.into()] {
+        t.a.asks(&mut t.win_a, command);
+        assert_eq!(t.a.answer(&mut t.win_a), Heard::Refused(ErrorCode::SwitchedOff));
+    }
+    t.a.asks(&mut browser, MachineConnect { machine });
+    assert_eq!(t.a.answer(&mut browser), Heard::Refused(ErrorCode::NotAccepting));
+    t.a.asks(&mut t.win_a, MachineSetEnabled { on: true });
+    assert_eq!(t.a.answer(&mut t.win_a), Heard::Done);
+    t.a.commits(|cx| crate::machines::set_machine_enabled(cx, machine, false)).unwrap();
+    for command in [Command::from(MachineConnect { machine }), MachineRepair { machine, cancel: None }.into()] {
+        t.a.asks(&mut t.win_a, command);
+        assert_eq!(t.a.answer(&mut t.win_a), Heard::Refused(ErrorCode::NotAccepting));
+    }
+    assert_eq!(t.a.commits(|cx| adopt_connection(cx, machine)).unwrap_err().code(), ErrorCode::NotAccepting);
+}
+
+fn claim(desk: &mut Desk, machine: MachineId) -> crate::machines::Dial {
+    desk.tries(|cx| {
+        assert_eq!(crate::machines::take_all_pending_effects(cx), [LinkEffect::Reconnect(machine)]);
+        Ok(crate::machines::begin_dial(cx, machine).unwrap())
+    })
+    .unwrap()
+}
+
+#[test]
+fn restored_initiator_dials_only_on_driver_start_and_backs_off_before_adoption() {
+    use crate::machines::{ConnGen, News, adopt_dial, begin_dial, current_gen, has_pending_effects, machine_for_key, on_dial_failed, outbound_peer, seed_reconnects, take_test_news};
+    let mut t = TwoCores::new();
+    t.pair_both();
+    let machine = t.id_b;
+    t.a.restart(Ends::Killed);
+    assert!(!has_pending_effects(t.a.model()));
+    assert_eq!(machine_for_key(t.a.model(), t.key_b), None, "not listening");
+    assert_eq!(outbound_peer(t.a.model(), machine).unwrap().public_key, t.key_b);
+    t.a.does(seed_reconnects);
+    for delay in [1000, 2000] {
+        assert!(has_pending_effects(t.a.model()));
+        let attempt = claim(&mut t.a, machine);
+        let _ = take_test_news();
+        t.a.does(|cx| {
+            assert!(begin_dial(cx, machine).is_none());
+            assert!(on_dial_failed(cx, attempt));
+            assert!(!on_dial_failed(cx, attempt));
+            seed_reconnects(cx);
+        });
+        assert_eq!(link_state(t.a.model(), machine), Some(MachineState::Offline));
+        assert_eq!(current_gen(t.a.model(), machine), None);
+        assert!(take_test_news().is_empty(), "no fictitious connection or close");
+        t.a.there.0.borrow_mut().now += delay - 1;
+        t.a.turn(Event::Deadline);
+        assert!(!has_pending_effects(t.a.model()));
+        t.a.there.0.borrow_mut().now += 1;
+        t.a.turn(Event::Deadline);
+    }
+    let lost = claim(&mut t.a, machine);
+    t.a.there.0.borrow_mut().now += 15_000;
+    assert!(t.a.commits(|cx| adopt_dial(cx, lost)).is_err(), "even before the deadline event");
+    t.a.turn(Event::Deadline);
+    assert_eq!(link_state(t.a.model(), machine), Some(MachineState::Offline));
+    t.a.there.0.borrow_mut().now += 4000;
+    t.a.turn(Event::Deadline);
+    let dial = claim(&mut t.a, machine);
+    assert!(t.a.commits(|cx| adopt_dial(cx, lost)).is_err());
+    let _ = take_test_news();
+    assert_eq!(t.a.commits(|cx| adopt_dial(cx, dial)).unwrap().0, ConnGen::FIRST);
+    t.a.does(|cx| assert!(!on_dial_failed(cx, dial)));
+    assert_eq!(take_test_news(), [News::Connected(machine, ConnGen::FIRST)]);
+}
+
+fn repair_direct(t: &mut TwoCores, addresses: &[Line]) {
+    let (local, mut offer) = t.a.tries(|cx| begin_pair_with_identity(cx, t.id_b, t.key_b, "peer", PairedHow::Direct, &[])).unwrap();
+    offer.initiator_addresses = addresses.to_vec();
+    let (remote, commit) = t.b.tries(|cx| accept_pair_offer(cx, offer, t.key_b, &[])).unwrap();
+    let rev = commit.responder_removal_rev;
+    t.a.commits(|cx| commit_pair_local(cx, &local, commit)).unwrap();
+    t.b.commits(|cx| commit_pair_remote(cx, &remote, rev)).unwrap();
+}
+
+fn connect_direct(t: &mut TwoCores) -> crate::machines::Dial {
+    t.b.asks(&mut t.win_b, MachineConnect { machine: t.id_a });
+    assert_eq!(t.b.answer(&mut t.win_b), Heard::Done);
+    claim(&mut t.b, t.id_a)
+}
+
+#[test]
+fn direct_peer_needs_explicit_connect_and_revocation_retires_the_dial() {
+    use crate::machines::{adopt_dial, begin_dial, has_pending_effects, on_dial_failed, outbound_peer, seed_reconnects, set_machine_enabled};
+    let mut t = TwoCores::new();
+    let machine = t.id_a;
+    repair_direct(&mut t, &[line("127.0.0.1:7434")]);
+    t.b.restart(Ends::Killed);
+    t.b.does(seed_reconnects);
+    assert!(!has_pending_effects(t.b.model()));
+    t.b.does(|cx| assert!(begin_dial(cx, machine).is_none(), "no explicit Connect"));
+    t.win_b = t.b.window();
+    let old = connect_direct(&mut t);
+    t.b.commits(|cx| set_machine_enabled(cx, machine, false)).unwrap();
+    assert!(outbound_peer(t.b.model(), machine).is_none());
+    t.b.commits(|cx| set_machine_enabled(cx, machine, true)).unwrap();
+    let next = connect_direct(&mut t);
+    assert!(t.b.commits(|cx| adopt_dial(cx, old)).is_err());
+    t.b.does(|cx| assert!(!on_dial_failed(cx, old)));
+    t.b.asks(&mut t.win_b, MachineRemove { machine });
+    confirm_ok(&mut t.b, &mut t.win_b);
+    assert!(t.b.commits(|cx| adopt_dial(cx, next)).is_err());
+    assert!(!has_pending_effects(t.b.model()));
+}
+
+#[test]
+fn repair_retires_old_candidates_without_reviving_a_stale_dial() {
+    use crate::machines::{adopt_dial, dial_current, has_pending_effects, on_dial_failed};
+    let mut t = TwoCores::new();
+    let peer = t.id_a;
+    let first = [line("127.0.0.1:7434")];
+    repair_direct(&mut t, &first);
+    let old = connect_direct(&mut t);
+    repair_direct(&mut t, &[line("127.0.0.1:7435")]);
+    assert!(!dial_current(t.b.model(), old));
+    let changed = claim(&mut t.b, peer);
+    repair_direct(&mut t, &[]);
+    assert_eq!(link_state(t.b.model(), peer), Some(MachineState::Offline));
+    repair_direct(&mut t, &first);
+    assert!(t.b.commits(|cx| adopt_dial(cx, changed)).is_err());
+    t.b.does(|cx| assert!(!on_dial_failed(cx, old)));
+    assert!(!has_pending_effects(t.b.model()));
+    let _ = connect_direct(&mut t);
+    repair_direct(&mut t, &[line("127.0.0.1:7436")]);
+    repair_direct(&mut t, &[]);
+    assert!(!has_pending_effects(t.b.model()), "withdraw the queued replacement too");
+}
+
+#[test]
+fn repair_preserves_valid_backoff_and_stops_retrying_unusable_addresses() {
+    use crate::machines::{adopt_dial, current_gen, has_pending_effects, on_dial_failed};
+    let mut t = TwoCores::new();
+    let peer = t.id_a;
+    let first = [line("127.0.0.1:7434")];
+    repair_direct(&mut t, &first);
+    let dial = connect_direct(&mut t);
+    t.b.does(|cx| assert!(on_dial_failed(cx, dial)));
+    t.b.there.0.borrow_mut().now += 500;
+    repair_direct(&mut t, &[line("127.0.0.1:7435")]);
+    assert!(!has_pending_effects(t.b.model()));
+    t.b.there.0.borrow_mut().now += 500;
+    t.b.turn(Event::Deadline);
+    let retry = claim(&mut t.b, peer);
+    t.b.does(|cx| assert!(on_dial_failed(cx, retry)));
+    repair_direct(&mut t, &[]);
+    t.b.there.0.borrow_mut().now += 2000;
+    t.b.turn(Event::Deadline);
+    assert!(!has_pending_effects(t.b.model()));
+    repair_direct(&mut t, &first);
+    let dial = connect_direct(&mut t);
+    let active = t.b.commits(|cx| adopt_dial(cx, dial)).unwrap().0;
+    repair_direct(&mut t, &[]);
+    assert_eq!(current_gen(t.b.model(), peer), Some(active));
+    t.b.does(|cx| assert!(on_disconnect(cx, peer, active, MachineState::Offline, None, None)));
+    t.b.there.0.borrow_mut().now += 1000;
+    t.b.turn(Event::Deadline);
+    assert!(!has_pending_effects(t.b.model()));
+}
+
+#[test]
+fn welcome_has_a_fixed_deadline_even_while_heartbeats_arrive() {
+    use crate::machines::{current_gen, on_link_health};
+    let mut t = TwoCores::new();
+    t.pair_both_and_reach();
+    let peer = t.id_b;
+    for timer_first in [false, true] {
+        let old = t.a.commits(|cx| adopt_connection(cx, peer)).unwrap().0;
+        let welcome = || CoreMessage::Welcome(super::r3::make_welcome(peer, 1, 1, None));
+        t.a.there.0.borrow_mut().now += 4999;
+        t.a.does(|cx| on_link_health(cx, peer, old, false, Some(cx.now().mono)));
+        t.a.turn(Event::Deadline);
+        assert_eq!(current_gen(t.a.model(), peer), Some(old));
+        t.a.there.0.borrow_mut().now += 1;
+        if timer_first {
+            t.a.turn(Event::Deadline);
+        } else {
+            t.a.does(|cx| assert!(on_core_message(cx, peer, old, welcome(), 128).unwrap().ignored));
+        }
+        assert_eq!(current_gen(t.a.model(), peer), None);
+        let next = t.connect_a_to_b();
+        t.a.does(|cx| assert!(on_core_message(cx, peer, old, welcome(), 128).unwrap().ignored));
+        assert_eq!(current_gen(t.a.model(), peer), Some(next));
+    }
+}
+
+#[test]
+fn monitor_progress_is_generation_bound_and_cadence_is_not_a_heartbeat() {
+    use crate::machines::{current_gen, has_pending_effects, on_link_health};
+    let mut t = TwoCores::new();
+    t.pair_both();
+    enable_reachable(&mut t.b, &mut t.win_b);
+    let machine = t.id_b;
+    let old = t.connect_a_to_b();
+    let active = t.connect_a_to_b();
+    t.a.does(|cx| {
+        set_running_work(cx, machine, true);
+        on_link_health(cx, machine, active, false, None);
+    });
+    t.a.there.0.borrow_mut().now += 15_250;
+    t.a.turn(Event::Deadline);
+    assert_eq!(link_state(t.a.model(), machine), Some(MachineState::Online));
+    let now = crate::engine::Now { mono: Moment(0), wall: deckhand_protocol::text::Wall::at(0) };
+    assert!(crate::machines::Machines::keeps_awake(t.a.model(), now));
+    t.a.there.0.borrow_mut().now += 2750;
+    t.a.turn(Event::Deadline);
+    assert_eq!(link_state(t.a.model(), machine), Some(MachineState::Stale));
+    t.a.does(|cx| on_link_health(cx, machine, active, false, Some(cx.now().mono)));
+    t.a.there.0.borrow_mut().now += 10_000;
+    t.a.turn(Event::Deadline);
+    assert_eq!(link_state(t.a.model(), machine), Some(MachineState::Online));
+    t.a.does(|cx| on_link_health(cx, machine, active, true, None));
+    t.a.turn(Event::Deadline);
+    assert_eq!(link_state(t.a.model(), machine), Some(MachineState::Stale));
+    assert!(!has_pending_effects(t.a.model()), "only the monitor runs the race");
+    t.a.does(|cx| on_link_health(cx, machine, old, false, Some(cx.now().mono)));
+    assert_eq!(link_state(t.a.model(), machine), Some(MachineState::Stale));
+    t.a.does(|cx| on_link_health(cx, machine, active, true, Some(cx.now().mono)));
+    assert_eq!(link_state(t.a.model(), machine), Some(MachineState::Online));
+    t.a.there.0.borrow_mut().now += 60_000;
+    t.a.turn(Event::Deadline);
+    assert_eq!(current_gen(t.a.model(), machine), None, "a lost monitor cannot pin a generation");
+    assert!(!has_pending_effects(t.a.model()), "disconnect backs off");
+    t.a.there.0.borrow_mut().now += 1000;
+    t.a.turn(Event::Deadline);
+    assert_eq!(pending_effects_of(t.a.model(), machine), [LinkEffect::Reconnect(machine)]);
 }
 
 #[test]

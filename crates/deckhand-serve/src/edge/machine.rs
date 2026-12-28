@@ -3,7 +3,9 @@
 //! and pumps authenticated control frames to the writer alongside R7 pairing probes.
 
 mod outbound;
+mod pages;
 mod terminals;
+mod updates;
 mod views;
 
 use std::{
@@ -264,7 +266,7 @@ struct EdgeState {
     shutting_down: bool,
     accepted: u64,
     incoming: Vec<Mailbox>,
-    starts: Option<mpsc::Sender<outbound::Start>>,
+    starts: Option<mpsc::Sender<outbound::Work>>,
     start_failures: u32,
     next_start_retry: Option<Instant>,
     retry_min: Duration,
@@ -274,6 +276,7 @@ struct EdgeState {
 
 /// Shared production edge backing both [`crate::machines::Edge`] (R7 pairing) and [`Runner`] (core loop).
 pub struct MachineEdge {
+    releases: Arc<updates::Releases>,
     identity: Identity,
     origin: Origin,
     goes_on: bool,
@@ -295,19 +298,20 @@ impl MachineEdge {
     /// Load or create the machine identity while the caller already holds the core lock on `data_v2`.
     pub fn open_with_lock(data_v2: &Path, lock: &File, listen: SocketAddr, goes_on: bool) -> io::Result<Arc<Self>> {
         let (identity, origin) = Identity::open_with_lock(data_v2, lock)?;
-        Ok(Self::from_identity(identity, origin, listen, goes_on))
+        Ok(Self::from_identity(identity, origin, listen, goes_on, data_v2))
     }
 
     /// Load or create the machine identity taking the directory lock itself (for isolated tests/callers).
     pub fn open(data_v2: &Path, listen: SocketAddr, goes_on: bool) -> io::Result<Arc<Self>> {
         let (identity, origin) = Identity::open(data_v2)?;
-        Ok(Self::from_identity(identity, origin, listen, goes_on))
+        Ok(Self::from_identity(identity, origin, listen, goes_on, data_v2))
     }
 
-    fn from_identity(identity: Identity, origin: Origin, listen: SocketAddr, goes_on: bool) -> Arc<Self> {
+    fn from_identity(identity: Identity, origin: Origin, listen: SocketAddr, goes_on: bool, data_v2: &Path) -> Arc<Self> {
         let (authorized, _) = watch::channel(AuthSnapshot::default());
         let (accepted_tx, _) = watch::channel(0u64);
         Arc::new(Self {
+            releases: Arc::new(updates::Releases::new(data_v2)),
             identity,
             origin,
             goes_on,
@@ -532,7 +536,7 @@ impl MachineEdge {
         tokio::runtime::Builder::new_current_thread().enable_all().build()
     }
 
-    fn run_edge(self: Arc<Self>, epoch: u64, prev: Option<thread::JoinHandle<()>>, starts: mpsc::Receiver<outbound::Start>) {
+    fn run_edge(self: Arc<Self>, epoch: u64, prev: Option<thread::JoinHandle<()>>, starts: mpsc::Receiver<outbound::Work>) {
         struct Cleanup<'a>(&'a MachineEdge, u64);
         impl Drop for Cleanup<'_> {
             fn drop(&mut self) {
@@ -674,9 +678,9 @@ impl MachineEdge {
                                     }
                                 }
                                 Incoming::Update(door) => {
-                                    // R8 update door delivery is outside this scope; drop cleanly after epoch-fenced auth check.
-                                    let _ = latest.still_valid(&accepted_auth, &door.peer());
-                                    drop(door);
+                                    if !self.stopped.load(Ordering::Acquire) && latest.still_valid(&accepted_auth, &door.peer()) {
+                                        pumps.spawn(self.releases.clone().receive(door, accepted_auth, rx.clone()));
+                                    }
                                 }
                             }
                         }
@@ -837,6 +841,7 @@ impl Runner {
     /// Reconcile the listener against committed, enabled paired records (preserving revocation epochs)
     /// and perform bounded start retries without blocking the core writer.
     pub fn sync(&mut self, model: &Model) {
+        self.edge.releases.init(model, self.edge.identity.public());
         let auth = AuthSnapshot::from_core(records::authorized_peers(model));
         if auth != self.last {
             self.last = auth.clone();

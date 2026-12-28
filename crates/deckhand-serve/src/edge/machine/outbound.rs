@@ -1,8 +1,9 @@
 //! Outgoing machine clients. The network owns the sockets; the writer alone owns Dial and ConnGen.
 
 use super::{
-    CONTROL_CHUNK, Dialer, Identity, Link, MachineEdge, MachineId, Model, PublicKey, Runner, Waker, client_bind, quic, records, sanitize_targets,
+    CONTROL_CHUNK, Dialer, Identity, Link, MachineEdge, MachineId, Model, PublicKey, Runner, Waker, client_bind, pages, quic, records, sanitize_targets,
     terminals::{self, Inputs},
+    updates,
     views::{self, View},
 };
 use deckhand_core::{
@@ -33,6 +34,11 @@ use tokio::{
     task::JoinSet,
 };
 
+pub(super) enum Work {
+    Live(Start),
+    Update(updates::Transfer),
+}
+
 pub(super) struct Start {
     peer: PublicKey,
     targets: Vec<SocketAddr>,
@@ -41,7 +47,7 @@ pub(super) struct Start {
 }
 
 impl MachineEdge {
-    fn start(self: &Arc<Self>, record: &records::Record, offers: mpsc::Sender<Control>) -> bool {
+    fn start(self: &Arc<Self>, record: &records::Record, make: impl FnOnce(PublicKey, Vec<SocketAddr>, Waker) -> Work) -> bool {
         let mut state = self.state.lock().unwrap();
         if state.shutting_down || record.public_key.0 == self.identity.public() {
             return false;
@@ -51,13 +57,13 @@ impl MachineEdge {
             self.try_spawn_locked(&mut state);
         }
         let targets = record.addresses.iter().filter_map(|a| a.as_str().parse().ok()).collect::<Vec<_>>();
-        let start = Start { peer: record.public_key.0, targets: sanitize_targets(&targets), offers, waker };
+        let start = make(record.public_key.0, sanitize_targets(&targets), waker);
         state.running && state.starts.as_ref().is_some_and(|tx| tx.try_send(start).is_ok())
     }
 
     /// The last client and the listener can leave independently. Check for a queued start under
     /// the same lock as start(), so it cannot be stranded in the retiring worker.
-    pub(super) async fn runtime(&self, mut starts: mpsc::Receiver<Start>) {
+    pub(super) async fn runtime(&self, mut starts: mpsc::Receiver<Work>) {
         let mut jobs = JoinSet::new();
         let mut auth = self.authorized.subscribe();
         while !self.stopped.load(Ordering::Acquire) {
@@ -82,8 +88,12 @@ impl MachineEdge {
             loop {
                 tokio::select! {
                     () = &mut listener => break,
-                    Some(start) = starts.recv(), if jobs.len() < records::MACHINES_MAX => {
-                        jobs.spawn(start.run(self.identity.clone()));
+                    // At most one control link and one independent update job per machine.
+                    Some(start) = starts.recv(), if jobs.len() < 2 * records::MACHINES_MAX => {
+                        match start {
+                            Work::Live(start) => jobs.spawn(start.run(self.identity.clone())),
+                            Work::Update(transfer) => jobs.spawn(transfer.run(self.releases.clone(), self.identity.clone())),
+                        };
                     }
                     _ = jobs.join_next(), if !jobs.is_empty() => {
                         if let Some(waker) = &self.state.lock().unwrap().waker {
@@ -139,12 +149,13 @@ impl Start {
         let monitor = link.monitor();
         let (view_tx, views) = views::Inbox::new();
         let (terminals, requests) = Inputs::new();
-        let control = Control { input, output, views, terminals, waiting: VecDeque::new(), queued: 0, monitor: monitor.clone(), viewer: false, welcome: Some(welcome) };
+        let (pages, forwards) = mpsc::channel(16);
+        let control = Control { input, output, views, terminals, pages, waiting: VecDeque::new(), queued: 0, monitor: monitor.clone(), viewer: false, welcome: Some(welcome) };
         if self.offers.try_send(control).is_err() {
             return None;
         }
         self.waker.wake();
-        pumps.spawn(pump(link, from, to, view_tx, requests, self.waker.clone()));
+        pumps.spawn(pump(link, from, to, view_tx, requests, forwards, self.waker.clone()));
         // Only the writer retires a predecessor, by dropping its queues. A rejected offer
         // drops its own welcome sender instead, leaving the previous monitor in charge.
         let replacement = async {
@@ -180,9 +191,18 @@ impl Start {
     }
 }
 
-async fn pump(mut link: Link, input: mpsc::Sender<Vec<u8>>, mut output: mpsc::Receiver<Vec<u8>>, views: views::Reader, requests: mpsc::Receiver<terminals::Port>, waker: Waker) {
+async fn pump(
+    mut link: Link,
+    input: mpsc::Sender<Vec<u8>>,
+    mut output: mpsc::Receiver<Vec<u8>>,
+    views: views::Reader,
+    requests: mpsc::Receiver<terminals::Port>,
+    forwards: mpsc::Receiver<pages::Request>,
+    waker: Waker,
+) {
     let mut monitor = link.monitor();
     let (mut read, mut send) = tokio::io::split(link.take_control().expect("new outgoing control"));
+    let link = Arc::new(link);
     let incoming = async {
         let mut bytes = Vec::new();
         let mut buf = vec![0; CONTROL_CHUNK];
@@ -230,6 +250,7 @@ async fn pump(mut link: Link, input: mpsc::Sender<Vec<u8>>, mut output: mpsc::Re
         () = health => {}
         () = views::receive(&link, views, &waker) => {}
         () = terminals::receive(&link, requests, &waker) => {}
+        () = pages::listen(link.clone(), forwards) => {}
     }
     // FIN can break a concurrent write while a final reply waits behind a full input slot.
     // Stop accepting writes, but keep that same reader until EOF, revocation or the drain limit.
@@ -245,6 +266,8 @@ async fn pump(mut link: Link, input: mpsc::Sender<Vec<u8>>, mut output: mpsc::Re
 pub(super) struct Outgoing {
     seeded: bool,
     clients: BTreeMap<MachineId, Client>,
+    pages: Vec<pages::Lease>,
+    updates: Vec<updates::Pending>,
 }
 
 struct Client {
@@ -263,6 +286,7 @@ struct Control {
     output: mpsc::Sender<Vec<u8>>,
     views: views::Inbox,
     terminals: Inputs,
+    pages: mpsc::Sender<pages::Request>,
     waiting: VecDeque<(Option<TerminalStream>, Vec<u8>)>,
     queued: usize,
     monitor: quic::Monitor,
@@ -462,7 +486,7 @@ impl Runner {
                         let Some(record) = records::outbound_peer(core.model(), machine).filter(|_| records::dial_current(core.model(), dial)) else { continue };
                         let (tx, offers) = mpsc::channel(1);
                         let client = Client { peer: record.public_key.0, offers, owner: Owner::Initial(dial) };
-                        if self.edge.start(record, tx) {
+                        if self.edge.start(record, |peer, targets, waker| Work::Live(Start { peer, targets, offers: tx, waker })) {
                             clients.insert(machine, client);
                         } else {
                             client.end(core, machine)?;
@@ -500,6 +524,46 @@ impl Runner {
             }
         }
         let mut more = records::has_pending_effects(core.model());
+        let leases = &mut self.outgoing.pages;
+        for i in (0..leases.len()).rev() {
+            if !leases[i].poll(core)? {
+                leases.swap_remove(i);
+            }
+        }
+        let transfers = &mut self.outgoing.updates;
+        for i in (0..transfers.len()).rev() {
+            if !transfers[i].poll(core)? {
+                transfers.swap_remove(i);
+            }
+        }
+        let (page, update) = if records::paired_count(core.model()) != 0 { core.try_unit(|cx| Ok((records::take_page(cx), records::take_update(cx))))?.map_err(|_| Broken)? } else { (None, None) };
+        if let Some(job) = update {
+            more = true;
+            let (tx, answer) = mpsc::channel(1);
+            if records::update_current(core.model(), &job)
+                && let Some(record) = records::outbound_peer(core.model(), job.machine)
+                && self.edge.start(record, |peer, targets, _| Work::Update(updates::Transfer { job: job.clone(), answer: tx, peer, targets }))
+            {
+                transfers.push(updates::Pending { job, answer });
+            } else {
+                core.try_unit(|cx| Ok(records::update_stopped(cx, &job)))?.map_err(|_| Broken)?;
+            }
+        }
+        if let Some(job) = page {
+            more = true;
+            if let Some(client) = clients.get(&job.machine)
+                && client.current(core.model(), job.machine)
+                && let Owner::Live(active, control) = &client.owner
+                && *active == job.generation
+                && !control.ended()
+                && let Some(wake) = self.edge.state.lock().unwrap().waker.clone()
+                && let Some(lease) = pages::Lease::start(job, &control.pages, wake)
+            {
+                leases.push(lease);
+            } else {
+                pages::ended(core, job)?;
+            }
+        }
         for (&machine, client) in clients {
             if !client.current(core.model(), machine) {
                 more = true;
@@ -689,7 +753,8 @@ mod tests {
         // Poll the pump first, so its one input slot is full when the write fails.
         let (view_tx, _views) = views::Inbox::new();
         let (_terminals, requests) = Inputs::new();
-        tokio::join!(biased; pump(link, from, to, view_tx, requests, waker), async {
+        let (_pages, forwards) = mpsc::channel(1);
+        tokio::join!(biased; pump(link, from, to, view_tx, requests, forwards, waker), async {
             assert_eq!(read.recv().await.as_deref(), Some(b"first".as_slice()));
             assert_eq!(read.recv().await.as_deref(), Some(b"last".as_slice()));
             assert!(read.recv().await.is_none());
@@ -725,7 +790,8 @@ mod tests {
             let mut active = Some(old.monitor());
             let (view_tx, _views) = views::Inbox::new();
             let (_terminals, requests) = Inputs::new();
-            pumps.spawn(pump(old, from, to, view_tx, requests, waker));
+            let (_pages, forwards) = mpsc::channel(1);
+            pumps.spawn(pump(old, from, to, view_tx, requests, forwards, waker));
             let handoff = start.next(next, &dial, &mut pumps, &mut active);
             tokio::pin!(handoff);
             tokio::select! {
@@ -799,6 +865,7 @@ mod tests {
             output: mpsc::channel(1).0,
             views: views::Inbox::new().1,
             terminals: Inputs::new().0,
+            pages: mpsc::channel(1).0,
             waiting: VecDeque::new(),
             queued: 0,
             monitor: link.monitor(),
@@ -819,7 +886,7 @@ mod tests {
         let (replace, offers) = mpsc::channel(1);
         let (_view_tx, views) = views::Inbox::new();
         let (terminals, mut requests) = Inputs::new();
-        let control = Control { input, output, views, terminals, waiting: VecDeque::new(), queued: 0, monitor: link.monitor(), viewer: true, welcome: Some(welcome) };
+        let control = Control { input, output, views, terminals, pages: mpsc::channel(1).0, waiting: VecDeque::new(), queued: 0, monitor: link.monitor(), viewer: true, welcome: Some(welcome) };
         let mut client = Client { peer, offers, owner: Owner::Live(generation, Box::new(control)) };
         let welcome =
             Welcome { protocol: PROTOCOL.speaks, core: info, store_epoch: StoreEpoch(1), caller: Caller::UserElsewhere { machine: core.model().engine.machine() }, commands: vec![], again: None };

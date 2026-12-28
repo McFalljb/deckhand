@@ -33,7 +33,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::{
     engine::{
-        io::{Outside, Work, files::Files},
+        io::{Outside, PortBusy, ProcessId, ServiceControl, ServiceProcess, ServiceReceipt, Work, files::Files},
         testing::disk::{Steps, real as real_disk},
     },
     ledger::testing::{one, rests, undoes},
@@ -75,6 +75,27 @@ impl Outside for TestOutside<'_> {
     }
     fn processes(&mut self) -> Result<Vec<deckhand_engine::engine::io::Lives>, Refusal> {
         Ok(vec![])
+    }
+    fn tcp_probe(&mut self, _: u16, _: std::time::Duration) -> bool {
+        panic!("library delivery must not probe ports")
+    }
+    fn port_owner(&mut self, _: u16) -> PortBusy {
+        panic!("library delivery must not inspect ports")
+    }
+    fn service_port_held(&mut self, _: &Place, _: Option<ProcessId>, _: &ServiceReceipt, _: &[u16]) -> bool {
+        panic!("library delivery must not inspect service ports")
+    }
+    fn service_inspect(&mut self, _: &Place, _: Option<ProcessId>) -> Result<ServiceProcess, Refusal> {
+        panic!("library delivery must not inspect services")
+    }
+    fn service_attempt(&mut self, _: &Place, _: u64) -> Result<deckhand_holder_wire::launch::Attempt, Refusal> {
+        panic!("library delivery must not prepare service starts")
+    }
+    fn discard_service_attempt(&mut self, _: &deckhand_holder_wire::launch::Attempt) -> Result<(), Refusal> {
+        panic!("library delivery must not discard service starts")
+    }
+    fn service_control(&mut self, _: &Place, _: Option<ProcessId>, _: &ServiceReceipt, _: ServiceControl) -> Result<ServiceProcess, Refusal> {
+        panic!("library delivery must not control services")
     }
     fn midnight(&self, wall: Wall) -> Wall {
         wall

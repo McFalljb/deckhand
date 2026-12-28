@@ -3,6 +3,7 @@
 //! and pumps authenticated control frames to the writer alongside R7 pairing probes.
 
 mod outbound;
+mod terminals;
 mod views;
 
 use std::{
@@ -102,11 +103,13 @@ pub(crate) struct Mailbox {
     output: Option<mpsc::Sender<Vec<u8>>>,
     pub(crate) views: Outbox,
     view_tx: mpsc::Sender<Sending>,
+    pub(crate) terminals: terminals::Outputs,
 }
 
 struct Deliveries {
     control: mpsc::Receiver<Vec<u8>>,
     views: mpsc::Receiver<Sending>,
+    terminals: mpsc::Sender<terminals::Port>,
 }
 
 impl Mailbox {
@@ -114,7 +117,8 @@ impl Mailbox {
         let (from, input) = mpsc::channel(1);
         let (output, control) = mpsc::channel(1);
         let (view_tx, views) = mpsc::channel(1);
-        (Self { key, accepted, input, output: Some(output), views: Outbox::default(), view_tx }, from, Deliveries { control, views })
+        let (terminals, offers) = terminals::Outputs::new();
+        (Self { key, accepted, input, output: Some(output), views: Outbox::default(), view_tx, terminals }, from, Deliveries { control, views, terminals: offers })
     }
 
     pub(crate) fn flush_views(&mut self) -> bool {
@@ -226,6 +230,7 @@ impl Pump {
                 _ = self.input.closed() => return,
                 finished = outgoing => if finished { false } else { return },
                 _ = views::send(&self.link, self.output.views, &self.waker) => return,
+                _ = terminals::send(&self.link, self.output.terminals, &self.waker) => return,
             };
             // A probe already half-closed. Replacement may retire its provisional mailbox,
             // but must not abort its FIN. Revocation cancels either drain immediately.

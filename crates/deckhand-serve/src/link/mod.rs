@@ -183,6 +183,13 @@ impl Link {
         self.comes = if self.until.is_some() { Comes::HungUp } else { Comes::Broken(why) };
     }
 
+    fn frames_mut(&mut self) -> &mut Outbox {
+        match &mut self.stream {
+            Transport::Machine { mailbox, .. } => &mut mailbox.terminals.frames,
+            Transport::Local(_) => &mut self.outbox,
+        }
+    }
+
     // ---- what goes
     /// Writes what goes now, up to a link's share. `true`: the core has to give it a view.
     fn write(&mut self) -> bool {
@@ -444,8 +451,11 @@ impl Links {
         {
             let All { links, inbox, last_words, .. } = &mut *self.0.borrow_mut();
             for (id, link) in links {
-                let Transport::Machine { mailbox, machine, opened } = &link.stream else { continue };
+                let Transport::Machine { mailbox, machine, opened } = &mut link.stream else { continue };
                 if mailbox.current(core.model(), runner, *machine) {
+                    if *opened && !link.is_dropped && link.until.is_none() {
+                        mailbox.terminals.flush(core.model(), *id);
+                    }
                     continue;
                 }
                 let opened = *opened;
@@ -568,7 +578,7 @@ impl All {
     fn go_on(&mut self) {
         for (id, link) in &mut self.links {
             self.rooms.extend(link.write().then_some(*id));
-            self.flows.extend(link.outbox.flows_again().then_some(*id));
+            self.flows.extend(link.frames_mut().flows_again().then_some(*id));
         }
     }
 
@@ -760,10 +770,10 @@ impl MessageBus for Links {
         self.0.borrow_mut().open(to).map_or(Sent::No, |link| link.outbox.send(Sending::Stream(channel, bytes)))
     }
     fn frame(&mut self, to: LinkId, frame: Vec<u8>) -> Sent {
-        self.0.borrow_mut().open(to).map_or(Sent::No, |link| link.outbox.frame(frame))
+        self.0.borrow_mut().open(to).map_or(Sent::No, |link| link.frames_mut().frame(frame))
     }
     fn flows(&self, to: LinkId, beside: usize) -> bool {
-        self.0.borrow().links.get(&to).is_some_and(|link| link.is_open() && link.outbox.flows(beside))
+        self.0.borrow_mut().open(to).is_some_and(|link| link.frames_mut().flows(beside))
     }
     fn no_views(&mut self, to: LinkId) {
         if let Some(link) = self.0.borrow_mut().open(to) {

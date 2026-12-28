@@ -2,12 +2,12 @@
 
 use super::{
     CONTROL_CHUNK, Dialer, Identity, Link, MachineEdge, MachineId, Model, PublicKey, Runner, Waker, client_bind, quic, records, sanitize_targets,
+    terminals::{self, Inputs},
     views::{self, View},
 };
-use deckhand_core::engine::{
-    Broken, Core,
-    io::Sent,
-    outbox::{Next, Outbox, Sending},
+use deckhand_core::{
+    engine::{Broken, Core},
+    limits::OUTBOX_BYTES_MAX,
 };
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
@@ -19,9 +19,9 @@ use deckhand_protocol::{
     version::PROTOCOL,
     view::MachineState,
 };
-use records::{ConnGen, Dial, LinkEffect};
+use records::{ConnGen, Dial, LinkEffect, TerminalChange, TerminalStream};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     io,
     net::SocketAddr,
     sync::{Arc, atomic::Ordering},
@@ -130,16 +130,17 @@ impl Start {
             let (output, to) = mpsc::channel(1);
             let (welcome, welcomed) = oneshot::channel();
             let (view_tx, views) = mpsc::channel(1);
+            let (terminals, requests) = Inputs::new();
             let mut monitor = link.monitor();
             let generation = monitor.generation();
-            let control = Control { input, output, views, waiting: Outbox::default(), monitor: monitor.clone(), viewer: false, welcome: Some(welcome) };
+            let control = Control { input, output, views, terminals, waiting: VecDeque::new(), queued: 0, monitor: monitor.clone(), viewer: false, welcome: Some(welcome) };
             if self.offers.try_send(control).is_err() {
                 return;
             }
             self.waker.wake();
             let waker = self.waker.clone();
             pumps.spawn(async move {
-                pump(link, from, to, view_tx, waker).await;
+                pump(link, from, to, view_tx, requests, waker).await;
                 generation
             });
             // Keep the old pump until the writer commits the replacement and drops its old queues.
@@ -164,7 +165,7 @@ impl Start {
     }
 }
 
-async fn pump(mut link: Link, input: mpsc::Sender<Vec<u8>>, mut output: mpsc::Receiver<Vec<u8>>, views: mpsc::Sender<View>, waker: Waker) {
+async fn pump(mut link: Link, input: mpsc::Sender<Vec<u8>>, mut output: mpsc::Receiver<Vec<u8>>, views: mpsc::Sender<View>, requests: mpsc::Receiver<terminals::Port>, waker: Waker) {
     let mut monitor = link.monitor();
     let (mut read, mut send) = tokio::io::split(link.take_control().expect("new outgoing control"));
     let incoming = async {
@@ -191,8 +192,7 @@ async fn pump(mut link: Link, input: mpsc::Sender<Vec<u8>>, mut output: mpsc::Re
     let outgoing = async {
         while let Some(bytes) = output.recv().await {
             waker.wake();
-            let (head, body) = Frame::Message(&bytes).head();
-            if input.is_closed() || send.write_all(&head).await.is_err() || send.write_all(body).await.is_err() {
+            if input.is_closed() || send.write_all(&bytes).await.is_err() {
                 return;
             }
         }
@@ -211,6 +211,7 @@ async fn pump(mut link: Link, input: mpsc::Sender<Vec<u8>>, mut output: mpsc::Re
         () = outgoing => {}
         () = health => {}
         _ = views::receive(&link, views, &waker) => {}
+        () = terminals::receive(&link, requests, &waker) => {}
     }
 }
 
@@ -235,7 +236,9 @@ struct Control {
     input: mpsc::Receiver<Vec<u8>>,
     output: mpsc::Sender<Vec<u8>>,
     views: mpsc::Receiver<View>,
-    waiting: Outbox,
+    terminals: Inputs,
+    waiting: VecDeque<(Option<TerminalStream>, Vec<u8>)>,
+    queued: usize,
     monitor: quic::Monitor,
     viewer: bool,
     welcome: Option<oneshot::Sender<()>>,
@@ -243,14 +246,31 @@ struct Control {
 
 impl Control {
     fn queue(&mut self, bytes: Vec<u8>) -> bool {
-        bytes.len() <= FRAME_BYTES_MAX as usize && self.waiting.send(Sending::Message(bytes)) == Sent::Yes
+        if bytes.len() > FRAME_BYTES_MAX as usize {
+            return false;
+        }
+        let mut frame = vec![];
+        Frame::Message(&bytes).write(&mut frame);
+        self.queue_frame(None, frame)
     }
 
-    fn flush(&mut self) {
-        if let Ok(room) = self.output.try_reserve()
-            && let Next::Send(Sending::Message(bytes)) = self.waiting.take()
-        {
-            room.send(bytes);
+    fn queue_frame(&mut self, stream: Option<TerminalStream>, bytes: Vec<u8>) -> bool {
+        if self.queued >= OUTBOX_BYTES_MAX {
+            return false;
+        }
+        self.queued += bytes.len();
+        self.waiting.push_back((stream, bytes));
+        true
+    }
+
+    fn flush(&mut self, model: &Model) {
+        let Ok(room) = self.output.try_reserve() else { return };
+        while let Some((stream, bytes)) = self.waiting.pop_front() {
+            self.queued -= bytes.len();
+            if stream.is_none_or(|stream| stream.is_current(model)) {
+                room.send(bytes);
+                break;
+            }
         }
     }
 
@@ -277,6 +297,11 @@ impl Control {
                 }
                 if let Some(welcome) = self.welcome.take() {
                     let _ = welcome.send(());
+                }
+                if let Some(TerminalChange::Attached { stream, .. }) = effects.terminal
+                    && stream.is_current(core.model())
+                {
+                    self.terminals.attach(core, stream)?;
                 }
                 effects.send
             }
@@ -337,6 +362,7 @@ impl Client {
             Err(mpsc::error::TryRecvError::Empty) if !self.offers.is_closed() => (),
             Err(_) => return Ok(false),
         }
+        control.terminals.poll(core)?;
         if control.welcome.is_none()
             && let Ok(view) = control.views.try_recv()
         {
@@ -399,6 +425,18 @@ impl Runner {
                         }
                         continue;
                     }
+                    LinkEffect::Terminal { machine, conn_gen, stream, frame } => {
+                        if let Some(client) = clients.get_mut(&machine)
+                            && client.current(core.model(), machine)
+                            && let Owner::Live(active, control) = &mut client.owner
+                            && conn_gen == *active
+                            && stream.is_current(core.model())
+                            && !control.queue_frame(Some(stream), frame)
+                        {
+                            clients.remove(&machine).unwrap().end(core, machine)?;
+                        }
+                        continue;
+                    }
                     LinkEffect::SubscribeWhole { machine, conn_gen } => (machine, conn_gen, vec![records::mirror_subscribe()]),
                     LinkEffect::Send { machine, conn_gen, messages } => (machine, conn_gen, messages),
                 };
@@ -420,8 +458,8 @@ impl Runner {
             }
             more |= !client.offers.is_empty() || client.offers.is_closed();
             if let Owner::Live(_, control) = &mut client.owner {
-                control.flush();
-                more |= !control.input.is_empty() || control.input.is_closed() || control.welcome.is_none() && !control.views.is_empty();
+                control.flush(core.model());
+                more |= control.terminals.more() || !control.input.is_empty() || control.input.is_closed() || control.welcome.is_none() && !control.views.is_empty();
             }
         }
         Ok(more)
@@ -491,8 +529,9 @@ mod tests {
         let (output, mut read) = mpsc::channel(1);
         let (welcome, mut accepted) = oneshot::channel();
         let (_view_tx, views) = mpsc::channel(1);
+        let (terminals, _requests) = Inputs::new();
         let (_replace, offers) = mpsc::channel(1);
-        let control = Control { input, output, views, waiting: Outbox::default(), monitor: link.monitor(), viewer: true, welcome: Some(welcome) };
+        let control = Control { input, output, views, terminals, waiting: VecDeque::new(), queued: 0, monitor: link.monitor(), viewer: true, welcome: Some(welcome) };
         let mut client = Client { peer, offers, owner: Owner::Live(generation, Box::new(control)) };
         let welcome =
             Welcome { protocol: PROTOCOL.speaks, core: info, store_epoch: StoreEpoch(1), caller: Caller::UserElsewhere { machine: core.model().engine.machine() }, commands: vec![], again: None };

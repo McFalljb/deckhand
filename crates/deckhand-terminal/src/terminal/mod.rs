@@ -41,6 +41,7 @@ use deckhand_protocol::{
     settings::SettingName,
 };
 
+pub use crate::limits::PICTURE_FOR_MACHINE_MAX;
 use adopt::{Arrived, Returns};
 use child::Child;
 use picture::{For, Later};
@@ -492,6 +493,11 @@ pub struct Front {
 }
 
 impl Terminals {
+    /// A stale machine stream must not receive anything after detach or channel replacement.
+    pub fn has_viewer(&self, link: LinkId, channel: Channel) -> bool {
+        self.viewers.get(&(link, channel)).is_some()
+    }
+
     /// This terminal, if it is there.
     fn screen(&self, child: ChildKey) -> Option<&Screen> {
         self.children.get(&child).and_then(|_| self.screens.get(&child))

@@ -935,6 +935,7 @@ describe("what is changed", () => {
     await does("appearance", () => press("term-text-more"), { type: "set_terminal_text_size", pt: 15 });
     await does("appearance", () => flip("reduce_motion-switch", true), { type: "set_reduce_motion", on: true });
     await does("appearance", () => flip("dim_panes-switch", false), { type: "set_dim_panes", on: false });
+    expect(named("Text", "Global · All projects on this Mac")).toHaveLength(1);
     expect(cards("theme").map((one) => last(one, "label"))).toEqual(["Deckhand Signature theme", "Standard theme", "Ghostty theme", "Warm theme"]);
     // one saved under a name from before is the theme that it is now, and the user's own is there as well
     for (const [saved, theme, all] of [["study06", "Deckhand Signature theme", 4], ["graphite", "Standard theme", 4], ["my_own", "My own theme", 5]] as const) {
@@ -1184,7 +1185,8 @@ describe("what is changed", () => {
     focus("settings:project_files");
     await settle();
     expect([view.page, sent.filter(({ type }) => type === "catalog_list")]).toEqual(["project", [{ type: "catalog_list", project_id: 1 }]]);
-    expect(named("Text", "Only in One.")).toHaveLength(1);
+    expect(named("Text", "Project · One only")).toHaveLength(1);
+    expect(named("Text", "Global · All projects on this Mac")).toHaveLength(0);
     expect(named("Row").filter((one) => last(one, "label") === "The setting you looked for")).toEqual([]); // nobody looked for its files
     sent = [];
     await press("project-claude-settings-open");
@@ -1215,7 +1217,7 @@ describe("what is changed", () => {
     expect([list()[0], chosen()].map((one: any) => (Array.isArray(one) ? one : last(one, "label")))).toEqual(["All settings", ["One"]]);
     sent = [];
     await choose("Two");
-    expect([chosen(), named("Text", "Only in Two.").length, sent]).toEqual([["Two"], 1, [{ type: "catalog_list", project_id: 2 }]]);
+    expect([chosen(), named("Text", "Project · Two only").length, sent]).toEqual([["Two"], 1, [{ type: "catalog_list", project_id: 2 }]]);
     await does("project", async () => (await choose("Two"), await press("project-start-pi-go")), { type: "new_chat", project_id: 2 });
     await open("project");
     await choose("Two");

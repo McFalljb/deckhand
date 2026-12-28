@@ -640,7 +640,7 @@ export default class Ide extends View {
     this.follow();
     const none = EmptyState.new("No project is open")
       .icon("folder")
-      .description("Its files, changes and search are here.")
+      .description("Open a project to browse files, search code and review changes.")
       .action(Button.new("ide-add").label("Open a project").variant("primary").on_click(() => setUi({ new_menu_open: true })));
     return Panel.new()
       .child(

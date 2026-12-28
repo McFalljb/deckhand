@@ -947,7 +947,7 @@ export default class Sidebar extends View {
       .child(item("network", "secondary", "Services", running, page("services"), { on: left === "services", mark: failed > 0 && ["danger", `${failed} failed`] }))
       .child(item("chart-pie", "secondary", "Usage", 0, () => run("usage_page")))
       .child(Divider.new())
-      .child(item("settings", "muted", "Settings", 0, () => run("settings"), { end: [quiet("⌘,")] }));
+      .child(item("settings", "muted", "Global settings", 0, () => run("settings"), { end: [quiet("⌘,")] }));
   }
 
   /** The column while it is shut. */
@@ -970,7 +970,7 @@ export default class Sidebar extends View {
       .child(item("layout-dashboard", needing > 0 ? `Fleet, ${needYou(needing)}` : "Fleet", () => setUi({ fleet_open: true }), needing > 0 ? "warning" : "secondary"))
       .child(Stack.new().flex_1())
       .child(item("bell", bellTip(this.numbers.value), () => run("notifications"), approvals > 0 ? "warning" : unread > 0 ? "accent" : "secondary"))
-      .child(item("settings", "Settings, ⌘,", () => run("settings")))
+      .child(item("settings", "Global settings, ⌘,", () => run("settings")))
       .child(Stack.new().flex_none().inset("sm")); // keep the last action above the host's override label
   }
 

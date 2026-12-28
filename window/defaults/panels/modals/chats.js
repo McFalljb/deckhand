@@ -100,7 +100,7 @@ export class Chats {
                   .map((s) => sessionRow(s, { about: words(harness(s)[1], ago(s.updated_ts)), verb: "Resume", go: () => this.resume(s), saved: true }, ...this.actions(`saved-${s.id}`, s, savedId(s), "Resume", this.resume, renameSaved(s)))),
               ),
             more("chats-more", saved.length - this.limit, () => (this.limit += PAGE)),
-            open.length + saved.length === 0 && empty("inbox", query ? `No chat matches “${query}”` : "No chats yet", query ? "Try another word." : "A chat is an agent outside of your projects."),
+            open.length + saved.length === 0 && empty("inbox", query ? `No chat matches “${query}”` : "No chats yet", query ? "Try a different search." : agents.length ? "Choose an agent above to chat outside a project." : "Chats let you work with an agent outside a project."),
           ]),
         ),
       );

@@ -113,6 +113,7 @@ export default class Overlays extends View {
     this.project = SelectState.new([]);
     this.harness = ""; // "": the default
     this.folder = InputState.new("~/code/project");
+    this.addingPath = false;
     this.title = InputState.new("Named by the agent");
     this.prompt = TextAreaState.new("What should the agent do?");
     this.address = InputState.new("localhost:3000");
@@ -306,6 +307,7 @@ export default class Overlays extends View {
     const id = await this.add(this.folder.value().trim());
     if (!id) return;
     this.folder.set_value("");
+    this.addingPath = false;
     this.offer("new_menu_open", this.layers.new_menu_open);
     this.project.set_value(String(id));
     this.cx.notify();
@@ -365,6 +367,7 @@ export default class Overlays extends View {
     return Row.new()
       .spacing("sm")
       .inset("sm", "xs")
+      .flex_1().flex_basis(218).min_w_0()
       .label(name)
       .selected(picked)
       .disabled(word === "Missing")
@@ -373,18 +376,19 @@ export default class Overlays extends View {
         cx.notify();
       })
       .child(Icon.new(icon).ink(picked ? "accent" : "secondary"))
-      .child(Text.new(name).flex_1())
-      .child(StatusPill.new(tone, word));
+      .child(Text.new(name).weight(picked ? "semibold" : "normal").flex_1().min_w_0())
+      .child(tone === "warning" || tone === "danger" ? StatusPill.new(tone, word) : Text.new(word).size("xs").ink("muted"));
   }
 
   newSession() {
     const harness = this.picked();
     const [, name] = HARNESSES.find(([id]) => id === harness);
     const request = this.request();
-    const why = !this.project.value() ? "Add a folder first: a session works in a project." : isTab(harness) ? "It opens in a session of the project, and none is open. Start one with an agent first." : `${name} is not installed.`;
-    const add = Row.new()
+    const why = !this.project.value() ? "Choose or add a project folder first." : isTab(harness) ? "Start an agent session in this project before opening a tab." : `${name} is not installed.`;
+    const path = !this.project.value() || this.addingPath || this.folder.value() !== "";
+    const project = Row.new()
       .spacing("sm")
-      .child(Input.new(this.folder).label("Folder to add").flex_1().min_w_0())
+      .child(Select.new(this.project).label("Project").placeholder("No project yet").flex_1().min_w_0().on_change((_, cx) => cx.notify()))
       .child(
         browseButton("new-browse", (path) => {
           if (!this.layers.new_menu_open.is_open()) return;
@@ -392,9 +396,16 @@ export default class Overlays extends View {
           void this.addFolder();
         }),
       )
+      .when(!path, (row) => row.child(Button.new("new-path").label("Add by path").variant("ghost").on_click((_, cx) => {
+        this.addingPath = true;
+        this.folder.focus();
+        cx.notify();
+      })));
+    const add = Row.new().spacing("sm")
+      .child(Input.new(this.folder).label("Folder to add").flex_1().min_w_0())
       .child(Button.new("new-add").label("Add folder").icon("plus").disabled(this.folder.value().trim() === "").on_click(() => void this.addFolder()));
     return FormModal.new(this.layers.new_menu_open, "New session")
-      .description("An agent, a shell or a browser in one of your projects.")
+      .description("Choose a project and how to start.")
       .width(560)
       .submit_label(isTab(harness) ? `Open ${name}` : `Start ${name}`)
       .submit_disabled(!request)
@@ -403,11 +414,12 @@ export default class Overlays extends View {
       .on_close((_, cx) => {
         for (const state of [this.folder, this.title, this.prompt, this.address]) state.set_value("");
         this.harness = "";
+        this.addingPath = false;
         this.closed("new_menu_open");
         cx.notify();
       })
-      .child(field("Project", Select.new(this.project).label("Project").placeholder("No project yet").on_change((_, cx) => cx.notify()), add))
-      .child(field("Start with", Stack.new().spacing("xxs").children(HARNESSES.map((one) => this.harnessRow(one)))))
+      .child(field("Project", project, path ? add : undefined))
+      .child(field("Start with", Row.new().spacing("xs").flex_wrap().children(HARNESSES.map((one) => this.harnessRow(one)))))
       .when(this.elsewhere !== "", (form) => form.child(hint(this.elsewhere, "warning")))
       .when(!request, (form) => form.child(hint(why, "warning")))
       .when(harness === "browser", (form) => form.child(field("Address", Input.new(this.address).label("Address"), hint("Empty: a blank tab."))))

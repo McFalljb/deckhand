@@ -166,7 +166,7 @@ export default class Work extends View {
           .when(project !== "", (row) =>
             row.child(Button.new("project").label(project).tooltip(where).variant("ghost").size("sm").on_click(() => this.menus.show(() => this.places()))).child(Text.new("/").ink("muted").flex_none().mr(4)),
           )
-          .child(Text.new(title).weight("semibold").min_w_0())
+          .child(Tooltip.new(title).min_w_0().child(Text.new(title).weight("semibold").min_w_0()))
           .when(renameOf(session, title) != null, (row) => row.child(IconButton.new("rename", "pencil", "Rename session").variant("ghost").size("sm").on_click(() => this.startRename(session))))
           .when(at !== "", (row) => row.child(Text.new(at).size("sm").ink("muted").flex_none())),
       )
@@ -534,7 +534,7 @@ export default class Work extends View {
     const front = active && focused;
     /** @type {"primary" | "secondary" | "muted"} */
     const ink = front && !tab.preview ? "primary" : active ? "secondary" : "muted";
-    const title = Text.new(titleOf(tab)).size("sm").ink(ink).weight(front ? "medium" : "normal").min_w_0();
+    const title = Text.new(titleOf(tab)).size("sm").ink(ink).weight(front ? "semibold" : "normal").min_w_0();
     const label = Row.new()
       .id(`tab-${tab.id}`)
       .label(describe(tab) + (active ? ", in front" : ""))
@@ -546,7 +546,7 @@ export default class Work extends View {
         cx.notify();
         void send(tab.preview && click_count > 1 ? { type: "keep_tab", tab_id: tab.id } : { type: "focus_tab", tab_id: tab.id });
       })
-      .child(Icon.new(iconOf(tab)).size("sm").ink(ink))
+      .child(Icon.new(iconOf(tab)).size("sm").ink(front ? "accent" : ink))
       .child(tab.preview ? title.italic() : title)
       .when(tab.id === this.mainTab.value && isAgent(tab), (row) => row.child(Badge.new("Primary")))
       .when(tab.peer_muted === true, (row) => row.child(Badge.new("Muted")))
@@ -574,6 +574,7 @@ export default class Work extends View {
       .flex_none()
       .h_full()
       .max_w(260)
+      .when(active && focused, (box) => box.bg(this.colors.surface))
       .when(active, (box) => box.child(div().absolute().bottom_0().left_0().right_0().h(UNDERLINE).child(focused ? Divider.new().accent() : div().size_full().bg(this.colors.border))));
   }
 

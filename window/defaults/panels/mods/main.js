@@ -290,7 +290,7 @@ export default class Mods extends View {
     if (this.listed.value === null) return EmptyState.new("Reading the mods…").icon("layout-dashboard");
     return EmptyState.new("No mods installed")
       .icon("layout-dashboard")
-      .description(`A mod adds actions, panes and events to Deckhand. Each is a folder with a mod.toml in ${this.folder || "the mods folder of Deckhand's data folder"}. Deckhand's repository has some to start from, in examples/mods.`)
+      .description(`Add a mod folder containing mod.toml to ${this.folder || "the mods folder in Deckhand’s data folder"}. See examples/mods in the Deckhand repository for examples.`)
       .action(Button.new("mods-first").label("Look again").icon("refresh-cw").loading(this.busy.has("reload")).on_click(() => this.act("reload", { type: "mod_reload" }, () => this.read())));
   }
 
@@ -308,7 +308,7 @@ export default class Mods extends View {
         .filter(Select.new(this.filter).label("Status").size("sm").on_change((_, cx) => cx.notify()))
         .when(filtered, (el) => el.filter(Button.new("mods-clear").label("Clear filters").size("sm").variant("ghost").on_click((_, cx) => this.clear(cx))))
         .empty_list("No mods match", `Clear the filters to see all ${mods.length}.`)
-        .empty_detail("No mod selected", "Choose one to see what it may do and what it adds.")
+        .empty_detail("No mod selected", "Select a mod to review its permissions and features.")
         .when(current, (el) => el.detail(detail(this, current))),
     );
   }

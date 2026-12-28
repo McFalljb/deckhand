@@ -419,7 +419,7 @@ const REOPEN = (id: number) => ({ type: "focus_session", session: id, reopen: tr
 /** What can be pressed in the list of sessions, without the places under it. */
 const listed = () => all({ drawn: named("ScrollArea", "sessions")[0] }).filter((one) => one.component === "Row" && last(one, "on_click")).map((row) => last(row, "label"));
 const headings = () => listed().filter((label) => /, \d+$/.test(label));
-const NAV = ["Dry Docks", "Projects", "Chats", "Machines", "Open in IDE", "All jobs", "Mods", "Services", "Usage", "Settings"];
+const NAV = ["Dry Docks", "Projects", "Chats", "Machines", "Open in IDE", "All jobs", "Mods", "Services", "Usage", "Global settings"];
 const titles = () => rows().filter((label) => /, (pi|Claude Code|Codex|Copilot|Antigravity), /.test(label)).map((label) => label.split(", ")[0]);
 const PROJECTS = ["Checkout", "deckhand", "website"];
 const projects = () => rows().filter((label) => [...PROJECTS, "secret"].includes(label));
@@ -522,7 +522,7 @@ describe("the rail, while the column is shut", () => {
 
   test("has a tip on each icon, with what waits there, and a tint", () => {
     const [atlas, fleet, bell] = ["Atlas, 3 for you", "Fleet, 1 needs you", "Notifications, 4 unread"];
-    expect(tips()).toEqual(["Show Bridge, ⌘B", "New…", atlas, "Search sessions, projects and chats", "Projects", fleet, bell, "Settings, ⌘,"]);
+    expect(tips()).toEqual(["Show Bridge, ⌘B", "New…", atlas, "Search sessions, projects and chats", "Projects", fleet, bell, "Global settings, ⌘,"]);
     expect(rows()).toEqual(tips());
     expect([ink(atlas), ink(fleet), ink(bell)]).toEqual(["accent", "warning", "accent"]);
     change((v) => Object.assign(v, { attention: {}, notifications: {} }));
@@ -1328,7 +1328,7 @@ describe("the pages at the bottom", () => {
   });
 
   test("are named, each with its number", () => {
-    expect(nav()).toEqual(["Dry Docks, 2", "Projects, 3", "Chats, 1", "Machines", "Open in IDE", "All jobs, 3", "Mods, 2", "Services, 2", "Usage", "Settings"]);
+    expect(nav()).toEqual(["Dry Docks, 2", "Projects, 3", "Chats, 1", "Machines", "Open in IDE", "All jobs, 3", "Mods, 2", "Services, 2", "Usage", "Global settings"]);
     expect(texts()).toEqual(expect.arrayContaining([...NAV, "⌘,"]));
   });
 
@@ -1343,7 +1343,7 @@ describe("the pages at the bottom", () => {
   test("go to their pages, and the page on screen is marked", () => {
     click("Dry Docks, 2");
     expect(store.getState().ui.dry_dock_open).toBe(true);
-    for (const label of ["All jobs, 3", "Mods, 2", "Services, 2", "Usage", "Settings"]) click(label);
+    for (const label of ["All jobs, 3", "Mods, 2", "Services, 2", "Usage", "Global settings"]) click(label);
     expect(sent).toEqual(["all_jobs", "mods", "services"].map((tab) => ({ type: "set_left_tab", tab, keep_layout: true })));
     expect(ran).toEqual(["usage_page", "settings"]);
     expect([store.getState().ui.jobs_open, store.getState().ui.mods_open]).toEqual([false, false]);

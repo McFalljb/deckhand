@@ -464,11 +464,11 @@ export default class Jobs extends View {
             this.homeless()
               ? EmptyState.new("Jobs need a main folder")
                   .icon("folder")
-                  .description("Each job is a note in it. Set up Deckhand to choose the folder.")
+                  .description("Choose a main folder in setup. Deckhand saves each job there as a note.")
                   .action(Button.new("jobs-setup").label("Set up Deckhand…").variant("primary").on_click((_, cx) => this.create(cx)))
               : EmptyState.new("No jobs yet")
                   .icon("calendar")
-                  .description("A job runs pi on a prompt, on a schedule or when you run it, in its owner’s folder on this Mac.")
+                  .description("Run a pi prompt on demand or on a schedule. Each job runs in its owner’s folder on this Mac.")
                   .action(Button.new("jobs-first").label("New job").variant("primary").on_click((_, cx) => this.create(cx))),
           ),
       )

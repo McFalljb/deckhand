@@ -94,7 +94,7 @@ export class Notifications {
     const { items = [], count, approvals } = this.state.value;
     const waits = this.waits.value ?? [];
     const shown = this.unread ? items.filter((one) => !one.read) : items;
-    const none = this.unread && items.length > 0 ? ["Nothing unread", "All has been read."] : ["No notifications", "What agents and jobs finish, and what they need, is listed here."];
+    const none = this.unread && items.length > 0 ? ["Nothing unread", "You’ve read all your notifications."] : ["No notifications", "You’ll see updates here when agents or jobs finish or need your attention."];
     return frame(this.modal, "Notifications", "feed").child(
       page(
         cx,

@@ -196,13 +196,14 @@ export default class Services extends View {
       all.length === 0
         ? EmptyState.new(this.state.value ? "No services" : "Loading services…")
             .icon("network")
-            .description("A service keeps a program running, such as a local web server: Deckhand starts it, starts it again when it fails, and keeps its log.")
-            .action(add("services-first"))
+            .when(!!this.state.value, (empty) => empty
+              .description("Keep a program running on this Mac. Deckhand restarts it after a failure and saves its log.")
+              .action(add("services-first")))
         : items.reduce(
             (shell, one) => shell.row(this.row(one, one === chosen)),
             ListDetailShell.new("services-list", "", this.search)
               .list_width(320, 260, 480)
-              .empty_list("No services match")
+              .empty_list("No services match", "Clear the search to see all services.")
               .empty_detail("No service selected")
               .when(chosen, (el) => el.detail(this.detail(chosen, state))),
           );
@@ -312,7 +313,7 @@ export default class Services extends View {
           .child(IconButton.new("service-copy", "copy", "Copy the log").disabled(!text).on_click((_, cx) => (cx.write_to_clipboard(text), toast("Copied")))),
       )
       .child(Divider.new())
-      .child(error ? line(error, "danger") : text === null ? note("Reading its log…") : text === "" ? note("Nothing in its log yet.") : Text.new(lines.slice(-LINES).join("\n")).size("sm").mono().wrap());
+      .child(error ? line(error, "danger") : text === null ? note("Loading service log…") : text === "" ? note("No log output yet.") : Text.new(lines.slice(-LINES).join("\n")).size("sm").mono().wrap());
   }
 
   busy() {

@@ -78,7 +78,7 @@ Drag a column divider to resize it; double-click to reset its width.
   **Usage**, **Inspect UI** and **Deck**. Right-click **New…** for the same menu.
 
 Below the session list you'll find [Dry Docks](#dry-docks), **Projects**, **Chats**,
-[**Machines**](#work-on-another-machine), **Open in IDE**, **All jobs**, [Mods](#the-mods-page), [Services](#services), [Usage](#usage) and **Settings** (⌘,). In a short window, hover over the icons
+[**Machines**](#work-on-another-machine), **Open in IDE**, **All jobs**, [Mods](#the-mods-page), [Services](#services), [Usage](#usage) and **Global settings** (⌘,). In a short window, hover over the icons
 for their names. **Mods** shows how many mods are installed, and a dot while any needs you.
 **Services** shows how many services are running, and a red dot while any has failed.
 
@@ -1145,6 +1145,8 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   From a source build, `build/deckhand DIR` adds DIR and starts a session there.
 - **To start a session**, choose **New… › New session…** or press ⇧⌘N. The dialog highlights
   the selected or current project. Press Enter to start with the defaults, even with only one harness.
+  In the native dialog, **Browse…** adds a folder from the Mac's chooser. **Add by path** reveals
+  the path field and **Add folder** button; with no project selected the field is already visible.
   Search by project, path, branch or machine. **+ Add project…** is the last row of the list in
   **New session** and **Projects**, even when you have no projects or no matches. Use **Clear filters**
   to see everything again. Check the highlighted folder and machine, then pick
@@ -2888,11 +2890,13 @@ filter changes (Git LFS) no blame.
 ## The Settings page
 
 **⌘,** opens Settings as a dialog over the window. So do Deckhand › Settings… in the menu bar,
-**Settings** on The Bridge and the palette's **Settings…**; **Keyboard shortcuts** (⌘/) opens it
+**Global settings** on The Bridge and the palette's **Settings…**; **Keyboard shortcuts** (⌘/) opens it
 at **Notifications, Keys & Updates › Keyboard shortcuts**. Esc closes a form or a question first, then
 Settings itself, and the keyboard goes back to the pane it came from. Only you, at
 this window, open it: not Atlas or another agent, not a script, not another machine. The header
-names the page and says where its settings apply, for example **On this Mac, for every project**.
+names the page and says where its settings apply, for example **Global · All projects on this Mac**.
+Open **Project settings** in a project's toolbar to change just that project. Check the project
+name in the header before editing. Launch settings inherit global defaults unless overridden.
 **Undo last change** is there after a change that can be undone. **Return to _where you were_**
 beside it closes Settings.
 

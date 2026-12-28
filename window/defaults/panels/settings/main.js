@@ -40,18 +40,18 @@ const DRAW = { appearance, layout, sessions, editor, alerts, harnesses, instruct
 /** The pages with a bar of their own, over a list that is about one thing. @type {Record<string, (v: any) => any>} */
 const WHOLE = { library, project_tools: projectTools };
 const SCOPE = {
-  appearance: "On this Mac, for every project.",
-  layout: "On this Mac, for every project.",
-  sessions: "On this Mac, for every project.",
-  editor: "On this Mac, in every editor.",
-  alerts: "On this Mac.",
-  harnesses: "For every project. A project can have its own choices.",
-  instructions: "What agents read before anything else.",
+  appearance: "Global · All projects on this Mac",
+  layout: "Global · All projects on this Mac",
+  sessions: "Global · All projects on this Mac",
+  editor: "Global · All editors on this Mac",
+  alerts: "Global · This Mac",
+  harnesses: "Global defaults · Projects can override them",
+  instructions: "Global instructions and project files",
   tools: "",
   project: "",
-  atlas: "On this Mac, for every project.",
-  safety: "On this Mac. Only you can change these, never an agent.",
-  web: "Who can reach this Mac, and what it can reach.",
+  atlas: "Global · All projects on this Mac",
+  safety: "Global · Only you can change these settings, never an agent.",
+  web: "Global · Connections to and from this Mac",
 };
 
 /** What there are notifications of, and when macOS shows one. */
@@ -954,7 +954,9 @@ export default class Settings extends View {
 
   /** What the page applies to. */
   scopeOf(page) {
-    return page === "project" ? (this.planTarget.id ? `Only in ${this.planTarget.name}.` : "") : SCOPE[page];
+    if (page !== "project") return SCOPE[page];
+    const { id, name } = this.planTarget;
+    return id ? `Project · ${name || id} only` : "Select a project to edit its settings";
   }
 
   /** A page under its name: what it applies to, the way back from the last change, and the way out. */

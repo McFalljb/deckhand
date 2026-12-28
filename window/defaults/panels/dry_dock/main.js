@@ -474,7 +474,7 @@ export default class DryDocks extends View {
           id: "docks",
           icon: "dry-dock",
           title: "New Dry Dock",
-          about: "One session, folders from several places.",
+          about: "Work with folders from multiple projects in one session.",
           close: (cx) => this.leave(cx, () => {}),
         },
         Button.new("save-template")
@@ -504,7 +504,7 @@ export default class DryDocks extends View {
               Icon.new("plus").size("sm").ink("muted"),
             ),
           ),
-          offers.length === 0 && inside(note(text(this.offer) ? "No project has these words." : "No other project on this machine.")),
+          offers.length === 0 && inside(note(text(this.offer) ? "No matching projects." : "No other projects on this machine.")),
         ),
         note("Not a sandbox: an agent in a dock can still reach the rest of this Mac.").wrap(),
       ]),

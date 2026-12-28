@@ -213,7 +213,7 @@ export class Projects {
     list.detail(
       shown
         ? this.detail(shown)
-        : detail(header({ id: "projects", icon: "folder", title: "Projects", about: "Folders your agents work in.", close: this.close }), empty("folder", some ? "No matching projects" : "No projects yet", some ? "Try another word or scope." : "Add a folder to start agents in it.")),
+        : detail(header({ id: "projects", icon: "folder", title: "Projects", about: "Folders your agents work in.", close: this.close }), empty("folder", some ? "No matching projects" : "No projects yet", some ? "Change the search or scope to see more projects." : "Add a folder to start your first project.")),
     );
     // Enter in the search starts in the one that is shown
     return frame(this.modal, "Projects", "split")

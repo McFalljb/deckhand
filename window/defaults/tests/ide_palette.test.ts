@@ -3599,8 +3599,9 @@ describe("the overlays", () => {
 
     test("offers what is installed, and starts with the last one used", async () => {
       await open({ new_menu_open: true });
-      const form = all(view.newSession()).filter((one) => one.component === "StatusPill");
-      expect(form.map((one) => one.args)).toEqual([["success", "Installed 1.2.0"], ["warning", "Update needed"], ["danger", "Missing"], ["success", "Installed 1.5.25"], ["info", "Checking"], ["success", "Built in"], ["success", "Built in"]]);
+      const form = all(view.newSession());
+      expect(form.filter((one) => one.component === "StatusPill").map((one) => one.args)).toEqual([["warning", "Update needed"], ["danger", "Missing"]]);
+      expect(form.filter((one) => one.component === "Text").map((one) => one.args[0])).toEqual(expect.arrayContaining(["Installed 1.2.0", "Installed 1.5.25", "Checking", "Built in"]));
       expect(["pi", "Claude Code", "Codex"].map((name) => last(row(name), "selected"))).toEqual([false, true, false]);
       expect(last(row("Codex"), "disabled")).toBe(true);
       expect(model.defaultHarness({ last_harness: "codex", harnesses: HARNESSES })).toBe("pi");
@@ -3644,6 +3645,9 @@ describe("the overlays", () => {
       press("new-browse");
       await settle();
       expect(sent).toEqual([]);
+      expect(named("Input", view.folder)).toHaveLength(0);
+      press("new-path");
+      expect(named("Input", view.folder)).toHaveLength(1);
       view.folder.set_value(" /work/site ");
       press("new-add");
       await settle();

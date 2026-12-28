@@ -330,6 +330,7 @@ impl Control {
                     let _ = welcome.send(());
                 }
                 if let Some(TerminalChange::Attached { stream, .. }) = effects.terminal
+                    && !self.ended()
                     && stream.is_current(core.model())
                 {
                     self.terminals.attach(core, stream)?;
@@ -398,7 +399,11 @@ impl Client {
             Err(mpsc::error::TryRecvError::Empty) if !self.offers.is_closed() => (),
             Err(_) => return Ok(false),
         }
-        control.terminals.poll(core)?;
+        // FIN stops all terminal readers together. Only a broken pipe on a live link
+        // ends the viewer; otherwise keep its last drawn place for resume.
+        if !control.ended() {
+            control.terminals.poll(core)?;
+        }
         if control.welcome.is_none()
             && let Ok(view) = control.views.queue.try_recv()
         {
@@ -505,7 +510,7 @@ impl Runner {
             more |= !client.offers.is_empty() || client.offers.is_closed();
             if let Owner::Live(_, control) = &mut client.owner {
                 control.flush(core.model());
-                more |= control.terminals.more() || !control.input.is_empty() || control.input.is_closed() || control.welcome.is_none() && !control.views.queue.is_empty();
+                more |= !control.ended() && control.terminals.more() || !control.input.is_empty() || control.input.is_closed() || control.welcome.is_none() && !control.views.queue.is_empty();
             }
         }
         Ok(more)
@@ -691,7 +696,7 @@ mod tests {
         let (welcome, mut accepted) = oneshot::channel();
         let (replace, offers) = mpsc::channel(1);
         let (_view_tx, views) = views::Inbox::new();
-        let (terminals, _requests) = Inputs::new();
+        let (terminals, requests) = Inputs::new();
         let control = Control { input, output, views, terminals, waiting: VecDeque::new(), queued: 0, monitor: link.monitor(), viewer: true, welcome: Some(welcome) };
         let mut client = Client { peer, offers, owner: Owner::Live(generation, Box::new(control)) };
         let welcome =
@@ -722,8 +727,35 @@ mod tests {
         assert_eq!(tokio::time::timeout(Duration::from_secs(1), observed.changed()).await.unwrap(), Some(false));
         assert!(client.poll(&mut core, machine, false).unwrap());
         assert!(next(&core) > first, "a real quiet heartbeat advances the writer's deadline");
-        // The subscription and EOF belong to the old generation, even after the same key returns.
+        // During FIN, all data tasks stop before the final control frames drain. This is
+        // not an individual terminal failure: keep its subscription for the next welcome.
+        use deckhand_protocol::{
+            frame::{Channel, Grid},
+            id::TabId,
+            message::{TerminalAttached, TerminalTo},
+        };
+        let tab = TabId::on(machine, 1);
+        let ask = core.try_unit(|cx| records::open_terminal(cx, tab)).unwrap().unwrap();
+        let attached = TerminalAttached {
+            tab: ask.tab,
+            to: TerminalTo::Attach(ask.attach),
+            channel: Channel::MIN,
+            run: "shell".into(),
+            input: Default::default(),
+            refused: Default::default(),
+            output: Default::default(),
+            grid: Grid { cols: 80, rows: 24, width: 0, height: 0 },
+            takes: true,
+        };
+        send.try_send(write(&CoreMessage::TerminalAttached(attached))).unwrap();
+        assert!(client.poll(&mut core, machine, false).unwrap());
+        assert_eq!(requests.len(), 1);
+        send.try_send(write(&CoreMessage::Pong(Pong { n: Default::default() }))).unwrap();
         drop(send);
+        drop(requests);
+        assert!(client.poll(&mut core, machine, false).unwrap());
+        assert!(core.try_unit(|cx| Ok(records::close_terminal(cx, tab))).unwrap().unwrap().is_some());
+        // The subscription and EOF belong to the old generation, even after the same key returns.
         let new = core.try_unit(|cx| records::adopt_connection(cx, machine)).unwrap().unwrap().0;
         let mut runner = Runner::new(edge);
         runner.outgoing.clients.insert(machine, client);

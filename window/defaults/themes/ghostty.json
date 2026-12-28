@@ -12,9 +12,9 @@
     "xxl": 32
   },
   "radius": {
-    "sm": 4,
-    "md": 6,
-    "lg": 10
+    "sm": 6,
+    "md": 8,
+    "lg": 12
   },
   "typography": {
     "ui_family": ".SystemUIFont",

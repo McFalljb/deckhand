@@ -4,7 +4,7 @@
 
 import { View, div } from "gpui-kit";
 import { sidebarGround } from "../sidebar/ground.js";
-import { Button, Divider, IconButton, Input, InputState, OverlayState, Panel, Row, ScrollArea, Section, Stack, Text } from "deckhand-ui";
+import { Button, IconButton, Input, InputState, OverlayState, Panel, Row, ScrollArea, Section, Stack, Text } from "deckhand-ui";
 import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { Answer } from "./answer.js";
@@ -154,23 +154,19 @@ export default class Inspector extends View {
 
   /** The way to shut it, as high as the header of the session beside it. */
   header() {
-    return Stack.new()
-      .flex_none()
-      .child(
-        Row.new().h(44).inset("sm", "none")
-          .child(IconButton.new("inspector-close", "panel-right", "Hide the agent sidebar, ⌥⌘B").variant("ghost").on_click(() => run("toggle_right"))),
-      )
-      .child(Divider.new());
+    return Row.new().h(45).flex_none().inset("sm", "none")
+      .child(IconButton.new("inspector-close", "panel-right", "Hide the agent sidebar, ⌥⌘B").variant("ghost").on_click(() => run("toggle_right")));
   }
 
   render(cx) {
     if (this.wanted.value) Promise.resolve().then(() => this.wanted.value && this.answerFirst());
     const panel = sidebarGround(cx.theme().colors, true)
-      .child(this.header())
       .child(ScrollArea.new("inspector-session").child(sessionTab(this, cx)))
       .child(detail(this, cx))
       .child(this.answer.render());
     // a file that is dropped here is for nothing in it, and the window does not open it either
-    return div().size_full().on_drop(() => {}).child(Panel.new().child(panel));
+    return div().size_full().on_drop(() => {}).child(Stack.new().size_full().spacing("none")
+      .child(this.header())
+      .child(Panel.new().frame("sidebar").flex_1().min_h_0().child(panel)));
   }
 }

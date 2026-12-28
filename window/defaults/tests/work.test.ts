@@ -95,7 +95,7 @@ let toasted: any[][];
 let answers: Record<string, any>;
 let pending: Promise<unknown>[];
 
-const cx: any = { notify() {}, theme: () => ({ colors: { primary: "primary", border: "border", surface: "surface" } }), spawn: (task: (cx: any) => Promise<unknown>) => void pending.push(task(cx)) };
+const cx: any = { notify() {}, theme: () => ({ colors: { primary: "primary", border: "border", surface: "surface" }, radius: { md: 6 } }), spawn: (task: (cx: any) => Promise<unknown>) => void pending.push(task(cx)) };
 const setUi = (partial: any) => store.setState((s: any) => ({ ui: { ...s.ui, ...partial } }));
 
 /** As src/js/deckhand.js of the shell has it: asks each selector, then its equality, and refreshes. */

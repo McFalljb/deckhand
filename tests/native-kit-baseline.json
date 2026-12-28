@@ -34,7 +34,7 @@
     "no-raw-size": 1
   },
   "window/src/protected.rs": {
-    "no-raw-size": 46,
+    "no-raw-size": 40,
     "no-raw-color": 1
   },
   "window/src/term_find.rs": {

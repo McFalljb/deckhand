@@ -1334,7 +1334,7 @@ impl Render for ProtectedOverlay {
                 .flex_none()
                 .px(px(14.))
                 .py(px(6.))
-                .rounded(px(6.))
+                .rounded(px(look.radius.sm))
                 .border_2()
                 .border_color(if selected { palette.border.focus.hsla() } else { gpui_kit::transparent_black() })
                 .bg(fill.hsla())
@@ -1390,7 +1390,7 @@ impl Render for ProtectedOverlay {
                 .flex_none()
                 .px(px(10.))
                 .py(px(6.))
-                .rounded(px(6.))
+                .rounded(px(look.radius.md))
                 .bg(s.danger_subtle.over(palette.bg.elevated).hsla())
                 .text_color(s.danger.hsla())
                 .font_weight(FontWeight::SEMIBOLD)
@@ -1444,7 +1444,7 @@ impl Render for ProtectedOverlay {
                 .w_full()
                 .h(px(32.))
                 .px(px(8.))
-                .rounded(px(6.))
+                .rounded(px(look.radius.sm))
                 .border_1()
                 .border_color(palette.border.focus.hsla())
                 .bg(palette.bg.base.hsla())
@@ -1472,7 +1472,7 @@ impl Render for ProtectedOverlay {
                     .items_center()
                     .h(px(ITEM_HEIGHT))
                     .px(px(8.))
-                    .rounded(px(4.))
+                    .rounded(px(look.radius.sm))
                     .when(hovered, |el| el.bg(palette.bg.hover.hsla()))
                     .when(selected, |el| el.bg(palette.accent.subtle.hsla()))
                     .child(div().min_w_0().truncate().child(text))
@@ -1500,7 +1500,7 @@ impl Render for ProtectedOverlay {
             // Take the extra clearance out of the card padding, never the scrollable review.
             .px(padding)
             .py(padding - (top - margin) * 0.5)
-            .rounded(px(10.))
+            .rounded(px(look.radius.lg))
             .border_1()
             .border_color(palette.border.strong.hsla())
             .bg(palette.bg.elevated.hsla())
@@ -1585,7 +1585,7 @@ fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoEl
     let column = div().flex().flex_col().gap(px(8.)).w_full();
     match prompt {
         Prompt::Confirmation(c) => column
-            .child(div().w_full().p(px(10.)).rounded(px(6.)).bg(palette.bg.base.hsla()).child(deckhand_kit::read(visible(&c.summary))))
+            .child(div().w_full().p(px(10.)).rounded(px(look.radius.md)).bg(palette.bg.base.hsla()).child(deckhand_kit::read(visible(&c.summary))))
             .child(fact("Asked by", c.caller.as_ref().map_or_else(|| "As the question says".into(), Asker::text)))
             .when(!c.class.is_empty(), |el| el.child(fact("Kind", one_line(&c.class).replace('_', " ")))),
         Prompt::ModReview(m) => {

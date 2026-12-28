@@ -40,6 +40,7 @@ function frontOf(s) {
 export default class Atlas extends View {
   init(_, cx) {
     this.titleHere = watchTitle();
+    this.integrated = watch((s) => !!s.ui.traffic_lights);
     this.cx = cx;
     this.atlasWidth = Infinity;
     this.tab = "inbox"; // the one that was asked for last

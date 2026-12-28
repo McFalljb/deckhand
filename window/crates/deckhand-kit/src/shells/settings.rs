@@ -107,7 +107,7 @@ impl ParentElement for SettingsShell {
 
 impl RenderOnce for SettingsShell {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (p, t, s, radius) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing(), cx.kit().radius_md());
+        let (p, t, s, radius) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing(), cx.kit().radius_sm());
         let found = filter_settings(&self.items, &self.search.read(cx).value());
         let title = self.items.iter().find(|item| item.id == self.selected).map(|item| item.label.clone()).unwrap_or_default();
         let nothing = found.is_empty();
@@ -209,7 +209,7 @@ impl ParentElement for SettingsGroup {
 
 impl RenderOnce for SettingsGroup {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (p, t, s, radius) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing(), cx.kit().radius_lg());
+        let (p, t, s, radius) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing(), cx.kit().radius_md());
         let rows = self.rows.into_iter().enumerate().map(|(i, row)| div().when(i > 0, |this| this.border_t_1().border_color(p.border.subtle.hsla())).child(row));
         v_flex()
             .w_full()

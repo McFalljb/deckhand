@@ -11,6 +11,10 @@ use std::{
 };
 
 use deckhand_core::engine::io::{LockOccupancy, ObservedProc, PortBusy, ProcessId, RUN_LOCK_FD, ServiceControl, ServiceProcess, ServiceReceipt, ServiceSignal, eligible_for_signal, owns_service_port};
+use deckhand_core::{
+    engine::io::files::{Files, Item, Kind, Last, Listed},
+    model::place::Place,
+};
 use deckhand_holder_wire::launch::Attempt;
 use deckhand_os::process::{self, Life, has_fd_flock, life, process_name, signal_verified, tcp_listen_ports};
 use deckhand_os::receipt::{self, Decision, Prepared, WITNESS, WITNESS_FD};
@@ -172,12 +176,12 @@ fn gate_at<'a>(lock: &Path, gate: &'a ServiceReceipt) -> Option<(&'a Path, recei
     Some((dir, attempt))
 }
 
-pub fn control(lock: &Path, leader: Option<ProcessId>, gate: &ServiceReceipt, action: ServiceControl) -> Result<ServiceProcess, Refusal> {
+pub fn control(files: &mut dyn Files, lock: &Path, leader: Option<ProcessId>, gate: &ServiceReceipt, action: ServiceControl) -> Result<ServiceProcess, Refusal> {
     let Some((dir, attempt)) = gate_at(lock, gate) else { return Ok(unknown()) };
     let key = gate.child.get();
     // Only a committed absence proof allows resuming a partially unlinked directory.
     if action == ServiceControl::Retire && matches!(std::fs::symlink_metadata(dir.join("cancel")), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-        return retire(lock, dir, &attempt);
+        return retire(files, lock, dir, &attempt);
     }
     let decision = if action == ServiceControl::Recover { attempt.cancel(key).map(Some) } else { attempt.read(key) };
     let state = match decision {
@@ -198,7 +202,7 @@ pub fn control(lock: &Path, leader: Option<ProcessId>, gate: &ServiceReceipt, ac
         _ => return Ok(unknown()),
     };
     if action == ServiceControl::Retire && !state.may_run() {
-        return retire(lock, dir, &attempt);
+        return retire(files, lock, dir, &attempt);
     }
     Ok(state)
 }
@@ -269,7 +273,7 @@ fn control_prepared(lock: &Path, dir: &Path, owner: ProcessId, ready: Prepared, 
     unreachable!()
 }
 
-fn retire(lock: &Path, dir: &Path, attempt: &receipt::Attempt) -> Result<ServiceProcess, Refusal> {
+fn retire(files: &mut dyn Files, lock: &Path, dir: &Path, attempt: &receipt::Attempt) -> Result<ServiceProcess, Refusal> {
     let folder = match open(dir, OFlags::DIRECTORY | OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
         Ok(file) => std::fs::File::from(file),
         Err(Errno::NOENT) => return Ok(ServiceProcess::default()),
@@ -290,7 +294,14 @@ fn retire(lock: &Path, dir: &Path, attempt: &receipt::Attempt) -> Result<Service
             Err(error) => return Err(receipt_error(error)),
         }
     }
-    std::fs::remove_dir(dir).map_err(|e| Refusal::new(ErrorCode::NoAccess, format!("Could not retire service launch record: {e}.")))?;
+    let path = Place::new(dir.to_str().expect("wire path is text")).expect("validated service directory");
+    let found = files.at(&path, Last::Itself)?;
+    if let Some(is) = found.is {
+        if is.kind != Kind::Folder || (is.id.dev, is.id.ino) != (attempt.device, attempt.inode) {
+            return Ok(unknown());
+        }
+        files.remove(&Listed::only(Item { at: found.real, is })).map_err(|_| Refusal::new(ErrorCode::NoAccess, "Could not retire the service launch directory."))?;
+    }
     Ok(state)
 }
 
@@ -408,6 +419,32 @@ mod tests {
         }
     }
 
+    fn control(lock: &Path, leader: Option<ProcessId>, receipt: &ServiceReceipt, action: ServiceControl) -> Result<ServiceProcess, Refusal> {
+        use deckhand_files::{
+            acts::{Acts, Gate},
+            credentials::Places,
+            system::{System, Trash},
+        };
+        #[derive(Clone)]
+        struct Go;
+        impl Gate for Go {
+            fn through(&self, act: &mut dyn FnMut()) -> bool {
+                act();
+                true
+            }
+            fn goes_on(&self) -> bool {
+                true
+            }
+            fn is_stopped(&self) -> bool {
+                false
+            }
+        }
+        let root = lock.parent().unwrap().to_owned();
+        let places = Places { data: root.clone(), home: Some(root.clone()), ..Places::default() };
+        let mut files = Acts { drive: System::new(&places, Trash::Folder(root)), gate: Go };
+        super::control(&mut files, lock, leader, receipt, action)
+    }
+
     fn command(dir: &tempfile::TempDir, program: &str) -> Command {
         let mut cmd = Command::new(program);
         cmd.env_clear().env("HOME", dir.path()).env("PATH", "/usr/bin:/bin").current_dir(dir.path());
@@ -422,11 +459,17 @@ mod tests {
         use std::os::fd::AsFd;
         let receipt = gate(dir);
         let run = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(dir.path().join("run.lock")).unwrap();
-        flock(&run, FlockOperation::NonBlockingLockExclusive).unwrap();
         let a = &receipt.attempt;
         let attempt = receipt::Attempt { directory: CString::new(a.directory.as_str()).unwrap(), device: a.device, inode: a.inode, attempt: a.attempt };
         // The recorded leader's number is reused: this test process has a different birth.
         let witness = attempt.prepare(receipt.child.get(), u64::MAX, run.as_fd()).unwrap();
+        let lock = dir.path().join("run.lock");
+        // Publication precedes Step::Lock. Neither the currently free run lock nor a
+        // dead leader alone permits retirement while the generation witness is held.
+        assert_eq!(check_lock(&lock), LockOccupancy::Free);
+        assert!(control(&lock, None, &receipt, ServiceControl::Inspect).unwrap().may_run());
+        assert!(control(&lock, None, &receipt, ServiceControl::Retire).unwrap().may_run());
+        flock(&run, FlockOperation::NonBlockingLockExclusive).unwrap();
         (receipt, run, witness.into())
     }
 

@@ -316,7 +316,7 @@ impl Outside for Worker {
         super::service::create_attempt(directory.path(), attempt)
     }
     fn service_control(&mut self, lock: &Place, leader: Option<ProcessId>, receipt: &ServiceReceipt, action: ServiceControl) -> Result<ServiceProcess, Refusal> {
-        super::service::control(lock.path(), leader, receipt, action)
+        super::service::control(self.files(), lock.path(), leader, receipt, action)
     }
     fn midnight(&self, at: Wall) -> Wall {
         midnight(TimeZone::system(), at)

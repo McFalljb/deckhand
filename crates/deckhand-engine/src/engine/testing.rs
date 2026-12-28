@@ -150,6 +150,8 @@ pub struct ServiceWorld {
     /// Holder service children that explicitly closed fd 100 (`run.lock`) while still running.
     pub closed_lock_fd: BTreeSet<ChildKey>,
     pub closed_witness_fd: BTreeSet<ChildKey>,
+    /// Published before taking run.lock, including a start that will fail at Step::Lock.
+    pub before_lock: BTreeMap<ChildKey, ProcessId>,
     /// Independently of the stranger oracle: the generation whose fd 101 this process inherited.
     pub witnesses: BTreeMap<ProcessId, ChildKey>,
     pub attempts: BTreeMap<String, Attempt>,
@@ -650,7 +652,13 @@ impl Outside for Worker {
         if world.services.attempts.get(&receipt.attempt.directory) != Some(&receipt.attempt) {
             return Ok(unknown);
         }
-        let prepared = world.holder.ran.iter().find(|r| r.key == key && matches!(&r.launch.role, Role::ReceiptedService(s,a) if s.run_lock == path && a == &receipt.attempt)).map(holder::Ran::id);
+        let prepared = world
+            .holder
+            .ran
+            .iter()
+            .find(|r| r.key == key && matches!(&r.launch.role, Role::ReceiptedService(s,a) if s.run_lock == path && a == &receipt.attempt))
+            .map(holder::Ran::id)
+            .or_else(|| world.services.before_lock.get(&key).copied());
         if prepared.is_none() && action == ServiceControl::Recover {
             world.services.cancelled.insert(key);
         }
@@ -786,6 +794,7 @@ fn synthetic_service_signal(world: &mut World, lock_path: &str, leader: Option<P
     let mut signaled = 0;
     if before.leader_alive
         && let Some(l) = leader
+        && world.holder.is_there(l)
         && eligible_for_signal(ObservedProc { pid: l.pid, born: l.started, group: l.pid, holds_exclusive_lock_100: false }, 0, leader, true, lock_state)
     {
         world.services.signals.push((lock_path.to_owned(), l.pid, signal));

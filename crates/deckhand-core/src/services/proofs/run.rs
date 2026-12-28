@@ -1203,6 +1203,62 @@ fn receipt_recovers_before_runs_only_after_replacement_holder() {
 }
 
 #[test]
+fn publication_before_lock_does_not_prove_exec_or_allow_replacement() {
+    for failed in [false, true] {
+        let (mut desk, mut window) = a_desk();
+        desk.attaches();
+        let id = save(&mut desk, &mut window, DECKHAND_SPEC, None, None).unwrap().service;
+        let lock = lock_str(&desk, "daemon");
+        let key = desk.model()[Services].lives.get(&id).unwrap().child.unwrap();
+        desk.holder(|h| h.reads_all());
+        let pid = ProcessId { pid: 5100, started: 6 };
+        {
+            let mut world = desk.there.0.borrow_mut();
+            world.services.before_lock.insert(key, pid);
+            world.services.witnesses.insert(pid, key);
+            world.services.locks.entry(lock.clone()).or_default().processes.push(SyntheticProcess {
+                id: pid,
+                group: pid.pid,
+                holds_lock_fd: false,
+                ignores_term: false,
+                stranger: false,
+                name: "pre-exec".into(),
+            });
+        }
+        desk.cuts(0);
+        desk.attaches();
+        assert_eq!(row(&mut desk, &mut window, &id).status, ServiceStatus::Starting);
+        assert!(desk.there.0.borrow().services.signals.is_empty());
+        if failed {
+            // A different program wins the reusable lock. An authoritative failure
+            // does not erase the published decision, or authorize killing that program.
+            let outsider = SyntheticProcess { id: ProcessId { pid: 5101, started: 7 }, group: 5101, holds_lock_fd: true, ignores_term: false, stranger: true, name: "outsider".into() };
+            desk.there.0.borrow_mut().services.locks.get_mut(&lock).unwrap().processes = vec![outsider];
+            desk.holder(|h| vec![h.fails(key, deckhand_holder_wire::record::Step::Lock, 11)]);
+        } else {
+            desk.holder_dies();
+            desk.attaches();
+        }
+        assert!(!desk.is_at_work("PreSpawnWork"));
+        assert!(desk.there.0.borrow().holder.ran.is_empty());
+        pump(&mut desk);
+        desk.later(Duration::from_secs(1));
+        let replacement = pump_and_start_child(&mut desk);
+        let world = desk.there.0.borrow();
+        assert!(!world.services.cancelled.contains(&key));
+        if failed {
+            assert!(world.services.signals.is_empty() && replacement.is_none());
+            assert_eq!(world.services.locks[&lock].processes[0].id.pid, 5101);
+            assert!(desk.model()[Services].lives.get(&id).unwrap().receipt.is_some());
+        } else {
+            assert_eq!(world.services.signals, [(lock.clone(), pid.pid, ServiceSignal::Kill)]);
+            assert!(world.services.locks[&lock].processes.is_empty());
+            assert!(replacement.is_some_and(|next| next != key));
+        }
+    }
+}
+
+#[test]
 fn r2_1_replacement_holder_with_unknown_pid_and_closed_fd100_stays_away_never_double_spawns() {
     let (mut desk, mut window) = a_desk();
     desk.attaches();

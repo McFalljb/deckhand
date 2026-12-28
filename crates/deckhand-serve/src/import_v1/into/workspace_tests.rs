@@ -232,7 +232,7 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
     use deckhand_core::sessions::{Dormant, stored_desk};
     let desk = stored_desk(reopened.model());
     assert!(desk.tabs.values().all(|tab| tab.agent.is_none() && tab.child.is_none()));
-    assert!(desk.dormant.values().any(|tab| matches!(tab, Dormant::Browser { address } if address.told().as_str()=="https://example.com/docs")));
+    assert!(desk.dormant.values().any(|tab| matches!(tab, Dormant::Browser { address } if address.told() == "https://example.com/docs")));
     assert!(desk.dormant.values().any(|tab| matches!(tab, Dormant::Agent { fork_from: Some(_), .. })));
     let docks = workspace::stored_docks(reopened.model());
     assert_eq!(docks.0[0].1.resources.len(), 4);

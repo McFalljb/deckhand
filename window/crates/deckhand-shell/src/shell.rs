@@ -972,7 +972,7 @@ impl Shell {
     /// there yet too: the inspector, or the rail in its place, comes with it.
     pub fn room_of_one(&self) -> Option<Size<Pixels>> {
         // (HEADER and STRIP in window/defaults/panels/work/main.js, WIDTH in its rail.js, and a line beside each)
-        const OVER: f32 = 44.0 + 36.0;
+        const OVER: f32 = 45.0 + 36.0;
         const RAIL: f32 = 48.0 + 1.0;
         let beside = match self.is_on("desk.right_open") {
             false => RAIL,

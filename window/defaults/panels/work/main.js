@@ -21,7 +21,7 @@ import { Notices } from "./notices.js";
 import { rail, railNotices, railOf } from "./rail.js";
 import { follow, reopen, send } from "./send.js";
 
-const HEADER = 44;
+const HEADER = 45; // HeaderBar includes its bottom border; the sidebar has a 44pt row plus a divider.
 const STRIP = 36;
 const UNDERLINE = 2; // as high as the accent's own (`Divider`)
 const TITLE_MIN = 120;

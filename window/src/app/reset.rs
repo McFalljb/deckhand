@@ -42,7 +42,7 @@ impl DeckhandApp {
                 marker = ResetMarker { epoch, pending: false };
             } else if epoch.plus(1) >= marker.epoch && epoch != Count::MAX {
                 marker.epoch = epoch.plus(1);
-                if !self.asked.values().any(|it| matches!(it.after, After::Reset(_))) {
+                if !self.reset_waits_for_room && !self.asked.values().any(|it| matches!(it.after, After::Reset(_))) {
                     ask = Some(epoch);
                 }
             }

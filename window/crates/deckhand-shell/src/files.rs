@@ -324,7 +324,11 @@ impl ResetMarker {
     const NAME: &str = "ui-reset.json";
 
     pub fn read(data: &Path) -> io::Result<Option<Self>> {
-        Self::from_dir(&Folder::open(data)?)
+        match Folder::open(data) {
+            Ok(dir) => Self::from_dir(&dir),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     fn from_dir(dir: &Folder) -> io::Result<Option<Self>> {
@@ -344,7 +348,17 @@ impl ResetMarker {
     /// replace an unrecognized file, or roll back a newer window's reset.
     pub fn save(self, data: &Path) -> io::Result<()> {
         debug_assert!(self.epoch.get() > 0);
+        let mut folders = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut folders, 0o700);
+        folders.recursive(true).create(data)?;
         let dir = Folder::open(data)?;
+        // Lock the stable directory, not the file whose inode changes at rename. A
+        // competing window must retry, never block the UI or overwrite a newer epoch.
+        #[cfg(unix)]
+        let lock = fs::File::from(dir.dir.try_clone()?);
+        #[cfg(unix)]
+        lock.try_lock()?;
         if let Some(old) = Self::from_dir(&dir)?
             && (old.epoch > self.epoch || old.epoch == self.epoch && !old.pending && self.pending)
         {
@@ -395,6 +409,38 @@ pub fn install_guides(defaults: &Path, user: &Path) -> io::Result<()> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_marker_distinguishes_a_fresh_folder_from_a_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("new/data");
+        assert_eq!(ResetMarker::read(&data).unwrap(), None);
+        assert!(!data.exists());
+        let first = ResetMarker { epoch: 1.into(), pending: true };
+        first.save(&data).unwrap();
+        assert_eq!(ResetMarker::read(&data).unwrap(), Some(first));
+        let link = temp.path().join("alias");
+        std::os::unix::fs::symlink(&data, &link).unwrap();
+        assert!(ResetMarker::read(&link).is_err() && first.save(&link).is_err());
+    }
+
+    #[test]
+    fn reset_marker_checks_the_epoch_under_the_same_lock_as_the_rename() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path();
+        let older = ResetMarker { epoch: 4.into(), pending: true };
+        let newer = ResetMarker { epoch: 5.into(), pending: false };
+        // Another window has checked the epoch but not yet renamed its replacement.
+        let other = fs::File::open(data).unwrap();
+        other.try_lock().unwrap();
+        assert!(older.save(data).is_err());
+        assert_eq!(ResetMarker::read(data).unwrap(), None);
+        drop(other);
+        newer.save(data).unwrap();
+        assert!(older.save(data).is_err());
+        assert!(ResetMarker { pending: true, ..newer }.save(data).is_err());
+        assert_eq!(ResetMarker::read(data).unwrap(), Some(newer));
+    }
 
     #[test]
     fn a_folder_that_is_swapped_for_a_link_is_still_the_one_that_was_opened() {

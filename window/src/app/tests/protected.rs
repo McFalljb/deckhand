@@ -262,14 +262,32 @@ fn offline_reset_survives_restart_and_syncs_only_on_the_live_epoch() {
     let marker = data.path().join("ui-reset.json");
     let saved = || serde_json::from_slice::<Value>(&std::fs::read(&marker).unwrap()).unwrap();
     assert_eq!(saved(), json!({"epoch":8,"pending":true}));
-    restart(true);
-    desk.shown["settings"] = settings_at(6);
+    drop(desk);
+    // The replacement window has only the saved marker. Lose the request before any reply.
+    let app = open_with_data(defaults_with(|_| false).path(), Launch::None, Some(&user), WINDOW_MIN, Some(data.path().to_owned()));
+    let mut desk = Desk::from_window(json!([]), tempfile::tempdir().unwrap(), app);
+    assert!(desk.ui("ran").is_null());
+    assert!(desk.views(json!({"settings":settings_at(6)})).is_empty());
+    desk.shown["settings"] = settings_at(7);
+    desk.core.shows(&desk.shown);
+    let commands = |desk: &mut Desk| desk.hears().into_iter().filter(|m| m["type"] == "command").collect::<Vec<_>>();
+    let [sent]: [Value; 1] = commands(&mut desk).try_into().unwrap();
+    assert_eq!(sent["command"], json!({"type":"ui.look.set","reset_epoch":7,"change":{"emergency_reset":true}}));
+    desk.core.is_cut(&mut desk.cx);
     desk.core.welcomes(1, &desk.shown);
-    assert!(desk.settle().is_empty());
-    let sent = desk.views(json!({"settings":settings_at(7)}));
-    assert_eq!(sent, [json!({"type":"ui.look.set","reset_epoch":7,"change":{"emergency_reset":true}})]);
-    // Uninstall also increments the epoch. That alone cannot acknowledge our reset.
-    assert_eq!(desk.views(json!({"settings":settings_at(8)})), [json!({"type":"ui.look.set","reset_epoch":8,"change":{"emergency_reset":true}})]);
+    let [outcome]: [Value; 1] = commands(&mut desk).try_into().unwrap();
+    assert_eq!(outcome["command"], json!({"type":"request.outcome","request":sent["id"]}));
+    desk.core.ends(&outcome, json!({"end":"ok","reply":{"state":"not_run"}}));
+    assert_eq!(commands(&mut desk), std::slice::from_ref(&sent));
+    // Uninstall advances the epoch during the retry. Retry on the current epoch without
+    // reporting an error or acknowledging the reset on the strength of that advance alone.
+    let before_toasts = desk.toasts();
+    desk.shown["settings"] = settings_at(8);
+    desk.core.shows(&desk.shown);
+    assert!(commands(&mut desk).is_empty());
+    desk.core.ends(&sent, json!({"end":"refused","refusal":{"code":"stale","message":"Changed"}}));
+    assert_eq!(desk.settle(), [json!({"type":"ui.look.set","reset_epoch":8,"change":{"emergency_reset":true}})]);
+    assert_eq!(desk.toasts(), before_toasts);
     assert_eq!(saved(), json!({"epoch":9,"pending":true}));
     let mut cleared = settings_at(9);
     cleared["ui_look"] = json!({"theme":{"kind":"shipped"},"layout":{"kind":"shipped"},"panels":{"status_bar":{"kind":"shipped"}},"reset_epoch":9});
@@ -297,7 +315,7 @@ fn a_failed_reset_write_does_not_delay_fallback_or_lose_the_retry() {
     desk.views(json!({"settings":look}));
     let before = desk.toasts();
     let request = json!({"type":"ui.look.set","reset_epoch":3,"change":{"emergency_reset":true}});
-    assert_eq!(desk.press("ctrl-alt-shift-escape"), [request.clone()]);
+    assert_eq!(desk.press("ctrl-alt-shift-escape"), std::slice::from_ref(&request));
     assert!(desk.toasts() > before);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
     desk.cx.read_entity(&desk.view, |app, cx| assert!(app.shell.read(cx).state()["panels"].get("panes").is_none()));
@@ -306,4 +324,28 @@ fn a_failed_reset_write_does_not_delay_fallback_or_lose_the_retry() {
     desk.core.welcomes(1, &desk.shown);
     assert_eq!(desk.settle(), [request]);
     assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(marker).unwrap()).unwrap(), json!({"epoch":4,"pending":true}));
+}
+
+#[test]
+fn a_full_queue_retries_reset_when_a_request_ends() {
+    let mut desk = Desk::new(json!([]));
+    let data = tempfile::tempdir().unwrap();
+    let look = of(settings(json!([])), json!({"ui_look":{"theme":{"kind":"shipped"},"layout":{"kind":"auto"},"panels":{},"reset_epoch":4}}));
+    desk.views(json!({"settings":look}));
+    let before = desk.toasts();
+    desk.cx.update(|cx| {
+        desk.view.update(cx, |app, cx| {
+            app.data_dir = Some(data.path().to_owned());
+            for _ in 0..64 {
+                app.command(ViewFocus { widget: Line::cleaned("settings") }, After::Nothing, cx);
+            }
+            app.run_menu(MenuCommand::EmergencyReset, cx);
+        })
+    });
+    let sent = desk.hears().into_iter().filter(|m| m["type"] == "command").collect::<Vec<_>>();
+    assert_eq!(sent.len(), 64);
+    assert!(sent.iter().all(|m| m["command"]["type"] == "view.focus"));
+    desk.core.ends(&sent[0], json!({"end":"ok","reply":{}}));
+    assert_eq!(desk.settle(), [json!({"type":"ui.look.set","reset_epoch":4,"change":{"emergency_reset":true}})]);
+    assert_eq!(desk.toasts(), before);
 }

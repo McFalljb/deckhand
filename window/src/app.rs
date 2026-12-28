@@ -183,8 +183,10 @@ fn separate_core_notes(args: &AppArgs) -> Vec<String> {
 /// Where the window's files are.
 pub struct Setup {
     pub shell: ShellOptions,
-    /// None: nothing is kept (a shot, a test)
+    /// None when no folder is available, as in tests and panel-only shots.
     pub data_dir: Option<PathBuf>,
+    /// A shot observes the local reset, but never owns persistence or the retry.
+    pub shot: bool,
 }
 
 /// What an action does in this window now.
@@ -338,6 +340,7 @@ pub struct DeckhandApp {
     data_dir: Option<PathBuf>,
     reset: Option<ResetMarker>,
     reset_dirty: bool,
+    reset_waits_for_room: bool,
     user_files: UserFiles,
     /// the user said yes to closing
     leaving: bool,
@@ -373,6 +376,9 @@ impl DeckhandApp {
         // Read before any personal script, watcher or guide installation can run.
         let reset = setup.data_dir.as_deref().map_or(Ok(None), ResetMarker::read);
         let recovery = !matches!(reset, Ok(None));
+        if setup.shot {
+            setup.data_dir = None;
+        }
         if recovery {
             setup.shell.user_dir = None;
             setup.shell.watch = Watch::Nothing;
@@ -499,8 +505,9 @@ impl DeckhandApp {
                 placing: None,
                 user_files: UserFiles::new(&Env::process(TEST_HOOKS), setup.data_dir.clone().unwrap_or_default()),
                 data_dir: setup.data_dir,
-                reset: reset.as_ref().ok().copied().flatten(),
+                reset: if setup.shot { None } else { reset.as_ref().ok().copied().flatten() },
                 reset_dirty: false,
+                reset_waits_for_room: false,
                 leaving: false,
                 quit_requested: false,
                 machine: Machine::new(true),
@@ -1846,7 +1853,7 @@ pub fn run_window(app_args: AppArgs, #[cfg(unix)] desk: crate::Desk) {
         let data_dir = user_data_dir();
         let user_dir = data_dir.as_ref().map(|dir| dir.join("ui"));
         let watch = if follow { Watch::Everything } else { Watch::UserFiles };
-        let setup = Setup { shell: ShellOptions { defaults_dir, user_dir, watch }, data_dir };
+        let setup = Setup { shell: ShellOptions { defaults_dir, user_dir, watch }, data_dir, shot: false };
 
         let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
         let opts = WindowOptions {
@@ -1952,8 +1959,9 @@ fn quit_with_last_window(cx: &mut App) {
 /// to a core, and the newest wins: so only `--attach` dials.
 pub fn run_shot(args: &ShotArgs, #[cfg(unix)] desk: crate::Desk) -> i32 {
     let out = PathBuf::from(args.out.as_deref().unwrap_or(DEFAULT_SHOT_PATH));
-    let shell = ShellOptions { defaults_dir: host::defaults_dir().0, user_dir: user_data_dir().map(|dir| dir.join("ui")).filter(|dir| args.panel.is_none() && dir.is_dir()), watch: Watch::Nothing };
-    let shot = draw_shot(args, shell, |cx, app| {
+    let data_dir = user_data_dir().filter(|_| args.panel.is_none());
+    let shell = ShellOptions { defaults_dir: host::defaults_dir().0, user_dir: data_dir.as_ref().map(|dir| dir.join("ui")).filter(|dir| dir.is_dir()), watch: Watch::Nothing };
+    let shot = draw_shot(args, shell, data_dir, |cx, app| {
         if args.panel.is_none() && !args.attach {
             cx.update(|cx| app.update(cx, |app, cx| app.set_connection(ConnectionState::Detached("not connected (--attach takes the window's link)".into()), cx)));
         }
@@ -1993,7 +2001,7 @@ pub(crate) fn ready<T: 'static>(task: Task<T>) -> T {
 }
 
 /// The window off screen, once it settled. `fill`: what is in it.
-fn draw_shot(args: &ShotArgs, shell: ShellOptions, fill: impl FnOnce(&mut HeadlessAppContext, &Entity<DeckhandApp>)) -> anyhow::Result<(image::RgbaImage, CoreSnapshot)> {
+fn draw_shot(args: &ShotArgs, shell: ShellOptions, data_dir: Option<PathBuf>, fill: impl FnOnce(&mut HeadlessAppContext, &Entity<DeckhandApp>)) -> anyhow::Result<(image::RgbaImage, CoreSnapshot)> {
     #[cfg(all(test, target_os = "macos"))]
     let _gpu = crate::metal_tests::gpu_shared();
     #[cfg(target_os = "macos")]
@@ -2005,7 +2013,7 @@ fn draw_shot(args: &ShotArgs, shell: ShellOptions, fill: impl FnOnce(&mut Headle
     let (width, height) = args.size.unwrap_or(if args.panel.is_some() { PANEL_SHOT_SIZE } else { SHOT_SIZE });
     let bounds = Bounds { origin: Default::default(), size: size(px(width as f32), px(height as f32)) };
     let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: false, show: false, ..Default::default() };
-    let opening = cx.update(|cx| open_desk(options, Launch::None, Setup { shell, data_dir: None }, cx, |_, _, _| {}));
+    let opening = cx.update(|cx| open_desk(options, Launch::None, Setup { shell, data_dir, shot: true }, cx, |_, _, _| {}));
     cx.run_until_parked();
     let (window, app) = ready(opening)?;
     let app = app.upgrade().ok_or_else(|| anyhow::anyhow!("the window closed"))?;

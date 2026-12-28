@@ -161,6 +161,12 @@ impl DeckhandApp {
         if self.questions.offers().next().is_some() {
             self.show_questions(cx);
         }
+        // A local refusal frees no slot. Retry only when the session actually drained
+        // a request, including one owned by a tab rather than this table.
+        if self.reset_waits_for_room && !matches!(end, End::NotRun(_)) {
+            self.reset_waits_for_room = false;
+            self.sync_reset(cx);
+        }
         let Some(mut asked) = self.asked.remove(&id) else { return };
         if !matches!(end, End::NotRun(_) | End::Unknown(None)) {
             heard(&mut asked, &self.shell, cx);
@@ -188,9 +194,16 @@ impl DeckhandApp {
                 };
             }
             After::Reset(sent) => {
+                if matches!(end, End::NotRun(WhyNot::TooMany)) {
+                    self.reset_waits_for_room = true;
+                    return;
+                }
                 // A concurrent change may have advanced the epoch while this request was in flight.
                 if self.look_epoch(cx).is_some_and(|now| now > sent) {
                     self.sync_reset(cx);
+                    if matches!(&end, End::Refused(why) if why.code() == ErrorCode::Stale) {
+                        return;
+                    }
                 }
             }
             After::Decision { ticket, text } => {

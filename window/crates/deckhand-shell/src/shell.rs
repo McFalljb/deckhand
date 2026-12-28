@@ -407,7 +407,7 @@ impl Shell {
     }
 
     fn fields(&self) -> Vec<Option<Value>> {
-        self.layout.fields().into_iter().map(|path| self.look(path)).collect()
+        self.layout.fields().into_iter().chain(self.host_gallery().then_some("ui.kit_gallery")).map(|path| self.look(path)).collect()
     }
 
     /// Everything a new context has missed.
@@ -813,7 +813,7 @@ impl Shell {
         self.user.clear();
         self.themes.clear();
         if let Some(local) = self.local.take() {
-            local.runtime().park(&["OverlayState", "MenuState", "PaletteState"]);
+            local.runtime().park(&["OverlayState", "MenuState", "PaletteState", "InlineEditState"]);
         }
         let parked = self.parked.get_or_insert_default();
         let mut restore = BTreeSet::new();
@@ -1020,6 +1020,9 @@ impl Shell {
 
     /// Whether the layout has `slot` over the whole window now, with a panel in it.
     pub fn slot_covers(&self, slot: &str) -> bool {
+        if slot == "kit_gallery" && self.host_gallery() {
+            return self.is_on("ui.kit_gallery");
+        }
         self.panels.values().any(|panel| panel.manifest.slot == slot) && self.layout.covers(slot, &|path| self.look(path))
     }
 
@@ -1242,7 +1245,13 @@ impl Shell {
     /// The shipped layout already anchors these. No other layout controls their position
     /// or visibility, even if it has no work area, or puts a tiny one under another layer.
     fn host_layer(&self, name: &str, panel: &Panel) -> bool {
-        panel.origin == Origin::Bundled && (name == "plugins" || panel.manifest.slot == "overlays") && self.layout != self.shipped.0
+        panel.origin == Origin::Bundled
+            && (matches!(name, "plugins" | "services" | "atlas") || matches!(panel.manifest.slot.as_str(), "overlays" | "kit_gallery" | "update_bar"))
+            && self.layout != self.shipped.0
+    }
+
+    fn host_gallery(&self) -> bool {
+        self.panels.get("kit_gallery").is_some_and(|panel| self.host_layer("kit_gallery", panel))
     }
 
     /// The panels of a slot, in their order.
@@ -1334,10 +1343,19 @@ impl Render for Shell {
             _ => self.content(node, true, cx).map(|content| div().absolute().inset_0().child(content).into_any_element()),
         });
         let mut host: Vec<_> = self.panels.iter().filter(|(name, panel)| self.host_layer(name, panel)).collect();
-        host.sort_by_key(|(name, panel)| (name.as_str() != "plugins", panel.manifest.order, *name));
-        let host = host.into_iter().map(|(name, panel)| div().absolute().inset_0().child(self.panel(name, panel, true, cx)));
-        let root =
-            div().relative().size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)).children(self.content(&self.layout.root, true, cx)).children(layers).children(host);
+        host.sort_by_key(|(name, panel)| (panel.manifest.order, *name));
+        let at = |slot: &str| host.iter().filter(|(_, panel)| panel.manifest.slot == slot).map(|(name, panel)| div().absolute().inset_0().child(self.panel(name, panel, true, cx))).collect::<Vec<_>>();
+        let mut root = div().relative().size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md));
+        let content = self.content(&self.layout.root, true, cx);
+        if host.is_empty() {
+            root = root.children(content).children(layers);
+        } else {
+            // Reserve real space for reconnect and update controls. Management pages
+            // cover the content, not that bar. The gallery and dialogs go over both.
+            let bars = host.iter().filter(|(_, p)| p.manifest.slot == "update_bar").map(|(name, p)| div().flex_none().w_full().child(self.panel(name, p, false, cx)));
+            let body = div().relative().flex_1().min_h_0().w_full().overflow_hidden().children(content).children(layers).children(at("work"));
+            root = root.flex().flex_col().children(bars).child(body).when(self.is_on("ui.kit_gallery"), |r| r.children(at("kit_gallery"))).children(at("overlays"));
+        }
         // (what is in it hears of a drop first, and what is over it, as a dialog, lets none through)
         let root = root.on_drop(cx.listener(|_, dropped: &ExternalPaths, _, cx| cx.emit(ShellEvent::Dropped(dropped.paths().to_vec()))));
         let root = root.into_any_element();

@@ -653,10 +653,11 @@ fn recovery_ignores_personal_shadows_and_refreshes_without_retiring_drafts() {
 #[test]
 fn recovery_frees_the_keyboard_from_hidden_layers_but_not_the_host_draft() {
     let modal = panel("this.dialog = ui.OverlayState.new('modal'); this.dialog.open(); this.dialog.set_dirty(true);", "ui.FormModal.new(this.dialog, 'Draft')");
-    let mut rig = Rig::new(&in_slot("jobs", "work", &modal), &in_slot("mine", "work", &modal));
+    let inline = panel("this.edit = ui.InlineEditState.new('Name', 'mine'); this.edit.edit();", "div()");
+    let mut rig = Rig::new(&in_slot("jobs", "work", &modal), &[in_slot("mine", "work", &modal), in_slot("other", "work", &inline)].concat());
     let layers = |rig: &mut Rig| rig.update(|shell, _, cx| shell.overlays().read(cx).stack().layers().iter().map(|l| l.id).collect::<Vec<_>>());
     let before = layers(&mut rig);
-    assert_eq!(before.len(), 2);
+    assert_eq!(before.len(), 3);
     rig.update(Shell::reset_to_shipped);
     assert_eq!(layers(&mut rig), [before[0]]);
 }

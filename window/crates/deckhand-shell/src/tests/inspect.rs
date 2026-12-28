@@ -245,12 +245,18 @@ fn the_generation_counts_the_reloads_that_took() {
 #[test]
 fn management_is_drawn_once_above_a_layout_without_work_or_layers() {
     let mut defaults = Vec::new();
-    for (name, slot) in [("plugins", "work"), ("settings", "overlays"), ("overlays", "overlays")] {
+    for (name, slot) in [("plugins", "work"), ("services", "work"), ("atlas", "work"), ("settings", "overlays"), ("overlays", "overlays"), ("kit_gallery", "kit_gallery"), ("update_bar", "update_bar")]
+    {
         defaults.extend(in_slot(name, slot, &panel("", &format!("ui.Text.new('{name}')"))));
     }
     let mut rig = Rig::new(&defaults, &[("layouts/main.json".into(), r#"{"name":"tiny","root":{"slot":"status_bar"}}"#.into())]);
     rig.inspect(true);
-    for name in ["plugins", "settings", "overlays"] {
-        assert_eq!(rig.nodes().iter().filter(|n| n.visible == name && n.provider == "bundled:deckhand").count(), 1, "{name}");
+    for open in [false, true, false] {
+        rig.update(|shell, _, cx| shell.set_ui(Map::from_iter([("kit_gallery".into(), open.into())]), cx));
+        assert_eq!(rig.update(|shell, _, _| shell.slot_covers("kit_gallery")), open);
+        for name in ["plugins", "settings", "overlays", "services", "atlas", "update_bar", "kit_gallery"] {
+            let count = rig.nodes().iter().filter(|n| n.visible == name && n.provider == "bundled:deckhand").count();
+            assert_eq!(count, usize::from(name != "kit_gallery" || open), "{name}");
+        }
     }
 }

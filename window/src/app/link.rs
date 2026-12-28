@@ -226,6 +226,7 @@ impl DeckhandApp {
                 }
                 self.offered_previous = false;
                 self.set_connection(ConnectionState::Connected(info), cx);
+                self.reset_waits_for_room = false;
                 self.sync_reset(cx);
                 self.with_tabs(cx, |tabs, _, cx| tabs.link_is(Some(its), cx));
                 self.dress(cx); // (without a link nothing waits for the user, and the views can be the same ones as before)

@@ -234,18 +234,20 @@ impl Setup {
             {
                 d.restricted = Some("Profile unavailable");
             }
-            // Match `list::for_owner`: for global custom profiles, a held, unreadable, or invalid-scope
-            // project override (or truncated project root) blocks fallback, while a valid matching project
-            // override takes precedence and a valid nonmatching one falls through.
+            // Match `list::for_owner`: consult unfiltered `proj_holds` so caller visibility filtering
+            // (e.g. Browser `Theirs::Known`) never hides an invalid or unreadable project override
+            // before precedence checks. A held (active or archive), unreadable, or invalid-scope
+            // project override (or truncated project root) blocks fallback, while a valid matching
+            // project override takes precedence and a valid nonmatching one falls through.
             if profile.project.is_none() && !profile.is_builtin() {
+                let proj_known = proj_holds.and_then(|holds| holds.profiles.get(profile.role));
                 let proj_blocks_unavailable = proj_missed
                     || proj_holds.is_some_and(|holds| held(cx.model, holds, profile.role))
-                    || profiles
-                        .iter()
-                        .any(|other| other.project.is_some() && !other.archived && other.role == profile.role && (other.known.is_some_and(|k| k.unread.is_some()) || other.scope().is_err()));
+                    || proj_known.is_some_and(|known| known.unread.is_some() || known.file.as_deref().is_none_or(|file| file.says.scope.is_err()));
+                let proj_matches = !proj_blocks_unavailable && proj_known.and_then(|known| known.file.as_deref()).is_some_and(|file| file.says.scope.as_ref().is_ok_and(|s| s.holds(&who)));
                 if proj_blocks_unavailable {
                     d.restricted = Some("Profile unavailable");
-                } else if profiles.iter().any(|other| other.project.is_some() && !other.archived && other.role == profile.role && other.scope().is_ok_and(|s| s.holds(&who))) {
+                } else if proj_matches {
                     d.restricted = Some("Project profile takes precedence");
                 }
             }

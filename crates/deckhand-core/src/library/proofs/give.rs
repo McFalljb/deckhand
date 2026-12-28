@@ -14,13 +14,18 @@ use std::collections::BTreeSet;
 
 use deckhand_protocol::{
     activity::{ActivityState, Exited, Outcome, Stopped},
-    command::library::{
-        Inherited, InstructionTarget, LibraryInstructionsSet, LibraryPromptCreate, LibraryToolActivate, LibraryToolPolicy, LibraryTools, PlacedChoice, ProfileInProject, ProfileScope, ToolState,
+    command::{
+        desk::ConfirmAccept,
+        library::{
+            AgentProfilePurge, Inherited, InstructionTarget, LibraryInstructionsSet, LibraryPromptCreate, LibraryToolActivate, LibraryToolPolicy, LibraryTools, PlacedChoice, ProfileInProject,
+            ProfileScope, ToolState,
+        },
     },
     error::ErrorCode,
     id::{AgentId, ProjectId, SkillId},
     text::{Sha256, Text, Wall},
     version::Release,
+    view::{Asked, ViewName},
     which::{ForOneHarness, Place as Where, ToolPlace, Yes},
 };
 use proptest::prelude::*;
@@ -1983,21 +1988,48 @@ fn gated_delivery_marks_loaded_only_for_emitted_tools_and_bound_digest() {
 
     let codex_is = Is { harness: "codex", ..PI };
     let _agent1 = an_agent(&mut desk, 1, Some(site), &codex_is);
-    let mut req_disabled = req_for("codex", Some(site), Some(SITE));
-    req_disabled.codex_version = Some(Release::parse("0.163.0").unwrap());
+    let mut req_enabled = req_for("codex", Some(site), Some(SITE));
+    req_enabled.codex_version = Some(Release::parse("0.163.0").unwrap());
+    let (given_enabled, plan_enabled) = run_give_plan(&desk, &req_enabled).unwrap();
+
+    let mut req_disabled = req_enabled.clone();
     req_disabled.user_args = vec!["-c".into(), "agents.enabled=false".into()];
+    let (given_disabled, plan_disabled) = run_give_plan(&desk, &req_disabled).unwrap();
+
+    // Identical `given.digest`, but different exported tree/emitted tool IDs MUST yield different `delivery_digest`!
+    assert_eq!(given_enabled.digest, given_disabled.digest, "user_args gate must not change resolved Given");
+    assert!(plan_enabled.emitted_tools.contains(&line("subagent:worker")));
+    assert!(!plan_disabled.emitted_tools.contains(&line("subagent:worker")));
+    assert_ne!(plan_enabled.delivery_digest, plan_disabled.delivery_digest, "different emitted delivery with identical given.digest must have distinct delivery_digest");
+
+    // Prove independent `tree_hash` and `emitted_tools` binding with `given.digest` held FIXED!
+    let fixed_given = given_disabled.digest;
+    let tree_a = plan_disabled.tree_hash;
+    let tree_b = Sha256([tree_a.0[0] ^ 0x01; 32]);
+    let mut ids_b = plan_disabled.emitted_tools.clone();
+    ids_b.insert(line("subagent:worker"));
+    let d_base = give::compute_delivery_digest(fixed_given, tree_a, &plan_disabled.emitted_tools);
+    let d_tree_only = give::compute_delivery_digest(fixed_given, tree_b, &plan_disabled.emitted_tools);
+    let d_ids_only = give::compute_delivery_digest(fixed_given, tree_a, &ids_b);
+    assert_eq!(plan_disabled.delivery_digest, d_base);
+    assert_ne!(d_base, d_tree_only, "mutating ONLY tree_hash with fixed given.digest + emitted_tools must change delivery_digest");
+    assert_ne!(d_base, d_ids_only, "mutating ONLY emitted_tools with fixed given.digest + tree_hash must change delivery_digest");
+    assert_ne!(d_tree_only, d_ids_only);
 
     let del1 = run_full_launch(&mut desk, AgentId::here(1), &req_disabled, Wall::at(10_000), 1).unwrap();
     assert!(del1.emitted_tools.contains(&line("skill:alpha")), "skill:alpha was emitted");
     assert!(!del1.emitted_tools.contains(&line("subagent:worker")), "subagent:worker was gated out by -c agents.enabled=false");
-    assert_ne!(del1.delivery_digest, del1.given.digest, "delivery_digest must bind tree_hash + emitted_tools distinctly from given.digest");
+    assert_eq!(del1.delivery_digest, plan_disabled.delivery_digest);
 
-    // Reporting `given.digest` instead of `delivery_digest` MUST be refused (`Stale`)!
+    // Reporting `given.digest` OR the enabled delivery's digest (same `given.digest`!) MUST be refused (`Stale`)!
     let mut wrong_res = Ok(());
+    let mut cross_res = Ok(());
     desk.does(|cx| {
         wrong_res = note_loaded(cx, AgentId::here(1), del1.given.digest);
+        cross_res = note_loaded(cx, AgentId::here(1), plan_enabled.delivery_digest);
     });
     assert_eq!(wrong_res.unwrap_err().code(), ErrorCode::Stale, "note_loaded must require delivery_digest, not given.digest");
+    assert_eq!(cross_res.unwrap_err().code(), ErrorCode::Stale, "note_loaded must reject another delivery_digest even with identical given.digest");
 
     // Reporting the bound `delivery_digest` succeeds and marks ONLY actually emitted tools `Loaded`!
     desk.does(|cx| {
@@ -2025,4 +2057,302 @@ fn gated_delivery_marks_loaded_only_for_emitted_tools_and_bound_digest() {
         run_cmd(&mut desk, &mut user, LibraryTools { place: Some(ToolPlace::Project(site)), harness: Some(harness("codex")), model: None, kind: None, trace: None, compare: None }).unwrap().tools;
     assert_eq!(rows2.iter().find(|r| r.tool.as_str() == "skill:alpha").unwrap().state, ToolState::Loaded);
     assert_eq!(rows2.iter().find(|r| r.tool.as_str() == "subagent:worker").unwrap().state, ToolState::Configured);
+}
+
+struct LeaseRaceFiles<'a> {
+    inner: &'a mut dyn Files,
+    lease_path: Place,
+    on_read: Option<Box<dyn FnMut()>>,
+    on_save: Option<Box<dyn FnMut()>>,
+}
+
+impl Files for LeaseRaceFiles<'_> {
+    fn read(&mut self, from: &Place, most: usize, over: crate::engine::io::files::Over) -> Result<crate::engine::io::files::Read, Refusal> {
+        self.inner.read(from, most, over)
+    }
+    fn read_to_remember(&mut self, from: &Place, within: Option<&Place>, most: usize) -> Result<crate::engine::io::files::Read, Refusal> {
+        let res = self.inner.read_to_remember(from, within, most);
+        if *from == self.lease_path
+            && let Some(cb) = &mut self.on_read
+        {
+            cb();
+        }
+        res
+    }
+    fn chat<'a>(&'a mut self, chat: &Place, root: &Place) -> Result<Box<dyn crate::engine::io::files::Chat + 'a>, Refusal> {
+        self.inner.chat(chat, root)
+    }
+    fn save(&mut self, save: &crate::engine::io::Save) -> deckhand_files::save::Saved {
+        self.inner.save(save)
+    }
+    fn save_over(&mut self, is: &deckhand_files::acts::Thing, save: &crate::engine::io::Save) -> deckhand_files::save::Saved {
+        self.inner.save_over(is, save)
+    }
+    fn save_private(&mut self, is: Option<&deckhand_files::acts::Thing>, save: &crate::engine::io::Save) -> deckhand_files::save::Saved {
+        if save.to == self.lease_path
+            && let Some(cb) = &mut self.on_save
+        {
+            cb();
+        }
+        self.inner.save_private(is, save)
+    }
+    fn at(&mut self, place: &Place, last: crate::engine::io::files::Last) -> Result<crate::engine::io::files::Found, Refusal> {
+        self.inner.at(place, last)
+    }
+    fn writable(&mut self, place: &Place) -> bool {
+        self.inner.writable(place)
+    }
+    fn is_secret(&self, place: &Place) -> bool {
+        self.inner.is_secret(place)
+    }
+    fn class(&self, place: &Place) -> deckhand_files::credentials::SignIn {
+        self.inner.class(place)
+    }
+    fn ignores_case(&mut self, folder: &Place) -> Result<bool, Refusal> {
+        self.inner.ignores_case(folder)
+    }
+    fn spelled(&mut self, item: &crate::engine::io::files::Item) -> Result<Place, Refusal> {
+        self.inner.spelled(item)
+    }
+    fn list(&mut self, folder: &Place, reach: &crate::engine::io::files::Reach<'_>) -> Result<crate::engine::io::files::Listed, Refusal> {
+        self.inner.list(folder, reach)
+    }
+    fn page(&mut self, folder: &Place, after: Option<&crate::model::place::Way>, most: usize) -> Result<crate::engine::io::files::Page, Refusal> {
+        self.inner.page(folder, after, most)
+    }
+    fn make_kept(
+        &mut self,
+        at: &Place,
+        what: &crate::engine::io::files::New,
+    ) -> Result<(crate::engine::io::files::Item, Result<(), crate::engine::io::files::Hitch>), crate::engine::io::files::NotDone> {
+        self.inner.make_kept(at, what)
+    }
+    fn move_to(&mut self, item: &crate::engine::io::files::Item, to: &Place) -> Result<crate::engine::io::files::Item, crate::engine::io::files::NotDone> {
+        self.inner.move_to(item, to)
+    }
+    fn exchange(
+        &mut self,
+        a: &crate::engine::io::files::Item,
+        b: &crate::engine::io::files::Item,
+    ) -> Result<(crate::engine::io::files::Item, crate::engine::io::files::Item), crate::engine::io::files::NotDone> {
+        self.inner.exchange(a, b)
+    }
+    fn set_mode(&mut self, item: &crate::engine::io::files::Item, mode: u32) -> Result<(), crate::engine::io::files::NotDone> {
+        self.inner.set_mode(item, mode)
+    }
+    fn copy(&mut self, what: &crate::engine::io::files::Listed, to: &Place) -> Result<crate::engine::io::files::Copied, crate::engine::io::files::NotDone> {
+        self.inner.copy(what, to)
+    }
+    fn keep(&mut self, what: &crate::engine::io::files::Listed) -> Result<(), crate::engine::io::files::NotDone> {
+        self.inner.keep(what)
+    }
+    fn promises_restore(&self) -> bool {
+        self.inner.promises_restore()
+    }
+    fn trash(&mut self, item: &crate::engine::io::files::Item) -> Result<crate::engine::io::files::Trashed, crate::engine::io::files::NotDone> {
+        self.inner.trash(item)
+    }
+    fn bring_back(&mut self, trashed: &crate::engine::io::files::Trashed) -> Result<crate::engine::io::files::Item, crate::engine::io::files::NotDone> {
+        self.inner.bring_back(trashed)
+    }
+    fn remove(&mut self, what: &crate::engine::io::files::Listed) -> Result<(), crate::engine::io::files::NotDone> {
+        self.inner.remove(what)
+    }
+}
+
+#[test]
+fn verified_delivery_requires_live_matching_reservation_and_never_clobbers_others() {
+    let (mut desk, [site, _, _]) = a_full_desk();
+    let disk = files(&desk);
+    disk.put(skill_file("alpha"), a_skill("alpha", ""));
+    let req = req_for("pi", Some(site), Some(SITE));
+
+    // 1. Cancelled reservation cannot be pinned after `release_stage`.
+    let (given1, plan1) = run_give_plan(&desk, &req).unwrap();
+    let staged1 = run_stage(&mut desk, &plan1, Wall::at(10_000), 1).unwrap();
+    let verified1 = run_verify(&desk, &req, &staged1, &plan1).unwrap();
+    desk.does(|cx| release_stage(cx, 1));
+    let mut res1 = Ok(());
+    desk.does(|cx| {
+        res1 = pin_delivery(cx, AgentId::here(1), &req, given1.clone(), plan1.clone(), verified1).map(|_| ());
+    });
+    assert_eq!(res1.unwrap_err().code(), ErrorCode::Stale, "pin_delivery must refuse after reservation was cancelled");
+    assert!(desk.model()[Library].live_mounts.is_empty());
+
+    // 2. Stale verification from a cancelled launch reusing the SAME nonce MUST refuse
+    //    WITHOUT disrupting the active launch's reservation!
+    let (given_a, plan_a) = run_give_plan(&desk, &req).unwrap();
+    let staged_a = run_stage(&mut desk, &plan_a, Wall::at(20_000), 7).unwrap();
+    let verified_a = run_verify(&desk, &req, &staged_a, &plan_a).unwrap();
+    desk.does(|cx| release_stage(cx, 7));
+
+    // Launch B starts with the SAME nonce=7 and identical plan!
+    let (given_b, plan_b) = run_give_plan(&desk, &req).unwrap();
+    let staged_b = run_stage(&mut desk, &plan_b, Wall::at(30_000), 7).unwrap();
+    let verified_b = run_verify(&desk, &req, &staged_b, &plan_b).unwrap();
+
+    let mut stale_res = Ok(());
+    desk.does(|cx| {
+        stale_res = pin_delivery(cx, AgentId::here(1), &req, given_a.clone(), plan_a.clone(), verified_a).map(|_| ());
+    });
+    assert_eq!(stale_res.unwrap_err().code(), ErrorCode::Stale, "stale verification from earlier cancelled launch must be refused even on same nonce");
+    assert!(desk.model()[Library].pending_mounts.get(&7).is_some(), "refused stale pin must NOT remove active launch B's reservation");
+
+    // Launch B's own verification MUST still pin cleanly!
+    let mut b_res = Ok(());
+    desk.does(|cx| {
+        b_res = pin_delivery(cx, AgentId::here(2), &req, given_b.clone(), plan_b.clone(), verified_b).map(|_| ());
+    });
+    assert!(b_res.is_ok(), "active launch B must still pin cleanly after stale A was refused");
+    assert!(desk.model()[Library].pending_mounts.get(&7).is_none(), "successful pin must consume reservation");
+
+    // 3. Running `verify_for_handoff` twice for one reservation: first pin consumes it, second MUST refuse!
+    let (given_c, plan_c) = run_give_plan(&desk, &req).unwrap();
+    let staged_c = run_stage(&mut desk, &plan_c, Wall::at(40_000), 8).unwrap();
+    let v_c1 = run_verify(&desk, &req, &staged_c, &plan_c).unwrap();
+    let v_c2 = run_verify(&desk, &req, &staged_c, &plan_c).unwrap();
+    let mut c1_res = Ok(());
+    let mut c2_res = Ok(());
+    desk.does(|cx| {
+        c1_res = pin_delivery(cx, AgentId::here(3), &req, given_c.clone(), plan_c.clone(), v_c1).map(|_| ());
+        c2_res = pin_delivery(cx, AgentId::here(4), &req, given_c.clone(), plan_c.clone(), v_c2).map(|_| ());
+    });
+    assert!(c1_res.is_ok());
+    assert_eq!(c2_res.unwrap_err().code(), ErrorCode::Stale, "second pin using the same consumed reservation must refuse");
+}
+
+#[test]
+fn concurrent_lease_refresh_never_regresses_and_fails_closed_on_persistent_conflict() {
+    let (mut desk, [site, _, _]) = a_full_desk();
+    let disk = files(&desk);
+    disk.put(skill_file("common"), a_skill("common", ""));
+    let req = req_for("pi", Some(site), Some(SITE));
+    let day = |d: i64| Wall::at(d * 24 * 3600 * 1_000);
+
+    // Publish at day 0 and seed lease at day 5.
+    let del0 = run_full_launch(&mut desk, AgentId::here(1), &req, day(0), 1).unwrap();
+    desk.does(|cx| forget_session(cx, AgentId::here(1)));
+    let harness_root = data_dir(&desk).inside("v2/library-give/pi").unwrap();
+    let stage_name = del0.stage_dir.path().file_name().unwrap().to_string_lossy().into_owned();
+    let lease_file = harness_root.inside(&format!(".lease-{stage_name}")).unwrap();
+    disk.put(lease_file.path(), format!("{}\n", 5 * 86_400));
+
+    // Deterministic interleaving: Worker A (day 10) reads day 5; right after its first read,
+    // concurrent Worker B writes day 13. Worker A MUST NOT regress the lease back to day 10!
+    let (_, plan) = run_give_plan(&desk, &req).unwrap();
+    let mut job_a = None;
+    desk.does(|cx| {
+        job_a = Some(stage_for_launch(cx, &plan, day(10), 2).unwrap());
+    });
+    let disk_b = disk.clone();
+    let lease_b = lease_file.clone();
+    let mut injected = false;
+    {
+        let mut raw_files = files(&desk).files();
+        let mut raced = LeaseRaceFiles {
+            inner: &mut raw_files,
+            lease_path: lease_file.clone(),
+            on_read: Some(Box::new(move || {
+                if !injected {
+                    injected = true;
+                    disk_b.put(lease_b.path(), format!("{}\n", 13 * 86_400));
+                }
+            })),
+            on_save: None,
+        };
+        let mut out = TestOutside(&mut raced);
+        job_a.unwrap().work(&mut out).unwrap();
+    }
+    desk.does(|cx| release_stage(cx, 2));
+    assert_eq!(disk.get(lease_file.path()).as_deref(), Some(format!("{}\n", 13 * 86_400).as_bytes()), "older worker A must NEVER regress concurrent newer worker B's day-13 lease back to day 10");
+
+    // Persistent conflict on every `save_private` attempt (concurrent writer bumps 6 -> 7 -> 8 < 10)
+    // MUST fail closed (`NotReadable`) rather than succeeding with an unrefreshed lease!
+    disk.put(lease_file.path(), format!("{}\n", 5 * 86_400));
+    let mut job_conflict = None;
+    desk.does(|cx| {
+        job_conflict = Some(stage_for_launch(cx, &plan, day(10), 3).unwrap());
+    });
+    let disk_c = disk.clone();
+    let lease_c = lease_file.clone();
+    let mut bumped = 6u64;
+    let conflict_res = {
+        let mut raw_files = files(&desk).files();
+        let mut raced = LeaseRaceFiles {
+            inner: &mut raw_files,
+            lease_path: lease_file.clone(),
+            on_read: None,
+            on_save: Some(Box::new(move || {
+                disk_c.put(lease_c.path(), format!("{}\n", bumped * 86_400));
+                bumped += 1;
+            })),
+        };
+        let mut out = TestOutside(&mut raced);
+        job_conflict.unwrap().work(&mut out)
+    };
+    desk.does(|cx| release_stage(cx, 3));
+    assert_eq!(conflict_res.unwrap_err().code(), ErrorCode::NotReadable, "persistent CAS conflict on lease refresh must fail closed");
+}
+
+#[test]
+fn archive_purge_hold_and_browser_invalid_project_override_block_global_fallback() {
+    let (mut desk, [site, _, _]) = a_full_desk();
+    let mut window = desk.window();
+    let mut browser = desk.browser();
+    desk.watch(&mut window, &[ViewName::Confirmations]);
+    let disk = files(&desk);
+
+    // 1. Archive-only custom project profile hold (during `AgentProfilePurge`):
+    //    Global custom writer `arch-guard` + archived project override `.archived/arch-guard.md`.
+    disk.put(main_folder("instructions/agents/arch-guard.md"), "---\ndescription: Global writer arch-guard\nmode: writer\n---\nGlobal body.\n");
+    disk.put(format!("{SITE}/.deckhand/agents/.archived/arch-guard.md"), "---\ndescription: Archived project guard\nmode: read-only\n---\nArchived project body.\n");
+
+    // 2. Invalid-scope and unreadable project overrides for Browser parity check:
+    disk.put(main_folder("instructions/agents/bad-scope.md"), "---\ndescription: Global writer bad-scope\nmode: writer\n---\nGlobal body.\n");
+    disk.put(format!("{SITE}/.deckhand/agents/bad-scope.md"), "---\ndescription: Invalid project scope\nmode: read-only\nprojects: [relative-not-abs]\n---\nInvalid project body.\n");
+    disk.put(main_folder("instructions/agents/unreadable-proj.md"), "---\ndescription: Global writer unreadable-proj\nmode: writer\n---\nGlobal body.\n");
+    disk.link(format!("{SITE}/.deckhand/agents/unreadable-proj.md"), "/tmp/unreadable-browser-proj.md");
+
+    // Sync `scan` so `library::profile`, `LibraryTools`, and `AgentProfilePurge` see the archived project file.
+    desk.does(|cx| needs(cx, Some(site)));
+    rests(&mut desk);
+
+    // Start `AgentProfilePurge` on the project archived file and pause while its ledger hold is OPEN!
+    desk.asks(&mut window, AgentProfilePurge { role: line("arch-guard"), scope: ProfileScope::Project(ProfileInProject { project: site }) });
+    desk.hears(&mut window);
+    let (&ask, question) = window.views.views().confirmations.as_ref().unwrap().0.iter().next().unwrap();
+    let Asked::Confirm(it) = &question.asked else { panic!("expected purge confirmation") };
+    let accept = ConfirmAccept { ask, token: it.token.clone().unwrap() };
+    desk.asks(&mut window, accept);
+    desk.works("Prepare"); // ledger hold is now open on `{SITE}/.deckhand/agents/.archived/arch-guard.md`!
+    let archive_path = place(&format!("{SITE}/.deckhand/agents/.archived/arch-guard.md"));
+    assert!(crate::ledger::is_open(desk.model(), &archive_path), "archive purge hold must be open");
+
+    // While archive purge hold is open, ALL surfaces MUST withhold `arch-guard` (no global fallback!):
+    let pi = harness("pi");
+    assert_eq!(profile(desk.model(), &pi, Some(site), None, &line("arch-guard")).unwrap_err().code(), ErrorCode::NotNow, "library::profile must refuse during project archive purge");
+    let (given_during_purge, _) = run_give_plan(&desk, &req_for("pi", Some(site), Some(SITE))).unwrap();
+    assert!(!given_during_purge.profiles.iter().any(|p| p.role == "arch-guard"), "delivery must NOT launch global fallback while project archive purge holds .archived/arch-guard.md");
+
+    // Query `LibraryTools` for BOTH Window and Browser while stepping ONLY read/scan jobs so the purge hold stays open!
+    for (label, who) in [("window", &mut window), ("browser", &mut browser)] {
+        desk.hears(who);
+        desk.asks(who, LibraryTools { place: Some(ToolPlace::Project(site)), harness: Some(pi.clone()), model: None, kind: None, trace: None, compare: None });
+        while desk.is_at_work("Read(") || desk.is_at_work("Reads") {
+            if desk.is_at_work("Read(") {
+                desk.works("Read(");
+            } else {
+                desk.works("Reads");
+            }
+        }
+        assert!(crate::ledger::is_open(desk.model(), &archive_path), "{label}: archive purge hold must still be open during catalog query");
+        let rows = answer::<LibraryTools>(&mut desk, who).expect("LibraryTools completed").unwrap().tools;
+        let row_on = |id: &str| rows.iter().find(|r| r.tool.as_str() == id).is_some_and(|r| r.on);
+        assert!(!row_on("subagent:arch-guard"), "{label}: subagent:arch-guard must be OFF during project archive purge");
+        assert!(!row_on("subagent:bad-scope"), "{label}: invalid project override must block global subagent:bad-scope");
+        assert!(!row_on("subagent:unreadable-proj"), "{label}: unreadable project override must block global subagent:unreadable-proj");
+    }
+
+    // Finish the purge cleanly.
+    rests(&mut desk);
 }

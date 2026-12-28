@@ -449,10 +449,14 @@ pub struct LaunchDelivery {
 /// In-flight reservation held between [`stage_for_launch`] and [`pin_delivery`] / [`release_stage`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingMount {
+    pub reservation_id: u64,
     pub harness: HarnessId,
     pub stage_name: String,
     pub fallback_name: String,
     pub scope_key: Sha256,
+    pub tree_hash: Sha256,
+    pub given_digest: Sha256,
+    pub delivery_digest: Sha256,
     pub reserved_at: Wall,
 }
 
@@ -494,6 +498,18 @@ pub(super) fn bump_revision(cx: &mut Cx<'_>) {
 
 fn current_revision(model: &Model) -> u64 {
     model[Library].give_revision.get(&()).copied().unwrap_or(0)
+}
+
+fn next_reservation_id(cx: &mut Cx<'_>) -> u64 {
+    let next = cx.model[Library].give_reservation_seq.get(&()).copied().unwrap_or(0).saturating_add(1);
+    cx.model[Library].give_reservation_seq.insert((), next);
+    next
+}
+
+fn profile_dir_held(model: &Model, dir: Option<&Place>, raw: Option<&RawProfile>, slug: &str) -> bool {
+    let active = dir.and_then(|d| d.inside(&format!("{slug}.md")));
+    let archive = dir.and_then(|d| d.inside(&format!(".archived/{slug}.md")));
+    raw.is_some_and(|r| ledger::is_open(model, &r.at)) || active.as_ref().is_some_and(|p| ledger::is_open(model, p)) || archive.as_ref().is_some_and(|p| ledger::is_open(model, p))
 }
 
 fn project_snapshot(model: &Model, project: Option<ProjectId>) -> Result<Option<(Place, Option<Place>)>, Refusal> {
@@ -1326,10 +1342,7 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
     let mut profiles = Vec::new();
     for builtin in ROLES.iter() {
         let raw = gathered.global_profiles.get(builtin.name);
-        let active_path = gathered.global_agents_dir.as_ref().and_then(|d| d.inside(&format!("{}.md", builtin.name)));
-        let archive_path = gathered.global_agents_dir.as_ref().and_then(|d| d.inside(&format!(".archived/{}.md", builtin.name)));
-        let is_held =
-            raw.is_some_and(|r| ledger::is_open(model, &r.at)) || active_path.as_ref().is_some_and(|p| ledger::is_open(model, p)) || archive_path.as_ref().is_some_and(|p| ledger::is_open(model, p));
+        let is_held = profile_dir_held(model, gathered.global_agents_dir.as_ref(), raw, builtin.name);
         let is_unreadable = gathered.global_profiles_unreadable || gathered.unreadable_global_profiles.contains(builtin.name);
 
         if raw.is_none() && !is_held && !is_unreadable && (!builtin.is_on || gathered.global_archived.contains(builtin.name)) {
@@ -1387,15 +1400,13 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
     for slug in custom_slugs {
         let proj_raw = gathered.project_profiles.get(slug);
         let glob_raw = gathered.global_profiles.get(slug);
-        let proj_path = gathered.project_agents_dir.as_ref().and_then(|d| d.inside(&format!("{slug}.md")));
-        let proj_held = proj_raw.is_some_and(|r| ledger::is_open(model, &r.at)) || proj_path.as_ref().is_some_and(|p| ledger::is_open(model, p));
+        let proj_held = profile_dir_held(model, gathered.project_agents_dir.as_ref(), proj_raw, slug);
         let proj_unreadable = gathered.project_profiles_unreadable || gathered.unreadable_project_profiles.contains(slug);
         let proj_invalid_or_unavailable = proj_unreadable || proj_held || proj_raw.is_some_and(|r| r.says.scope.is_err());
         let proj_matches = proj_raw.is_some_and(|r| !proj_unreadable && !proj_held && r.says.scope.as_ref().is_ok_and(|s| s.holds(&who)));
         let proj_blocks_global = proj_invalid_or_unavailable || proj_matches;
 
-        let glob_path = gathered.global_agents_dir.as_ref().and_then(|d| d.inside(&format!("{slug}.md")));
-        let glob_held = glob_raw.is_some_and(|r| ledger::is_open(model, &r.at)) || glob_path.as_ref().is_some_and(|p| ledger::is_open(model, p));
+        let glob_held = profile_dir_held(model, gathered.global_agents_dir.as_ref(), glob_raw, slug);
         let glob_unreadable = gathered.global_profiles_unreadable || gathered.unreadable_global_profiles.contains(slug);
 
         // Record global definition row if present.
@@ -1810,7 +1821,7 @@ fn compute_given_digest(
     Sha256(h.finalize().into())
 }
 
-fn compute_delivery_digest(given_digest: Sha256, tree_hash: Sha256, emitted_tools: &BTreeSet<Line>) -> Sha256 {
+pub(super) fn compute_delivery_digest(given_digest: Sha256, tree_hash: Sha256, emitted_tools: &BTreeSet<Line>) -> Sha256 {
     let mut h = sha2::Sha256::new();
     h.update(DELIVERY_DOMAIN);
     h.update(given_digest.0);
@@ -1931,6 +1942,7 @@ fn compute_stage_key(scope_key: Sha256, tree_hash: Sha256) -> String {
 /// file by reading it back by hash and executable bit, and runs crash-safe GC on expired untracked dirs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StageGive {
+    reservation_id: u64,
     data_dir: Place,
     harness: HarnessId,
     stage_key: String,
@@ -1947,6 +1959,7 @@ pub struct StageGive {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedGive {
+    reservation_id: u64,
     pub stage_dir: Place,
     pub stage_name: String,
     pub tree_hash: Sha256,
@@ -1971,8 +1984,25 @@ pub fn release_stage(cx: &mut Cx<'_>, nonce: u64) {
 
 /// Same as [`stage_for_launch`], with an explicit untracked GC grace window (useful for deterministic proofs).
 pub(super) fn stage_for_launch_with_grace(cx: &mut Cx<'_>, plan: &ExportPlan, now: Wall, nonce: u64, grace_secs: u64) -> Result<StageGive, Refusal> {
+    if cx.model[Library].pending_mounts.get(&nonce).is_some() {
+        return Err(Refusal::new(ErrorCode::NotNow, "Staging reservation nonce is already active."));
+    }
+    let reservation_id = next_reservation_id(cx);
     let fallback_name = format!("{}-{nonce:016x}", plan.stage_key);
-    cx.model[Library].pending_mounts.insert(nonce, PendingMount { harness: plan.harness.clone(), stage_name: plan.stage_key.clone(), fallback_name, scope_key: plan.scope_key, reserved_at: now });
+    cx.model[Library].pending_mounts.insert(
+        nonce,
+        PendingMount {
+            reservation_id,
+            harness: plan.harness.clone(),
+            stage_name: plan.stage_key.clone(),
+            fallback_name,
+            scope_key: plan.scope_key,
+            tree_hash: plan.tree_hash,
+            given_digest: plan.given_digest,
+            delivery_digest: plan.delivery_digest,
+            reserved_at: now,
+        },
+    );
     let mut keep_dirs: BTreeSet<String> = cx.model[Library].live_mounts.iter().filter(|(_, m)| m.harness == plan.harness).map(|(_, m)| m.stage_name.clone()).collect();
     for (_, p) in cx.model[Library].pending_mounts.iter() {
         if p.harness == plan.harness {
@@ -1981,6 +2011,7 @@ pub(super) fn stage_for_launch_with_grace(cx: &mut Cx<'_>, plan: &ExportPlan, no
         }
     }
     Ok(StageGive {
+        reservation_id,
         data_dir: plan.data_dir.clone(),
         harness: plan.harness.clone(),
         stage_key: plan.stage_key.clone(),
@@ -2051,6 +2082,7 @@ impl Work for StageGive {
         let gc_removed = gc_harness_dir(files, &harness_dir, &keep, self.now, self.grace_secs, self.tmp_grace_secs);
 
         Ok(StagedGive {
+            reservation_id: self.reservation_id,
             stage_dir: published_dir,
             stage_name: published_name,
             tree_hash: self.tree_hash,
@@ -2065,10 +2097,15 @@ impl Work for StageGive {
 
 /// Final post-publish `Pool::Files` check: reruns [`GatherGive`] through the exact same checked
 /// readers and trust manifest, and verifies the published directory on disk via [`verify_staged_tree`].
-/// Consume the resulting [`VerifiedDelivery`] once in [`pin_delivery`].
-#[derive(Debug, Clone, PartialEq)]
+/// Consume the resulting opaque [`VerifiedDelivery`] once in [`pin_delivery`].
+#[derive(Debug, PartialEq)]
 pub struct VerifyDelivery {
+    reservation_id: u64,
     gather: GatherGive,
+    harness: HarnessId,
+    scope_key: Sha256,
+    given_digest: Sha256,
+    delivery_digest: Sha256,
     stage_dir: Place,
     stage_name: String,
     tree_hash: Sha256,
@@ -2076,14 +2113,29 @@ pub struct VerifyDelivery {
     nonce: u64,
 }
 
-/// One-shot verified post-publish snapshot consumed by [`pin_delivery`].
-#[derive(Debug, Clone, PartialEq)]
+/// Opaque, single-use, unforgeable post-publish verification proof consumed by [`pin_delivery`].
+/// Intentionally not `Clone` and with all fields private so it can only be produced by [`VerifyDelivery`]
+/// and redeemed once against its matching live reservation in `pending_mounts`.
+#[derive(Debug, PartialEq)]
 pub struct VerifiedDelivery {
+    reservation_id: u64,
     gathered: GatheredGive,
-    pub stage_dir: Place,
-    pub stage_name: String,
-    pub tree_hash: Sha256,
-    pub nonce: u64,
+    harness: HarnessId,
+    scope_key: Sha256,
+    given_digest: Sha256,
+    delivery_digest: Sha256,
+    stage_dir: Place,
+    stage_name: String,
+    tree_hash: Sha256,
+    nonce: u64,
+}
+impl VerifiedDelivery {
+    pub fn stage_dir(&self) -> &Place {
+        &self.stage_dir
+    }
+    pub fn nonce(&self) -> u64 {
+        self.nonce
+    }
 }
 
 /// Prepare the single post-publish `Pool::Files` verification pass before [`pin_delivery`].
@@ -2091,8 +2143,33 @@ pub fn verify_for_handoff(model: &Model, req: &GiveRequest, staged: &StagedGive,
     if plan.request != *req || staged.tree_hash != plan.tree_hash || staged.given_digest != plan.given_digest || staged.input_revision != plan.input_revision {
         return Err(Refusal::new(ErrorCode::Stale, "Staged delivery does not match the launch request or export plan."));
     }
+    let Some(pending) = model[Library].pending_mounts.get(&staged.nonce) else {
+        return Err(Refusal::new(ErrorCode::Stale, "Staging reservation is missing or was cancelled."));
+    };
+    let matches_pending = pending.reservation_id == staged.reservation_id
+        && pending.harness == plan.harness
+        && pending.scope_key == plan.scope_key
+        && pending.tree_hash == plan.tree_hash
+        && pending.given_digest == plan.given_digest
+        && pending.delivery_digest == plan.delivery_digest
+        && (staged.stage_name == pending.stage_name || staged.stage_name == pending.fallback_name);
+    if !matches_pending {
+        return Err(Refusal::new(ErrorCode::Stale, "Staged delivery does not match the active staging reservation."));
+    }
     let gather = gather_for_launch(model, req)?;
-    Ok(VerifyDelivery { gather, stage_dir: staged.stage_dir.clone(), stage_name: staged.stage_name.clone(), tree_hash: staged.tree_hash, expected_files: plan.files.clone(), nonce: staged.nonce })
+    Ok(VerifyDelivery {
+        reservation_id: staged.reservation_id,
+        gather,
+        harness: plan.harness.clone(),
+        scope_key: plan.scope_key,
+        given_digest: plan.given_digest,
+        delivery_digest: plan.delivery_digest,
+        stage_dir: staged.stage_dir.clone(),
+        stage_name: staged.stage_name.clone(),
+        tree_hash: staged.tree_hash,
+        expected_files: plan.files.clone(),
+        nonce: staged.nonce,
+    })
 }
 
 impl Work for VerifyDelivery {
@@ -2104,23 +2181,39 @@ impl Work for VerifyDelivery {
     fn work(self, outside: &mut dyn Outside) -> Result<VerifiedDelivery, Refusal> {
         let gathered = self.gather.work(outside)?;
         verify_staged_tree(outside.files(), &self.stage_dir, &self.expected_files)?;
-        Ok(VerifiedDelivery { gathered, stage_dir: self.stage_dir, stage_name: self.stage_name, tree_hash: self.tree_hash, nonce: self.nonce })
+        Ok(VerifiedDelivery {
+            reservation_id: self.reservation_id,
+            gathered,
+            harness: self.harness,
+            scope_key: self.scope_key,
+            given_digest: self.given_digest,
+            delivery_digest: self.delivery_digest,
+            stage_dir: self.stage_dir,
+            stage_name: self.stage_name,
+            tree_hash: self.tree_hash,
+            nonce: self.nonce,
+        })
     }
+}
+
+fn inspect_stage_lease(files: &mut dyn Files, harness_dir: &Place, lease_at: &Place) -> Result<Option<(deckhand_files::acts::Thing, u64, Sha256)>, Refusal> {
+    let found = files.at(lease_at, Last::Itself)?;
+    let Some(is) = found.is else { return Ok(None) };
+    if found.real != *lease_at || is.kind != Kind::File || is.names != 1 {
+        return Err(Refusal::new(ErrorCode::NotReadable, "Stage lease file is unsafe or a link."));
+    }
+    let read = files.read_to_remember(lease_at, Some(harness_dir), 64)?;
+    if read.cut || read.is.at != *lease_at || read.is.is.kind != Kind::File || read.is.is.names != 1 {
+        return Err(Refusal::new(ErrorCode::NotReadable, "Stage lease file is truncated or unsafe."));
+    }
+    let ts = std::str::from_utf8(&read.bytes).ok().and_then(|s| s.trim().parse::<u64>().ok()).ok_or_else(|| Refusal::new(ErrorCode::NotReadable, "Stage lease file is corrupt."))?;
+    let hash = ledger::Image::of_text(&read.bytes).hash();
+    Ok(Some((read.is.is, ts, hash)))
 }
 
 fn read_stage_lease(files: &mut dyn Files, harness_dir: &Place, stage_name: &str) -> Result<Option<u64>, Refusal> {
     let lease_at = harness_dir.inside(&format!(".lease-{stage_name}")).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Stage lease path is too long."))?;
-    let found = files.at(&lease_at, Last::Itself)?;
-    let Some(is) = found.is else { return Ok(None) };
-    if found.real != lease_at || is.kind != Kind::File || is.names != 1 {
-        return Err(Refusal::new(ErrorCode::NotReadable, "Stage lease file is unsafe or a link."));
-    }
-    let read = files.read_to_remember(&lease_at, Some(harness_dir), 64)?;
-    if read.cut || read.is.is.names != 1 {
-        return Err(Refusal::new(ErrorCode::NotReadable, "Stage lease file is truncated or unsafe."));
-    }
-    let ts = std::str::from_utf8(&read.bytes).ok().and_then(|s| s.trim().parse::<u64>().ok()).ok_or_else(|| Refusal::new(ErrorCode::NotReadable, "Stage lease file is corrupt."))?;
-    Ok(Some(ts))
+    Ok(inspect_stage_lease(files, harness_dir, &lease_at)?.map(|(_, ts, _)| ts))
 }
 
 fn refresh_stage_lease(files: &mut dyn Files, harness_dir: &Place, stage_name: &str, now_secs: u64) -> Result<(), Refusal> {
@@ -2128,29 +2221,19 @@ fn refresh_stage_lease(files: &mut dyn Files, harness_dir: &Place, stage_name: &
     let within =
         files.at(harness_dir, Last::Itself)?.is.filter(|is| is.kind == Kind::Folder).map(|is| is.id).ok_or_else(|| Refusal::new(ErrorCode::NotReadable, "Staged harness root is unavailable."))?;
 
-    for attempt in 0..2 {
-        if let Some(prev) = read_stage_lease(files, harness_dir, stage_name)?
-            && prev >= now_secs
-        {
-            return Ok(());
-        }
-        let found = files.at(&lease_at, Last::Itself)?;
-        let existing = match &found.is {
-            None => None,
-            Some(is) if found.real == lease_at && is.kind == Kind::File && is.names == 1 => Some(is),
-            Some(_) => return Err(Refusal::new(ErrorCode::NotReadable, "Stage lease file is unsafe or a link.")),
-        };
-        let instead_of = match existing {
-            Some(_) => {
-                let read = files.read_to_remember(&lease_at, Some(harness_dir), 64)?;
-                OnDisk::File(DiskHas { hash: ledger::Image::of_text(&read.bytes).hash() })
-            }
-            None => OnDisk::Nothing(DiskHasNothing {}),
+    for attempt in 0..3 {
+        // Derive both the previous timestamp and the CAS expected disk hash from ONE checked read
+        // so an older worker can never hash a newer concurrent write and regress the lease.
+        let inspected = inspect_stage_lease(files, harness_dir, &lease_at)?;
+        let (existing, instead_of) = match &inspected {
+            Some((_, prev, _)) if *prev >= now_secs => return Ok(()),
+            Some((is, _, hash)) => (Some(is), OnDisk::File(DiskHas { hash: *hash })),
+            None => (None, OnDisk::Nothing(DiskHasNothing {})),
         };
         let save = Save { to: lease_at.clone(), text: Arc::from(format!("{now_secs}\n").into_bytes()), instead_of, within: Some(within) };
         match files.save_private(existing, &save) {
             Saved::Saved(_) => return Ok(()),
-            Saved::Untouched(Why::Changed) if attempt == 0 => continue,
+            Saved::Untouched(Why::Changed) if attempt < 2 => continue,
             Saved::NotKept(_, err) => {
                 return Err(Refusal::new(ErrorCode::NotReadable, format!("Failed to persist stage lease durably: {err}")));
             }
@@ -2418,17 +2501,32 @@ fn is_stage_dir_name(name: &str) -> bool {
 
 // ---- Step 5: Pin at handoff & Agent-reported Loaded ----
 
-/// Consume the post-publish [`VerifiedDelivery`] once, re-resolve against the live model/ledger/trust,
-/// verify exact delivery agreement, and pin the staged directory to the launching agent.
-/// NEVER sets `Loaded`.
+/// Consume the opaque post-publish [`VerifiedDelivery`] once against its matching live reservation,
+/// re-resolve against the live model/ledger/trust, verify exact delivery agreement, and pin the staged
+/// directory to the launching agent. NEVER sets `Loaded`.
 pub fn pin_delivery(cx: &mut Cx<'_>, agent: AgentId, req: &GiveRequest, given: Given, plan: ExportPlan, verified: VerifiedDelivery) -> Result<LaunchDelivery, Refusal> {
-    // Always consume the in-flight pending mount reservation for this staging attempt.
+    // Validate the live reservation BEFORE removing anything so a stale/cancelled verification
+    // can never disrupt another launch's reservation even if the numeric nonce was reused.
+    let Some(pending) = cx.model[Library].pending_mounts.get(&verified.nonce) else {
+        return Err(Refusal::new(ErrorCode::Stale, "Staging reservation is missing, already consumed, or was cancelled."));
+    };
+    let matches_pending = pending.reservation_id == verified.reservation_id
+        && pending.harness == verified.harness
+        && pending.scope_key == verified.scope_key
+        && pending.tree_hash == verified.tree_hash
+        && pending.given_digest == verified.given_digest
+        && pending.delivery_digest == verified.delivery_digest
+        && (verified.stage_name == pending.stage_name || verified.stage_name == pending.fallback_name);
+    if !matches_pending {
+        return Err(Refusal::new(ErrorCode::Stale, "Verified delivery does not match the active staging reservation."));
+    }
+    // Consume the proven matching reservation at most once.
     cx.model[Library].pending_mounts.remove(&verified.nonce);
 
     if given.request != *req || plan.request != *req {
         return Err(Refusal::new(ErrorCode::Stale, "Launch request does not match prepared delivery."));
     }
-    if plan.given_digest != given.digest || verified.tree_hash != plan.tree_hash {
+    if plan.given_digest != given.digest || verified.given_digest != given.digest || verified.delivery_digest != plan.delivery_digest || verified.tree_hash != plan.tree_hash {
         return Err(Refusal::new(ErrorCode::Stale, "Staged delivery digest does not match the resolved Given snapshot."));
     }
     if given.model_revision != current_revision(cx.model) || given.folders_snapshot != cx.model[Library].folders.get(&()).cloned() || project_snapshot(cx.model, req.project)? != given.project_snapshot
@@ -2627,8 +2725,10 @@ pub(super) fn check(model: &Model) {
             }
         }
     }
-    // 4. Every PendingMount has a valid stage directory name and harness.
+    // 4. Every PendingMount has a valid stage directory name and monotonic reservation_id.
+    let max_seq = lib.give_reservation_seq.get(&()).copied().unwrap_or(0);
     for (_, p) in lib.pending_mounts.iter() {
+        assert!(p.reservation_id > 0 && p.reservation_id <= max_seq, "invalid pending reservation_id: {} (max {})", p.reservation_id, max_seq);
         assert!(is_stage_dir_name(&p.stage_name), "invalid pending stage_name: {}", p.stage_name);
         assert!(is_stage_dir_name(&p.fallback_name), "invalid pending fallback_name: {}", p.fallback_name);
     }

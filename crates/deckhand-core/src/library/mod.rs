@@ -83,6 +83,8 @@ state! {
         skill_seen_chats: Kept<(String, SkillId), Wall> = "skill_seen_chats",
         /// Monotonic revision bumped on library folder, ledger, and workspace changes to invalidate stale launch snapshots.
         give_revision: Live<(), u64>,
+        /// Monotonic reservation sequence binding each staged launch reservation to a single `VerifiedDelivery` handoff.
+        give_reservation_seq: Live<(), u64>,
         /// In-flight staged directories reserved between `stage_for_launch` and `pin_delivery`/`release_stage`.
         pending_mounts: Live<u64, give::PendingMount>,
         /// Active staged mounts pinned by live sessions so GC never removes an in-use folder.

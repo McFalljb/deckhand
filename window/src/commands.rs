@@ -642,9 +642,40 @@ mod tests {
             json!({ "kind": "doc", "view": "page", "path": "/p/a.md" }),
             json!({ "kind": "doc", "view": "editor", "path": "/p/a.txt" }),
         ];
+        // Reach the last numbered entries and both sides of each split, pin and notification switch.
+        let mut more = serde_json::to_value(desk(json!({ "kind": "shell", "state": "running" }))).unwrap();
+        for n in 5..=7 {
+            let id = format!("ses_{n}");
+            let mut row = more["sessions"]["ses_2"].clone();
+            row["session"] = json!(id);
+            more["sessions"][id] = row;
+        }
+        more["sessions"]["ses_1"].as_object_mut().unwrap().remove("pinned");
+        more["projects"]["prj_1"]["pinned"] = json!(0);
+        more["file_tree"] = json!({ "root": "/p", "checkouts": [], "expanded": [], "hide_ignored": false, "filter": "", "page": 0,
+            "tree": { "rows": [], "pages": 1, "loading": false }, "changes": [], "loading": false, "outline": [] });
+        for setting in more["settings"]["settings"].as_array_mut().unwrap() {
+            if setting["name"] == "notifications" {
+                for kind in ["errors", "jobs"] {
+                    setting["value"][kind] = setting["value"]["waiting"].clone();
+                }
+            }
+        }
+        for n in 4..=11 {
+            let id = format!("tab_{n}");
+            more["tabs"][&id] = more["tabs"]["tab_1"].clone();
+            more["tabs"][&id]["tab"] = json!(id);
+        }
+        let panes = &mut more["panes"]["ses_1"]["main"]["nodes"];
+        panes[1]["tabs"] = json!(["tab_1", "tab_2", "tab_3", "tab_4", "tab_5", "tab_6", "tab_7", "tab_8", "tab_11"]);
+        panes[4]["tabs"] = json!(["tab_10"]);
+        panes[4]["active"] = json!("tab_10");
+        let extra = ["tab_2", "tab_9", "tab_10"].map(|tab| {
+            more["desk"]["tab"] = json!(tab);
+            serde_json::from_value::<Views>(more.clone()).unwrap()
+        });
         let mut made = std::collections::BTreeSet::new();
-        for kind in kinds {
-            let views = desk(kind);
+        for views in kinds.into_iter().map(desk).chain(extra) {
             for action in ACTIONS {
                 let Some(command) = command_of(action.id, Now { views: &views, files: &files }) else { continue };
                 // (a tab goes on past the last pane as a pane of its own)
@@ -655,7 +686,37 @@ mod tests {
                 made.insert(action.id);
             }
         }
-        assert!(made.len() > 130, "{}", made.len());
+        let local = include_str!("app.rs").split_once("fn does(").unwrap().1.split_once("fn act(").unwrap().0;
+        let mut missing = std::collections::BTreeSet::new();
+        for action in ACTIONS {
+            let id = action.id;
+            let in_match = local
+                .lines()
+                .filter_map(|line| line.trim().split_once(" => "))
+                .any(|(arm, _)| arm.split(" if ").next().unwrap().split(" | ").any(|pattern| pattern.strip_prefix('"').and_then(|s| s.strip_suffix('"')) == Some(id)));
+            if in_match || deckhand_kit::CodeCommand::of(id).is_some() || crate::host::UserFiles::has(id) {
+                made.insert(id);
+            } else if !made.contains(id) {
+                missing.insert(id);
+            }
+        }
+        // Not passes: these stay open in the parity gate. Only separate_core is explicitly inactive in v1.
+        let open = [
+            "answer_action_item",
+            "atlas_inbox_approve",
+            "atlas_inbox_dismiss",
+            "atlas_inbox_dismiss_once",
+            "attach_window",
+            "cancel_pending",
+            "confirm_pending",
+            "detach_window",
+            "files_reveal_finder",
+            "separate_core",
+            "settings_refresh",
+            "use_previous_core",
+        ];
+        assert_eq!(missing, open.into_iter().collect());
+        assert_eq!(made.len() + missing.len(), ACTIONS.len());
         assert!(["browser_downloads", "browser_open_popup", "claude_held_drop", "app_inspect", "markdown_edit", "diff_head"].iter().all(|id| made.contains(id)), "{made:?}");
     }
 

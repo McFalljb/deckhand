@@ -215,19 +215,17 @@ jobs:
       - name: Test (macOS)
         if: runner.os == 'macOS'
         run: python3 tests/window.py --part "$WINDOW_PART"
+      - name: Test (Linux and Windows)
+        if: runner.os != 'macOS'
+        run: python -X utf8 tests/window.py
       - uses: actions/upload-artifact@v4
-        if: always() && runner.os == 'macOS'
+        if: always()
         continue-on-error: true
         with:
-          name: rust-junit-window-${{ strategy.job-index }}
+          name: rust-junit-window-${{ runner.os }}-${{ strategy.job-index }}
           path: window/target/junit.xml
           retention-days: 30
           if-no-files-found: ignore
-      # (one build. `cargo build` before it had other features, and compiled the whole of GPUI a second time)
-      - name: Test
-        if: runner.os != 'macOS'
-        # not --workspace: that takes in the vendored crates (build.sh's test_window)
-        run: cd window && cargo test --locked --no-fail-fast -p 'deckhand*'
       # (on macOS and Linux the rust job tests them)
       - name: Test the crates it shares with the root workspace
         if: runner.os == 'Windows'
@@ -520,6 +518,12 @@ jobs:
           else
             scripts/test-js.sh pi
           fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-junit-pi
+          path: target/pi-*-junit.xml
+          if-no-files-found: error
+          retention-days: 30
 
   # Pinned Z3 SMT proofs and CI-bound Quint protocol specs (tests/formal/)
   formal:
@@ -533,7 +537,13 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: "22.18" }
       - name: Z3 SMT proofs, Quint simulation, ITF trace replay and negative controls
-        run: cd tests/formal && npm ci --no-audit --no-fund && npm test
+        run: cd tests/formal && npm ci --no-audit --no-fund && npm run test:smt -- --junit formal-junit.xml && npm run test:quint
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rust-junit-formal
+          path: tests/formal/formal-junit.xml
+          if-no-files-found: error
+          retention-days: 30
 
   # The core's unit tests on macOS (tests/unit.py): the job compiles their binary itself (./build.sh
   # test build src/core, with the mod host and the signed hooks holder), then runs its chunks
@@ -1017,6 +1027,17 @@ jobs:
         continue-on-error: true
         env: { GH_TOKEN: "${{ github.token }}" }
         run: python3 -I .github/scripts/job-times.py target/junit
+      # Only a full manual run has all three window platforms and every shard at one SHA.
+      - name: Verify parity evidence at HEAD
+        if: github.event_name == 'workflow_dispatch' && !inputs.rust_only
+        run: python3 -B scripts/check-parity.py --ci-artifacts target/junit "${{ github.sha }}" --gate
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && !inputs.rust_only
+        with:
+          name: parity-evidence
+          path: target/junit
+          if-no-files-found: error
+          retention-days: 30
       - name: Every job passed or was skipped
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}

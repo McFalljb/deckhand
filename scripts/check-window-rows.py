@@ -38,11 +38,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import parity_inventory as v1
 
 parity = importlib.import_module("check-parity")
-KINDS = ["window_action", "window_own_action", "menu_item", "shortcut", "window_key", "notice", "confirm", "settings_page", "control", "pill", "panel", "slot", "look", "store"]
+KINDS = ["action_dispatch", "window_action", "window_own_action", "menu_item", "shortcut", "window_key", "notice", "confirm", "settings_page", "control", "pill", "panel", "slot", "look", "store"]
 # of these a row says only that something is there: its words, its place, its key
 CLOSES = {"menu_item", "shortcut", "notice", "confirm", "settings_page", "panel", "slot", "look"}
-# What v2 calls the commands of v1's window whose own rows name none (all others do, by `v2` or `into`)
-NAMED = {"claude_status_dismiss": "agent.dismiss_banner", "memory_forget_block": "memory.forget_block", "memory_timeline": "memory.timeline"}
 
 
 class Window(v1.Inventory):
@@ -125,7 +123,7 @@ def in_menus(items):
 
 def lost(p, items, root):
     """[(kind, id, what became of it)] of what isn't there any more."""
-    names = {r["id"][8:]: next((c for c in re.split(r",\s*", f"{r.get('v2', '')}, {r.get('into', '')}") if "." in c and " " not in c), r["id"][8:]) for r in p.rows if r["id"].startswith("command:")} | NAMED
+    names = parity.command_names(p)
     in_menus(p.items)
     in_menus(items)
     owners, now, there = p.owners(), {i["id"]: i for i in items}, collections.Counter(says(i, names) for i in items)
@@ -150,19 +148,27 @@ def lost(p, items, root):
 
 def looked_at(row):
     by = parity.listed(row, "test")
-    return row["status"] in ("kept", "merged") and not row.get("note", "").startswith("without ") and (parity.is_open(row) or any(t.startswith(f"v2:{parity.WINDOW_ROWS}::") for t in by))
+    return row.get("progress") == "suite" or row["status"] in ("kept", "merged") and not row.get("note", "").startswith("without ") and (parity.is_open(row) or any(t.startswith(f"v2:{parity.WINDOW_ROWS}::") for t in by))
 
 
 def check(root, junit=None):
     p = parity.Parity(root)
     items = read(root)
     found = lost(p, items, root)
+    report = parity.Report()
+    parity.check_actions(p, report)
+    for rule, why in report.faults:
+        if rule == "action.registry" and any(why.startswith(id_ + ":") for _, id_, _ in found):
+            continue
+        found.append(("action_dispatch", rule, why))
     for _, id_, what in found:
         print(f"  {id_}\n      {what}")
     if found:
         print(f"check-window-rows: {len(found)} things of v1's window are gone or reworded. Put them back; or, if that is meant, say so in the row: a test of its own, or `changed by plan`")
     if junit:
         red = {kind for kind, _, _ in found}
+        if red & {"window_action", "window_own_action"}:
+            red.add("action_dispatch")
         cases = [f"<testcase name={quoteattr(kind)}>{'<failure/>' if kind in red else ''}</testcase>" for kind in KINDS]
         pathlib.Path(junit).write_text(f'<testsuites><testsuite name="{parity.WINDOW_ROWS}">\n' + "\n".join(cases) + "\n</testsuite></testsuites>\n")
     return found

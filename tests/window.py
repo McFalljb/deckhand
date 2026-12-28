@@ -37,7 +37,6 @@ from xml.sax.saxutils import quoteattr
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import scenes
 import window_cargo
 
 WINDOW = Path(__file__).resolve().parent.parent / "window"
@@ -178,7 +177,7 @@ def fake_app(said=None):
 def ends(name, said, ok):
     """[(suite, test, how it ended)] from what a test program printed. One whose line another output broke isn't
     in there, nor one whose line goes on; of a program that failed and doesn't say in which test, none passed."""
-    found = re.findall(r"(?m)^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored)(?:(?<=ignored), .*)?$", said)
+    found = re.findall(r"(?m)^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored)(?:(?<=ignored), .*)?$", said.replace("\r\n", "\n"))
     blamed = ok or any(end == "FAILED" for _, end in found)
     return [(name.replace(" ", "::"), test, end if blamed or end != "ok" else "FAILED") for test, end in found]
 
@@ -252,6 +251,7 @@ def main():
     if args.panels:
         return panels(args.junit)
     if args.changed is not None:
+        import scenes
         base, files = scenes.changed_files(args.changed)
         wanted = affected(files)
         print(f"changed since {base[:12]}: {len(files)} files")

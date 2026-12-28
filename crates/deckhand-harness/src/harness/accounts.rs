@@ -748,7 +748,7 @@ pub(super) struct One {
     pub folder: Place,
     real: Place,
     /// Nobody has added it: it is the user's own shell's, or stands in the list for good.
-    is_own: bool,
+    pub(super) is_own: bool,
     /// Its folder isn't there. (Not said of one that its program makes itself.)
     pub is_gone: bool,
     has_sign_in: bool,

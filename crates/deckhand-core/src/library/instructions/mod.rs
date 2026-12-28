@@ -133,6 +133,7 @@ struct Native {
     at: Place,
     harness: HarnessId,
     account: Option<Line>,
+    for_preview: bool,
     can_archive: bool,
 }
 /// Derive candidates only from registered accounts. Only a caller with full access can enumerate other accounts.
@@ -156,7 +157,7 @@ fn natives(cx: &Cx<'_>) -> Result<Vec<Native>, Refusal> {
             continue;
         };
         for name in names {
-            all.push(Native { at: inside(&dir, name)?, harness: h.clone(), account: root.name(), can_archive: root.can_change && key(&h) != "copilot" });
+            all.push(Native { at: inside(&dir, name)?, harness: h.clone(), account: root.name(), for_preview: !all_accounts || root.is_default, can_archive: root.can_change && key(&h) != "copilot" });
         }
     }
     Ok(all)
@@ -213,7 +214,7 @@ impl Step for Editor {
             let mut warnings = vec![];
             let (target, mode, received) = if let Some(h) = h {
                 let mode = mode(&docs[&overrides(cx)?], &h, &doc.text)?;
-                let native: Vec<_> = self.native.iter().filter(|n| n.harness == h && n.account.is_none()).map(|n| &docs[&n.at]).filter(|d| !d.text.trim().is_empty()).collect();
+                let native: Vec<_> = self.native.iter().filter(|n| n.harness == h && n.for_preview).map(|n| &docs[&n.at]).filter(|d| !d.text.trim().is_empty()).collect();
                 if !native.is_empty() {
                     warnings.push(InstructionWarning::SaidTwice);
                 }

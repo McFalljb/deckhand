@@ -164,7 +164,7 @@ impl Setup {
             hashes.insert(row.tool.clone(), hash_pair);
             rows.insert(row.tool.clone(), row);
         };
-        let native = natives(&reader, |own| own.folder() == reader.account && (who.harnesses.is_empty() || who.harnesses.contains(&own.harness)));
+        let native = natives(&reader, |own| (reader.only().is_some() || own.is_default) && (who.harnesses.is_empty() || who.harnesses.contains(&own.harness)));
         for skill in skills(&reader, &Asked::default()) {
             if skill.status() == SkillStatus::Archived {
                 continue;

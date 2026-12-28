@@ -70,7 +70,7 @@ impl Places {
             Root::Project(main) => Self { base: Some(main.clone()), skills: vec![], profiles: main.inside(".deckhand/agents").into_iter().collect() },
             Root::Own(harness, account) => {
                 let own = folders?.own.iter().find(|own| own.is_of(harness, account.as_ref()))?;
-                Self { base: None, skills: own.skills.clone(), profiles: own.profiles.clone() }
+                Self { base: None, skills: own.discovered_skills().cloned().collect(), profiles: own.profiles.clone() }
             }
         })
     }

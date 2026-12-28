@@ -250,7 +250,11 @@ impl fmt::Debug for EffectiveLaunch {
 #[derive(Debug, Clone, PartialEq)]
 pub enum McpFacts {
     NotApplicable,
-    Claude { managed: bool },
+    /// Preserve this as the launch request's isolation problem; the library decides whether it matters.
+    Unavailable(ErrorCode),
+    Claude {
+        managed: bool,
+    },
     Codex(Option<Vec<String>>),
     Copilot(Option<Vec<String>>),
 }
@@ -286,7 +290,7 @@ pub struct Looks {
     /// What the login shell has said of its program. **It isn't compared:** `plan` goes by the disk, whatever the shell says meanwhile.
     pub(super) shell: Shell,
     /// Like `shell`, worker evidence, not a new choice for the writer to make.
-    pub(super) mcp: Option<Result<McpFacts, Refusal>>,
+    pub(super) mcp: Option<McpFacts>,
     /// The agent's own last program, and the conversation that it was in.
     pub(super) own: Option<(ChildKey, Option<ConversationId>)>,
 }
@@ -369,7 +373,7 @@ impl Work for Looks {
         let prepared = self.preparation.as_ref().map(|it| self.harness.prepare(outside, &self.home, &self.folder, it));
         let resolved_home = self.resolve_home.then(|| outside.files().at(&self.home, Last::Followed).map(|it| it.real)).transpose()?;
         if matches!(program, Sought::There(_)) {
-            self.mcp = Some(mcp_facts(outside.files(), self.harness.facts().harness, resolved_home.as_ref().unwrap_or(&self.home)));
+            self.mcp = Some(mcp_facts(outside.files(), self.harness.facts().harness, resolved_home.as_ref().unwrap_or(&self.home)).unwrap_or_else(|why| McpFacts::Unavailable(why.code())));
         }
         Ok(Saw { looked: self, resolved_home, program, conversation, works_in, prepared })
     }
@@ -394,6 +398,10 @@ pub(super) fn mcp_facts(files: &mut dyn Files, harness: &str, home: &Place) -> R
     let at = home.inside(name).ok_or_else(invalid)?;
     let found = files.at(&at, Last::Itself)?;
     let Some(item) = found.is else { return Ok(if harness == "codex" { McpFacts::Codex(None) } else { McpFacts::Copilot(None) }) };
+    // Copilot stores sign-ins in this file. Only a trusted names-only source could establish isolation.
+    if harness == "copilot" {
+        return Err(Refusal::new(ErrorCode::Unsupported, "Copilot's MCP configuration is private."));
+    }
     if item.kind != Kind::File || item.names != 1 {
         return Err(invalid());
     }
@@ -401,34 +409,21 @@ pub(super) fn mcp_facts(files: &mut dyn Files, harness: &str, home: &Place) -> R
     if read.cut || read.is.at != found.real || read.is.is != item {
         return Err(Refusal::new(ErrorCode::Stale, "The MCP configuration changed while reading it."));
     }
-    let mut names: Vec<String> = if harness == "codex" {
-        let text = std::str::from_utf8(&read.bytes).map_err(|_| invalid())?;
-        let doc = deckhand_files::parsers::toml::parse(text).map_err(|_| invalid())?;
-        let Some(servers) = doc.get("mcp_servers") else { return Ok(McpFacts::Codex(Some(vec![]))) };
-        let servers = servers.as_table_like().ok_or_else(invalid)?;
-        let ids = deckhand_files::parsers::toml::table_names(text, "mcp_servers");
-        if ids.len() != servers.len() {
+    let text = std::str::from_utf8(&read.bytes).map_err(|_| invalid())?;
+    let doc = deckhand_files::parsers::toml::parse(text).map_err(|_| invalid())?;
+    let Some(servers) = doc.get("mcp_servers") else { return Ok(McpFacts::Codex(Some(vec![]))) };
+    let servers = servers.as_table_like().ok_or_else(invalid)?;
+    let mut names = Vec::new();
+    for (id, entry) in servers.iter() {
+        if entry.as_table_like().is_none() || id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
             return Err(invalid());
         }
-        ids
-    } else {
-        // Ignore all server settings, but require a server object and names representable in a single flag.
-        #[derive(Deserialize)]
-        struct Server {}
-        #[derive(Deserialize)]
-        struct Config {
-            #[serde(rename = "mcpServers")]
-            servers: std::collections::BTreeMap<String, Server>,
+        if id != "deckhand" {
+            names.push(id.to_owned());
         }
-        let config: Config = serde_json::from_slice(&read.bytes).map_err(|_| invalid())?;
-        if config.servers.keys().any(|id| id.is_empty() || id.len() > 128 || id.starts_with('-') || id.chars().any(|c| c == '=' || c.is_whitespace() || c.is_control())) {
-            return Err(invalid());
-        }
-        config.servers.into_keys().collect()
-    };
-    names.retain(|id| id != "deckhand");
+    }
     names.sort_unstable();
-    Ok(if harness == "codex" { McpFacts::Codex(Some(names)) } else { McpFacts::Copilot(Some(names)) })
+    Ok(McpFacts::Codex(Some(names)))
 }
 
 // ---- what whoever starts one calls
@@ -674,8 +669,8 @@ impl Selected {
         let adapter = self.asked.adapter;
         let account = self.asked.settled.account.as_ref().map(|it| it.account.folder.clone());
         let mcp = match &saw.looked.mcp {
-            Some(facts) => facts.clone()?,
-            None if matches!(wish.harness.as_str(), "claude" | "codex" | "copilot") => return Err(not_now("The launch worker has not checked the account's MCP configuration.")),
+            Some(facts) => facts.clone(),
+            None if matches!(wish.harness.as_str(), "claude" | "codex" | "copilot") => McpFacts::Unavailable(ErrorCode::NotNow),
             None => McpFacts::NotApplicable,
         };
         Ok(EffectiveLaunch {

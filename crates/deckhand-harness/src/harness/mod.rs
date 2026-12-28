@@ -217,21 +217,32 @@ pub fn homes(model: &Model) -> impl Iterator<Item = (&'static str, crate::model:
 
 /// Current account roots, with their names. A removed account never becomes the default here.
 pub fn accounts(model: &Model, id: &HarnessId) -> Result<Vec<activity::Account>, deckhand_protocol::error::Refusal> {
+    Ok(accounts_with_default(model, id)?.map(|(account, _)| account).collect())
+}
+fn accounts_with_default(model: &Model, id: &HarnessId) -> Result<impl Iterator<Item = (activity::Account, bool)> + use<>, deckhand_protocol::error::Refusal> {
     let all = accounts::all(model, adapter::of(model, id)?)?;
-    Ok(all.into_iter().filter(|it| !it.is_gone).map(|it| activity::Account { folder: it.folder, name: deckhand_protocol::text::Line::cleaned(it.name.as_str()) }).collect())
+    Ok(all.into_iter().filter(|it| !it.is_gone).map(|it| (activity::Account { folder: it.folder, name: deckhand_protocol::text::Line::cleaned(it.name.as_str()) }, it.is_own)))
 }
 
 /// Every root in the same order for history, usage and the memory index. A name never substitutes for an account folder.
 pub fn account_homes(model: &Model) -> Vec<(HarnessId, Option<activity::Account>, Place)> {
+    account_roots(model).into_iter().map(|(id, account, home, _)| (id, account, home)).collect()
+}
+
+/// The last field marks the harness's own account, even when it has a label or its home was overridden.
+/// Never infer this from the first *remaining* account after removing unavailable ones.
+pub fn account_roots(model: &Model) -> Vec<(HarnessId, Option<activity::Account>, Place, bool)> {
     let mut roots = Vec::new();
     for (name, home) in homes(model) {
         let id = name.parse().expect("a harness name");
         if of(model, &id).is_ok_and(|it| it.facts().accounts.is_some()) {
-            for account in accounts(model, &id).unwrap_or_default() {
-                roots.push((id.clone(), Some(account.clone()), account.folder));
+            if let Ok(accounts) = accounts_with_default(model, &id) {
+                for (account, is_default) in accounts {
+                    roots.push((id.clone(), Some(account.clone()), account.folder, is_default));
+                }
             }
         } else {
-            roots.push((id, None, home));
+            roots.push((id, None, home, true));
         }
     }
     roots

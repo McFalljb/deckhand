@@ -219,6 +219,9 @@ fn run_full_launch(desk: &mut Desk, agent: AgentId, req: &GiveRequest, now: Wall
         res = pin_test(cx, agent, req, given.clone(), plan.clone(), verified);
     });
     let (child, delivery) = res?;
+    if activity::is_at(desk.model(), agent, child) {
+        assert_eq!(desk.tries(|cx| note_loaded(cx, agent, child, delivery.delivery_digest)).unwrap_err().code(), ErrorCode::Stale);
+    }
     desk.holder(|holder| holder.reads_all());
     desk.holder(|holder| vec![holder.starts(child)]);
     Ok((child, delivery))
@@ -236,6 +239,7 @@ fn req_for(harness_name: &str, project: Option<ProjectId>, folder: Option<&str>)
         shared_profile: false,
         user_args: vec![],
         codex_version: None,
+        mcp_problem: None,
         claude_has_managed_mcp: false,
         codex_mcp_server_ids: vec![],
         copilot_mcp_server_ids: vec![],
@@ -425,6 +429,7 @@ fn session_to_request(s: &ModelSession, ids: [ProjectId; 3]) -> GiveRequest {
         shared_profile: s.shared_profile,
         user_args: vec![],
         codex_version: Some(Release::parse("0.163.0").unwrap()),
+        mcp_problem: None,
         claude_has_managed_mcp: false,
         codex_mcp_server_ids: vec![],
         copilot_mcp_server_ids: vec![],
@@ -1231,6 +1236,12 @@ fn loaded_requires_matching_agent_report_and_clears_on_exit() {
     let _agent2 = an_agent(&mut desk, 2, Some(site), &PI);
     let (child2, del2) = run_full_launch(&mut desk, AgentId::here(2), &req, Wall::at(20_000)).unwrap();
     assert_eq!(list_state(&mut desk, &mut user), ToolState::Configured, "unreported sibling tab must block Loaded");
+    // Even a mismatched activity binding must not turn another agent's mount into ours.
+    let foreign = desk.tries(|cx| {
+        activity::began(cx, AgentId::here(1), child2);
+        note_loaded(cx, AgentId::here(1), child2, del2.delivery_digest)
+    });
+    assert_eq!(foreign.unwrap_err().code(), ErrorCode::Stale);
     // Once agent 2 also reports matching digest -> Loaded again!
     desk.does(|cx| {
         note_loaded(cx, AgentId::here(2), child2, del2.delivery_digest).unwrap();
@@ -2500,11 +2511,14 @@ fn replaced_child_keeps_its_fallback_through_restart_and_gc() {
     let (_, plan) = run_give_plan(&desk, &req).unwrap();
     let path = "skills/common/SKILL.md";
     disk.put(plan.stage_dir.inside(path).unwrap().path(), "damaged");
+    let _agent = an_agent(&mut desk, 1, Some(site), &PI);
     let (child1, first) = run_full_launch(&mut desk, AgentId::here(1), &req, Wall::at(0)).unwrap();
     assert_ne!(first.stage_dir, plan.stage_dir);
     assert!(first.args.iter().any(|arg| arg.contains(&first.stage_dir.told().into_string())));
     let next = req_for("pi", Some(other), Some(OTHER));
     let (child2, second) = run_full_launch(&mut desk, AgentId::here(1), &next, Wall::at(1)).unwrap();
+    assert_eq!(desk.tries(|cx| note_loaded(cx, AgentId::here(1), child1, first.delivery_digest)).unwrap_err().code(), ErrorCode::Stale);
+    desk.tries(|cx| note_loaded(cx, AgentId::here(1), child2, second.delivery_digest)).unwrap();
     let first_argv = desk.there.0.borrow().holder.launch(child1).argv;
     desk.there.0.borrow_mut().store.insert(("starts".into(), child2.get().to_string()), r#"{"newer":true}"#.into());
     assert!(first_argv.ends_with(&first.args));
@@ -2531,6 +2545,8 @@ fn setup_and_account_discovery_publish_library_roots() {
     let mut window = desk.window();
     let disk = files(&desk);
     disk.put(skill_file("common"), a_skill("common", ""));
+    disk.put(skill_file("shared"), a_skill("shared", ""));
+    disk.put(format!("{HOME}/.agents/skills/shared/SKILL.md"), a_skill("shared", ""));
     let main = format!("{HOME}/Deckhand");
     let set = FolderSet { folder: FolderKind::Main, path: Some(main.parse().unwrap()), create: None, also: None, finish: None };
     run_cmd(&mut desk, &mut window, set).unwrap();
@@ -2551,7 +2567,25 @@ fn setup_and_account_discovery_publish_library_roots() {
     });
     rests(&mut desk);
     check(&desk);
-    assert!(desk.model()[Library].folders.get(&()).unwrap().own.iter().any(|it| it.is_of(&harness("codex"), Some(&place("/accounts/selected"))) && it.skills == [place("/accounts/selected/skills")]));
+    assert!(
+        desk.model()[Library].folders.get(&()).unwrap().own.iter().any(|it| it.is_of(&harness("codex"), Some(&place("/accounts/selected"))) && it.skills.contains(&place("/accounts/selected/skills")))
+    );
+    let (given, _) = run_give_plan(&desk, &req_for("pi", None, None)).unwrap();
+    assert!(!given.skills.iter().any(|it| it.name == "shared"), "Pi's shared native skill wins");
+    let mut user = desk.window();
+    let shared = format!("{HOME}/.agents/skills");
+    let alias = format!("{HOME}/.pi/agent/skills");
+    disk.link(&alias, &shared);
+    disk.put(format!("{HOME}/.claude/skills/mine/SKILL.md"), a_skill("mine", ""));
+    let inventory = skills_of(&mut desk, &mut user);
+    assert!(inventory.native.iter().any(|it| it.name == line("shared") && !it.can_archive));
+    assert!(inventory.native.iter().any(|it| it.name == line("mine") && it.can_archive));
+    for root in [alias, shared.clone()] {
+        let native = Some(deckhand_protocol::text::FileArg::new(format!("{root}/shared")).unwrap());
+        let cmd = deckhand_protocol::command::library::SkillRemove { skill: skill_id("shared"), native, links_too: Some(true), version: None };
+        assert_eq!(run_cmd(&mut desk, &mut user, cmd).unwrap_err().code(), ErrorCode::WrongKind);
+    }
+    assert!(disk.get(format!("{shared}/shared/SKILL.md")).is_some());
 }
 
 #[test]
@@ -2615,7 +2649,7 @@ fn only_one_fresh_launch_for_the_owner_can_claim_a_delivery() {
     };
     let old = desk.tries(|cx| submit(cx, owner.clone())).unwrap();
     let before = desk.there.0.borrow().holder.unread();
-    for case in ["old", "wrong owner", "two", "unclaimed", "preflight"] {
+    for case in ["old", "wrong owner", "two", "unclaimed", "late stale", "preflight"] {
         let staged = run_stage(&mut desk, &plan, Wall::at(0)).unwrap();
         let verified = run_verify(&desk, &req, &staged, &plan).unwrap();
         let result = desk.tries(|cx| {
@@ -2631,6 +2665,10 @@ fn only_one_fresh_launch_for_the_owner_can_claim_a_delivery() {
                         submit(cx, owner.clone())?;
                         None
                     }
+                    "late stale" => {
+                        submit(cx, owner.clone())?;
+                        return Err(Refusal::new(ErrorCode::Stale, "The native channel changed."));
+                    }
                     "preflight" => None,
                     _ => unreachable!(),
                 };
@@ -2640,7 +2678,8 @@ fn only_one_fresh_launch_for_the_owner_can_claim_a_delivery() {
         assert_eq!(result.is_ok(), case == "preflight", "{case}");
         assert!(desk.model()[Library].live_mounts.is_empty());
         assert_eq!(desk.there.0.borrow().holder.unread(), before);
-        if result.is_err() {
+        if let Err(why) = result {
+            assert_eq!(why.code(), ErrorCode::Internal, "never retry {case} in the launch unit");
             desk.does(|cx| release_stage(cx, staged.reservation_id()));
         }
         assert!(desk.model()[Library].pending_mounts.is_empty());
@@ -2662,4 +2701,123 @@ fn only_one_fresh_launch_for_the_owner_can_claim_a_delivery() {
     assert_eq!(mount.agent, None);
     let digest = mount.delivery_digest;
     assert!(desk.tries(|cx| note_loaded(cx, agent, child, digest)).is_err());
+}
+
+#[test]
+fn discovery_distinguishes_native_defaults_named_profiles_and_protected_profiles() {
+    use deckhand_protocol::command::{
+        desk::{FolderKind, FolderSet},
+        library::{InstructionWarning, LibraryInstructions},
+    };
+    let mut desk = Desk::with_adapters();
+    let mut user = desk.window();
+    let disk = files(&desk);
+    disk.folder(main_folder("instructions"));
+    disk.put(format!("{HOME}/.claude/CLAUDE.md"), "default");
+    disk.put(format!("{HOME}/.claude/commands/personal.md"), "personal");
+    disk.put(format!("{HOME}/.claude-work/commands/office.md"), "work");
+    disk.put(format!("{HOME}/.claude-work/CLAUDE.md"), "named");
+    disk.folder(format!("{HOME}/.claude-work/.credentials.json"));
+    let main = format!("{HOME}/Deckhand");
+    let set = FolderSet { folder: FolderKind::Main, path: Some(main.parse().unwrap()), create: None, also: None, finish: None };
+    run_cmd(&mut desk, &mut user, set).unwrap();
+    desk.does(|cx| {
+        launch::users_environment(cx, [("PATH".into(), "/bin".into())].into());
+        crate::harness::looks_anew(cx);
+    });
+    rests(&mut desk);
+    let mut agy = req_for("antigravity", None, None);
+    agy.account = data_dir(&desk).inside("antigravity/profiles/default");
+    agy.shared_profile = true;
+    run_give_plan(&desk, &agy).unwrap();
+    let instructions = run_cmd(&mut desk, &mut user, LibraryInstructions {}).unwrap();
+    assert_eq!(instructions.native.iter().filter(|it| it.harness == harness("claude")).count(), 2);
+    assert!(instructions.files.iter().any(|row| row.target == InstructionTarget::Harness(ForOneHarness { harness: harness("claude") }) && row.warnings.contains(&InstructionWarning::SaidTwice)));
+    let tools = run_cmd(&mut desk, &mut user, LibraryTools { place: None, harness: Some(harness("claude")), model: None, kind: None, trace: None, compare: None }).unwrap();
+    assert!(tools.tools.iter().any(|it| it.tool == line("prompt:claude:personal")));
+    assert!(!tools.tools.iter().any(|it| it.tool == line("prompt:claude:office")));
+}
+
+#[test]
+fn unknown_writer_or_unreadable_mount_suspends_gc_until_proven_gone() {
+    for unknown in [true, false] {
+        let (mut desk, [site, ..]) = a_full_desk();
+        let disk = files(&desk);
+        disk.put(skill_file("common"), a_skill("common", ""));
+        let (child, delivery) = run_full_launch(&mut desk, AgentId::here(1), &req_for("pi", Some(site), Some(SITE)), Wall::at(0)).unwrap();
+        let path = delivery.stage_dir.inside("skills/common/SKILL.md").unwrap();
+        let row = ("library_mounts".into(), child.get().to_string());
+        {
+            let store = &mut desk.there.0.borrow_mut().store;
+            if unknown {
+                store.remove(&row);
+                store.insert(("starts".into(), child.get().to_string()), r#"{"newer":true}"#.into());
+            } else {
+                store.insert(row.clone(), r#"{"newer":true}"#.into());
+            }
+        }
+        desk.restart(testing::Ends::Killed);
+        desk.does(|cx| reads_from(cx, all_five_folders()));
+        let (_, gc) = run_give_plan(&desk, &req_for("pi", None, None)).unwrap();
+        run_stage(&mut desk, &gc, Wall::at(10 * 86_400_000)).unwrap();
+        assert!(disk.get(path.path()).is_some(), "unknown writer: {unknown}");
+        desk.attaches();
+        desk.holder(|holder| vec![holder.ends(child, Some(0))]);
+        assert_eq!(launch::may_run(desk.model(), child), launch::MayRun::No);
+        assert!(!desk.there.0.borrow().store.contains_key(&row));
+        run_stage(&mut desk, &gc, Wall::at(20 * 86_400_000)).unwrap();
+        assert!(disk.get(path.path()).is_none());
+        // The holder's evidence about an unreadable start is live only. A missing start is definitely gone.
+        let orphan = ("library_mounts".into(), "42".to_string());
+        desk.there.0.borrow_mut().store.insert(orphan.clone(), r#"{"newer":true}"#.into());
+        desk.restart(testing::Ends::Killed);
+        assert_eq!(launch::may_run(desk.model(), ChildKey::new(42).unwrap()), launch::MayRun::No);
+        assert!(!desk.there.0.borrow().store.contains_key(&orphan));
+    }
+}
+
+#[test]
+fn reserved_verification_is_visible_and_can_be_ended_without_waiting_for_io() {
+    use crate::engine::{Step, Unasked, on};
+    use deckhand_protocol::command::desk::Done;
+    #[derive(Debug, Clone, PartialEq)]
+    struct Finish(u64);
+    impl Unasked for Finish {}
+    impl Step for Finish {
+        type Came = VerifiedDelivery;
+        type Reply = Done;
+        fn go_on(self, _: &mut Cx<'_>, came: Result<VerifiedDelivery, Refusal>) -> crate::engine::Outcome<Done> {
+            came?;
+            panic!("a closed tab must not receive its verification")
+        }
+    }
+    let (mut desk, [site, ..]) = a_full_desk();
+    let req = req_for("pi", Some(site), Some(SITE));
+    let (_, plan) = run_give_plan(&desk, &req).unwrap();
+    let staged = run_stage(&mut desk, &plan, Wall::at(0)).unwrap();
+    let verify = verify_for_handoff(desk.model(), &req, &staged, &plan).unwrap();
+    desk.tries(|cx| staged.reservation_id().begin(cx, on::work(verify), Finish(7))).unwrap();
+    desk.does(|cx| {
+        let mine = |it: &Reserved<Finish>| it.step().0 == 7;
+        assert!(cx.waiting().any(mine));
+        assert!(cx.is_at_work(mine));
+        cx.end_with(&Refusal::new(ErrorCode::Cancelled, "Tab closed."), mine);
+    });
+    assert!(desk.model()[Library].pending_mounts.is_empty());
+    desk.works("VerifyDelivery");
+}
+
+#[test]
+fn unavailable_mcp_facts_are_required_only_for_managed_isolation() {
+    let (mut desk, [site, ..]) = a_full_desk();
+    let mut user = desk.window();
+    for (policy, required) in [(Inherited::Off, false), (Inherited::On, true)] {
+        run_cmd(&mut desk, &mut user, LibraryToolPolicy { place: Where::Default(Yes), managed_only: policy }).unwrap();
+        for name in ["claude", "codex", "copilot"] {
+            let mut req = req_for(name, Some(site), Some(SITE));
+            req.mcp_problem = Some(ErrorCode::Unsupported);
+            let result = run_give_plan(&desk, &req);
+            assert_eq!(result.err().map(|why| why.code()), required.then_some(ErrorCode::Unsupported), "{name}");
+        }
+    }
 }

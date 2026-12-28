@@ -213,6 +213,8 @@ pub struct GiveRequest {
     pub user_args: Vec<String>,
     /// Detected Codex CLI version for agent `-c` gating (`>= 0.163.0`).
     pub codex_version: Option<Release>,
+    /// A required isolation fact could not be obtained. Only managed-only launches need it.
+    pub mcp_problem: Option<ErrorCode>,
     /// Whether enterprise managed-mcp.json exists (suppresses Claude `--strict-mcp-config`).
     pub claude_has_managed_mcp: bool,
     /// User Codex MCP server ids from `<codex_home>/config.toml` (excluding `"deckhand"`).
@@ -475,8 +477,15 @@ impl StageReservationId {
         Ok(())
     }
 }
+/// The step visible to `Cx::waiting`, `is_at_work`, `is_queued` and `end_with` after a reservation's
+/// `begin` or `wait`. Match `Reserved<S>` and inspect `step()` to cancel just the intended start.
 #[derive(Debug, Clone, PartialEq)]
-struct Reserved<S>(StageReservationId, S);
+pub struct Reserved<S>(StageReservationId, S);
+impl<S> Reserved<S> {
+    pub fn step(&self) -> &S {
+        &self.1
+    }
+}
 impl<S: Step> Step for Reserved<S> {
     type Came = S::Came;
     type Reply = S::Reply;
@@ -699,7 +708,7 @@ pub fn gather_for_launch(model: &Model, req: &GiveRequest) -> Result<GatherGive,
         if !own.is_of(&harness, req.account.as_ref()) {
             continue;
         }
-        own_skill_dirs.extend(own.skills.iter().cloned());
+        own_skill_dirs.extend(own.discovered_skills().cloned());
         if let Some(dir) = own.folder().or_else(|| own.skills.first().and_then(Place::folder)) {
             match harness.as_str() {
                 "pi" => {
@@ -1318,6 +1327,11 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
     let tool_place = scope.tool_place();
     let who = build_for(&harness, scope.place.clone(), req.model.as_ref());
     let managed_only = gathered.catalog.policy(&tool_place, Some(&harness));
+    if managed_only.on
+        && let Some(code) = req.mcp_problem
+    {
+        return Err(Refusal::new(code, "Cannot isolate the MCP servers of this account for a managed-only launch."));
+    }
     let removed_skills: BTreeSet<&Place> = ledger::removed_folders(model, LedgerKind::Skill).collect();
 
     let mut rows_map: BTreeMap<Line, ToolRow> = BTreeMap::new();
@@ -2080,7 +2094,10 @@ pub(super) fn stage_for_launch_with_grace(cx: &mut Cx<'_>, plan: &ExportPlan, no
             queued: false,
         },
     );
-    let mut keep_dirs: BTreeSet<String> = cx.model[Library].live_mounts.iter().filter(|(_, m)| m.harness == plan.harness).map(|(_, m)| m.stage_name.clone()).collect();
+    let mounts = &cx.model[Library].live_mounts;
+    // After a restore the holder may know a child whose start and pin this store never saw.
+    let can_collect = !mounts.has_unread() && !launch::agents(cx.model).iter().any(|(child, agent, _)| agent.is_none() && mounts.get(child).is_none());
+    let mut keep_dirs: BTreeSet<String> = mounts.iter().filter(|(_, m)| m.harness == plan.harness).map(|(_, m)| m.stage_name.clone()).collect();
     for (_, p) in cx.model[Library].pending_mounts.iter() {
         if p.harness == plan.harness {
             keep_dirs.insert(p.stage_name.clone());
@@ -2097,7 +2114,7 @@ pub(super) fn stage_for_launch_with_grace(cx: &mut Cx<'_>, plan: &ExportPlan, no
         given_digest: plan.given_digest,
         input_revision: plan.input_revision,
         files: plan.files.clone(),
-        keep_dirs: (!cx.model[Library].live_mounts.has_unread()).then_some(keep_dirs),
+        keep_dirs: can_collect.then_some(keep_dirs),
         now,
         grace_secs,
         tmp_grace_secs: TMP_GRACE_SECS,
@@ -2660,7 +2677,7 @@ pub fn pin_delivery<T>(
         launch::Speaker::Script => return Err(Refusal::new(ErrorCode::Unsupported, "Only a job may receive a library without an agent.")),
     };
     if cx.model[Library].live_mounts.find(&child).is_some() {
-        return Err(Refusal::new(ErrorCode::Stale, "This child already has a library delivery."));
+        return Err(Refusal::new(ErrorCode::Internal, "This child already has a library delivery."));
     }
     let given = delivery.given;
     let now = cx.now().wall;
@@ -2726,6 +2743,7 @@ pub fn forget_session(cx: &mut Cx<'_>, agent: AgentId) {
 /// Only `launch` knows when the last possible writer of this child is gone.
 pub(super) fn gone(cx: &mut Cx<'_>, child: ChildKey) {
     assert_eq!(launch::may_run(cx.model, child), launch::MayRun::No);
+    cx.model[Library].live_mounts.let_go_of(|key| key == Some(&child));
     if let Some(mount) = cx.model[Library].live_mounts.remove(&child)
         && let Some(agent) = mount.agent
         && cx.model[Library].loaded_reports.get(&agent).is_some_and(|report| report.child == child)

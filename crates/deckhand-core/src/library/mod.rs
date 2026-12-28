@@ -57,8 +57,8 @@ use crate::{
 };
 pub use give::{
     ExportFile, ExportPlan, GatherGive, GatheredGive, GiveRequest, GiveScope, Given, GivenInstructions, GivenProfile, GivenPrompt, GivenSkill, HARNESS_DIFFERENCES, HarnessDiffRow, LaunchDelivery,
-    LiveMount, LoadedReport, Omission, PendingMount, ProfileOrigin, StageGive, StageReservationId, StagedGive, TMP_GRACE_SECS, UNTRACKED_GRACE_SECS, VerifiedDelivery, VerifyDelivery, export_given,
-    forget_session, gather_for_launch, note_loaded, pin_delivery, preview_profile_export, release_stage, resolve_given, stage_for_launch, verify_for_handoff,
+    LiveMount, LoadedReport, Omission, PendingMount, ProfileOrigin, Reserved, StageGive, StageReservationId, StagedGive, TMP_GRACE_SECS, UNTRACKED_GRACE_SECS, VerifiedDelivery, VerifyDelivery,
+    export_given, forget_session, gather_for_launch, note_loaded, pin_delivery, preview_profile_export, release_stage, resolve_given, stage_for_launch, verify_for_handoff,
 };
 pub use list::{Searchable, for_search, library};
 use profile::{ROLES, role};
@@ -111,14 +111,20 @@ pub struct Folders {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Own {
     pub harness: HarnessId,
-    /// `None`: the harness's own, and the only one that some have.
+    /// `None` for a harness without accounts. Keep the folder even for its default account.
     pub account: Option<Account>,
+    pub is_default: bool,
+    /// Discovery only: adoption and removal must never gain a writable root from this.
+    pub shared_skills: Option<Place>,
     pub skills: Vec<Place>,
     pub profiles: Vec<Place>,
     /// Deckhand may move what is in there. (Not where the harness wouldn't find it any more, or that others own.)
     pub can_change: bool,
 }
 impl Own {
+    fn discovered_skills(&self) -> impl Iterator<Item = &Place> {
+        self.skills.iter().chain(&self.shared_skills)
+    }
     fn folder(&self) -> Option<Place> {
         self.account.as_ref().map(|account| account.folder.clone())
     }
@@ -142,7 +148,8 @@ pub enum News {
 }
 impl Domain for Library {
     fn start(cx: &mut Cx<'_>) {
-        let gone: Vec<_> = cx.model[Library].live_mounts.iter().filter_map(|(child, _)| (launch::may_run(cx.model, *child) == launch::MayRun::No).then_some(*child)).collect();
+        let mounts = &cx.model[Library].live_mounts;
+        let gone: Vec<_> = mounts.iter().map(|(child, _)| *child).chain(mounts.unread()).filter(|child| launch::may_run(cx.model, *child) == launch::MayRun::No).collect();
         for child in gone {
             give::gone(cx, child);
         }
@@ -160,7 +167,7 @@ impl Domain for Library {
             let mut places = Vec::new();
             if let Some(folders) = cx.model[Library].folders.get(&()) {
                 places.extend(folders.skills.clone());
-                places.extend(folders.own.iter().flat_map(|own| own.skills.iter().cloned()));
+                places.extend(folders.own.iter().flat_map(|own| own.discovered_skills().cloned()));
             }
             if !places.is_empty() {
                 scan::changed(cx, &places);
@@ -208,16 +215,24 @@ impl Domain for Library {
 // ---- what others tell
 
 /// Setup owns Main and publishes Chats to workspace. Each native library belongs to the account folder, not its label.
-pub(crate) fn publish_roots(cx: &mut Cx<'_>, main: Option<&Place>, homes: Vec<(HarnessId, Option<Account>, Place)>) {
+pub(crate) fn publish_roots(cx: &mut Cx<'_>, main: Option<&Place>, homes: Vec<(HarnessId, Option<Account>, Place, bool)>) {
     let mut own = Vec::new();
-    for (harness, account, home) in homes {
+    let private_profiles = cx.model.engine.data().inside("antigravity/profiles");
+    let shared = cx.model.engine.home().and_then(|home| home.inside(".agents/skills"));
+    for (harness, account, home, is_default) in homes {
+        // These profiles contain private account state, not user-editable library roots.
+        if private_profiles.as_ref().is_some_and(|dir| dir.way_to(&home).is_some()) {
+            continue;
+        }
         let (skills, profiles) = match harness.as_str() {
             "antigravity" => ("antigravity/skills", "antigravity/agents"),
             "claude" | "codex" | "copilot" | "pi" => ("skills", "agents"),
             _ => continue,
         };
         let can_change = harness.as_str() != "copilot";
-        own.push(Own { harness, account, skills: home.inside(skills).into_iter().collect(), profiles: home.inside(profiles).into_iter().collect(), can_change });
+        let shared_skills = shared.clone().filter(|_| matches!(harness.as_str(), "pi" | "codex"));
+        let skills = home.inside(skills).filter(|at| Some(at) != shared.as_ref()).into_iter().collect();
+        own.push(Own { harness, account, is_default, shared_skills, skills, profiles: home.inside(profiles).into_iter().collect(), can_change });
     }
     reads_from(cx, Folders { skills: main.and_then(|at| at.inside("skills")), instructions: main.and_then(|at| at.inside("instructions")), own });
 }

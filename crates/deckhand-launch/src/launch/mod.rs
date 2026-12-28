@@ -215,8 +215,11 @@ fn users(cx: &Cx<'_>) -> Result<Arc<UsersOwn>, Refusal> {
 /// A preflight must submit nothing. Propagate refusals so the engine rolls back any new launches.
 pub fn submission<T>(cx: &mut Cx<'_>, owner: &Owner, submit: impl FnOnce(&mut Cx<'_>) -> Result<(Option<ChildKey>, T), Refusal>) -> Result<(Option<(ChildKey, Speaker)>, T), Refusal> {
     let before = cx.model[Launches].submitted.get(&()).copied();
-    let (claimed, result) = submit(cx)?;
+    let submitted = submit(cx);
     let after = cx.model[Launches].submitted.get(&()).copied();
+    // A retry in this unit would commit the first spawn as well. Only preflight can be stale.
+    let (claimed, result) =
+        submitted.map_err(|why| if before != after && why.code() == ErrorCode::Stale { Refusal::new(ErrorCode::Internal, "The launch changed after its child was submitted.") } else { why })?;
     if claimed.is_none() && before == after {
         return Ok((None, result));
     }
@@ -228,7 +231,7 @@ pub fn submission<T>(cx: &mut Cx<'_>, owner: &Owner, submit: impl FnOnce(&mut Cx
     {
         return Ok((Some((child, *speaker)), result));
     }
-    Err(Refusal::new(ErrorCode::Stale, "The handoff did not name exactly its own new start."))
+    Err(Refusal::new(ErrorCode::Internal, "The handoff did not name exactly its own new start."))
 }
 
 /// Has a program started. Write its key down in the same unit; `News` says what became of it.

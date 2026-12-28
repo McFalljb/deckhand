@@ -327,7 +327,7 @@ pub(crate) const IN_TABS: &[&dyn sessions::InTabs] = &[&comments::InClosing];
 const ADAPTERS: &[&dyn harness::Harness] = &[&crate::agents::Codex, &crate::agents::Antigravity, &crate::agents::Copilot, &crate::pi::PI, &crate::claude::Code];
 const ABOVE_HARNESS: harness::AllAbove = harness::AllAbove::new(ADAPTERS).with_roots(|cx| {
     let main = harness::folder(cx.model, deckhand_protocol::command::desk::FolderKind::Main);
-    crate::library::publish_roots(cx, main.as_ref(), harness::account_homes(cx.model));
+    crate::library::publish_roots(cx, main.as_ref(), harness::account_roots(cx.model));
 });
 #[cfg(test)]
 const TEST_ADAPTERS: &[&dyn harness::Harness] = &[&harness::scripted::NAMES, &harness::scripted::SILENT];

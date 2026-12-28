@@ -20,12 +20,14 @@ use deckhand_protocol::{
     text::{HarnessId, Line, Sha256},
     which::{OrAll, Place as Where, TemplatePlace, ToolPlace, Yes},
 };
+pub(in crate::library) use prompts::BUNDLED as BUNDLED_PROMPTS;
 use prompts::{Execution, Prompt, Prompts};
+pub(in crate::library) use resolve::{ToolDef, resolve_tool, selection_digest};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use templates::Templates;
 
-const DEFAULT: ToolPlace = ToolPlace::Default(Yes);
+pub(in crate::library) const DEFAULT: ToolPlace = ToolPlace::Default(Yes);
 fn project(at: &ToolPlace) -> Option<ProjectId> {
     if let ToolPlace::Project(p) = at { Some(*p) } else { None }
 }
@@ -56,20 +58,20 @@ fn valid_id(id: &Line) -> bool {
     let s = id.as_str();
     (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:/@".contains(&b)) && deckhand_files::secrets::found(s).is_empty()
 }
-fn supported(h: &HarnessId) -> Result<HarnessId, Refusal> {
+pub(in crate::library) fn supported(h: &HarnessId) -> Result<HarnessId, Refusal> {
     head::harness(h.as_str()).filter(|h| matches!(h.as_str(), "pi" | "claude" | "codex" | "antigravity" | "copilot")).ok_or_else(|| bad("Unknown harness."))
 }
 
 /// A local choice and the template choice underneath it are independent. Inherit uncovers the latter.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Catalog {
-    choices: Vec<PlacedChoice>,
-    assigned: Vec<PlacedChoice>,
-    managed_only: bool,
-    policies: Vec<(ProjectId, Inherited)>,
+pub(in crate::library) struct Catalog {
+    pub(in crate::library) choices: Vec<PlacedChoice>,
+    pub(in crate::library) assigned: Vec<PlacedChoice>,
+    pub(in crate::library) managed_only: bool,
+    pub(in crate::library) policies: Vec<(ProjectId, Inherited)>,
 }
-fn choice(all: &[PlacedChoice], place: &ToolPlace, tool: &Line) -> Inherited {
+pub(in crate::library) fn choice(all: &[PlacedChoice], place: &ToolPlace, tool: &Line) -> Inherited {
     all.iter().find(|c| c.place == *place && c.tool == *tool).map_or(Inherited::Inherit, |c| c.set)
 }
 fn put(all: &mut Vec<PlacedChoice>, new: PlacedChoice) {
@@ -79,12 +81,12 @@ fn put(all: &mut Vec<PlacedChoice>, new: PlacedChoice) {
     }
 }
 impl Catalog {
-    fn policy(&self, place: &ToolPlace, h: Option<&HarnessId>) -> ManagedOnly {
+    pub(in crate::library) fn policy(&self, place: &ToolPlace, h: Option<&HarnessId>) -> ManagedOnly {
         let here = self.policies.iter().find(|(p, _)| Some(*p) == project(place)).map_or(Inherited::Inherit, |(_, set)| *set);
         let on = if here == Inherited::Inherit || h.is_some_and(|h| h.as_str() == "antigravity") { self.managed_only } else { here == Inherited::On };
         ManagedOnly { everywhere: self.managed_only, here, on }
     }
-    fn check(&self) -> Result<(), Refusal> {
+    pub(in crate::library) fn check(&self) -> Result<(), Refusal> {
         for choices in [&self.choices, &self.assigned] {
             let mut seen = std::collections::BTreeSet::new();
             if choices.len() > 8192 || choices.iter().any(|c| c.set == Inherited::Inherit || !valid_id(&c.tool) || !seen.insert((project(&c.place), c.place == DEFAULT, &c.tool))) {
@@ -105,9 +107,12 @@ struct Setup {
     prompts: Vec<Prompt>,
     execution: Option<Place>,
 }
-fn paths(cx: &Cx<'_>) -> Result<[Place; 2], Refusal> {
-    let data = cx.model.engine.data();
+pub(in crate::library) fn catalog_paths(model: &crate::model::Model) -> Result<[Place; 2], Refusal> {
+    let data = model.engine.data();
     Ok([inside(data, "v2/tool-catalog.json")?, inside(data, "v2/setup-templates.json")?])
+}
+fn paths(cx: &Cx<'_>) -> Result<[Place; 2], Refusal> {
+    catalog_paths(cx.model)
 }
 fn encode(value: &impl Serialize) -> Result<String, Refusal> {
     serde_json::to_string(value).ok().filter(|s| s.len() <= 1024 * 1024).ok_or_else(|| Refusal::new(ErrorCode::TooLarge, "This setup is too large."))

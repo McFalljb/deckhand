@@ -4,6 +4,7 @@
 
 mod adopt;
 mod delivery;
+mod give;
 mod heads;
 mod lists;
 mod profiles;

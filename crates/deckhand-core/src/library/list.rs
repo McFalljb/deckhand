@@ -5,6 +5,7 @@
 //! number: how many more projects a skill is for.
 
 mod catalog;
+pub(super) use catalog::{BUNDLED_PROMPTS, Catalog, DEFAULT as DEFAULT_PLACE, ToolDef, catalog_paths, resolve_tool, selection_digest, supported as supported_harness};
 
 use std::{collections::BTreeMap, sync::Arc};
 

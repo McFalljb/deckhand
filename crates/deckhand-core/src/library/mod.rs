@@ -15,6 +15,7 @@
 //! | `profile` | the starting points and changes to the user's and projects' profiles |
 //! | `list` | what somebody is told: first what is theirs at all, then all else |
 //! | `skill` | a skill's life (`write`), trust in companion files (`trust`), and per-chat use counts (`uses`) |
+//! | `give` | per-session delivery: one `Given` per launch, five pure exporters, verified staging and agent-reported `Loaded` |
 //!
 //! **What others use** is in this file.
 //! - **Whoever keeps the main folder and the accounts** says where all of it is: [`reads_from`], again whenever that changes.
@@ -25,6 +26,7 @@
 
 mod adopt;
 mod document;
+mod give;
 #[cfg_attr(not(test), expect(dead_code, reason = "whoever changes a profile (C4) writes with it"))]
 mod head;
 mod instructions;
@@ -39,18 +41,24 @@ mod skill;
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
+    activity::ActivityState,
     command::library::ProfileFields,
     error::{ErrorCode, Refusal},
-    id::{AdoptionId, ChangeId, ProjectId, SkillId},
+    id::{AdoptionId, AgentId, ChangeId, ProjectId, SkillId},
     text::{HarnessId, Line, Wall},
 };
 
 use crate::{
-    activity::Account,
+    activity::{self, Account},
     engine::{Cx, Now, UnitNo},
     ledger,
     model::{self, Domain, Model, place::Place, rows::state},
     workspace,
+};
+pub use give::{
+    ExportFile, ExportPlan, GatherGive, GatheredGive, GiveRequest, GiveScope, Given, GivenInstructions, GivenProfile, GivenPrompt, GivenSkill, HARNESS_DIFFERENCES, HarnessDiffRow, LaunchDelivery,
+    LiveMount, LoadedReport, Omission, PendingMount, ProfileOrigin, StageGive, StageReservationId, StagedGive, TMP_GRACE_SECS, UNTRACKED_GRACE_SECS, VerifiedDelivery, VerifyDelivery, export_given,
+    forget_session, gather_for_launch, note_loaded, pin_delivery, preview_profile_export, release_stage, resolve_given, stage_for_launch, verify_for_handoff,
 };
 pub use list::{Searchable, for_search, library};
 use profile::{ROLES, role};
@@ -78,6 +86,16 @@ state! {
         skill_uses: Kept<SkillId, skill::Uses> = "skill_uses",
         /// Bounded `(chat, skill)` deduplication rows so each skill counts at most once per chat.
         skill_seen_chats: Kept<(String, SkillId), Wall> = "skill_seen_chats",
+        /// Monotonic revision bumped on library folder, ledger, and workspace changes to invalidate stale launch snapshots.
+        give_revision: Live<(), u64>,
+        /// Monotonic reservation sequence binding each staged launch reservation to a single `VerifiedDelivery` handoff.
+        give_reservation_seq: Live<(), u64>,
+        /// In-flight staged directories reserved between `stage_for_launch` and `pin_delivery`/`release_stage`.
+        pending_mounts: Live<give::StageReservationId, give::PendingMount>,
+        /// Active staged mounts pinned by live sessions so GC never removes an in-use folder.
+        live_mounts: Live<AgentId, give::LiveMount>,
+        /// Verified agent reports matching a live mount's exact digest (`ToolState::Loaded`).
+        loaded_reports: Live<AgentId, give::LoadedReport>,
     }
 }
 /// Where the library is.
@@ -128,9 +146,11 @@ impl Domain for Library {
             adopt::hear(cx, event);
         }
         if let Some(crate::ledger::News::Changed(id)) = news.of() {
+            give::bump_revision(cx);
             scan::profiles_changed(cx, *id);
         }
         if let Some(ledger::News::Undone { .. }) = news.of::<ledger::News>() {
+            give::bump_revision(cx);
             let mut places = Vec::new();
             if let Some(folders) = cx.model[Library].folders.get(&()) {
                 places.extend(folders.skills.clone());
@@ -141,8 +161,23 @@ impl Domain for Library {
             }
         }
         match news.of() {
-            Some(workspace::News::OnDisk(folders)) => scan::changed(cx, folders),
-            Some(workspace::News::Stands { .. }) => scan::stand_otherwise(cx),
+            Some(workspace::News::OnDisk(folders)) => {
+                give::bump_revision(cx);
+                scan::changed(cx, folders);
+            }
+            Some(workspace::News::Stands { .. }) => {
+                give::bump_revision(cx);
+                scan::stand_otherwise(cx);
+            }
+            Some(workspace::News::Added(_) | workspace::News::Moved { .. } | workspace::News::Gone(_)) => {
+                give::bump_revision(cx);
+            }
+            _ => {}
+        }
+        match news.of::<activity::News>() {
+            Some(activity::News::Gone(agent)) | Some(activity::News::Changed { agent, to: ActivityState::Exited(_), .. }) => {
+                give::forget_session(cx, *agent);
+            }
             _ => {}
         }
     }
@@ -157,6 +192,7 @@ impl Domain for Library {
         skill::check(model);
         instructions::check(model);
         adopt::check(model);
+        give::check(model);
     }
 }
 
@@ -164,10 +200,12 @@ impl Domain for Library {
 
 /// Where all of it is, in place of what was said before. What was read elsewhere is forgotten, and what is still being read there counts no more.
 pub fn reads_from(cx: &mut Cx<'_>, folders: Folders) {
+    give::bump_revision(cx);
     scan::reads_from(cx, folders);
 }
 /// Something changed right in these folders: whoever did it here says so.
 pub fn changed(cx: &mut Cx<'_>, folders: &[Place]) {
+    give::bump_revision(cx);
     scan::changed(cx, folders);
 }
 

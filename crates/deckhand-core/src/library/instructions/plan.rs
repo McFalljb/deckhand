@@ -25,6 +25,36 @@ pub(super) fn deliver(texts: &[&str]) -> (String, bool) {
     }
     (parts.join("\n"), cut)
 }
+/// Pure instruction layer resolution shared by `LibraryInstructionPlan` and C7 session delivery (`give`).
+pub(in crate::library) struct SessionInstructions {
+    pub text: String,
+    pub digest: Sha256,
+    pub cut: bool,
+}
+/// Resolve ordered instruction layers using the single redaction, deduplication and 16 KiB fair-share budget.
+pub(in crate::library) fn resolve_layers(h: &HarnessId, mode: InstructionMode, layers: &[(LayerKind, Place)], docs: &Documents) -> SessionInstructions {
+    let mut texts = vec![];
+    let mut seen = vec![];
+    for (kind, at) in layers {
+        let doc = &docs[at];
+        let native = is_native(*kind, h);
+        if doc.text.trim().is_empty()
+            || (*kind == LayerKind::Shared && mode == InstructionMode::Replace)
+            || (*kind == LayerKind::Harness && mode == InstructionMode::Inherit)
+            || seen.contains(&doc.hash)
+        {
+            // Excluded (empty, replaced, inherited, or duplicate of an earlier layer).
+        } else {
+            seen.push(doc.hash);
+            if !native {
+                texts.push(doc.text.as_str());
+            }
+        }
+    }
+    let (text, cut) = deliver(&texts);
+    let digest = Image::of_text(text.as_bytes()).hash();
+    SessionInstructions { text, digest, cut }
+}
 const PREVIEWS: usize = 128;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Preview {

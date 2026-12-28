@@ -35,7 +35,7 @@ use deckhand_protocol::{
     text::{Line, Sha256},
     which::OrAll,
 };
-pub(super) use text::{ROLES, fields, role, templates};
+pub(super) use text::{ROLES, Role, fields, role, templates};
 
 fn bad(why: &str) -> Refusal {
     Refusal::new(ErrorCode::BadArguments, why)

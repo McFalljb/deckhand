@@ -109,8 +109,10 @@ fn divider() -> ResizeHandleRenderer {
 }
 
 impl RenderOnce for ListDetailShell {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (p, s) = (cx.kit().palette(), cx.kit().spacing());
+        // A narrow dialog needs room for the detail's controls. Keep the user's drag range.
+        let width = self.width.min((window.viewport_size().width * 0.35).max(self.width_range.start));
         let header = (!self.title.is_empty() || self.count.is_some() || !self.actions.is_empty()).then(|| {
             let mut header = SectionHeader::new(self.title);
             if let Some(count) = self.count {
@@ -144,6 +146,6 @@ impl RenderOnce for ListDetailShell {
         div()
             .size_full()
             .text_color(p.text.primary.hsla())
-            .child(h_resizable(self.id).with_handle_appearance(divider()).child(resizable_panel().size(self.width).size_range(self.width_range).child(list)).child(resizable_panel().child(detail)))
+            .child(h_resizable(self.id).with_handle_appearance(divider()).child(resizable_panel().size(width).size_range(self.width_range).child(list)).child(resizable_panel().child(detail)))
     }
 }

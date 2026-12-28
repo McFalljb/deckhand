@@ -768,10 +768,6 @@ mod tests {
         let mut registry = ThemeRegistry::builtin();
         let source = BUILTIN[1];
         let last_good = registry.get("deckhand").unwrap().clone();
-        let translucent = source.replace(r##""subtle": "#232c37""##, r##""subtle": "#26303c80""##);
-        assert_ne!(translucent, source);
-        assert_eq!(registry.load(&translucent).unwrap_err().to_string(), "dark: bg.subtle must be opaque, not #26303c80");
-        assert!(Arc::ptr_eq(registry.get("deckhand").unwrap(), &last_good));
 
         // Every ground, in both appearances.
         let grounds = ["bg.base", "bg.panel", "bg.elevated", "bg.subtle", "bg.input", "accent.primary", "accent.hover", "accent.active"];
@@ -782,10 +778,10 @@ mod tests {
                 let (section, name) = token.split_once('.').unwrap();
                 theme[appearance.name()][section][name] = "#26303c80".into();
                 let error = registry.load(&theme.to_string()).unwrap_err().to_string();
-                assert!(error.contains(token) && error.contains(appearance.name()), "{error}");
+                assert_eq!(error, format!("{}: {token} must be opaque, not #26303c80", appearance.name()));
+                assert!(Arc::ptr_eq(registry.get("deckhand").unwrap(), &last_good));
             }
         }
-        assert!(Arc::ptr_eq(registry.get("deckhand").unwrap(), &last_good));
         assert_eq!(registry.themes().len(), 4);
     }
 

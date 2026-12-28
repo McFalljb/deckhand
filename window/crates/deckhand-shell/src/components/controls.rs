@@ -249,8 +249,8 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                         .when_some(said.text("label"), |this, label| this.aria_label(label))
                         .map(|this| match (disabled, selected) {
                             (true, _) => this.opacity(0.5),
-                            (_, true) => this.bg(bg.selected.hsla()),
-                            _ => this.hover(|style| style.bg(bg.hover.hsla())),
+                            (_, true) => this.relative().bg(bg.selected.hsla()).child(deckhand_kit::selection_mark(cx)),
+                            _ => this.hover(|style| style.bg(bg.hover.hsla())).active(|style| style.bg(bg.active.hsla())),
                         })
                         .when(!disabled, |this| this.cursor_pointer().when_some(click, |this, click| this.on_click(move |event, window, cx| click.invoke(event, window, cx))))
                 })?;

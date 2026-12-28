@@ -224,7 +224,7 @@ impl RenderOnce for SettingsGroup {
                         .when_some(self.description, |this, text| this.child(div().text_color(p.text.muted.hsla()).child(read(text)))),
                 )
             })
-            .child(v_flex().rounded(radius).border_1().border_color(p.border.subtle.hsla()).bg(p.bg.elevated.hsla()).children(rows))
+            .child(v_flex().rounded(radius).border_1().border_color(p.border.subtle.hsla()).bg(p.bg.elevated.hsla()).shadow(vec![p.elevation.low.to_box_shadow()]).children(rows))
     }
 }
 
@@ -271,20 +271,30 @@ impl RenderOnce for SettingRow {
             .id(self.id)
             .w_full()
             .min_h(px(46.))
-            .px(px(16.))
-            .py(px(10.))
-            .gap(px(16.))
+            .px(px(s.lg))
+            .py(px(s.sm + s.xxs))
+            .flex_wrap()
+            .gap_x(px(s.lg))
+            .gap_y(px(s.sm))
             .child(
                 v_flex()
                     .flex_1()
+                    // Allow the controls to wrap as a unit before the label becomes a column of letters.
+                    .flex_basis(px(t.md * 10.))
                     .min_w_0()
                     .gap(px(s.xxs))
                     .child(div().font_weight(FontWeight::MEDIUM).text_color(p.text.primary.hsla()).child(read(self.label)))
                     .when_some(self.description, |this, text| this.child(note(text, p.text.muted)))
                     .when_some(self.error, |this, text| this.child(note(text, p.status.danger))),
             )
-            .when_some(self.on_revert, |this, handler| this.child(Button::new("revert").label("Revert").ghost().on_click(move |event, window, cx| handler(event, window, cx))))
-            .child(h_flex().flex_none().justify_end().child(self.control))
+            .child(
+                h_flex()
+                    .max_w_full()
+                    .flex_wrap()
+                    .gap(px(s.sm))
+                    .when_some(self.on_revert, |this, handler| this.child(Button::new("revert").label("Revert").ghost().on_click(move |event, window, cx| handler(event, window, cx))))
+                    .child(self.control),
+            )
     }
 }
 

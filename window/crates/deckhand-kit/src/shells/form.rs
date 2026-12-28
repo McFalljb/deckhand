@@ -53,7 +53,7 @@ pub(crate) fn overlay_layer(overlays: &Entity<Overlays>, id: OverlayId, dock: Do
         .flex()
         .when(!matches!(dock, Dock::At(_)), |this| this.bg(scrim.hsla()))
         .map(|this| match dock {
-            Dock::Center => this.items_center().justify_center().p(px(spacing)),
+            Dock::Center => this.items_center().justify_center().py(px(spacing)).px(if viewport.width < px(640.) { margin } else { px(spacing) }),
             Dock::Right => this.justify_end(),
             Dock::Top => this.justify_center().items_start().pt(px(96.)),
             Dock::At(_) => this,
@@ -122,8 +122,8 @@ pub(crate) fn card(cx: &App) -> Div {
         .text_color(p.text.primary.hsla())
         .text_size(px(cx.kit().typography().md))
         .border_1()
-        .border_color(p.border.subtle.hsla())
-        .shadow(vec![p.elevation.high.to_box_shadow()])
+        .border_color(p.border.default.hsla())
+        .shadow(vec![p.elevation.low.to_box_shadow(), p.elevation.high.to_box_shadow()])
         .overflow_hidden()
 }
 
@@ -321,7 +321,7 @@ impl<P: FormPlacement> RenderOnce for FormLayer<P> {
                 (false, false) => "",
             };
 
-            let header = header_bar(None, cx)
+            let header = header_bar(Some(p.bg.panel), cx)
                 .items_start()
                 .gap(px(s.sm))
                 .px(px(s.lg))
@@ -341,6 +341,7 @@ impl<P: FormPlacement> RenderOnce for FormLayer<P> {
                 .gap(px(s.sm))
                 .px(px(s.lg))
                 .py(px(s.md))
+                .bg(p.bg.panel.hsla())
                 .border_t_1()
                 .border_color(p.border.subtle.hsla())
                 .children(self.footer)

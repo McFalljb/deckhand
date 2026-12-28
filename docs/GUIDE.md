@@ -3137,6 +3137,8 @@ Standard uses graphite and blue, and Warm uses terracotta on brown or cream.
 - **Reduce motion**: no fades, slides, pulsing dots, turning marks, status flashes or copy shines.
   Desk controls also honor macOS Reduce Motion or your browser’s reduced-motion preference.
   A fill marks the selected mode, an underline marks the active tab, and a ring shows keyboard focus.
+  Selected rows in the Bridge and command palette also have a short line along the left edge.
+  When a settings row is narrow, its controls move below the label.
 - **Dim inactive panes** (on by default): with split panes, the panes without the keyboard are
   dimmed slightly. Reduce motion keeps the dim and drops its fade.
 

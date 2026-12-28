@@ -20,22 +20,22 @@ const present = (all) => all.flat(Infinity).filter(Boolean);
  * The bar at the top: what it is about, what is done with that, and the way out.
  * @param {{ id: string, icon: string, title: string, about?: string, count?: number, close: (cx: any) => void }} what `count` is of what is in it
  */
-export const header = ({ id, icon, title, about = "", count = 0, close }, ...actions) =>
-  HeaderBar.new().child(
-    Row.new()
-      .flex_1()
-      .min_w_0()
-      .inset("lg", "md")
-      .spacing("sm")
-      .child(Icon.new(icon).ink("accent"))
-      .child(
-        Stack.new().flex_1().min_w_0().spacing("xxs")
-          .child(Row.new().spacing("sm").child(Text.new(title).size("lg").weight("semibold").min_w_0()).when(count > 0, (row) => row.child(Badge.new(String(count)))))
-          .when(!!about, (stack) => stack.child(Text.new(about).size("sm").ink("muted").wrap())),
-      )
-      .children(present(actions))
+export function header({ id, icon, title, about = "", count = 0, close }, ...actions) {
+  // Actions can wrap, but the close button must stay reachable beside the heading.
+  const heading = Row.new()
+    .flex_1().flex_basis(180).min_w_0().spacing("sm")
+    .child(Icon.new(icon).ink("accent"))
+    .child(
+      Stack.new().flex_1().min_w_0().spacing("xxs")
+        .child(Row.new().spacing("sm").child(Text.new(title).size("lg").weight("semibold").min_w_0()).when(count > 0, (row) => row.child(Badge.new(String(count)))))
+        .when(!!about, (stack) => stack.child(Text.new(about).size("sm").ink("muted").wrap())),
+    );
+  return HeaderBar.new().child(
+    Row.new().flex_1().min_w_0().inset("lg", "md").spacing("sm")
+      .child(Row.new().flex_1().min_w_0().spacing("sm").flex_wrap().child(heading).children(present(actions)))
       .child(IconButton.new(`${id}-close`, "close", "Close (Esc)").on_click((_, cx) => void close(cx))),
   );
+}
 
 /** The strip under it, for a search, for what the list is cut down to, or for what is done less often. */
 export const toolbar = (...children) => Stack.new().flex_none().child(Row.new().inset("lg", "sm").spacing("sm").flex_wrap().children(present(children))).child(Divider.new());
@@ -73,7 +73,7 @@ export const railRow = ({ icon, name, about = "", label = name, selected = false
       Stack.new()
         .flex_1()
         .min_w_0()
-        .child(Text.new(name).weight(selected ? "semibold" : "normal").ink(selected ? "accent" : "primary"))
+        .child(Text.new(name).weight(selected ? "semibold" : "normal").ink(selected ? "accent" : "primary").wrap(!about))
         .children(about ? [Text.new(about).size("xs").ink(alert ? "warning" : "muted")] : []),
     )
     .children(present(marks));

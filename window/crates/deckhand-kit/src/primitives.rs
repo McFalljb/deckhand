@@ -307,6 +307,12 @@ impl IconButton {
     }
 }
 
+/// A shape as well as a tint for the selected row. Absolute so selection never moves text.
+pub fn selection_mark(cx: &App) -> Div {
+    let (p, s) = (cx.kit().palette(), cx.kit().spacing());
+    div().absolute().left_0().top(px(s.xs)).bottom(px(s.xs)).w(px(s.xxs)).rounded_full().bg(p.accent.text.hsla())
+}
+
 /// A short count or word beside a title.
 #[derive(IntoElement)]
 pub struct Badge {
@@ -332,7 +338,9 @@ impl Badge {
 
 impl RenderOnce for Badge {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        tinted(self.tone, cx).rounded(cx.kit().radius_sm()).child(read(self.text))
+        let number = self.text.trim_end_matches('+');
+        let digits = !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit());
+        tinted(self.tone, cx).rounded(cx.kit().radius_sm()).when(digits, |this| this.font_family(cx.kit().typography().mono_family.clone())).child(read(self.text))
     }
 }
 
@@ -353,7 +361,7 @@ impl StatusPill {
 impl RenderOnce for StatusPill {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let (ink, _) = self.tone.colors(cx);
-        tinted(self.tone, cx).rounded_full().child(div().size(px(6.)).rounded_full().bg(ink.hsla())).child(read(self.text))
+        tinted(self.tone, cx).rounded(cx.kit().radius_md()).child(div().size(px(6.)).rounded_full().bg(ink.hsla())).child(read(self.text))
     }
 }
 
@@ -1061,9 +1069,11 @@ impl RenderOnce for EmptyState {
             .justify_center()
             .gap(px(s.sm))
             .p(px(s.xl))
-            .when_some(self.icon, |this, icon| this.child(icon.large().text_color(p.text.muted.hsla())))
-            .child(div().text_size(px(t.lg)).font_weight(gpui_kit::FontWeight::MEDIUM).text_color(p.text.primary.hsla()).child(read(self.title)))
-            .when_some(self.description, |this, text| this.child(div().max_w(px(360.)).text_center().text_size(px(t.md)).text_color(p.text.muted.hsla()).child(read(text))))
+            .when_some(self.icon, |this, icon| {
+                this.child(div().p(px(s.sm)).rounded(cx.kit().radius_lg()).bg(p.bg.subtle.hsla()).child(icon.large().text_color(p.text.secondary.hsla())))
+            })
+            .child(div().text_center().text_size(px(t.lg)).font_weight(gpui_kit::FontWeight::SEMIBOLD).text_color(p.text.primary.hsla()).child(read(self.title)))
+            .when_some(self.description, |this, text| this.child(div().max_w(px(360.)).text_center().text_size(px(t.sm)).text_color(p.text.secondary.hsla()).child(read(text))))
             .when_some(self.action, |this, action| this.child(div().pt(px(s.xs)).child(action)))
     }
 }

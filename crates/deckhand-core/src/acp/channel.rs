@@ -870,6 +870,21 @@ pub(crate) fn send_native_prompt(cx: &mut Cx<'_>, child: ChildKey, prompt: &str,
     Ok(req_id)
 }
 
+/// A native interrupt can withdraw an unsent prompt or close a broken channel synchronously.
+/// Commit that change first: `end_of` only sees waiters registered by earlier units.
+pub(crate) fn cancel_native(cx: &mut Cx<'_>, child: ChildKey, turn: u64) -> Result<(), Refusal> {
+    if cx.model[Acp].settled_interrupts.len() >= ACP_PENDING_REQUESTS_MAX {
+        return Err(Refusal::new(ErrorCode::QueueFull, "Too many interrupts are waiting to be reported."));
+    }
+    cancel_turn(cx, child)?;
+    let ch = channel(cx.model, child).expect("cancel keeps the channel record");
+    if ch.turn.is_none() {
+        let result = if ch.is_open() { Ok(()) } else { Err(Refusal::new(ErrorCode::Interrupted, "The app-server stopped.")) };
+        cx.model[Acp].settled_interrupts.insert((child, turn), result);
+    }
+    Ok(())
+}
+
 /// Sends `session/cancel`, transitions all open server requests to durable cancellation (`ReplyDue`),
 /// and ALWAYS arms the 10 s cancel grace timeout (even if the outbox is full).
 pub fn cancel_turn(cx: &mut Cx<'_>, child: ChildKey) -> Result<(), Refusal> {
@@ -1247,6 +1262,11 @@ pub(super) fn next(model: &Model) -> Option<Moment> {
 }
 
 pub(super) fn due(cx: &mut Cx<'_>) {
+    let settled: Vec<_> = cx.model[Acp].settled_interrupts.iter().map(|(key, _)| *key).collect();
+    for (child, turn) in settled {
+        let result = cx.model[Acp].settled_interrupts.remove(&(child, turn)).expect("just listed");
+        cx.end_of(&NativeOp::Interrupt.key(child, turn), &result);
+    }
     let now = cx.now();
     let timed_out: Vec<ChildKey> = cx.model[Acp].cancel_deadlines.iter().filter(|(_, at)| **at <= now.mono).map(|(child, _)| *child).collect();
     for child in timed_out {

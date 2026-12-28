@@ -55,6 +55,10 @@ pub trait Harness: Sync {
     fn open_for(&self, cx: &mut Cx<'_>, agent: AgentId, it: &super::Started, _resolved_home: Option<&Place>, _one_shot: bool) -> Result<(), Refusal> {
         self.open(cx, agent, it)
     }
+    /// Pin the program's account variable to the folder checked by the launch worker.
+    fn pins_home(&self, _way: &Way) -> bool {
+        false
+    }
     /// Only inherited flags may be omitted, and only when the adapter can say why this is safe.
     fn skip_saved_flags(&self, _way: &Way, _flags: &[String]) -> Option<&'static str> {
         None

@@ -616,6 +616,12 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
     }
     // (these count more than the user's own, and than what an adapter says)
     own.sets.extend(asked.settled.account.iter().flat_map(|it| &it.sets).map(|(name, is)| ((*name).into(), is.clone())));
+    if adapter.pins_home(way)
+        && let Some(var) = facts.accounts.and_then(|it| it.var)
+        && let Some(home) = saw.resolved_home.as_ref().filter(|home| **home != saw.looked.home)
+    {
+        own.sets.insert(var.into(), Some(home.clone().into()));
+    }
     let env = Env { is_for, sets: std::mem::take(&mut own.sets) };
     let spec = Spec { program: program.at.clone(), args: std::mem::take(&mut own.args), folder: wish.folder.clone(), env };
     let plan = LaunchPlan { spec, role: wish.size.map_or(Role::Stdio, Role::Terminal), placement: wish.placement, speaks: plain.is_none().then_some(speaks) };

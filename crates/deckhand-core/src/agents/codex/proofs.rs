@@ -572,6 +572,26 @@ fn resolved_home_is_bound_to_the_selected_launch() {
     assert!(input(&mut desk, child).contains("account/read"));
 }
 #[test]
+fn default_home_link_accepts_only_the_two_selected_names() {
+    for reply in ["logical", "/resolved", "/third"] {
+        let (mut desk, _) = desk("0.167.2");
+        let disk = desk.there.0.borrow().files.clone();
+        let home = String::from(desk.model().engine.home().unwrap().inside(".codex").unwrap());
+        disk.delete(&home);
+        disk.folder("/resolved");
+        disk.link(&home, "/resolved");
+        let child = run(&mut desk, &wish()).unwrap().child;
+        let launch = desk.there.0.borrow().holder.launch(child);
+        desk.restart(Ends::Killed);
+        desk.attaches();
+        let path = if reply == "logical" { &home } else { reply };
+        push(&mut desk, child, &json!({"id":1,"result":{"codexHome":path}}));
+        assert_eq!(input(&mut desk, child).contains("account/read"), reply != "/third", "{reply}");
+        assert_eq!(acp::channel(desk.model(), child).unwrap().is_open(), reply != "/third");
+        assert!(launch.env.iter().any(|var| var == "CODEX_HOME=/resolved"));
+    }
+}
+#[test]
 fn inherited_terminal_settings_warn_but_explicit_flags_and_restrictions_refuse() {
     for (flags, ok) in [(Some("--no-alt-screen --strict-config"), true), (None, true), (Some("--sandbox read-only"), false)] {
         let (mut desk, mut user) = desk("0.167.2");
@@ -603,6 +623,49 @@ fn tell(desk: &mut Desk, agent: AgentId, what: Do, key: &str) {
         cx.begin(on, Notes(key.into()))
     })
     .unwrap();
+}
+#[test]
+fn synchronous_interrupt_withdraws_an_unoffered_prompt() {
+    let (mut desk, _) = desk("0.167.2");
+    let it = wish();
+    let child = run(&mut desk, &it).unwrap().child;
+    for line in lines(&desk, it.agent).into_iter().take(3) {
+        push(&mut desk, child, &line);
+        input(&mut desk, child);
+    }
+    desk.there.0.borrow_mut().holder.full = true;
+    tell(&mut desk, it.agent, Do::Prompt(Text::new("hold").unwrap()), "prompt");
+    // The holder has space again, but no room notification has flushed the queued prompt yet.
+    desk.there.0.borrow_mut().holder.full = false;
+    tell(&mut desk, it.agent, Do::Interrupt, "stop");
+    desk.later(Duration::ZERO);
+    assert_eq!(desk.model()[Probe].live("prompt"), Some("interrupted"));
+    assert_eq!(desk.model()[Probe].live("stop"), Some("ok"));
+    assert!(acp::channel(desk.model(), child).unwrap().turn.is_none());
+    assert!(!input(&mut desk, child).contains("turn/start"));
+}
+#[test]
+fn synchronous_interrupt_commits_fatal_partial_approval_cleanup() {
+    use deckhand_holder_wire::{launch::Kind, message::ToCore};
+    let (mut desk, child, agent, _) = native();
+    for line in lines(&desk, agent).into_iter().take(5) {
+        push(&mut desk, child, &line);
+        input(&mut desk, child);
+    }
+    push(&mut desk, child, &json!({"method":"item/commandExecution/requestApproval","id":4,"params":{"threadId":ID,"turnId":"one","itemId":"cmd","command":"pwd"}}));
+    let ask = acp::channel(desk.model(), child).unwrap().server_requests[&acp::RpcId::Int(4)].ask().unwrap();
+    desk.tries(|cx| acp::approve_permission(cx, ask)).unwrap();
+    let mut record = desk.there.0.borrow_mut().holder.record(child);
+    record.input.accepted += 1;
+    desk.holder(|_| vec![crate::engine::testing::holder::frame(&ToCore::Child { key: child, kind: Kind::Stdio, record })]);
+    assert!(acp::channel(desk.model(), child).unwrap().outbox.front().unwrap().prefix_confirmed);
+    tell(&mut desk, agent, Do::Interrupt, "stop");
+    desk.later(Duration::ZERO);
+    assert_eq!(desk.model()[Probe].live("stop"), Some("interrupted"));
+    let ch = acp::channel(desk.model(), child).unwrap();
+    assert!(matches!(ch.error(), Some(ChannelError::ProtocolViolation { .. })));
+    assert!(ch.turn.is_none() && ch.server_requests.is_empty());
+    assert!(!launch::runs_now(desk.model(), child));
 }
 #[test]
 fn prompt_and_interrupt_settle_only_their_own_turn() {

@@ -24,7 +24,7 @@ pub(super) fn act(cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, R
     let it = harness::started(cx.model, agent).expect("checked by can");
     let ch = acp::channel(cx.model, it.child).ok_or_else(|| Refusal::new(ErrorCode::NotNow, "Codex isn't ready."))?;
     let child = it.child;
-    let op = match what {
+    let (op, turn) = match what {
         Do::Prompt(text) => {
             let guard = SendGuard {
                 expected_session: it.conversation.as_ref().map(|id| id.local.as_str().to_owned()),
@@ -33,16 +33,17 @@ pub(super) fn act(cx: &mut Cx<'_>, agent: AgentId, what: Do) -> Result<On<()>, R
             };
             let params = json!({"threadId":ch.session_id,"model":guard.expected_model,"input":[{"type":"text","text":text.as_str()}]});
             acp::send_native_prompt(cx, child, text.as_str(), guard, "turn/start", params)?;
-            NativeOp::Prompt
+            let turn = acp::channel(cx.model, child).and_then(|ch| ch.turn.as_ref()).ok_or_else(|| Refusal::new(ErrorCode::Interrupted, "The Codex turn has already ended."))?;
+            (NativeOp::Prompt, turn.seq)
         }
         Do::Interrupt => {
-            acp::cancel_turn(cx, child)?;
-            NativeOp::Interrupt
+            let turn = ch.turn.as_ref().expect("checked by can").seq;
+            acp::cancel_native(cx, child, turn)?;
+            (NativeOp::Interrupt, turn)
         }
         _ => return Err(Refusal::new(ErrorCode::Unsupported, "Restart Codex to change this.")),
     };
-    let turn = acp::channel(cx.model, child).and_then(|ch| ch.turn.as_ref()).ok_or_else(|| Refusal::new(ErrorCode::Interrupted, "The Codex turn has already ended."))?;
-    Ok(on::end_of(&op.key(child, turn.seq), Duration::from_secs(30)))
+    Ok(on::end_of(&op.key(child, turn), Duration::from_secs(30)))
 }
 fn interrupt(ch: &mut Channel, now: Wall) -> bool {
     let Some(id) = ch.turn.as_ref().and_then(|t| t.remote_id.as_ref()) else { return false };
@@ -92,8 +93,11 @@ fn translate(model: &Model, ch: &mut Channel, msg: Message, now: Wall) -> Read {
 fn response(ch: &mut Channel, it: &Started, method: &str, result: &Value, now: Wall) -> Read {
     match method {
         "initialize" => {
-            let home = ch.native.as_ref().and_then(|it| it.home.path().to_str()).ok_or_else(|| bad("No Codex home was selected."))?;
-            if result["codexHome"].as_str().map(|s| s.trim_end_matches('/')) != Some(home) {
+            // Codex may name the selected folder or the resolved target pinned at launch.
+            let selected = &it.account.as_ref().ok_or_else(|| bad("No Codex home was selected."))?.folder;
+            let resolved = &ch.native.as_ref().expect("native launch").home;
+            let reported = result["codexHome"].as_str().map(std::path::Path::new);
+            if reported != Some(selected.path()) && reported != Some(resolved.path()) {
                 return Err(bad("Codex did not confirm the selected home."));
             }
             ch.handshake = HandshakeState::Ready(acp::InitializeReply { agent_name: Some("Codex".into()), can_resume: true, ..Default::default() });

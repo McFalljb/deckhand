@@ -89,6 +89,9 @@ impl Harness for Codex {
     fn plain_terminal(&self, way: &Way) -> Option<&'static str> {
         (way.terminal && way.from < INTEGRATED).then_some(PLAIN)
     }
+    fn pins_home(&self, way: &Way) -> bool {
+        !way.terminal
+    }
     fn skip_saved_flags(&self, way: &Way, flags: &[String]) -> Option<&'static str> {
         // Never discard a sandbox, approval or profile restriction. Skipping the bypass only removes authority.
         (!way.terminal && flags.iter().all(|s| matches!(s.as_str(), "--no-alt-screen" | "--strict-config" | "--dangerously-bypass-approvals-and-sandbox")))

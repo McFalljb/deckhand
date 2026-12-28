@@ -1,8 +1,8 @@
 //! Other machines: paired identities, two-sided pairing commit, connection generation, resume, and `view_rev` barrier.
 //!
 //! **Front door for sibling pieces:**
-//! - R2 (edge QUIC/TCP): `lets_in`, `record_of`, `adopt_connection`, `on_core_message`, `on_view_large`, `on_disconnect`,
-//!   `pending_effects_of`, `take_pending_effects`, `take_all_pending_effects`
+//! - R2 (edge QUIC/TCP): `machine_for_key`, `outbound_peer`, `seed_reconnects`, `begin_dial`, `adopt_dial`, `on_dial_failed`,
+//!   `on_link_health`, `on_core_message`, `on_view_large`, `on_disconnect`, `has_pending_effects`, `take_all_pending_effects`
 //! - R4 (mirror & alerts): `views_of`, `set_running_work`, `News::{Paired, Removed, Renamed, Connected, Disconnected, MirrorUpdated, ReconnectDue, SubscribeWholeDue}`
 //! - R5 (pass_on / envelopes / visitors): `dispatch_on_link`, `is_current_gen`, `link_state`, `about`, `pass_on`, `agent_command`
 //! - R6 (terminals): `InputStream`, `OutputStream`, `OutputTake`, `InputChunk`, `TERMINAL_CREDIT_MAX`
@@ -26,7 +26,7 @@ mod resume;
 mod shown;
 mod terminals;
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, net::SocketAddr};
 
 use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
@@ -123,6 +123,8 @@ state! {
         journal: Kept<MachineId, MachineJournal> = "machines_journal",
         /// Live link state per paired machine, anchored to its active `ConnGen`.
         links: Live<MachineId, LiveLink>,
+        /// Never reuse an in-process dial number, even after a peer is removed and paired again.
+        last_dial: Live<(), u64>,
         /// Pending domain-emitted link effects (reconnect due / 30 s whole-view retry due) for transport/R2.
         pending_effects: Live<MachineId, PendingLinkEffects>,
         /// This machine's own public key (when loaded by the edge/serve; private key stays out of views/store).
@@ -355,6 +357,25 @@ pub fn record_of(model: &Model, machine: MachineId) -> Option<&Record> {
     model[Machines].records.get(&machine)
 }
 
+/// Resolve an incoming authenticated key only against enabled, committed peers. The edge
+/// must also match both revocation epochs captured when the connection was authenticated.
+pub fn machine_for_key(model: &Model, key: PublicKey) -> Option<MachineId> {
+    let state = &model[Machines];
+    if !state.is_enabled() || !state.is_reachable() || local_public_key(model) == Some(key) {
+        return None;
+    }
+    state.records.iter().find_map(|(id, rec)| (rec.enabled && rec.public_key == key).then_some(*id))
+}
+
+/// Outgoing links don't require a listener here. Only use configured numeric endpoints.
+pub fn outbound_peer(model: &Model, machine: MachineId) -> Option<&Record> {
+    let rec = record_of(model, machine)?;
+    if !is_enabled(model) || !rec.enabled || local_public_key(model) == Some(rec.public_key) || rec.addresses.is_empty() || rec.addresses.len() > ADDRESSES_MAX {
+        return None;
+    }
+    rec.addresses.iter().all(|address| address.as_str().parse::<SocketAddr>().is_ok_and(|a| a.port() != 0 && !a.ip().is_unspecified() && !a.ip().is_multicast())).then_some(rec)
+}
+
 /// Returns whether `machines_on` is enabled.
 pub fn is_enabled(model: &Model) -> bool {
     model[Machines].is_enabled()
@@ -420,6 +441,11 @@ pub fn views_of(model: &Model, machine: MachineId) -> Option<&Views> {
 /// Returns the durable removal revision for `machine`.
 pub fn removal_rev_of(model: &Model, machine: MachineId) -> u64 {
     pairing::removal_rev(&model[Machines].removed, machine)
+}
+
+/// The writer need not clone messages or run a drain unit just to decide whether to sleep.
+pub fn has_pending_effects(model: &Model) -> bool {
+    !model[Machines].pending_effects.is_empty()
 }
 
 /// Timer diagnostics only. A command may leave only through `take_pending_effects`, which checks its caller.
@@ -786,12 +812,83 @@ pub fn complete_login(cx: &mut Cx<'_>, machine: MachineId, attempt_removal_rev: 
         return Err(Refusal::new(ErrorCode::Gone, "That machine is no longer paired."));
     }
     let now = cx.now().mono;
-    let enabled = cx.model[Machines].is_enabled() && cx.model[Machines].records.get(&machine).is_some_and(|r| r.enabled);
+    let enabled = outbound_peer(cx.model, machine).is_some();
     let triggered = cx.model[Machines].links.change(&machine).is_some_and(|link| link.request_connect(now, enabled));
     if triggered {
         queue_reconnect(cx, machine);
     }
     Ok(())
+}
+
+/// Call once when the outgoing driver starts, after restore. Responders need an explicit Connect.
+pub fn seed_reconnects(cx: &mut Cx<'_>) {
+    let state = &cx.model[Machines];
+    let ids: Vec<_> = state
+        .links
+        .iter()
+        .filter(|(id, link)| link.state == MachineState::Offline && link.retry_at.is_none() && outbound_peer(cx.model, **id).is_some_and(|rec| rec.how.target().is_some()))
+        .map(|(id, _)| *id)
+        .collect();
+    for machine in ids {
+        let now = cx.now().mono;
+        if ensure_link(cx, machine).request_connect(now, true) {
+            queue_reconnect(cx, machine);
+        }
+    }
+}
+
+/// A single race across all candidates, not an adopted connection or a durable generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dial {
+    machine: MachineId,
+    number: u64,
+}
+
+/// Claim a drained Reconnect in the writer unit that hands it to the driver.
+pub fn begin_dial(cx: &mut Cx<'_>, machine: MachineId) -> Option<Dial> {
+    outbound_peer(cx.model, machine)?;
+    let state = &mut cx.model[Machines];
+    let link = state.links.get(&machine)?;
+    if link.state != MachineState::Reconnecting || link.dial.is_some() || link.retry_at.is_some() || state.pending_effects.get(&machine).is_some_and(|batch| batch.reconnect_due) {
+        return None;
+    }
+    let number = state.last_dial.get(&()).copied().unwrap_or(0).checked_add(1).expect("dial number overflow");
+    state.last_dial.insert((), number);
+    state.links.change(&machine).expect("paired").dial = Some(number);
+    Some(Dial { machine, number })
+}
+
+/// Check ownership before offering a candidate or committing the winner.
+pub fn dial_current(model: &Model, dial: Dial) -> bool {
+    model[Machines].links.get(&dial.machine).is_some_and(|link| link.dial == Some(dial.number)) && outbound_peer(model, dial.machine).is_some()
+}
+
+/// A lost race has no ConnGen to close and no requests to mark uncertain.
+pub fn on_dial_failed(cx: &mut Cx<'_>, dial: Dial) -> bool {
+    if !dial_current(cx.model, dial) {
+        return false;
+    }
+    let now = cx.now();
+    cx.model[Machines].links.change(&dial.machine).expect("current").dial_failed(now.mono, now.wall);
+    true
+}
+
+/// Adopt only after the entire race succeeds. Send the hello only after this unit commits.
+pub fn adopt_dial(cx: &mut Cx<'_>, dial: Dial) -> Result<(ConnGen, Hello), Refusal> {
+    if !dial_current(cx.model, dial) {
+        return Err(Refusal::new(ErrorCode::Stale, "This connection attempt is no longer current."));
+    }
+    adopt_connection(cx, dial.machine)
+}
+
+/// Register the transport's replacement monitor on adoption. Pass the last observed heartbeat
+/// in the writer's monotonic clock, or None on a cadence change. Monitor failure calls on_disconnect.
+pub fn on_link_health(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, viewer_attached: bool, heard_at: Option<Moment>) {
+    if !is_current_gen(cx.model, machine, conn_gen) {
+        return;
+    }
+    let now = cx.now();
+    cx.model[Machines].links.change(&machine).expect("current").monitor_health(viewer_attached, heard_at, now.mono, now.wall);
 }
 
 /// Atomically adopts a new outbound connection to `machine`, bumping durable `ConnGen` in one unit.
@@ -1115,17 +1212,12 @@ impl Handle<Machines> for MachineSetEnabled {
         }
         settings.enabled = self.on;
         cx.model[Machines].settings.insert((), settings);
-        let wall = cx.now().wall;
-        let now = cx.now().mono;
-        let ids: Vec<MachineId> = cx.model[Machines].links.iter().map(|(id, _)| *id).collect();
-        for id in ids {
-            let rec_enabled = cx.model[Machines].records.get(&id).is_some_and(|r| r.enabled);
-            if self.on {
-                let triggered = cx.model[Machines].links.change(&id).is_some_and(|link| rec_enabled && !waits_for_user(link.state) && link.request_connect(now, true));
-                if triggered {
-                    queue_reconnect(cx, id);
-                }
-            } else {
+        if self.on {
+            seed_reconnects(cx);
+        } else {
+            let wall = cx.now().wall;
+            let ids: Vec<MachineId> = cx.model[Machines].links.iter().map(|(id, _)| *id).collect();
+            for id in ids {
                 cx.model[Machines].pending_effects.remove(&id);
                 let old = cx.model[Machines].links.change(&id).and_then(|link| link.stop_for_disabled(wall));
                 if let Some(old_gen) = old {
@@ -1324,7 +1416,7 @@ impl Handle<Machines> for MachineRename {
         }
         // An edit is the user's: if this machine was waiting for the user, allow it to try again.
         let now = cx.now().mono;
-        let enabled = cx.model[Machines].is_enabled() && cx.model[Machines].records.get(&self.machine).is_some_and(|r| r.enabled);
+        let enabled = outbound_peer(cx.model, self.machine).is_some();
         let triggered = cx.model[Machines].links.change(&self.machine).is_some_and(|link| waits_for_user(link.state) && link.request_connect(now, enabled));
         if triggered {
             queue_reconnect(cx, self.machine);
@@ -1344,6 +1436,9 @@ impl Handle<Machines> for MachineConnect {
         };
         if !rec.enabled {
             return Err(Refusal::new(ErrorCode::SwitchedOff, "This machine is disabled."));
+        }
+        if outbound_peer(cx.model, self.machine).is_none() {
+            return Err(Refusal::new(ErrorCode::MachineOffline, "This machine has no usable address."));
         }
         let now = cx.now().mono;
         let triggered = ensure_link(cx, self.machine).request_connect(now, true);

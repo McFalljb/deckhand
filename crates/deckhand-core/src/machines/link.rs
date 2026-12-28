@@ -29,6 +29,8 @@ use super::{
 pub const STALE_AFTER: Duration = Duration::from_secs(3);
 pub const RECONNECT_AFTER: Duration = Duration::from_secs(5);
 pub const IDLE_STALE_AFTER: Duration = Duration::from_secs(15);
+/// Allow the transport's 30 s idle timeout and its election to finish before retiring a lost monitor.
+const MONITOR_LIMIT: Duration = Duration::from_secs(40);
 
 /// Monotonically increasing generation number for a machine's active connection.
 /// Starts at 1 and is never reused for the same machine, even across removal and re-pairing.
@@ -181,6 +183,10 @@ pub struct LiveLink {
     pub machine: MachineId,
     /// Currently active connection generation (`None` while offline/disconnected).
     active_gen: Option<ConnGen>,
+    /// A pending initial dial owns no generation and cannot overlap an active link or its retry timer.
+    pub(super) dial: Option<u64>,
+    /// Some when the transport monitors and races replacements. Only observed progress advances this clock.
+    monitor: Option<Moment>,
     /// Highest generation ever issued for this machine (durable across removal + re-pair and restarts).
     last_gen: u64,
     pub state: MachineState,
@@ -214,6 +220,8 @@ impl LiveLink {
         Self {
             machine,
             active_gen: None,
+            dial: None,
+            monitor: None,
             last_gen,
             state: MachineState::Offline,
             since: None,
@@ -270,6 +278,9 @@ impl LiveLink {
         let new_gen = ConnGen(self.last_gen.checked_add(1).expect("connection generation overflow"));
         self.last_gen = new_gen.0;
         self.active_gen = Some(new_gen);
+        self.dial = None;
+        self.monitor = None;
+        self.viewer_attached = true;
         self.state = MachineState::Connecting;
         self.last_heard = Some(now);
         self.retry_at = None;
@@ -392,10 +403,22 @@ impl LiveLink {
             return false;
         }
         self.active_gen = None;
+        self.monitor = None;
         self.resume.on_disconnect(conn_gen);
         self.gate.on_disconnect();
         self.terminals.disconnect();
         self.subscribed_views = false;
+        self.mark_down(next_state, problem, said, now, wall, schedule_backoff);
+        true
+    }
+
+    pub(super) fn dial_failed(&mut self, now: Moment, wall: Wall) {
+        assert!(self.active_gen.is_none() && self.dial.is_some() && self.retry_at.is_none());
+        self.dial = None;
+        self.mark_down(MachineState::Offline, None, None, now, wall, true);
+    }
+
+    fn mark_down(&mut self, next_state: MachineState, problem: Option<Line>, said: Option<Text>, now: Moment, wall: Wall, schedule_backoff: bool) {
         self.state = next_state;
         self.since = Some(wall);
         self.problem = problem;
@@ -408,29 +431,24 @@ impl LiveLink {
         } else {
             self.retry_at = None;
         }
-        true
     }
 
     /// Resets backoff and requests an immediate reconnect (user clicked Connect or edited a waiting machine).
     pub fn request_connect(&mut self, _now: Moment, enabled: bool) -> bool {
-        if !enabled {
-            return false;
-        }
-        if matches!(self.state, MachineState::Online | MachineState::Connecting) {
+        if !enabled || self.dial.is_some() || self.active_gen.is_some() {
             return false;
         }
         self.backoff.reset();
         self.retry_at = None;
-        if waits_for_user(self.state) || self.state == MachineState::Offline {
-            self.state = MachineState::Reconnecting;
-            self.problem = None;
-            self.said = None;
-        }
+        self.state = MachineState::Reconnecting;
+        self.problem = None;
+        self.said = None;
         true
     }
 
     /// Disables all live connection activity when `machines_on` is turned off, keeping the frozen list.
     pub fn stop_for_disabled(&mut self, wall: Wall) -> Option<ConnGen> {
+        self.dial = None;
         let old = self.active_gen;
         if let Some(conn_gen) = old {
             self.on_disconnect(conn_gen, MachineState::Offline, None, None, Moment(0), wall, false);
@@ -447,6 +465,22 @@ impl LiveLink {
         old
     }
 
+    pub(super) fn monitor_health(&mut self, viewer_attached: bool, heard_at: Option<Moment>, now: Moment, wall: Wall) {
+        self.viewer_attached = viewer_attached;
+        let last = self.monitor.get_or_insert(self.last_heard.expect("active generation"));
+        if let Some(at) = heard_at.filter(|at| *at > *last && *at <= now) {
+            *last = at;
+            if self.state == MachineState::Stale && now.since(at) < self.stale_after() {
+                self.state = MachineState::Online;
+                self.since = Some(wall);
+            }
+        }
+    }
+
+    fn stale_after(&self) -> Duration {
+        if self.viewer_attached { STALE_AFTER } else { IDLE_STALE_AFTER }
+    }
+
     /// Earliest timer deadline for this machine (backoff retry, heartbeat staleness, 30 s full-view retry, or restored `Running` poll).
     pub fn next_deadline(&self, enabled: bool) -> Option<Moment> {
         let online = matches!(self.state, MachineState::Online | MachineState::Stale) && self.active_gen.is_some();
@@ -460,6 +494,13 @@ impl LiveLink {
     /// Advances any due timers at `now` / `wall` and returns concrete effects for the domain to emit.
     pub fn on_due(&mut self, now: Moment, wall: Wall, enabled: bool) -> DueOutcome {
         let mut out = DueOutcome::default();
+        if let Some(active) = self.active_gen
+            && self.monitor.is_some_and(|last| now.since(last) >= MONITOR_LIMIT)
+        {
+            self.on_disconnect(active, MachineState::Offline, None, None, now, wall, enabled);
+            out.disconnected = Some((active, MachineState::Offline));
+            return out;
+        }
 
         if matches!(self.state, MachineState::Online | MachineState::Stale)
             && let Some(active) = self.active_gen
@@ -471,20 +512,15 @@ impl LiveLink {
             if !probes.is_empty() {
                 out.send = Some((active, probes));
             }
-            if let Some(last) = self.last_heard {
+            if let Some(last) = self.monitor.or(self.last_heard) {
                 let elapsed = now.since(last);
-                if self.viewer_attached {
-                    if elapsed >= RECONNECT_AFTER {
-                        self.on_disconnect(active, MachineState::Reconnecting, None, None, now, wall, false);
-                        out.subscribe_whole = None;
-                        out.send = None;
-                        out.disconnected = Some((active, MachineState::Reconnecting));
-                        out.should_reconnect = enabled;
-                    } else if elapsed >= STALE_AFTER && self.state == MachineState::Online {
-                        self.state = MachineState::Stale;
-                        self.since = Some(wall);
-                    }
-                } else if elapsed >= IDLE_STALE_AFTER && self.state == MachineState::Online {
+                if self.monitor.is_none() && self.viewer_attached && elapsed >= RECONNECT_AFTER {
+                    self.on_disconnect(active, MachineState::Reconnecting, None, None, now, wall, false);
+                    out.subscribe_whole = None;
+                    out.send = None;
+                    out.disconnected = Some((active, MachineState::Reconnecting));
+                    out.should_reconnect = enabled;
+                } else if elapsed >= self.stale_after() && self.state == MachineState::Online {
                     self.state = MachineState::Stale;
                     self.since = Some(wall);
                 }
@@ -493,6 +529,7 @@ impl LiveLink {
 
         if enabled && !waits_for_user(self.state) && self.retry_at.is_some_and(|at| now >= at) {
             self.retry_at = None;
+            self.state = MachineState::Reconnecting;
             out.should_reconnect = true;
         }
         out
@@ -505,6 +542,8 @@ impl LiveLink {
 
     /// Checks all invariants on this live link.
     pub fn check(&self) {
+        assert!(self.dial.is_none() || (self.state == MachineState::Reconnecting && self.active_gen.is_none() && self.retry_at.is_none()));
+        assert!(self.monitor.is_none() || self.active_gen.is_some());
         if let Some(active) = self.active_gen {
             assert!(active.0 >= 1, "active ConnGen must be >= 1");
             assert_eq!(active.0, self.last_gen, "active ConnGen must match last_gen");
@@ -521,9 +560,10 @@ impl LiveLink {
 
     fn heartbeat_deadline(&self) -> Option<Moment> {
         self.active_gen?;
-        let last = self.last_heard?;
+        let last = self.monitor.or(self.last_heard)?;
         match self.state {
-            MachineState::Online => Some(last.after(if self.viewer_attached { STALE_AFTER } else { IDLE_STALE_AFTER })),
+            MachineState::Online => Some(last.after(self.stale_after())),
+            _ if self.monitor.is_some() => Some(last.after(MONITOR_LIMIT)),
             MachineState::Stale if self.viewer_attached => Some(last.after(RECONNECT_AFTER)),
             _ => None,
         }

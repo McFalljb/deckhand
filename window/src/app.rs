@@ -1432,6 +1432,20 @@ impl DeckhandApp {
     fn run_menu(&mut self, command: MenuCommand, cx: &mut Context<Self>) {
         match command {
             MenuCommand::Run(action) => self.run_action(action, None, cx),
+            MenuCommand::ReloadUiFiles => self.in_window(cx, |this, window, cx| {
+                let (tone, message) = this.shell.update(cx, |shell, cx| {
+                    let before = shell.ui_generation();
+                    shell.reload(window, cx);
+                    if let Some((name, why)) = shell.problems().first_key_value() {
+                        (Tone::Warning, format!("{name}: {why}"))
+                    } else if shell.ui_generation() == before {
+                        (Tone::Info, "UI files are up to date".to_owned())
+                    } else {
+                        (Tone::Info, "UI files reloaded".to_owned())
+                    }
+                });
+                Toast::new(tone, message).show(window, cx);
+            }),
             MenuCommand::EmergencyReset => {
                 let _ = self.layer.update(cx, |layer, cx| layer.emergency_reset(cx));
             }
@@ -7592,7 +7606,14 @@ mod link_tests {
         // the same panel in another place: its new mark outlives the old one, and the sidebar's goes
         std::fs::create_dir(user.path().join("layouts")).unwrap();
         std::fs::write(user.path().join("layouts/main.json"), r#"{"name":"main","root":{"row":[{"slot":"work","grow":true}]}}"#).unwrap();
-        reload(&mut cx, handle, &view);
+        // No watcher in this window: a missed save must be recoverable from Help.
+        cx.update(|cx| {
+            view.update(cx, |v, cx| v.start_menus(cx));
+            let (action, enabled, _) = menubar::item(cx, "reload_ui_files").expect("Reload UI Files in Help");
+            assert!(enabled);
+            cx.dispatch_action(action.as_ref());
+        });
+        cx.run_until_parked();
         assert_eq!(badges(&mut cx), [mine(0.0)]);
     }
 

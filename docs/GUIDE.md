@@ -5618,6 +5618,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 |---|---|---|
 | Deckhand user guide |  | this guide, in a Markdown tab (Atlas's copy in the data dir) |
 | Keyboard shortcuts | ⌘/ | the shortcuts sheet (in an editor: toggle comment) |
+| Reload UI Files |  | pick up saved UI changes without restarting or resetting the layout |
 | Emergency UI Reset (⌃⌥⇧Esc) | ⌃⌥⇧Esc | back to the shipped layout and shortcuts, when a change to them left the window unusable ([Change the window](#change-the-window)) |
 
 **Terminal**

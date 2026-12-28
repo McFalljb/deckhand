@@ -825,6 +825,7 @@ dependencies = [
  "axum",
  "cc",
  "deckhand-core",
+ "deckhand-engine",
  "deckhand-files",
  "deckhand-holder-wire",
  "deckhand-os",

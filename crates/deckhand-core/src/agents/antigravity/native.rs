@@ -149,6 +149,13 @@ fn advance(cx: &mut Cx<'_>, child: ChildKey, selection: &Binding, news: &News) -
             }
         }
         News::SessionBound { session_id, .. } => bind(cx, child, selection, session_id)?,
+        News::Response { method, .. } if matches!(method.as_str(), "session/set_config_option" | "session/set_mode") => {
+            if channel.session_config.current_mode.as_deref() != Some("default") {
+                return Err(invalid());
+            }
+            let id = channel.session_id.clone().ok_or_else(invalid)?;
+            bind(cx, child, selection, &id)?;
+        }
         News::TurnEnded { turn, how, .. } => {
             let delivered = if *how == deckhand_protocol::agent::TurnEnd::Finished { Ok(()) } else { Err(Refusal::new(ErrorCode::Interrupted, "Antigravity didn't confirm prompt delivery.")) };
             cx.end_of(&Binding::receipt(child, *turn, false), &delivered);
@@ -170,7 +177,19 @@ fn bind(cx: &mut Cx<'_>, child: ChildKey, selection: &Binding, id: &str) -> Resu
     let agent = ch.agent;
     let cfg = &ch.session_config;
     if cfg.current_mode.as_deref() != Some("default") {
-        return Err(invalid());
+        // Never expose the conversation or send a prompt in auto. Check its owner again after the reply.
+        if let Some((key, option)) = cfg.options.iter().find(|(id, opt)| opt.category.as_deref().unwrap_or(id) == "mode") {
+            if !option.values.iter().any(|v| v == "default") {
+                return Err(invalid());
+            }
+            let key = key.clone();
+            acp::send_set_config_option(cx, child, &key, "default")?;
+        } else if cfg.available_modes.iter().any(|id| id == "default") {
+            acp::send_set_mode(cx, child, "default")?;
+        } else {
+            return Err(invalid());
+        }
+        return Ok(());
     }
     let active = cfg.current_model.as_ref().ok_or_else(invalid)?;
     let model = selection.model.as_ref().filter(|s| s.as_str() != "default").unwrap_or(active).clone();

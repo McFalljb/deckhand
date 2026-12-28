@@ -3,3 +3,4 @@
 {"facts":[{"fact":"turn_began"},{"fact":"task_began","task":"worker","kind":"subagent","title":"Review"}]}
 {"facts":[{"fact":"turn_ended","how":"finished"}]}
 {"facts":[{"fact":"tasks","running":[]},{"fact":"turn_ended","how":"finished"}]}
+{"facts":[{"fact":"dialog_closed","dialog":"auth"}]}

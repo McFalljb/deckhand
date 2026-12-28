@@ -578,7 +578,7 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
         applied: &applied,
         way,
         program,
-        account: asked.settled.account.as_ref().map(|it| &it.account),
+        account: asked.settled.account.as_ref().map(accounts::Picked::for_program).as_ref(),
         prompt,
         confine,
         shell,

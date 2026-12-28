@@ -31,7 +31,7 @@ impl Antigravity {
         if version < FLOOR
             || current.is_some_and(|was| version <= was)
             || url != m.url
-            || build.is_empty()
+            || !(1..=32).contains(&build.len())
             || !build.bytes().all(|b| b.is_ascii_digit())
             || m.sha512.len() != 128
             || !m.sha512.bytes().all(|b| b.is_ascii_hexdigit())
@@ -87,6 +87,9 @@ mod proofs {
             assert!(verify(&url, BYTES, None).is_none(), "{url}");
         }
         assert_eq!(verify(URL, b"different", None), None);
+        for digits in [32, 33] {
+            assert_eq!(verify(&URL.replace("42/", &format!("{}/", "9".repeat(digits))), BYTES, None).is_some(), digits == 32);
+        }
         assert!(Antigravity::verified_download("x86_64", MANIFEST, &manifest(URL), URL, BYTES, None).is_none());
         assert!(Antigravity::verified_download("aarch64", MANIFEST, &manifest(URL), &URL.replace("42/", "43/"), BYTES, None).is_none());
     }

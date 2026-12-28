@@ -18,8 +18,8 @@ use crate::{
     model::{Model, place::Place},
 };
 use deckhand_protocol::{
-    activity::Reporter,
-    agent::Confinement,
+    activity::{Reporter, Seen},
+    agent::{Confinement, Fact, WaitsFor},
     error::{ErrorCode, Refusal},
     id::AgentId,
     version::Release,
@@ -137,7 +137,7 @@ impl Harness for Antigravity {
     fn open_talk(&self, cx: &mut Cx<'_>, agent: AgentId, it: &Started, talk: &Talk, parent: Option<&Retained>) -> Result<(), Refusal> {
         if it.terminal {
             let until = cx.now().mono.after(Duration::from_secs(3));
-            cx.model[super::Agents].signing_in.insert(it.child, until);
+            cx.model[super::Agents].signing_in.insert(it.child, super::Startup { agent, until, latest: 0, auth: None });
             return Ok(());
         }
         native::open(cx, agent, it, talk, parent)
@@ -167,14 +167,7 @@ impl Harness for Antigravity {
 /// The terminal briefly reports an auth prompt even when the user is signed in.
 pub struct AuthAtStart;
 impl crate::activity::Hooks for AuthAtStart {
-    fn prepare(
-        &self,
-        model: &Model,
-        child: deckhand_holder_wire::ChildKey,
-        current: &mut deckhand_protocol::activity::Activity,
-        seen: &mut deckhand_protocol::activity::Seen,
-    ) -> Option<deckhand_protocol::activity::Screen> {
-        use deckhand_protocol::agent::{Fact, WaitsFor};
+    fn prepare(&self, model: &Model, child: deckhand_holder_wire::ChildKey, current: &mut deckhand_protocol::activity::Activity, seen: &mut Seen) -> Option<deckhand_protocol::activity::Screen> {
         if current.harness().as_str() == FACTS.harness
             && model[super::Agents].signing_in.get(&child).is_some()
             && harness::started(model, current.agent()).is_some_and(|it| it.terminal && it.child == child)
@@ -182,5 +175,27 @@ impl crate::activity::Hooks for AuthAtStart {
             seen.facts.retain(|fact| !matches!(fact, Fact::DialogOpened(dialog) if dialog.waits_for==Some(WaitsFor::SignIn)));
         }
         None
+    }
+    fn accepted(&self, cx: &mut Cx<'_>, agent: AgentId, child: deckhand_holder_wire::ChildKey, seen: &Seen) {
+        let now = cx.now().mono.0;
+        let Some(start) = cx.model[super::Agents].signing_in.change(&child) else { return };
+        let at = seen.began.map_or(now, |began| began.get().min(now));
+        if start.agent != agent || at < start.latest {
+            return;
+        }
+        if seen.conversation.is_some() {
+            start.auth = None;
+            start.latest = at;
+        }
+        for fact in &seen.facts {
+            match fact {
+                Fact::DialogOpened(dialog) if dialog.waits_for == Some(WaitsFor::SignIn) => {
+                    start.auth = Some(Seen { began: seen.began, conversation: None, facts: vec![fact.clone()] });
+                }
+                Fact::Now(_) | Fact::TurnBegan(_) | Fact::TurnEnded(_) | Fact::DialogOpened(_) | Fact::DialogClosed(_) => start.auth = None,
+                _ => continue,
+            }
+            start.latest = at;
+        }
     }
 }

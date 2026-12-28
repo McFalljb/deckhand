@@ -16,10 +16,11 @@ if sys.argv[0].endswith('large'): send('x'*(16<<20));sys.stdin.readline();sys.ex
 send(lines[0]); auth=read();assert auth['method']=='authenticate' and auth['params']['methodId']=='oauth-personal'
 send(lines[1]);new=read();assert new['method']=='session/new' and new['params']['mcpServers'][0]['args']==['mcp','--profile','antigravity']
 for s in lines[2:4]:send(s)
-assert read()['method']=='session/prompt'
-for s in lines[4:6]:send(s)
-answer=read();assert answer['id']==4 and answer['result']['outcome']['optionId']=='no'
-for s in lines[6:]:send(s)
+switch=read();assert switch['method']=='session/set_config_option' and switch['params']['configId']=='access' and switch['params']['value']=='default'
+send(lines[4]);assert read()['method']=='session/prompt'
+for s in lines[5:7]:send(s)
+answer=read();assert answer['id']==5 and answer['result']['outcome']['optionId']=='no'
+for s in lines[7:]:send(s)
 
 "##;
 #[test]

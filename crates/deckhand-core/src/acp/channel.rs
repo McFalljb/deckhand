@@ -3194,7 +3194,7 @@ fn apply_response(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, outcome: Result<
                 Ok(())
             }
             ClientRequestKind::SessionResume { session_id, cwd } => {
-                if ch.antigravity.is_some() && result.get("sessionId").and_then(Value::as_str) != Some(&session_id) {
+                if ch.antigravity.is_some() && result.get("sessionId").is_some_and(|id| id != &session_id) {
                     return Err(ChannelError::ProtocolViolation { detail: "Antigravity didn't confirm the resumed session id.".into() });
                 }
                 let sid = result.get("sessionId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&session_id).to_owned();
@@ -3202,15 +3202,29 @@ fn apply_response(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, outcome: Result<
                 Ok(())
             }
             ClientRequestKind::SetMode { mode_id } => {
+                if ch.antigravity.is_some() {
+                    if !result.is_object() || result.get("currentModeId").is_some_and(|id| id != &mode_id) {
+                        return Err(ChannelError::ProtocolViolation { detail: "Antigravity didn't confirm the selected mode.".into() });
+                    }
+                    fx.news.push(News::Response { child: ch.child, agent: ch.agent, method: "session/set_mode".into(), result });
+                }
                 ch.session_config.apply_mode_update(&mode_id);
                 Ok(())
             }
             ClientRequestKind::SetConfigOption { config_id, value } => {
                 if let Some(opts) = result.get("configOptions").and_then(Value::as_array) {
                     ch.session_config.apply_config_options(opts);
-                    if ch.antigravity.is_some() {
-                        if ch.session_config.options.get(&config_id).and_then(|o| o.current_value.as_ref()) != Some(&value) || ch.session_config.current_model.as_ref() != Some(&value) {
-                            return Err(ChannelError::ProtocolViolation { detail: "Antigravity selected a different model.".into() });
+                    if let Some(selection) = &ch.antigravity {
+                        // Mode is confirmed before binding the conversation; only then can we select its model.
+                        let cfg = &ch.session_config;
+                        let (category, active) = if selection.bound { ("model", &cfg.current_model) } else { ("mode", &cfg.current_mode) };
+                        let confirmed = cfg.options.get(&config_id).is_some_and(|opt| opt.category.as_deref().unwrap_or(&config_id) == category && opt.current_value.as_ref() == Some(&value));
+                        if !confirmed || active.as_ref() != Some(&value) {
+                            return Err(ChannelError::ProtocolViolation { detail: format!("Antigravity selected a different {category}.") });
+                        }
+                        if !selection.bound {
+                            fx.news.push(News::Response { child: ch.child, agent: ch.agent, method: "session/set_config_option".into(), result });
+                            return Ok(());
                         }
                         let model = Line::new(&value).map_err(|_| ChannelError::ProtocolViolation { detail: "Invalid model name.".into() })?;
                         fx.seen.push((
@@ -3220,7 +3234,7 @@ fn apply_response(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, outcome: Result<
                         ));
                     }
                 } else if ch.antigravity.is_some() {
-                    return Err(ChannelError::ProtocolViolation { detail: "Antigravity didn't confirm the selected model.".into() });
+                    return Err(ChannelError::ProtocolViolation { detail: "Antigravity didn't confirm the selected option.".into() });
                 } else {
                     ch.session_config.apply_single_config_value(&config_id, &value);
                 }

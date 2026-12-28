@@ -198,17 +198,19 @@ impl Where {
             Some(Ok(found)) => (Some(found.is.is_some_and(|it| kinds.contains(&it.kind))), Some(found.real)),
             _ => (Some(false), None),
         };
+        let shared = self.has().shared.is_some();
         let (is_there, real) = is(Some(folder.clone()), &[Kind::Folder]);
         let mut has_one = |all: &[&str]| all.iter().any(|way| is(folder.inside(way), &[Kind::File, Kind::Folder]).0 == Some(true));
         let is_marked = has_one(self.has().marks);
-        let has_sign_in = if self.has().shared.is_some() {
-            self.has()
-                .sign_ins
-                .iter()
-                .any(|name| folder.inside(name).is_some_and(|at| files.at(&at, Last::Itself).is_ok_and(|found| found.real == at && found.is.is_some_and(|it| it.kind == Kind::File))))
+        let has_sign_in = if shared {
+            self.has().sign_ins.iter().any(|name| {
+                real.as_ref().and_then(|root| root.inside(name)).is_some_and(|at| files.at(&at, Last::Itself).is_ok_and(|found| found.real == at && found.is.is_some_and(|it| it.kind == Kind::File)))
+            })
         } else {
             has_one(self.has().sign_ins)
         };
+        // An ancestor can be a link, but not the profile itself. Keep the resolved path for both checks and launch.
+        let is_there = is_there.filter(|_| !shared || files.at(folder, Last::Itself).is_ok_and(|found| Some(&found.real) == real.as_ref() && found.is.is_none_or(|it| it.kind == Kind::Folder)));
         Seen { folder: folder.clone(), real: real.unwrap_or_else(|| folder.clone()), is_there, is_marked, has_sign_in, is_beside }
     }
     fn look(&self, outside: &mut dyn Outside) -> Result<Known, Refusal> {
@@ -847,6 +849,16 @@ pub(super) struct Picked {
     pub warns: Option<Line>,
     pub sure: Option<Sure>,
 }
+impl Picked {
+    /// Keep the user's spelling for selection, but never let a changed ancestor redirect a shared launch.
+    pub(super) fn for_program(&self) -> Account {
+        let mut account = self.account.clone();
+        if let Some(shared) = self.sure.as_ref().and_then(|sure| sure.shares.as_ref()) {
+            account.folder = shared.real.clone();
+        }
+        account
+    }
+}
 /// Profile selection, not evidence of a successful sign-in. Only the agent can report that.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedAccount {
@@ -854,11 +866,17 @@ pub struct SharedAccount {
     pub method: String,
     pub holds: bool,
     pub own_file: bool,
+    /// When the profile's name goes through a link, bind retained conversations to its destination too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resolved: Option<Place>,
 }
 pub fn shared_account(model: &Model, harness: &'static dyn Harness, folder: &Place) -> Result<SharedAccount, Refusal> {
-    let one = all(model, harness)?.into_iter().find(|one| one.folder == *folder && !one.is_gone && one.real == one.folder).ok_or_else(somebody_was_faster)?;
+    let one = all(model, harness)?.into_iter().find(|one| one.folder == *folder && !one.is_gone).ok_or_else(somebody_was_faster)?;
+    if model[Harnesses].seen.get(&adapter::id(harness)).and_then(|known| known.seen(folder)?.is_there).is_none() {
+        return Err(somebody_was_faster());
+    }
     let (name, method, holds) = one.listed.ok_or_else(somebody_was_faster)?;
-    Ok(SharedAccount { name, method, holds, own_file: one.has_sign_in })
+    Ok(SharedAccount { name, method, holds, own_file: one.has_sign_in, resolved: (one.real != one.folder).then_some(one.real) })
 }
 /// What a worker makes sure of right before the start.
 #[derive(Debug, Clone, PartialEq)]
@@ -872,6 +890,7 @@ pub(super) struct Sure {
 #[derive(Debug, Clone, PartialEq)]
 struct Shares {
     place: Where,
+    real: Place,
     /// The one that stays.
     name: String,
     called: Line,
@@ -890,7 +909,7 @@ impl Shares {
         let now = list.entries.iter().find(|it| it.name == self.name).or((self.name == DEFAULT).then_some(&default));
         let now = now.filter(|it| self.place.folder_of(it).as_ref() == Some(folder) && it.method == self.method).ok_or_else(somebody_was_faster)?;
         // (a yes to one is no yes to another)
-        if (self.place.holder(&known, list) == Some(&self.name)) != self.holds || known.seen(folder).is_none_or(|it| it.real != *folder || it.is_there.is_none()) {
+        if (self.place.holder(&known, list) == Some(&self.name)) != self.holds || known.seen(folder).is_none_or(|it| it.real != self.real || it.is_there.is_none()) {
             return Err(somebody_was_faster());
         }
         match now.needs() {
@@ -984,7 +1003,7 @@ pub(super) fn pick(model: &Model, harness: &'static dyn Harness, asks: &Asks<'_>
         let rides = method == GOOGLE && !holds && !one.has_sign_in;
         warns = rides.then(|| Line::cleaned(&format!("{} has no sign-in of its own yet: until it has, it can run as the account in the system's keychain.", account.name)));
         sets.push((var, (!holds).then(|| "1".into())));
-        shares = Some(Shares { place: place.clone(), name, called: account.name.clone(), method, holds, has_sign_in: one.has_sign_in });
+        shares = Some(Shares { place: place.clone(), real: one.real, name, called: account.name.clone(), method, holds, has_sign_in: one.has_sign_in });
     }
     let gone = gone.filter(|_| !place.makes(&account.folder));
     let sure = (gone.is_some() || shares.is_some()).then_some(Sure { gone, shares });

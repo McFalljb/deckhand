@@ -146,7 +146,10 @@ fn native(d: &mut Desk, n: u64, talk: Talk) -> ChildKey {
 }
 fn bound(d: &mut Desk, c: ChildKey, id: &str) {
     input(d, c);
-    output(d, c, &record(3).replace(SID, id));
+    let mut setup: Value = serde_json::from_str(record(4)).unwrap();
+    setup["id"] = json!(3);
+    setup["result"]["sessionId"] = json!(id);
+    output(d, c, &setup.to_string());
 }
 fn resume() -> Talk {
     Talk::GoesOn { conversation: ConversationId::named(SID).unwrap(), began: None, or_new: true }
@@ -202,11 +205,18 @@ fn floor_unknown_release_and_missing_auth_or_mode_never_send() {
 }
 #[test]
 fn recorded_turn_recovers_at_every_message_without_a_second_prompt_or_result() {
-    for cut in 0..8 {
+    for cut in 0..SERVER.lines().count() {
         let mut d = desk("1.5.18", "{}");
         let c = launch_it(&mut d, &wish(1, Talk::New)).unwrap().child;
         for (n, line) in SERVER.lines().enumerate() {
             if n == 4 {
+                let sent = input(&mut d, c);
+                assert_eq!(sent.len(), 4);
+                assert_eq!(sent[3]["method"], "session/set_config_option");
+                assert_eq!(sent[3]["params"], json!({"sessionId":SID,"configId":"access","value":"default"}));
+                assert!(prompt(&mut d, 1).is_err());
+            }
+            if n == 5 {
                 assert_eq!(acp::channel(d.model(), c).unwrap().available_commands, ["help"]);
                 prompt(&mut d, 1).unwrap();
             }
@@ -217,32 +227,33 @@ fn recorded_turn_recovers_at_every_message_without_a_second_prompt_or_result() {
                 d.holder(|h| h.reads_all());
             }
             output(&mut d, c, line);
-            if n == 5 {
+            if n == 6 {
                 assert!(matches!(activity::does(d.model(), AgentId::here(1)).unwrap().0, ActivityState::NeedsUser(_)));
                 let ask = acp::channel(d.model(), c).unwrap().server_requests.values().find_map(acp::PendingServerRequest::ask).unwrap();
                 d.tries(|cx| acp::decline_permission(cx, ask)).unwrap();
             }
         }
         let tells = input(&mut d, c);
-        assert_eq!(tells.len(), 5, "{cut}: {tells:?}");
-        assert_eq!(tells[3]["method"], "session/prompt");
-        assert_eq!(tells[4]["result"]["outcome"]["optionId"], "no");
+        assert_eq!(tells.len(), 6, "{cut}: {tells:?}");
+        assert_eq!(tells[4]["method"], "session/prompt");
+        assert_eq!(tells[5]["result"]["outcome"]["optionId"], "no");
         let ch = acp::channel(d.model(), c).unwrap();
         assert_eq!(serde_json::to_string(&ch.chat).unwrap().matches("Done.").count(), 1);
         assert!(ch.turn.is_none() && !acp::can_auto_continue(d.model(), c));
         assert!(launch_it(&mut d, &wish(2, resume())).is_err());
     }
 }
-fn past(d: &mut Desk) {
+fn past(d: &mut Desk) -> ChildKey {
     let c = native(d, 1, Talk::New);
     bound(d, c, SID);
     prompt(d, 1).unwrap();
     input(d, c);
-    for n in 6..8 {
-        output(d, c, record(n));
+    for n in 7..9 {
+        output(d, c, &record(n).replace(r#""id":5"#, r#""id":4"#));
     }
     assert!(launch_it(d, &wish(2, fork())).is_err());
     d.holder(|h| vec![h.ends(c, Some(0))]);
+    c
 }
 #[test]
 fn resumed_or_forked_only_with_verified_parent_and_returned_id() {
@@ -279,8 +290,8 @@ fn fork_rechecks_parent_after_request_even_if_the_other_writer_already_ended() {
     bound(&mut d, r, SID);
     prompt(&mut d, 3).unwrap();
     input(&mut d, r);
-    output(&mut d, r, &record(6).replace("Done.", "New answer."));
-    output(&mut d, r, record(7));
+    output(&mut d, r, &record(7).replace("Done.", "New answer."));
+    output(&mut d, r, &record(8).replace(r#""id":5"#, r#""id":4"#));
     d.holder(|h| vec![h.ends(r, Some(0))]);
     bound(&mut d, c, OTHER);
     assert!(prompt(&mut d, 2).is_err());
@@ -324,9 +335,10 @@ fn only_fresh_terminal_auth_is_suppressed_not_permission_adoption_or_another_chi
     assert!(!matches!(hook(&mut d, first, 1, 0), ActivityState::NeedsUser(_)));
     let other = terminal(&mut d, 2);
     d.later(Duration::from_millis(1));
-    assert!(matches!(hook(&mut d, first, 1, 0), ActivityState::NeedsUser(_)));
+    assert!(matches!(activity::does(d.model(), AgentId::here(1)).unwrap().0, ActivityState::NeedsUser(_)));
     assert!(matches!(hook(&mut d, other, 2, 1), ActivityState::NeedsUser(_)));
     let adopted = terminal(&mut d, 3);
+    assert!(!matches!(hook(&mut d, adopted, 3, 0), ActivityState::NeedsUser(_)));
     d.restart(Ends::Killed);
     d.attaches();
     assert!(matches!(hook(&mut d, adopted, 3, 0), ActivityState::NeedsUser(_)));
@@ -379,4 +391,86 @@ fn terminal_pins_profile_and_flags_but_never_falls_back_or_sends_automatically()
     let mut other = wish(2, resume());
     other.size = w.size;
     assert!(launch_it(&mut d, &other).is_err());
+}
+
+#[test]
+fn resume_can_omit_but_not_replace_or_null_the_requested_id() {
+    for (id, allowed) in [(None, true), (Some(Value::Null), false), (Some(json!("")), false), (Some(json!(7)), false)] {
+        let mut d = desk("1.5.18", "{}");
+        past(&mut d);
+        let c = native(&mut d, 2, resume());
+        assert_eq!(input(&mut d, c)[2]["params"]["sessionId"], SID);
+        let mut reply: Value = serde_json::from_str(record(4)).unwrap();
+        reply["id"] = json!(3);
+        if let Some(id) = id {
+            reply["result"]["sessionId"] = id;
+        }
+        output(&mut d, c, &reply.to_string());
+        assert_eq!(prompt(&mut d, 2).is_ok(), allowed, "{reply}");
+        if allowed {
+            assert_eq!(input(&mut d, c)[3]["params"]["sessionId"], SID);
+        } else {
+            assert!(acp::channel(d.model(), c).unwrap().error().is_some());
+        }
+    }
+}
+#[test]
+fn set_mode_only_when_advertised_and_no_substitution_when_mode_sticks() {
+    for option in [true, false] {
+        let mut d = desk("1.5.18", "{}");
+        let c = native(&mut d, 1, Talk::New);
+        input(&mut d, c);
+        let mut setup: Value = serde_json::from_str(record(3)).unwrap();
+        if !option {
+            setup["result"]["configOptions"].as_array_mut().unwrap().remove(0);
+            setup["result"]["modes"] = json!({"currentModeId":"auto","availableModes":[{"id":"default"}]});
+        }
+        output(&mut d, c, &setup.to_string());
+        assert!(prompt(&mut d, 1).is_err());
+        let sent = input(&mut d, c);
+        assert_eq!(sent.len(), 4);
+        if option {
+            output(&mut d, c, &record(4).replace("default", "auto"));
+            assert!(prompt(&mut d, 1).is_err());
+            assert!(acp::channel(d.model(), c).unwrap().error().is_some());
+        } else {
+            assert_eq!(sent[3]["method"], "session/set_mode");
+            assert_eq!(sent[3]["params"]["modeId"], "default");
+            output(&mut d, c, r#"{"jsonrpc":"2.0","id":4,"result":{}}"#);
+            prompt(&mut d, 1).unwrap();
+        }
+    }
+}
+#[test]
+fn idle_permission_or_close_supersedes_startup_auth_before_the_deadline() {
+    for i in [1, 3, 5] {
+        let mut d = desk("1.5.18", "{}");
+        let c = terminal(&mut d, 1);
+        hook(&mut d, c, 1, 0);
+        let expected = hook(&mut d, c, 1, i);
+        d.later(Duration::from_secs(3));
+        assert_eq!(activity::does(d.model(), AgentId::here(1)).unwrap().0, expected);
+    }
+}
+#[test]
+fn shared_profile_accepts_a_linked_ancestor_but_rechecks_its_destination() {
+    let mut d = desk("1.5.18", r#"{"accounts":[{"name":"work","dir":"/alias/work","storage":"file"}],"defaultAccount":"work"}"#);
+    let disk = d.there.0.borrow().files.clone();
+    for base in ["/first", "/second"] {
+        disk.put(format!("{base}/work/antigravity-acp/acp_token.json"), "synthetic");
+    }
+    disk.link("/alias", "/first");
+    d.does(harness::looks_anew);
+    settle(&mut d);
+    let w = wish(1, Talk::New);
+    let look = d.tries(|cx| harness::looks(cx, &w)).unwrap();
+    let c = past(&mut d);
+    let argv = d.there.0.borrow().holder.launch(c).argv;
+    assert!(argv.iter().any(|arg| arg == "/first/work"));
+    disk.delete("/alias");
+    disk.link("/alias", "/second");
+    assert_eq!(look.work(&mut a_worker(disk.files())).unwrap_err().code(), ErrorCode::Stale);
+    d.does(harness::looks_anew);
+    settle(&mut d);
+    assert!(launch_it(&mut d, &wish(2, resume())).is_err());
 }

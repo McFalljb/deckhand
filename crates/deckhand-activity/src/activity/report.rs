@@ -32,6 +32,8 @@ use crate::{
 /// It sees a copy: a rejected report changes nothing, including what the adapter recognised.
 pub trait Hooks: Sync {
     fn prepare(&self, model: &Model, child: ChildKey, current: &mut activity::Activity, seen: &mut Seen) -> Option<Screen>;
+    /// Only once the whole report was accepted: what it said before `prepare` withheld anything.
+    fn accepted(&self, _cx: &mut Cx<'_>, _agent: AgentId, _child: ChildKey, _seen: &Seen) {}
 }
 /// What the adapter knows of its tasks and conversation. Use `is_shown` and `See` before showing any of it.
 pub fn record(model: &Model, agent: AgentId) -> Option<&activity::Activity> {
@@ -88,6 +90,9 @@ fn sees(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, seen: Seen) -> Result<
     let mut seen = Seen { facts: seen.facts.into_iter().map(as_it_is_kept).collect(), ..seen };
     seen.conversation.iter_mut().filter_map(|it| it.permission_mode.as_mut()).for_each(line);
     let did = agents::hears(cx, agent, Report::Saw(seen.clone()))?;
+    for hook in above(cx.model).hooks {
+        hook.accepted(cx, agent, child, &seen);
+    }
     stall::saw(cx, agent, &seen.facts);
     let begins = seen.conversation.as_ref().is_some_and(|it| it.resumed.is_some()) || seen.facts.iter().any(|fact| matches!(fact, Fact::Compacted(_)));
     Ok((did, if begins { put_together(cx.model, agent, above(cx.model).told_at_start) } else { None }))

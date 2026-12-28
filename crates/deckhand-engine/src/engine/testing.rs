@@ -758,26 +758,7 @@ fn synthetic_service_signal(world: &mut World, lock_path: &str, leader: Option<P
             signaled += 1;
         }
     }
-    // Also signal any running holder service child that holds this lock_path (e.g. after core restart with dead holder).
-    let matching_holder: Vec<ProcessId> = world
-        .holder
-        .ran
-        .iter()
-        .filter(|r| {
-            let pid = r.id();
-            let holds_lock = !world.services.closed_lock_fd.contains(&r.key) && matches!(&r.launch.role, deckhand_holder_wire::launch::Role::Service(s) if s.run_lock == lock_path);
-            r.runs && Some(pid) != leader && eligible_for_signal(ObservedProc { pid: pid.pid, born: pid.started, group: pid.pid, holds_exclusive_lock_100: holds_lock }, 0, leader, false, lock_state)
-        })
-        .map(|r| r.id())
-        .collect();
-    for pid in matching_holder {
-        world.services.signals.push((lock_path.to_owned(), pid.pid, signal));
-        signaled += 1;
-        let ignores = signal == ServiceSignal::Term && world.services.ignores_term.contains(&pid);
-        if !ignores {
-            world.holder.is_killed(pid);
-        }
-    }
+    // Reusable `run.lock` alone is an occupancy fence ONLY (never signal authority without W2-B witness).
     let mut after = synthetic_service_inspect(world, lock_path, leader);
     after.signaled = signaled;
     after

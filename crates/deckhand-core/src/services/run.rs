@@ -562,6 +562,9 @@ pub struct Machine {
     pub generation: u64,
     /// When true, replacement starts are suppressed (`StopAll` batch active).
     pub shutting_down: bool,
+    /// Original `StopAll` batch escalation instant (`batch_start + STOP_GRACE_MS`):
+    /// late PID delivery cannot extend escalation past `+10 s` or batch completion past `+12 s`.
+    pub stop_all_kill_at: Option<u64>,
     pub backoff_at: Option<u64>,
     pub start_deadline: Option<u64>,
     pub kill_at: Option<u64>,
@@ -593,6 +596,7 @@ impl Machine {
             approved,
             generation: 0,
             shutting_down: false,
+            stop_all_kill_at: None,
             backoff_at: None,
             start_deadline: None,
             kill_at: None,
@@ -613,7 +617,13 @@ impl Machine {
     /// Derived display status from `(slot, desired, backoff_at, why, deleted)`.
     pub fn status(&self) -> Status {
         match &self.slot {
-            GenerationSlot::Unresolved { .. } => Status::Away,
+            GenerationSlot::Unresolved { .. } => {
+                if self.why == Why::Daemonized {
+                    Status::Failed
+                } else {
+                    Status::Away
+                }
+            }
             GenerationSlot::Preparing { .. } => Status::Starting,
             GenerationSlot::Submitted { .. } => {
                 if self.desired.is_stop_like() {
@@ -766,11 +776,15 @@ impl Machine {
                 }
                 if matches!(ev, Event::StopAll) {
                     self.shutting_down = true;
+                    if self.stop_all_kill_at.is_none() {
+                        self.stop_all_kill_at = Some(now.saturating_add(STOP_GRACE_MS));
+                    }
                 }
                 if matches!(self.slot, GenerationSlot::Preparing { .. }) {
                     self.generation = self.generation.wrapping_add(1);
                     self.slot = GenerationSlot::Vacant;
                 }
+                let batch_kill = self.stop_all_kill_at.unwrap_or_else(|| now.saturating_add(STOP_GRACE_MS));
                 match &mut self.slot {
                     GenerationSlot::Vacant => {
                         self.clear_timers();
@@ -789,7 +803,8 @@ impl Machine {
                         self.start_deadline = None;
                         self.health_at = None;
                         self.backoff_at = None;
-                        self.kill_at = Some(self.kill_at.unwrap_or_else(|| now.saturating_add(STOP_GRACE_MS)));
+                        self.kill_at =
+                            Some(if self.shutting_down { self.kill_at.map_or(batch_kill, |k| k.min(batch_kill)) } else { self.kill_at.unwrap_or_else(|| now.saturating_add(STOP_GRACE_MS)) });
                     }
                     GenerationSlot::Running { .. } => {
                         let next_desired = if self.desired == DesiredAction::Delete { DesiredAction::Delete } else { DesiredAction::Stop };
@@ -809,7 +824,13 @@ impl Machine {
                             // Enroll into StopAll batch so shutdown waits for cleanup too.
                             *stopping = true;
                             *control_owed = true;
-                            self.kill_at = Some(self.kill_at.unwrap_or_else(|| now.saturating_add(STOP_GRACE_MS)));
+                            if now >= batch_kill {
+                                *want_kill = true;
+                                self.kill_at = Some(now.saturating_add(KILL_AGAIN_MS));
+                                fx = fx.union(Effects::KILL);
+                            } else {
+                                self.kill_at = Some(self.kill_at.map_or(batch_kill, |k| k.min(batch_kill)));
+                            }
                         } else if !*stopping {
                             *control_owed = true;
                             *want_kill = true;
@@ -831,6 +852,7 @@ impl Machine {
             }
             Event::StopAllTimeout => {
                 self.shutting_down = false;
+                self.stop_all_kill_at = None;
                 self.clear_timers();
                 match self.slot.clone() {
                     GenerationSlot::Submitted { generation, boot, holder, child, approved_hash, approved_short } => {
@@ -1714,19 +1736,49 @@ impl Machine {
 
     /// Records the result of one serialized control worker (`Inspect`, `Term`, `Kill`) for `generation`.
     /// Updates evidence ONLY; retirement happens exclusively inside `try_retire`.
-    pub fn record_control_result(&mut self, generation: u64, kind: ControlKind, leader_checked: Option<ProcessId>, may_run: bool, control_active: bool, f: Facts) -> (Effects, Option<ChildKey>) {
+    /// When the verified leader is gone but `run.lock` is still held by an unverified holder
+    /// (`ControlOutcome::UnverifiedLockHeld`), transitions durably to `Unresolved` (`Away`) without
+    /// signalling or spawning a replacement.
+    pub fn record_control_result(
+        &mut self,
+        generation: u64,
+        kind: ControlKind,
+        leader_checked: Option<ProcessId>,
+        outcome: ControlOutcome,
+        control_active: bool,
+        f: Facts,
+    ) -> (Effects, Option<ChildKey>) {
         if self.slot.generation() != Some(generation) {
             return (Effects::NONE, None);
         }
         let mut release = None;
-        if may_run {
-            if let GenerationSlot::Draining { control_owed, needs_inspect, .. } = &mut self.slot {
-                *control_owed = true;
-                if kind == ControlKind::Inspect {
-                    *needs_inspect = false;
+        match outcome {
+            ControlOutcome::LeaderLiveOrUncertain => {
+                if let GenerationSlot::Draining { control_owed, needs_inspect, .. } = &mut self.slot {
+                    *control_owed = true;
+                    if kind == ControlKind::Inspect {
+                        *needs_inspect = false;
+                    }
                 }
+                return (Effects::NONE, None);
             }
-            return (Effects::NONE, None);
+            ControlOutcome::UnverifiedLockHeld => {
+                match self.slot.clone() {
+                    GenerationSlot::Draining { boot, child, approved_hash, approved_short, .. } => {
+                        release = child;
+                        self.clear_timers();
+                        self.slot = GenerationSlot::Unresolved { generation, boot, holder: None, child: None, leader: None, approved_hash, approved_short };
+                    }
+                    GenerationSlot::Unresolved { boot, child, approved_hash, approved_short, .. } => {
+                        release = child;
+                        self.clear_timers();
+                        self.slot = GenerationSlot::Unresolved { generation, boot, holder: None, child: None, leader: None, approved_hash, approved_short };
+                    }
+                    _ => {}
+                }
+                return (Effects::NONE, release);
+            }
+            ControlOutcome::Gone => {}
         }
         match self.slot.clone() {
             GenerationSlot::Unresolved { boot, child, leader, approved_hash, approved_short, .. } => {
@@ -1942,7 +1994,19 @@ impl Machine {
         self.backoff_at = None;
         self.start_deadline = None;
         self.health_at = None;
-        self.kill_at = Some(now.saturating_add(STOP_GRACE_MS));
+        // During StopAll, derive escalation from the batch's original +10 s deadline:
+        // late PID delivery cannot extend escalation past +10 s or completion past +12 s.
+        let escalate_now = self.shutting_down && self.stop_all_kill_at.is_some_and(|at| now >= at);
+        self.kill_at = Some(if escalate_now {
+            now.saturating_add(KILL_AGAIN_MS)
+        } else if self.shutting_down
+            && let Some(batch_kill) = self.stop_all_kill_at
+        {
+            batch_kill
+        } else {
+            now.saturating_add(STOP_GRACE_MS)
+        });
+        let signal_fx = if escalate_now { Effects::KILL } else { Effects::TERM };
         match self.slot.clone() {
             GenerationSlot::Running { generation, boot, holder, child, leader, approved_hash, approved_short, .. } => {
                 self.slot = GenerationSlot::Draining {
@@ -1959,9 +2023,9 @@ impl Machine {
                     proven_gone: false,
                     control_owed: true,
                     needs_inspect: false,
-                    want_kill: false,
+                    want_kill: escalate_now,
                 };
-                Effects::TERM
+                signal_fx
             }
             GenerationSlot::Unresolved { generation, boot, holder, child, leader: Some(leader), approved_hash, approved_short } => {
                 self.slot = GenerationSlot::Draining {
@@ -1978,9 +2042,9 @@ impl Machine {
                     proven_gone: false,
                     control_owed: true,
                     needs_inspect: false,
-                    want_kill: false,
+                    want_kill: escalate_now,
                 };
-                Effects::TERM
+                signal_fx
             }
             GenerationSlot::Draining { generation, boot, holder, child, leader, approved_hash, approved_short, leader_live, proven_never_ran, proven_gone, .. } => {
                 self.slot = GenerationSlot::Draining {
@@ -1997,9 +2061,9 @@ impl Machine {
                     proven_gone,
                     control_owed: true,
                     needs_inspect: false,
-                    want_kill: !leader_live,
+                    want_kill: !leader_live || escalate_now,
                 };
-                Effects::TERM
+                signal_fx
             }
             _ => Effects::NONE,
         }
@@ -2056,7 +2120,8 @@ impl Machine {
             return Effects::NONE;
         }
         self.clear_timers();
-        self.desired = DesiredAction::None;
+        // Preserve accepted `DesiredAction` (e.g. manual `Start`) through `Preparing`:
+        // consumed ONLY inside atomic `record_submitted` / `Event::Spawned`, explicit cancellation, or definitive failure.
         self.generation = self.generation.wrapping_add(1);
         self.slot = GenerationSlot::Preparing { generation: self.generation, approved_hash: None, approved_short: self.approved };
         self.start_deadline = Some(f.now.saturating_add(START_TIMEOUT_MS));
@@ -2420,6 +2485,18 @@ pub enum ControlKind {
     Kill,
 }
 
+/// Classification of one control worker (`Inspect`/`Term`/`Kill`) result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ControlOutcome {
+    /// Verified leader is gone AND `run.lock` is proven free.
+    Gone,
+    /// Verified leader is still alive OR OS process/lock verification was uncertain.
+    LeaderLiveOrUncertain,
+    /// Verified leader is gone, yet `run.lock` is still occupied by an unverified holder:
+    /// without a generation-bound witness (W2-B), no signal is authorized -> fence durably as `Away`.
+    UnverifiedLockHeld,
+}
+
 /// Live per-service runtime state (restored directly from `Record` + `Life` on boot).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Runtime {
@@ -2517,7 +2594,7 @@ pub(crate) fn row_overlay<'a>(model: &'a Model, id: &ServiceId, rec: &Record, ch
     let health = if parsed.health_port.is_some() { rt.health } else { ServiceHealth::None };
     let since = if matches!(st, Status::Running | Status::Unhealthy | Status::Away) { life.and_then(|l| l.up_since) } else { None };
     let pid = if m.is_live() && !matches!(st, Status::Stopped | Status::Waiting | Status::Backoff | Status::Failed) { m.slot.leader().map(|p| p.pid) } else { None };
-    let note = rt.lock_note.as_ref().or(rt.note.as_ref());
+    let note = if m.why == Why::Daemonized { rt.note.as_ref().or(rt.lock_note.as_ref()) } else { rt.lock_note.as_ref().or(rt.note.as_ref()) };
     let every_interface = (rt.every_interface && matches!(st, Status::Running | Status::Unhealthy)).then_some(true);
     RowOverlay { status, health, since, pid, last_exit: life.and_then(|l| l.last_outcome.clone()), exit: life.and_then(|l| l.last_exit).or(m.last_exit), note, every_interface }
 }
@@ -2709,12 +2786,19 @@ pub(crate) fn check(model: &Model) {
 pub fn stop_all(cx: &mut Cx<'_>) {
     let deadline = cx.model[Services].stop_all_deadline.get(&()).copied().unwrap_or_else(|| cx.now().mono.after(Duration::from_millis(STOP_ALL_BUDGET_MS)));
     let deadline_ms = now_ms(deadline);
+    let batch_kill_at = deadline_ms.saturating_sub(STOP_ALL_BUDGET_MS.saturating_sub(STOP_GRACE_MS));
     cx.model[Services].stop_all_enrolling.insert((), true);
     cx.model[Services].stop_all_deadline.insert((), deadline);
 
     let ids: Vec<ServiceId> = cx.model[Services].services.iter().map(|(id, _)| id.clone()).collect();
     for id in ids {
         ensure_runtime(cx, &id);
+        if let Some(mut rt) = cx.model[Services].runtime.get(&id).cloned()
+            && !rt.unread_life
+        {
+            rt.machine.stop_all_kill_at = Some(batch_kill_at);
+            cx.model[Services].runtime.insert(id.clone(), rt);
+        }
         let _ = dispatch_event(cx, &id, Event::StopAll);
         // Clamp `kill_at` inside the shared 12-second budget.
         if let Some(mut rt) = cx.model[Services].runtime.get(&id).cloned()
@@ -2748,9 +2832,10 @@ fn check_stop_all_complete(cx: &mut Cx<'_>) {
         let ids: Vec<ServiceId> = cx.model[Services].runtime.iter().map(|(id, _)| id.clone()).collect();
         for id in ids {
             if let Some(mut rt) = cx.model[Services].runtime.get(&id).cloned()
-                && rt.machine.shutting_down
+                && (rt.machine.shutting_down || rt.machine.stop_all_kill_at.is_some())
             {
                 rt.machine.shutting_down = false;
+                rt.machine.stop_all_kill_at = None;
                 cx.model[Services].runtime.insert(id, rt);
             }
         }
@@ -3016,6 +3101,12 @@ fn on_launch_runs(cx: &mut Cx<'_>, id: &ServiceId, child: ChildKey, program: Pro
     if rt.unread_life || rt.machine.slot.child() != Some(child) {
         return;
     }
+    if let Some(&deadline) = cx.model[Services].stop_all_deadline.get(&()) {
+        rt.machine.shutting_down = true;
+        if rt.machine.stop_all_kill_at.is_none() {
+            rt.machine.stop_all_kill_at = Some(now_ms(deadline).saturating_sub(STOP_ALL_BUDGET_MS.saturating_sub(STOP_GRACE_MS)));
+        }
+    }
     let prev_status = rt.machine.status();
     let fx = rt.machine.record_leader_known(child, program, now_ms(cx.now().mono));
     assert_eq!(rt.machine.check(), Ok(()), "service {id} invariant violated after record_leader_known");
@@ -3266,6 +3357,10 @@ fn drive_control_and_retire(cx: &mut Cx<'_>, id: &ServiceId) {
             if *leader_live && leader.is_none() {
                 // Never signal a live generation whose leader PID is unknown!
                 None
+            } else if leader.is_none() {
+                // Without a verified leader PID, reusable `run.lock` alone is an occupancy fence ONLY:
+                // inspect to check occupancy, NEVER launch destructive `SignalWork`!
+                Some((*generation, ControlKind::Inspect, None))
             } else if *needs_inspect && !*want_kill {
                 Some((*generation, ControlKind::Inspect, *leader))
             } else if *want_kill {
@@ -3358,18 +3453,36 @@ impl Step for AfterControl {
             check_stop_all_complete(cx);
             return Ok(Done {}.into());
         };
-        if proc_state.may_run() {
+        let outcome = if !proc_state.may_run() {
+            ControlOutcome::Gone
+        } else if proc_state.leader_alive || proc_state.uncertain {
+            ControlOutcome::LeaderLiveOrUncertain
+        } else {
+            ControlOutcome::UnverifiedLockHeld
+        };
+        if outcome != ControlOutcome::Gone {
             if let Some(held) = proc_state.held_by {
                 rt.lock_note = Some(Words::new(&held));
             }
             let prev_status = rt.machine.status();
-            let (fx, _) = rt.machine.record_control_result(self.generation, self.kind, self.leader, true, busy, current_facts(cx));
+            rt.machine.shutting_down = cx.model[Services].stop_all_deadline.get(&()).is_some();
+            let (fx, release_child) = rt.machine.record_control_result(self.generation, self.kind, self.leader, outcome, busy, current_facts(cx));
+            assert_eq!(rt.machine.check(), Ok(()), "service {} invariant violated after AfterControl", self.service);
             let immediate_inspect = matches!(rt.machine.slot, GenerationSlot::Draining { needs_inspect: true, .. }) && self.kind == ControlKind::Term;
             let retry_cleanup = matches!(rt.machine.slot, GenerationSlot::Draining { stopping: false, control_owed: true, .. });
-            if retry_cleanup || busy {
+            let fenced_delete = rt.machine.desired == DesiredAction::Delete && matches!(rt.machine.slot, GenerationSlot::Unresolved { .. });
+            if retry_cleanup || (busy && matches!(rt.machine.slot, GenerationSlot::Draining { .. })) {
                 rt.control_retry_at = Some(now.saturating_add(CLEANUP_RETRY_MS));
             }
+            if let Some(child) = release_child
+                && cx.model[Launches].get(child).is_some()
+            {
+                launch::let_go(cx, child);
+            }
             commit_runtime_and_effects(cx, &self.service, rt, prev_status, fx);
+            if fenced_delete {
+                cx.end(&(), |step: &AfterDeleteStop| step.service == self.service);
+            }
             if immediate_inspect && !busy {
                 drive_control_and_retire(cx, &self.service);
             }
@@ -3378,7 +3491,7 @@ impl Step for AfterControl {
         rt.lock_note = None;
         let prev_status = rt.machine.status();
         rt.machine.shutting_down = cx.model[Services].stop_all_deadline.get(&()).is_some();
-        let (fx, release_child) = rt.machine.record_control_result(self.generation, self.kind, self.leader, false, busy, current_facts(cx));
+        let (fx, release_child) = rt.machine.record_control_result(self.generation, self.kind, self.leader, ControlOutcome::Gone, busy, current_facts(cx));
         assert_eq!(rt.machine.check(), Ok(()), "service {} invariant violated after AfterControl", self.service);
         if busy && matches!(rt.machine.slot, GenerationSlot::Draining { .. }) {
             rt.control_retry_at = Some(now.saturating_add(CLEANUP_RETRY_MS));
@@ -3551,6 +3664,7 @@ impl Step for AfterPreSpawn {
                         assert!(ok, "Preparing slot must accept Submitted");
                         assert_eq!(updated.machine.check(), Ok(()));
                         commit_runtime_and_effects(cx, &self.service, updated, prev_status, Effects::NONE);
+                        cx.lasts();
                     }
                     Err(why) if why.code() == ErrorCode::NotNow => {
                         // Holder detached or backpressured between PreSpawn and launch::start: wait cleanly without burning crash-loop budget.

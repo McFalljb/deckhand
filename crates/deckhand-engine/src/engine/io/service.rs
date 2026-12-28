@@ -1,14 +1,14 @@
 //! OS hooks and single shared ownership/eligibility policy for managed services:
-//! run-lock occupancy vs positive ownership, verified group/lock signaling,
+//! run-lock occupancy fence, verified leader/group signaling,
 //! TCP health probes, and declared-port occupancy checks.
 //!
-//! Ownership verification separates occupancy (which blocks starting a second copy)
-//! from positive ownership (which authorizes signaling):
+//! Ownership verification separates occupancy (which blocks starting a second copy or deleting
+//! a service) from positive signal authority:
 //! - While the recorded leader (`ProcessId { pid, started }`) still lives, its own process and
-//!   verified members of its process group are ours.
-//! - While an EXCLUSIVE `flock(LOCK_EX)` is proven held on `run.lock`, any live non-zombie
-//!   process holding that exclusive flock at `RUN_LOCK_FD` (100) on that exact `(dev, ino)` is ours.
-//! - A shared `flock(LOCK_SH)` holder, low-fd opener, unlocked fd-100 opener, or stranger reusing
+//!   verified members of its process group are eligible for signaling.
+//! - Without a generation-bound witness (separate W2-B contract), the reusable `run.lock` proves
+//!   occupancy ONLY (fence), NEVER signal authorization — an unrelated exclusive reacquirer,
+//!   shared `flock(LOCK_SH)` holder, low-fd reader, unlocked fd-100 opener, or stranger reusing
 //!   a dead leader's group is NEVER eligible for signaling.
 //! - In doubt (`uncertain == true`), nothing is signalled and no second copy is started.
 
@@ -63,19 +63,19 @@ pub struct ObservedProc {
 
 /// Single shared eligibility decision for service signaling used by production (`deckhand-serve`),
 /// simulation (`deckhand-engine::testing`), and proofs (`deckhand-core::services`).
-pub const fn eligible_for_signal(proc: ObservedProc, my_pid: u32, leader: Option<ProcessId>, leader_alive: bool, lock: LockOccupancy) -> bool {
+///
+/// Without a generation-bound witness (W2-B), the reusable `run.lock` is an occupancy fence ONLY
+/// and NEVER authorizes signaling. Only an independently verified live leader and verified members
+/// of its process group may be signalled.
+pub const fn eligible_for_signal(proc: ObservedProc, my_pid: u32, leader: Option<ProcessId>, leader_alive: bool, _lock: LockOccupancy) -> bool {
     if proc.pid <= 1 || proc.pid == my_pid || proc.born == 0 {
         return false;
     }
-    if leader_alive
-        && let Some(l) = leader
-        && l.pid > 1
-        && l.started != 0
-        && ((proc.pid == l.pid && proc.born == l.started) || (proc.group == l.pid && proc.pid != l.pid))
-    {
-        return true;
-    }
-    matches!(lock, LockOccupancy::Exclusive { .. }) && proc.holds_exclusive_lock_100
+    leader_alive
+        && match leader {
+            Some(l) if l.pid > 1 && l.started != 0 => (proc.pid == l.pid && proc.born == l.started) || (proc.group == l.pid && proc.pid != l.pid),
+            _ => false,
+        }
 }
 
 /// Single shared eligibility decision for daemonization port ownership (`service_port_held`):

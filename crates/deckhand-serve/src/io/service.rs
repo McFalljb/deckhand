@@ -9,7 +9,7 @@ use std::{
 };
 
 use deckhand_core::engine::io::{LockOccupancy, ObservedProc, PortBusy, ProcessId, RUN_LOCK_FD, ServiceProcess, ServiceSignal, eligible_for_signal, owns_service_port};
-use deckhand_os::process::{self, Life, has_fd_flock, life, process_name, signal_fd_flock_holder, signal_verified, tcp_listen_ports};
+use deckhand_os::process::{self, Life, has_fd_flock, life, process_name, signal_verified, tcp_listen_ports};
 use deckhand_protocol::error::Refusal;
 use rustix::{
     fs::{FlockOperation, Mode, OFlags, flock, fstat, open},
@@ -147,10 +147,10 @@ pub fn inspect(lock: &Path, leader: Option<ProcessId>) -> Result<ServiceProcess,
 /// Rechecks ownership immediately before each identity-bound signal using the single shared
 /// `eligible_for_signal` predicate:
 /// - While `leader` still lives with its exact recorded start time, signals its verified group via `signal_verified`.
-/// - While an EXCLUSIVE `flock(LOCK_EX)` is proven held on `run.lock`, signals live non-zombie processes holding
-///   that exclusive flock at `RUN_LOCK_FD` (100) via `signal_fd_flock_holder`.
-/// - Never signals a shared (`LOCK_SH`) holder, low-fd reader, unlocked fd-100 opener, stranger reusing a pgid,
-///   PID 1, or this process.
+/// - The reusable `run.lock` is retained as an occupancy fence ONLY (`inspect` / `may_run`) and NEVER
+///   authorizes signaling without a generation-bound witness (W2-B).
+/// - Never signals an unrelated exclusive reacquirer, shared (`LOCK_SH`) holder, low-fd reader,
+///   unlocked fd-100 opener, stranger reusing a pgid, PID 1, or this process.
 pub fn signal(lock: &Path, leader: Option<ProcessId>, sig: ServiceSignal) -> Result<ServiceProcess, Refusal> {
     let raw_sig = match sig {
         ServiceSignal::Term => libc::SIGTERM,
@@ -164,36 +164,13 @@ pub fn signal(lock: &Path, leader: Option<ProcessId>, sig: ServiceSignal) -> Res
 
     if leader_alive
         && let (Some(lpid), Some(leader_id)) = (leader_pid, leader)
+        && eligible_for_signal(ObservedProc { pid: leader_id.pid, born: leader_id.started, group: leader_id.pid, holds_exclusive_lock_100: false }, my_pid, leader, true, lock_state)
         && signal_verified(lpid, leader_id.started, raw_sig, true).is_ok()
     {
         signaled += 1;
     }
 
-    if let LockOccupancy::Exclusive { dev, ino } = lock_state
-        && let Ok(all) = process::all()
-    {
-        for p in all {
-            if leader_alive && leader.is_some_and(|l| p.group == l.pid) {
-                continue;
-            }
-            let Some(pid) = i32::try_from(p.pid).ok().and_then(Pid::from_raw) else {
-                continue;
-            };
-            let holds_exclusive_lock_100 = has_fd_flock(pid, RUN_LOCK_FD, lock, dev, ino);
-            let obs = ObservedProc { pid: p.pid, born: p.born, group: p.group, holds_exclusive_lock_100 };
-            if !eligible_for_signal(obs, my_pid, leader, false, lock_state) {
-                continue;
-            }
-            if check_lock(lock) != (LockOccupancy::Exclusive { dev, ino }) {
-                break;
-            }
-            if signal_fd_flock_holder(pid, p.born, RUN_LOCK_FD, lock, dev, ino, raw_sig).is_ok() {
-                signaled += 1;
-            }
-        }
-    }
-
-    if sig == ServiceSignal::Kill {
+    if sig == ServiceSignal::Kill && signaled > 0 {
         for _ in 0..KILL_POLL_ROUNDS {
             let now = inspect(lock, leader)?;
             if !now.may_run() {
@@ -533,5 +510,46 @@ mod tests {
         let after = signal(&lock_path, None, ServiceSignal::Kill).unwrap();
         assert_eq!(after.signaled, 0, "shared-lock fd-100 holder MUST NEVER be signalled: {after:?}");
         assert!(shared_holder.0.try_wait().unwrap().is_none(), "shared-lock fd-100 holder must survive signal");
+    }
+
+    #[test]
+    fn s2_3_signal_spares_unrelated_exclusive_fd100_reacquirer() {
+        use std::io::{BufRead, BufReader};
+
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("run.lock");
+        let lock_str = lock_path.to_str().unwrap().to_owned();
+
+        // An unrelated process acquires `LOCK_EX` on the reusable `run.lock` at fd 100 after the leader exits.
+        // Without a generation-bound witness (W2-B), `run.lock` proves occupancy ONLY (fence), NEVER signal authority!
+        let reacquirer_script = format!(
+            "import os, fcntl, time, sys\n\
+             fd = os.open({lock_str:?}, os.O_RDWR | os.O_CREAT, 0o600)\n\
+             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n\
+             os.dup2(fd, {RUN_LOCK_FD})\n\
+             if fd != {RUN_LOCK_FD}: os.close(fd)\n\
+             os.setsid()\n\
+             sys.stdout.write('ready\\n'); sys.stdout.flush()\n\
+             time.sleep(15)\n"
+        );
+        let mut reacquirer = Guard(
+            Command::new("python3").args(["-c", &reacquirer_script]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap(),
+        );
+        {
+            let mut line = String::new();
+            BufReader::new(reacquirer.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "ready");
+        }
+
+        // Lock inspection STILL acts as an occupancy fence (`lock_held == true`, `may_run() == true`)!
+        let before = inspect(&lock_path, None).unwrap();
+        assert!(!before.leader_alive);
+        assert!(before.lock_held && before.may_run(), "reusable run.lock must remain an occupancy fence: {before:?}");
+
+        // Signal with `leader = None` MUST NOT kill the unrelated exclusive reacquirer!
+        let after = signal(&lock_path, None, ServiceSignal::Kill).unwrap();
+        assert_eq!(after.signaled, 0, "reusable fd-100 lock alone MUST NEVER authorize signaling: {after:?}");
+        assert!(after.lock_held && after.may_run(), "lock remains fenced");
+        assert!(reacquirer.0.try_wait().unwrap().is_none(), "unrelated exclusive fd-100 reacquirer MUST survive signal");
     }
 }

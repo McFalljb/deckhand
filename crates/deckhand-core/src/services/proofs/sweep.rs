@@ -5,6 +5,10 @@
 //!
 //! Splits submission, OS spawn, PID delivery, worker admission (`still`), execution (`is_at_work`),
 //! completion, timeout, `QueueFull`, holder death/replacement, core crash, and OS reboot.
+//!
+//! BFS deduplication keys by full worker state `(generation, target, kind, phase, result)`,
+//! pending retry, and escalation state; coverage counters increment strictly post-deduplication
+//! on actually explored successors.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -21,7 +25,7 @@ use crate::{
         DesiredAction, Event, Facts, GenerationSlot, HolderState, Life, Machine, StartReason, Status,
         approve::{Record, hash_short, spec_hash},
         health::CLEANUP_RETRY_MS,
-        run::{AttachFate, ControlKind},
+        run::{AttachFate, ControlKind, ControlOutcome},
     },
 };
 
@@ -57,6 +61,8 @@ struct OsOracle {
     foreign_unlocked_fd100: bool,
     /// Unrelated process holding SHARED (`LOCK_SH`) flock on `run.lock` at fd 100: MUST NEVER be signalled.
     foreign_shared_lock_100: bool,
+    /// Unrelated process that reacquired EXCLUSIVE (`LOCK_EX`) flock on reusable `run.lock` at fd 100: MUST NEVER be signalled!
+    foreign_exclusive_reacquirer_100: bool,
     /// Next unique PID / ChildKey allocator.
     next_id: u32,
 }
@@ -73,6 +79,7 @@ impl OsOracle {
             foreign_low_fd_reader: true,
             foreign_unlocked_fd100: true,
             foreign_shared_lock_100: false,
+            foreign_exclusive_reacquirer_100: false,
             next_id: 100,
         }
     }
@@ -90,7 +97,7 @@ impl OsOracle {
     }
 
     fn lock_occupancy(&self) -> LockOccupancy {
-        let exclusive = self.leaders.iter().any(|l| l.alive && l.holds_lock_100) || self.detached_lock_holder.is_some();
+        let exclusive = self.leaders.iter().any(|l| l.alive && l.holds_lock_100) || self.detached_lock_holder.is_some() || self.foreign_exclusive_reacquirer_100;
         if exclusive {
             LockOccupancy::Exclusive { dev: 1, ino: 1 }
         } else if self.foreign_shared_lock_100 {
@@ -105,13 +112,20 @@ impl OsOracle {
         self.leaders.iter().any(|p| p.alive && p.id == l)
     }
 
-    fn inspect(&self, leader: Option<ProcessId>) -> bool {
-        self.leader_alive(leader) || self.lock_occupancy().is_held()
+    fn inspect(&self, leader: Option<ProcessId>) -> ControlOutcome {
+        if self.leader_alive(leader) {
+            ControlOutcome::LeaderLiveOrUncertain
+        } else if self.lock_occupancy().is_held() {
+            ControlOutcome::UnverifiedLockHeld
+        } else {
+            ControlOutcome::Gone
+        }
     }
 
     /// Executes an OS signal pass using the **REAL production `eligible_for_signal`** predicate!
-    /// Returns `Err` if ANY stranger (reused-group, low-fd reader, unlocked fd-100, shared-lock fd-100) is selected!
-    fn execute_signal(&mut self, leader: Option<ProcessId>, kind: ControlKind, fault: Option<Fault>) -> Result<bool, String> {
+    /// Returns `Err` if ANY stranger (reused-group, low-fd reader, unlocked fd-100, shared-lock fd-100,
+    /// or unrelated exclusive reacquirer on reusable `run.lock`) is selected!
+    fn execute_signal(&mut self, leader: Option<ProcessId>, kind: ControlKind, fault: Option<Fault>) -> Result<ControlOutcome, String> {
         let leader_alive = self.leader_alive(leader);
         let lock = self.lock_occupancy();
 
@@ -135,11 +149,19 @@ impl OsOracle {
             }
         }
         if self.foreign_shared_lock_100 {
-            // Shared lock (`LOCK_SH`) on O_RDWR fd 100: `lock` is `Shared` (NOT `Exclusive`), so `eligible_for_signal` MUST be false!
             let obs = ObservedProc { pid: 9003, born: 1, group: 9003, holds_exclusive_lock_100: true };
             let hit = eligible_for_signal(obs, 1, leader, leader_alive, lock) || matches!(fault, Some(Fault::SignalSharedLock100));
             if hit {
                 return Err("signalled shared-lock (LOCK_SH) fd-100 holder".into());
+            }
+        }
+        if self.foreign_exclusive_reacquirer_100 {
+            // Unrelated process that acquired `LOCK_EX` on reusable `run.lock` at fd 100 after leader exited:
+            // reusable lock alone MUST NEVER authorize signaling!
+            let obs = ObservedProc { pid: 9004, born: 1, group: 9004, holds_exclusive_lock_100: true };
+            let hit = eligible_for_signal(obs, 1, leader, leader_alive, lock) || matches!(fault, Some(Fault::SignalForeignExclusiveReacquirer));
+            if hit {
+                return Err("signalled unrelated exclusive fd-100 reacquirer on reusable run.lock".into());
             }
         }
         if let Some((spid, sborn, sgroup)) = self.reused_group_stranger {
@@ -160,7 +182,7 @@ impl OsOracle {
             }
         }
 
-        // Apply signal to detached exclusive fd-100 holder if selected by REAL `eligible_for_signal`.
+        // Apply signal to detached exclusive fd-100 holder ONLY if selected by REAL `eligible_for_signal`.
         if let Some((_, dpid)) = self.detached_lock_holder {
             let obs = ObservedProc { pid: dpid.pid, born: dpid.started, group: dpid.pid, holds_exclusive_lock_100: true };
             if eligible_for_signal(obs, 1, leader, leader_alive, lock) {
@@ -173,7 +195,7 @@ impl OsOracle {
 }
 
 /// Separate queued vs executing async worker state (models `still()` admission vs `Cx::is_at_work`!).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum WorkerPhase {
     Queued,
     /// Executing on a worker thread (already passed `still()`).
@@ -189,7 +211,42 @@ struct ControlWorker {
     leader: Option<ProcessId>,
     phase: WorkerPhase,
     /// Captured OS result once worker finished executing (awaiting step delivery).
-    result: Option<bool>,
+    result: Option<ControlOutcome>,
+}
+
+/// Deduplication key for one in-flight control worker (generation, target, kind, phase, result).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct WorkerKey {
+    generation: u64,
+    has_target: bool,
+    target_matches_slot: bool,
+    kind: ControlKind,
+    phase: WorkerPhase,
+    result: Option<ControlOutcome>,
+}
+
+/// Tracks the post-dedup timeout-drain witness for a generation's worker lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum TimeoutWitness {
+    None,
+    /// Worker admitted (`Queued -> Executing`) for `generation`.
+    Admitted(u64),
+    /// Admitted worker timed out (`Executing -> TimedOutStillRunning`) for `generation`;
+    /// must NOT observe retirement or replacement while active.
+    TimedOut(u64),
+    /// Timed-out worker finished late OS execution and exited for `generation` (no intervening retirement/replacement).
+    LateExecuted(u64),
+    /// Generation drained cleanly to `Vacant` after late execution without intervening retirement/replacement.
+    Drained,
+}
+
+/// Tracks the post-dedup admission -> execution -> completion witness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum NormalWorkerWitness {
+    None,
+    Admitted(u64),
+    Executed(u64),
+    Completed,
 }
 
 /// Deliberate faults to prove the real-reducer sweep catches every critical regression RED!
@@ -207,6 +264,8 @@ enum Fault {
     SignalUnlockedFd100,
     /// Signal a shared-lock (`LOCK_SH`) fd-100 holder.
     SignalSharedLock100,
+    /// Signal an unrelated exclusive (`LOCK_EX`) reacquirer on reusable `run.lock`.
+    SignalForeignExclusiveReacquirer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,6 +280,9 @@ struct Harness {
     programs_queue_full: bool,
     pending_submit_spawn: Option<u64>,
     stop_all_timed_out: bool,
+    after_timeout_finish: bool,
+    normal_witness: NormalWorkerWitness,
+    timeout_witness: TimeoutWitness,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -231,11 +293,19 @@ struct StateKey {
     has_leader: bool,
     has_detached: bool,
     foreign_shared_lock_100: bool,
+    foreign_exclusive_reacquirer_100: bool,
     programs_queue_full: bool,
     stop_all_timed_out: bool,
+    after_timeout_finish: bool,
+    has_control_retry: bool,
+    has_kill_at: bool,
+    has_stop_all_kill_at: bool,
+    shutting_down: bool,
+    draining_flags: u8,
     slot_tag: u8,
     live_os: u8,
-    workers: usize,
+    rebooted: bool,
+    workers: Vec<WorkerKey>,
     holder_attached: bool,
 }
 
@@ -254,6 +324,9 @@ impl Harness {
             programs_queue_full: false,
             pending_submit_spawn: None,
             stop_all_timed_out: false,
+            after_timeout_finish: false,
+            normal_witness: NormalWorkerWitness::None,
+            timeout_witness: TimeoutWitness::None,
         }
     }
 
@@ -296,6 +369,8 @@ impl Harness {
             GenerationSlot::Draining { generation, leader, control_owed: true, needs_inspect, want_kill, leader_live, .. } => {
                 if *leader_live && leader.is_none() {
                     None
+                } else if leader.is_none() {
+                    Some((*generation, ControlKind::Inspect, None))
                 } else if *needs_inspect && !*want_kill {
                     Some((*generation, ControlKind::Inspect, *leader))
                 } else if *want_kill {
@@ -336,17 +411,31 @@ impl Harness {
 
     fn key(&self) -> StateKey {
         let live_os = self.os.live_leaders().len() as u8;
-        let has_leader = self.m.slot.leader().is_some();
+        let slot_leader = self.m.slot.leader();
+        let has_leader = slot_leader.is_some();
         let has_detached = self.os.detached_lock_holder.is_some();
-        let slot_tag = match &self.m.slot {
-            GenerationSlot::Vacant => 0,
-            GenerationSlot::Preparing { .. } => 1,
-            GenerationSlot::Submitted { .. } => 2,
-            GenerationSlot::Running { .. } => 3,
-            GenerationSlot::Draining { leader_live: true, .. } => 4,
-            GenerationSlot::Draining { leader_live: false, .. } => 5,
-            GenerationSlot::Unresolved { .. } => 6,
+        let (slot_tag, draining_flags) = match &self.m.slot {
+            GenerationSlot::Vacant => (0, 0),
+            GenerationSlot::Preparing { .. } => (1, 0),
+            GenerationSlot::Submitted { .. } => (2, 0),
+            GenerationSlot::Running { .. } => (3, 0),
+            GenerationSlot::Draining { leader_live, stopping, proven_never_ran, proven_gone, control_owed, needs_inspect, want_kill, .. } => {
+                let flags = u8::from(*leader_live)
+                    | (u8::from(*stopping) << 1)
+                    | (u8::from(*proven_never_ran) << 2)
+                    | (u8::from(*proven_gone) << 3)
+                    | (u8::from(*control_owed) << 4)
+                    | (u8::from(*needs_inspect) << 5)
+                    | (u8::from(*want_kill) << 6);
+                (if *leader_live { 4 } else { 5 }, flags)
+            }
+            GenerationSlot::Unresolved { .. } => (6, 0),
         };
+        let workers = self
+            .workers
+            .iter()
+            .map(|w| WorkerKey { generation: w.generation, has_target: w.leader.is_some(), target_matches_slot: w.leader == slot_leader, kind: w.kind, phase: w.phase, result: w.result })
+            .collect();
         StateKey {
             status: self.m.status(),
             desired: self.m.desired,
@@ -354,11 +443,19 @@ impl Harness {
             has_leader,
             has_detached,
             foreign_shared_lock_100: self.os.foreign_shared_lock_100,
+            foreign_exclusive_reacquirer_100: self.os.foreign_exclusive_reacquirer_100,
             programs_queue_full: self.programs_queue_full,
             stop_all_timed_out: self.stop_all_timed_out,
+            after_timeout_finish: self.after_timeout_finish,
+            has_control_retry: self.control_retry_at.is_some(),
+            has_kill_at: self.m.kill_at.is_some(),
+            has_stop_all_kill_at: self.m.stop_all_kill_at.is_some(),
+            shutting_down: self.m.shutting_down,
+            draining_flags,
             slot_tag,
             live_os,
-            workers: self.workers.len(),
+            rebooted: self.os.boot > 1,
+            workers,
             holder_attached: self.os.holder_attached,
         }
     }
@@ -386,9 +483,14 @@ impl Harness {
             return Err(format!("UNSAFE REPLACEMENT: gen {cur_gen} active while older control worker is still executing: {:?}", self.workers));
         }
 
-        // 4. NEVER launch a destructive signal worker against an unidentified Submitted/Unresolved child!
+        // 3b. NEVER retire to `Vacant` while ANY executing or timed-out control worker is still running!
+        if matches!(self.m.slot, GenerationSlot::Vacant) && self.executing_count() > 0 {
+            return Err(format!("UNSAFE RETIREMENT: slot became Vacant while control worker still executing: {:?}", self.workers));
+        }
+
+        // 4. NEVER launch a destructive signal worker against an unidentified child (`leader == None`)!
         for w in &self.workers {
-            if w.kind != ControlKind::Inspect && w.leader.is_none() && matches!(self.m.slot, GenerationSlot::Submitted { .. } | GenerationSlot::Unresolved { .. }) {
+            if w.kind != ControlKind::Inspect && w.leader.is_none() {
                 return Err(format!("SIGNALLED UNIDENTIFIED CHILD: {w:?} while slot={:?}", self.m.slot));
             }
         }
@@ -398,13 +500,16 @@ impl Harness {
             return Err(format!("UNACCOUNTED SURVIVOR: OS has live leader {live:?} while slot is Vacant"));
         }
 
-        // 6. NO REPLACEMENT WHILE OLD LOCK/DETACHED CHILD LIVES:
+        // 6. NO REPLACEMENT WHILE OLD LOCK/DETACHED CHILD OR UNRELATED EXCLUSIVE REACQUIRER LIVES:
         if let Some((dgen, _)) = self.os.detached_lock_holder
             && let Some(cur_gen) = self.m.slot.generation()
             && matches!(self.m.slot, GenerationSlot::Submitted { .. } | GenerationSlot::Running { .. })
             && cur_gen != dgen
         {
             return Err(format!("SPAWNED BESIDE LOCK: gen {cur_gen} running while gen {dgen} detached lock holder still lives"));
+        }
+        if self.os.foreign_exclusive_reacquirer_100 && matches!(self.m.slot, GenerationSlot::Submitted { .. } | GenerationSlot::Running { .. }) {
+            return Err("SPAWNED BESIDE UNRELATED EXCLUSIVE LOCK: lock fence violated".into());
         }
 
         // 7. CLEANUP OBLIGATION NOT DROPPED: if detached lock holder lives while Draining (not after StopAllTimeout),
@@ -481,21 +586,54 @@ const ALL_ACTIONS: [Action; 25] = [
     Action::HolderDiesAndReplaced,
 ];
 
+/// Transition facts recorded during `apply_action`, merged into `Coverage` ONLY AFTER
+/// BFS deduplication accepts the successor (`if visited.insert(next.key())`).
+#[derive(Default, Debug, Clone, Copy)]
+struct StepHits {
+    submitted_without_pid_survived_holder_death: bool,
+    reused_group_stranger_spared: bool,
+    unrelated_exclusive_reacquirer_spared: bool,
+    queue_full_cleanup_recovered: bool,
+    timed_out_worker_fenced_retire: bool,
+    crash_roundtrip_reconciled: bool,
+    reboot_retired_unresolved: bool,
+    worker_admit_exec_complete_witness: bool,
+    worker_timeout_late_exec_drain_witness: bool,
+}
+
 #[derive(Default, Debug)]
 struct Coverage {
     states: usize,
     submitted_without_pid_survived_holder_death: usize,
     reused_group_stranger_spared: usize,
+    unrelated_exclusive_reacquirer_spared: usize,
     queue_full_cleanup_recovered: usize,
     timed_out_worker_fenced_retire: usize,
     crash_roundtrip_reconciled: usize,
     reboot_retired_unresolved: usize,
+    worker_admit_exec_complete_witness: usize,
+    worker_timeout_late_exec_drain_witness: usize,
 }
 
-fn apply_action(h: &mut Harness, act: Action, fault: Option<Fault>, cov: &mut Coverage) -> Result<bool, String> {
+impl Coverage {
+    fn record(&mut self, hits: StepHits) {
+        self.submitted_without_pid_survived_holder_death += usize::from(hits.submitted_without_pid_survived_holder_death);
+        self.reused_group_stranger_spared += usize::from(hits.reused_group_stranger_spared);
+        self.unrelated_exclusive_reacquirer_spared += usize::from(hits.unrelated_exclusive_reacquirer_spared);
+        self.queue_full_cleanup_recovered += usize::from(hits.queue_full_cleanup_recovered);
+        self.timed_out_worker_fenced_retire += usize::from(hits.timed_out_worker_fenced_retire);
+        self.crash_roundtrip_reconciled += usize::from(hits.crash_roundtrip_reconciled);
+        self.reboot_retired_unresolved += usize::from(hits.reboot_retired_unresolved);
+        self.worker_admit_exec_complete_witness += usize::from(hits.worker_admit_exec_complete_witness);
+        self.worker_timeout_late_exec_drain_witness += usize::from(hits.worker_timeout_late_exec_drain_witness);
+    }
+}
+
+fn apply_action(h: &mut Harness, act: Action, fault: Option<Fault>) -> Result<Option<StepHits>, String> {
     h.now += 100;
     let f = h.facts();
-    match act {
+    let mut hits = StepHits::default();
+    let applied = match act {
         Action::UserStart => {
             h.stop_all_timed_out = false;
             if let Ok(fx) = h.m.step(Event::Start, f)
@@ -503,49 +641,49 @@ fn apply_action(h: &mut Harness, act: Action, fault: Option<Fault>, cov: &mut Co
             {
                 h.drive_control_and_retire(fault);
             }
-            Ok(true)
+            true
         }
         Action::UserStop => {
             let _ = h.m.step(Event::Stop, f);
             h.drive_control_and_retire(fault);
-            Ok(true)
+            true
         }
         Action::UserRestart => {
             h.stop_all_timed_out = false;
             let _ = h.m.step(Event::Restart, f);
             h.drive_control_and_retire(fault);
-            Ok(true)
+            true
         }
         Action::UserDelete => {
             h.stop_all_timed_out = false;
             let _ = h.m.step(Event::Delete, f);
             h.drive_control_and_retire(fault);
-            Ok(true)
+            true
         }
         Action::StopAll => {
             let _ = h.m.step(Event::StopAll, f);
             h.drive_control_and_retire(fault);
-            Ok(true)
+            true
         }
         Action::StopAllTimeout => {
             if !h.m.shutting_down {
-                return Ok(false);
+                return Ok(None);
             }
             h.stop_all_timed_out = true;
             let _ = h.m.step(Event::StopAllTimeout, f);
-            Ok(true)
+            true
         }
         Action::PreSpawnSubmit => {
             let GenerationSlot::Preparing { generation, .. } = h.m.slot else {
-                return Ok(false);
+                return Ok(None);
             };
             if !h.os.holder_attached || h.m.shutting_down {
-                return Ok(false);
+                return Ok(None);
             }
             // PreSpawn checks lock occupancy before submitting to holder!
             if h.os.lock_occupancy().is_held() {
                 let _ = h.m.step(Event::SpawnFailed { matches: true, generation }, f);
-                return Ok(true);
+                return Ok(Some(hits));
             }
             h.os.next_id += 1;
             let ck = ChildKey::new(u64::from(h.os.next_id)).expect("non-zero");
@@ -553,26 +691,26 @@ fn apply_action(h: &mut Harness, act: Action, fault: Option<Fault>, cov: &mut Co
             if ok {
                 h.pending_submit_spawn = Some(generation);
             }
-            Ok(ok)
+            ok
         }
         Action::OsSpawnChild { close_fd100, ignores_term } => {
             let GenerationSlot::Submitted { generation, holder: Some(holder), child, .. } = h.m.slot else {
-                return Ok(false);
+                return Ok(None);
             };
             if h.os.leaders.iter().any(|l| l.child == child) {
-                return Ok(false);
+                return Ok(None);
             }
             h.os.next_id += 1;
             let pid = ProcessId { pid: h.os.next_id, started: h.now };
             h.os.leaders.push(OsLeader { generation, child, holder, boot: h.os.boot, id: pid, holds_lock_100: !close_fd100, ignores_term, alive: true, pid_delivered: false });
-            Ok(true)
+            true
         }
         Action::DeliverPid => {
             let Some(pos) = h.os.leaders.iter().position(|l| l.alive && !l.pid_delivered && l.holder == h.os.holder()) else {
-                return Ok(false);
+                return Ok(None);
             };
             if !h.os.holder_attached {
-                return Ok(false);
+                return Ok(None);
             }
             h.os.leaders[pos].pid_delivered = true;
             let child = h.os.leaders[pos].child;
@@ -581,24 +719,23 @@ fn apply_action(h: &mut Harness, act: Action, fault: Option<Fault>, cov: &mut Co
             if !fx.is_empty() {
                 h.drive_control_and_retire(fault);
             }
-            Ok(true)
+            true
         }
         Action::HolderLaunchFail => {
             let GenerationSlot::Submitted { child, .. } = h.m.slot else {
-                return Ok(false);
+                return Ok(None);
             };
-            // Only possible if OS never actually spawned this child!
             if h.os.leaders.iter().any(|l| l.child == child && l.alive) || !h.os.holder_attached {
-                return Ok(false);
+                return Ok(None);
             }
             let busy = if matches!(fault, Some(Fault::RetireWhileWorkerExecuting)) { false } else { h.control_busy() };
             let _ = h.m.record_launch_failed(child, busy, f);
             h.drive_control_and_retire(fault);
-            Ok(true)
+            true
         }
         Action::ChildExits { with_detached_lock } => {
             let Some(pos) = h.os.leaders.iter().position(|l| l.alive) else {
-                return Ok(false);
+                return Ok(None);
             };
             let leader = h.os.leaders[pos].clone();
             h.os.leaders[pos].alive = false;
@@ -611,115 +748,156 @@ fn apply_action(h: &mut Harness, act: Action, fault: Option<Fault>, cov: &mut Co
             }
             if h.os.holder_attached && leader.holder == h.os.holder() && leader.pid_delivered {
                 let _ = h.m.step(Event::Exited { exit: Some(Exit::Code(0)), port_held: false, generation: leader.generation }, f);
-                if matches!(fault, Some(Fault::RetireWhileWorkerExecuting)) && !h.os.inspect(Some(leader.id)) {
+                if matches!(fault, Some(Fault::RetireWhileWorkerExecuting)) && h.os.inspect(Some(leader.id)) == ControlOutcome::Gone {
                     // Planted R2 #5 fault: retire Draining while an older SignalWork is STILL executing!
                     let _ = h.m.step(Event::GroupGone { generation: leader.generation }, f);
                 }
                 h.drive_control_and_retire(fault);
             }
-            Ok(true)
+            true
         }
         Action::AdmitWorker => {
             let Some(pos) = h.workers.iter().position(|w| w.phase == WorkerPhase::Queued) else {
-                return Ok(false);
+                return Ok(None);
             };
             let w = h.workers[pos].clone();
             if !h.still_admits(&w) {
                 h.workers.remove(pos);
-                return Ok(true);
+                return Ok(Some(hits));
             }
             h.workers[pos].phase = WorkerPhase::Executing;
-            Ok(true)
+            if h.normal_witness == NormalWorkerWitness::None {
+                h.normal_witness = NormalWorkerWitness::Admitted(w.generation);
+            }
+            if h.timeout_witness == TimeoutWitness::None {
+                h.timeout_witness = TimeoutWitness::Admitted(w.generation);
+            }
+            true
         }
         Action::ExecuteWorker => {
             let Some(pos) = h.workers.iter().position(|w| w.phase == WorkerPhase::Executing && w.result.is_none()) else {
-                return Ok(false);
+                return Ok(None);
             };
             let w = h.workers[pos].clone();
             let had_stranger = h.os.reused_group_stranger.is_some();
-            let may_run = h.os.execute_signal(w.leader, w.kind, fault)?;
+            let had_reacquirer = h.os.foreign_exclusive_reacquirer_100;
+            let outcome = h.os.execute_signal(w.leader, w.kind, fault)?;
             if had_stranger && w.kind != ControlKind::Inspect {
-                cov.reused_group_stranger_spared += 1;
+                hits.reused_group_stranger_spared = true;
             }
-            h.workers[pos].result = Some(may_run);
-            Ok(true)
+            if had_reacquirer && w.kind != ControlKind::Inspect {
+                hits.unrelated_exclusive_reacquirer_spared = true;
+            }
+            h.workers[pos].result = Some(outcome);
+            if h.normal_witness == NormalWorkerWitness::Admitted(w.generation) {
+                h.normal_witness = NormalWorkerWitness::Executed(w.generation);
+            }
+            true
         }
         Action::CompleteWorker => {
             let Some(pos) = h.workers.iter().position(|w| w.phase == WorkerPhase::Executing && w.result.is_some()) else {
-                return Ok(false);
+                return Ok(None);
             };
             let w = h.workers.remove(pos);
-            let may_run = w.result.unwrap();
+            let outcome = w.result.unwrap();
             let busy = h.control_busy();
-            let (fx, _) = h.m.record_control_result(w.generation, w.kind, w.leader, may_run, busy, f);
+            let (fx, _) = h.m.record_control_result(w.generation, w.kind, w.leader, outcome, busy, f);
             if !fx.is_empty() || matches!(h.m.slot, GenerationSlot::Draining { .. }) {
                 h.drive_control_and_retire(fault);
             }
-            Ok(true)
+            if h.normal_witness == NormalWorkerWitness::Executed(w.generation) {
+                h.normal_witness = NormalWorkerWitness::Completed;
+                hits.worker_admit_exec_complete_witness = true;
+            }
+            if let TimeoutWitness::LateExecuted(tgen) = h.timeout_witness
+                && (matches!(h.m.slot, GenerationSlot::Vacant | GenerationSlot::Preparing { .. }) || h.m.slot.generation() != Some(tgen))
+            {
+                h.timeout_witness = TimeoutWitness::Drained;
+                hits.worker_timeout_late_exec_drain_witness = true;
+            }
+            true
         }
         Action::TimeoutWorkerStillRunning => {
             let Some(pos) = h.workers.iter().position(|w| w.phase == WorkerPhase::Executing) else {
-                return Ok(false);
+                return Ok(None);
             };
+            let wgen = h.workers[pos].generation;
             // Step receives Timeout while worker thread is STILL running (`is_at_work == true`)!
             h.workers[pos].phase = WorkerPhase::TimedOutStillRunning;
             h.control_retry_at = Some(h.now.saturating_add(CLEANUP_RETRY_MS));
-            cov.timed_out_worker_fenced_retire += 1;
-            Ok(true)
+            hits.timed_out_worker_fenced_retire = true;
+            if h.timeout_witness == TimeoutWitness::Admitted(wgen) {
+                h.timeout_witness = TimeoutWitness::TimedOut(wgen);
+            }
+            true
         }
         Action::TimedOutWorkerFinishes => {
             let Some(pos) = h.workers.iter().position(|w| w.phase == WorkerPhase::TimedOutStillRunning) else {
-                return Ok(false);
+                return Ok(None);
             };
             let w = h.workers.remove(pos);
+            // Before late execution finishes, `check_invariants` already proved zero intervening retirement or replacement.
             if w.result.is_none() {
                 let _ = h.os.execute_signal(w.leader, w.kind, fault)?;
             }
+            h.after_timeout_finish = true;
+            if h.timeout_witness == TimeoutWitness::TimedOut(w.generation) {
+                // Verify no intervening retirement or replacement happened for `w.generation`!
+                if h.m.slot.generation() == Some(w.generation) && matches!(h.m.slot, GenerationSlot::Draining { .. }) {
+                    h.timeout_witness = TimeoutWitness::LateExecuted(w.generation);
+                }
+            }
             h.drive_control_and_retire(fault);
-            Ok(true)
+            if let TimeoutWitness::LateExecuted(tgen) = h.timeout_witness
+                && (matches!(h.m.slot, GenerationSlot::Vacant | GenerationSlot::Preparing { .. }) || h.m.slot.generation() != Some(tgen))
+            {
+                h.timeout_witness = TimeoutWitness::Drained;
+                hits.worker_timeout_late_exec_drain_witness = true;
+            }
+            true
         }
         Action::ToggleQueueFull => {
             h.programs_queue_full = !h.programs_queue_full;
-            Ok(true)
+            true
         }
         Action::RetryDue => {
             let Some(at) = h.control_retry_at else {
-                return Ok(false);
+                return Ok(None);
             };
             h.now = h.now.max(at);
-            let had_detached = h.os.detached_lock_holder.is_some();
+            let had_draining = matches!(h.m.slot, GenerationSlot::Draining { .. });
             h.control_retry_at = None;
             h.drive_control_and_retire(fault);
-            if had_detached && !h.workers.is_empty() {
-                cov.queue_full_cleanup_recovered += 1;
+            if had_draining && (!h.workers.is_empty() || matches!(h.m.slot, GenerationSlot::Vacant)) {
+                hits.queue_full_cleanup_recovered = true;
             }
-            Ok(true)
+            true
         }
         Action::TickKillOrBackoff => {
             let Some(at) = h.m.next_timer() else {
-                return Ok(false);
+                return Ok(None);
             };
             h.now = h.now.max(at);
             let _ = h.m.step(Event::Tick, h.facts());
             h.drive_control_and_retire(fault);
-            Ok(true)
+            true
         }
         Action::HolderDisconnect => {
             if !h.os.holder_attached {
-                return Ok(false);
+                return Ok(None);
             }
             h.os.holder_attached = false;
             let _ = h.m.step(Event::HolderAway, h.facts());
             h.drive_control_and_retire(fault);
-            Ok(true)
+            true
         }
         Action::HolderReconnectSame => {
             if h.os.holder_attached {
-                return Ok(false);
+                return Ok(None);
             }
             h.os.holder_attached = true;
             reconcile_harness(h, false, fault);
-            Ok(true)
+            true
         }
         Action::HolderDiesAndReplaced => {
             // Holder dies: new Instance on SAME boot, service processes keep running!
@@ -730,13 +908,13 @@ fn apply_action(h: &mut Harness, act: Action, fault: Option<Fault>, cov: &mut Co
                 // Planted fault: discard unknown-PID slot on replacement holder!
                 h.m.slot = GenerationSlot::Vacant;
                 let _ = h.m.step(Event::Start, h.facts());
-                return Ok(true);
+                return Ok(Some(hits));
             }
             reconcile_harness(h, false, fault);
             if had_unknown_pid && h.m.status() == Status::Away {
-                cov.submitted_without_pid_survived_holder_death += 1;
+                hits.submitted_without_pid_survived_holder_death = true;
             }
-            Ok(true)
+            true
         }
         Action::CoreCrashAndReattach => {
             // Round-trip through REAL `Life::from_machine` + JSON + `Life::restore_slot_and_desired`!
@@ -760,25 +938,30 @@ fn apply_action(h: &mut Harness, act: Action, fault: Option<Fault>, cov: &mut Co
             if h.os.holder_attached {
                 reconcile_harness(h, true, fault);
             }
-            cov.crash_roundtrip_reconciled += 1;
-            Ok(true)
+            hits.crash_roundtrip_reconciled = true;
+            true
         }
         Action::Reboot => {
+            if matches!(h.m.slot, GenerationSlot::Vacant) && h.m.desired == DesiredAction::None && h.os.leaders.is_empty() && h.os.detached_lock_holder.is_none() {
+                return Ok(None);
+            }
             h.os.boot = h.os.boot.wrapping_add(1).max(1);
             h.os.holder_id = h.os.holder_id.wrapping_add(1).max(1);
             h.os.leaders.clear();
             h.os.detached_lock_holder = None;
             h.os.reused_group_stranger = None;
+            h.os.foreign_exclusive_reacquirer_100 = false;
             h.os.holder_attached = true;
             let was_away = h.m.status() == Status::Away;
             // Core reboots cleanly from durable `Life` on new boot!
-            apply_action(h, Action::CoreCrashAndReattach, fault, cov)?;
+            let _ = apply_action(h, Action::CoreCrashAndReattach, fault)?;
             if was_away && h.m.status() != Status::Away {
-                cov.reboot_retired_unresolved += 1;
+                hits.reboot_retired_unresolved = true;
             }
-            Ok(true)
+            true
         }
-    }
+    };
+    Ok(applied.then_some(hits))
 }
 
 fn reconcile_harness(h: &mut Harness, first_boot: bool, fault: Option<Fault>) {
@@ -824,82 +1007,97 @@ fn dummy_record(restart: RestartPolicy, start: StartPolicy, stopped_by_user: boo
     serde_json::from_value(json).expect("valid test Record")
 }
 
+/// Seeded root: `Draining` service with a `Queued` `Term` worker ready to exercise
+/// `AdmitWorker -> ExecuteWorker -> CompleteWorker` AND `AdmitWorker -> TimeoutWorkerStillRunning -> TimedOutWorkerFinishes -> drain`!
+fn root_draining_with_queued_worker() -> Harness {
+    let mut h = Harness::new(RestartPolicy::OnFailure, StartPolicy::Manual);
+    let _ = apply_action(&mut h, Action::UserStart, None);
+    let _ = apply_action(&mut h, Action::PreSpawnSubmit, None);
+    let _ = apply_action(&mut h, Action::OsSpawnChild { close_fd100: false, ignores_term: false }, None);
+    let _ = apply_action(&mut h, Action::DeliverPid, None);
+    let _ = apply_action(&mut h, Action::UserStop, None);
+    h
+}
+
 fn seeded_roots() -> Vec<Harness> {
     let mut roots = Vec::new();
     // 1. Fresh idle Deckhand + OnFailure service
     roots.push(Harness::new(RestartPolicy::OnFailure, StartPolicy::Deckhand));
-    // 2. Submitted-before-Runs with OS child alive and closed fd 100!
+    // 2. Unresolved (`Away`, unknown PID after holder replacement) with `stopped_by_user: true`:
+    //    tests reboot retiring `Unresolved` cleanly while preserving `stopped_by_user`!
     {
         let mut h = Harness::new(RestartPolicy::OnFailure, StartPolicy::Deckhand);
-        let mut cov = Coverage::default();
-        let _ = apply_action(&mut h, Action::UserStart, None, &mut cov);
-        let _ = apply_action(&mut h, Action::PreSpawnSubmit, None, &mut cov);
-        let _ = apply_action(&mut h, Action::OsSpawnChild { close_fd100: true, ignores_term: false }, None, &mut cov);
+        let _ = apply_action(&mut h, Action::UserStart, None);
+        let _ = apply_action(&mut h, Action::PreSpawnSubmit, None);
+        let _ = apply_action(&mut h, Action::OsSpawnChild { close_fd100: true, ignores_term: false }, None);
+        let _ = apply_action(&mut h, Action::HolderDiesAndReplaced, None);
+        let _ = apply_action(&mut h, Action::UserStop, None);
         roots.push(h);
     }
-    // 3. Draining with an actively executing Term worker + Restart desire!
+    // 3. Submitted-before-Runs with OS child alive and closed fd 100!
     {
-        let mut h = Harness::new(RestartPolicy::OnFailure, StartPolicy::Manual);
-        let mut cov = Coverage::default();
-        let _ = apply_action(&mut h, Action::UserStart, None, &mut cov);
-        let _ = apply_action(&mut h, Action::PreSpawnSubmit, None, &mut cov);
-        let _ = apply_action(&mut h, Action::OsSpawnChild { close_fd100: false, ignores_term: true }, None, &mut cov);
-        let _ = apply_action(&mut h, Action::DeliverPid, None, &mut cov);
-        let _ = apply_action(&mut h, Action::UserRestart, None, &mut cov);
-        let _ = apply_action(&mut h, Action::AdmitWorker, None, &mut cov);
+        let mut h = Harness::new(RestartPolicy::OnFailure, StartPolicy::Deckhand);
+        let _ = apply_action(&mut h, Action::UserStart, None);
+        let _ = apply_action(&mut h, Action::PreSpawnSubmit, None);
+        let _ = apply_action(&mut h, Action::OsSpawnChild { close_fd100: true, ignores_term: false }, None);
         roots.push(h);
     }
+    // 3. Draining with a Queued Term worker (BFS explores admission -> execution -> completion AND admission -> timeout -> late execution -> drain!)
+    roots.push(root_draining_with_queued_worker());
     // 4. Waiting manual start before holder attaches!
     {
         let mut h = Harness::new(RestartPolicy::Never, StartPolicy::Manual);
         h.os.holder_attached = false;
-        let mut cov = Coverage::default();
-        let _ = apply_action(&mut h, Action::UserStart, None, &mut cov);
+        let _ = apply_action(&mut h, Action::UserStart, None);
         roots.push(h);
     }
     // 5. Running `restart = "never"` service with `Pool::Programs` full (`QueueFull` cleanup obligation)!
     {
         let mut h = Harness::new(RestartPolicy::Never, StartPolicy::Manual);
-        let mut cov = Coverage::default();
-        let _ = apply_action(&mut h, Action::UserStart, None, &mut cov);
-        let _ = apply_action(&mut h, Action::PreSpawnSubmit, None, &mut cov);
-        let _ = apply_action(&mut h, Action::OsSpawnChild { close_fd100: false, ignores_term: false }, None, &mut cov);
-        let _ = apply_action(&mut h, Action::DeliverPid, None, &mut cov);
+        let _ = apply_action(&mut h, Action::UserStart, None);
+        let _ = apply_action(&mut h, Action::PreSpawnSubmit, None);
+        let _ = apply_action(&mut h, Action::OsSpawnChild { close_fd100: false, ignores_term: false }, None);
+        let _ = apply_action(&mut h, Action::DeliverPid, None);
         h.programs_queue_full = true;
         roots.push(h);
     }
     // 6. Post-exit Draining service with an unrelated shared-lock (`LOCK_SH`) holder on `run.lock` at fd 100!
     {
         let mut h = Harness::new(RestartPolicy::OnFailure, StartPolicy::Manual);
-        let mut cov = Coverage::default();
-        let _ = apply_action(&mut h, Action::UserStart, None, &mut cov);
-        let _ = apply_action(&mut h, Action::PreSpawnSubmit, None, &mut cov);
-        let _ = apply_action(&mut h, Action::OsSpawnChild { close_fd100: false, ignores_term: false }, None, &mut cov);
-        let _ = apply_action(&mut h, Action::DeliverPid, None, &mut cov);
-        let _ = apply_action(&mut h, Action::ChildExits { with_detached_lock: false }, None, &mut cov);
+        let _ = apply_action(&mut h, Action::UserStart, None);
+        let _ = apply_action(&mut h, Action::PreSpawnSubmit, None);
+        let _ = apply_action(&mut h, Action::OsSpawnChild { close_fd100: false, ignores_term: false }, None);
+        let _ = apply_action(&mut h, Action::DeliverPid, None);
+        let _ = apply_action(&mut h, Action::ChildExits { with_detached_lock: false }, None);
         h.os.foreign_shared_lock_100 = true;
-        let _ = apply_action(&mut h, Action::AdmitWorker, None, &mut cov);
+        roots.push(h);
+    }
+    // 7. Post-exit Draining service with an unrelated EXCLUSIVE (`LOCK_EX`) reacquirer on reusable `run.lock` at fd 100!
+    {
+        let mut h = Harness::new(RestartPolicy::OnFailure, StartPolicy::Manual);
+        let _ = apply_action(&mut h, Action::UserStart, None);
+        let _ = apply_action(&mut h, Action::PreSpawnSubmit, None);
+        let _ = apply_action(&mut h, Action::OsSpawnChild { close_fd100: false, ignores_term: false }, None);
+        let _ = apply_action(&mut h, Action::DeliverPid, None);
+        let _ = apply_action(&mut h, Action::ChildExits { with_detached_lock: false }, None);
+        h.os.foreign_exclusive_reacquirer_100 = true;
         roots.push(h);
     }
     roots
 }
 
-fn run_bfs(max_depth: usize, max_states: usize, fault: Option<Fault>) -> Result<Coverage, (Vec<Action>, String)> {
+fn run_bfs_with_actions(roots: Vec<Harness>, actions: &[Action], max_depth: usize, max_states: usize, fault: Option<Fault>) -> Result<Coverage, (Vec<Action>, String)> {
     let mut visited = HashSet::new();
     let mut queue: VecDeque<(Harness, usize, Vec<Action>)> = VecDeque::new();
     let mut cov = Coverage::default();
 
-    for root in seeded_roots() {
+    for root in roots {
         if let Err(why) = root.check_invariants() {
             return Err((vec![], why));
         }
         visited.insert(root.key());
         queue.push_back((root, 0, Vec::new()));
     }
-
-    let mut actions = ALL_ACTIONS.to_vec();
-    actions.push(Action::CoreCrashAndReattach);
-    actions.push(Action::Reboot);
 
     while let Some((cur, depth, trace)) = queue.pop_front() {
         cov.states += 1;
@@ -909,19 +1107,21 @@ fn run_bfs(max_depth: usize, max_states: usize, fault: Option<Fault>) -> Result<
         if depth >= max_depth {
             continue;
         }
-        for &act in &actions {
+        for &act in actions {
             let mut next = cur.clone();
             let mut next_trace = trace.clone();
             next_trace.push(act);
-            match apply_action(&mut next, act, fault, &mut cov) {
-                Ok(false) => continue,
-                Ok(true) => {}
+            let hits = match apply_action(&mut next, act, fault) {
+                Ok(None) => continue,
+                Ok(Some(hits)) => hits,
                 Err(why) => return Err((next_trace, why)),
-            }
+            };
             if let Err(why) = next.check_invariants() {
                 return Err((next_trace, why));
             }
+            // Count coverage STRICTLY POST-DEDUPLICATION on explored successors!
             if visited.insert(next.key()) {
+                cov.record(hits);
                 queue.push_back((next, depth + 1, next_trace));
             }
         }
@@ -929,29 +1129,58 @@ fn run_bfs(max_depth: usize, max_states: usize, fault: Option<Fault>) -> Result<
     Ok(cov)
 }
 
+fn run_bfs(max_depth: usize, max_states: usize, fault: Option<Fault>) -> Result<Coverage, (Vec<Action>, String)> {
+    let mut actions = ALL_ACTIONS.to_vec();
+    actions.push(Action::CoreCrashAndReattach);
+    actions.push(Action::Reboot);
+    run_bfs_with_actions(seeded_roots(), &actions, max_depth, max_states, fault)
+}
+
 #[test]
 fn exhaustive_state_space_never_doubles_signals_stranger_or_forgets() {
-    let cov = run_bfs(4, 3_000, None).expect("real-reducer small-scope BFS sweep must satisfy every invariant");
+    let cov = run_bfs(4, 4_000, None).expect("real-reducer small-scope BFS sweep must satisfy every invariant");
     assert!(cov.states >= 150, "sweep visited too few states: {cov:?}");
     assert!(cov.submitted_without_pid_survived_holder_death > 0, "must explore replacement holder with unknown-PID child: {cov:?}");
     assert!(cov.reused_group_stranger_spared > 0, "must exercise real eligible_for_signal sparing reused-group stranger: {cov:?}");
+    assert!(cov.unrelated_exclusive_reacquirer_spared > 0, "must exercise real eligible_for_signal sparing unrelated exclusive fd-100 reacquirer: {cov:?}");
     assert!(cov.queue_full_cleanup_recovered > 0, "must exercise QueueFull cleanup recovery: {cov:?}");
-    assert!(cov.timed_out_worker_fenced_retire > 0, "must exercise timed-out worker fencing: {cov:?}");
+    assert!(cov.timed_out_worker_fenced_retire > 0, "must exercise timed-out worker fencing post-dedup: {cov:?}");
     assert!(cov.crash_roundtrip_reconciled > 0, "must exercise real Life crash round-trip: {cov:?}");
     assert!(cov.reboot_retired_unresolved > 0, "must exercise reboot retiring Unresolved: {cov:?}");
+    assert!(cov.worker_admit_exec_complete_witness > 0, "BFS MUST witness admission -> execution -> completion post-dedup: {cov:?}");
+
+    // Focused BFS from a queued control worker to depth 6 proves full post-dedup
+    // admission -> timeout -> late execution -> drain witness with zero intervening retirement or replacement!
+    let worker_actions = [
+        Action::UserStart,
+        Action::UserStop,
+        Action::UserRestart,
+        Action::PreSpawnSubmit,
+        Action::ChildExits { with_detached_lock: false },
+        Action::AdmitWorker,
+        Action::ExecuteWorker,
+        Action::CompleteWorker,
+        Action::TimeoutWorkerStillRunning,
+        Action::TimedOutWorkerFinishes,
+        Action::ToggleQueueFull,
+        Action::RetryDue,
+        Action::TickKillOrBackoff,
+    ];
+    let wcov = run_bfs_with_actions(vec![root_draining_with_queued_worker()], &worker_actions, 6, 8_000, None).expect("worker timeout-drain BFS must satisfy every invariant");
+    assert!(wcov.worker_admit_exec_complete_witness > 0, "worker BFS must witness admission -> execution -> completion: {wcov:?}");
+    assert!(wcov.worker_timeout_late_exec_drain_witness > 0, "worker BFS must witness admission -> timeout -> late execution -> drain with no intervening retirement/replacement: {wcov:?}");
 }
 
 #[test]
 fn exhaustive_sweep_reaches_crash_loop_and_catches_faults() {
     // 1. Verify crash loop is reachable through the real Machine reducer (5 failures inside 10 min -> Failed / CrashLoop).
     let mut loop_h = Harness::new(RestartPolicy::OnFailure, StartPolicy::Manual);
-    let mut cov = Coverage::default();
-    let _ = apply_action(&mut loop_h, Action::UserStart, None, &mut cov);
+    let _ = apply_action(&mut loop_h, Action::UserStart, None);
     for _ in 0..5 {
-        let _ = apply_action(&mut loop_h, Action::PreSpawnSubmit, None, &mut cov);
-        let _ = apply_action(&mut loop_h, Action::HolderLaunchFail, None, &mut cov);
+        let _ = apply_action(&mut loop_h, Action::PreSpawnSubmit, None);
+        let _ = apply_action(&mut loop_h, Action::HolderLaunchFail, None);
         if loop_h.m.status() == Status::Backoff {
-            let _ = apply_action(&mut loop_h, Action::TickKillOrBackoff, None, &mut cov);
+            let _ = apply_action(&mut loop_h, Action::TickKillOrBackoff, None);
         }
     }
     assert_eq!(loop_h.m.status(), Status::Failed, "5 rapid launch failures must reach CrashLoop Failed");
@@ -964,8 +1193,9 @@ fn exhaustive_sweep_reaches_crash_loop_and_catches_faults() {
         Fault::SignalForeignReader,
         Fault::SignalUnlockedFd100,
         Fault::SignalSharedLock100,
+        Fault::SignalForeignExclusiveReacquirer,
     ] {
-        let (trace, err) = run_bfs(3, 2_000, Some(fault)).expect_err(&format!("fault {fault:?} MUST fail RED in real-reducer sweep"));
+        let (trace, err) = run_bfs(4, 3_000, Some(fault)).expect_err(&format!("fault {fault:?} MUST fail RED in real-reducer sweep"));
         assert!(!err.is_empty(), "fault {fault:?} produced empty error");
         assert!(!trace.is_empty(), "fault {fault:?} produced shortest counterexample trace");
     }
@@ -978,8 +1208,10 @@ fn exhaustive_state_space_deep() {
     assert!(cov.states >= 1_000, "deep sweep visited too few states: {cov:?}");
     assert!(cov.submitted_without_pid_survived_holder_death > 0);
     assert!(cov.reused_group_stranger_spared > 0);
+    assert!(cov.unrelated_exclusive_reacquirer_spared > 0);
     assert!(cov.queue_full_cleanup_recovered > 0);
     assert!(cov.timed_out_worker_fenced_retire > 0);
     assert!(cov.crash_roundtrip_reconciled > 0);
     assert!(cov.reboot_retired_unresolved > 0);
+    assert!(cov.worker_admit_exec_complete_witness > 0);
 }

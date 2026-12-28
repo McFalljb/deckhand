@@ -95,7 +95,9 @@ pub const SET_EDITOR: &str = "set_editor";
 /// unsaved text there. The answer to one it refused for that.
 pub const SAVE_AND_RENAME: &str = "save_and_rename";
 /// What `command` takes besides the core's commands.
-pub const WINDOWS_OWN: [&str; 4] = [REVIEW_MOD, REVIEW_REMOTE_PANEL, SET_EDITOR, SAVE_AND_RENAME];
+pub const WINDOWS_OWN: [&str; 5] = [REVIEW_MOD, REVIEW_REMOTE_PANEL, SET_EDITOR, SAVE_AND_RENAME, CHOOSE_UI];
+/// A bundled button can only open the host picker, never name a selection.
+pub const CHOOSE_UI: &str = "choose_ui";
 
 /// `NeverFromAPanel` in `window/defaults/lib/store.d.ts`, which says why: what answers for the user, and what the window says for
 /// itself. Neither a panel of Deckhand's nor one of the user's can send it, whatever its types say.
@@ -210,7 +212,7 @@ pub(crate) fn gate(trust: &Trust, call: Call, by_hand: bool) -> Result<Request, 
             let name = command["type"].as_str().unwrap_or_default();
             // Reviews put a prompt over everything; the others write files or say what is written to them.
             if WINDOWS_OWN.contains(&name) {
-                return if by_hand { Ok(Request::OfTheWindow { origin, command: command.clone() }) } else { Err(No::not_allowed()) };
+                return if by_hand && (name != CHOOSE_UI || *trust == Trust::Bundled) { Ok(Request::OfTheWindow { origin, command: command.clone() }) } else { Err(No::not_allowed()) };
             }
             let refused = |code, why: String| No::Ends(Refusal::new(code, why).into());
             let known = CommandName::from_name(name).ok_or_else(|| refused(ErrorCode::UnknownCommand, format!("There is no command `{name}`.")))?;
@@ -314,6 +316,7 @@ mod tests {
         let install = json!({ "type": "agent.install", "harness": "claude" });
         for (trust, by_hand, may) in [(Trust::Bundled, true, true), (Trust::Bundled, false, false), (Trust::User, true, false)] {
             assert_eq!(sends(&trust, &install, by_hand) != Err(No::Ends(End::NotAllowed)), may, "{trust:?} {by_hand}");
+            assert_eq!(sends(&trust, &json!({"type":"choose_ui"}), by_hand).is_ok(), may);
         }
     }
 

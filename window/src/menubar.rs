@@ -15,7 +15,7 @@ use gpui_kit::{
     component::{global_state::GlobalState, input},
 };
 
-actions!(deckhand_menu, [About, Hide, HideOthers, ShowAll, Minimize, Zoom, FullScreen, BringAllToFront, EmergencyUiReset, ShowSettingsTab]);
+actions!(deckhand_menu, [About, Hide, HideOthers, ShowAll, Minimize, Zoom, FullScreen, BringAllToFront, EmergencyUiReset, ChooseUi, ShowSettingsTab]);
 
 /// What a menu or a shortcut asks of the window. The rest is done here.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -26,6 +26,7 @@ pub enum MenuCommand {
     LeaveList,
     /// `ProtectedHostLayer::emergency_reset`.
     EmergencyReset,
+    ChooseUi,
 }
 
 /// What the items show, by item id: an action's own, or the one in `MENUS`.
@@ -95,6 +96,7 @@ pub fn install(cx: &mut App, shortcut: impl Fn(&ActionSpec) -> Option<String>, r
     on_window_command::<ShowSettingsTab>(cx, "settings_tab", MenuCommand::Run(action("settings").expect("it is in ACTIONS")));
     cx.on_action(|_: &About, cx| command(cx, MenuCommand::About));
     cx.on_action(|_: &deckhand_kit::LeaveList, cx| command(cx, MenuCommand::LeaveList));
+    on_window_command::<ChooseUi>(cx, "choose_ui", MenuCommand::ChooseUi);
     cx.on_action(|_: &EmergencyUiReset, cx| command(cx, MenuCommand::EmergencyReset));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -473,6 +475,7 @@ const MENUS: &[(&str, &[Item])] = &[
             Run("user_guide"),
             Run("shortcuts"),
             Separator,
+            Window("choose_ui", "Appearance & UI…", || Box::new(ChooseUi)),
             // the chord is the protected layer's own, not a binding a menu could show
             Own("emergency_reset", "Emergency UI Reset (⌃⌥⇧Esc)", || Box::new(EmergencyUiReset)),
         ],
@@ -678,6 +681,8 @@ mod tests {
         assert_eq!(["toggle_left", "save_file", "find_next", "undo", "nope"].map(|id| item(&mut cx, id)), [Some((true, true)), Some((false, false)), Some((true, false)), Some((true, false)), None]);
         cx.update(|cx| cx.dispatch_action(&ShowSettingsTab));
         assert_eq!(ran.take(), [MenuCommand::Run(action("settings").unwrap())]);
+        cx.update(|cx| cx.dispatch_action(&ChooseUi));
+        assert_eq!(ran.take(), [MenuCommand::ChooseUi]);
         let no_match = MenuState { disabled: HashSet::from(["find_next", "undo"]), ..Default::default() };
         cx.update(|cx| update(cx, no_match));
         assert_eq!(["find_next", "undo", "find_prev"].map(|id| item(&mut cx, id)), [Some((false, false)), Some((false, false)), Some((true, false))]);
@@ -687,6 +692,7 @@ mod tests {
         for (action, want) in [
             (Box::new(RunAction::new("palette").unwrap()) as Box<dyn Action>, vec![]),
             (Box::new(ShowSettingsTab), vec![]),
+            (Box::new(ChooseUi), vec![]),
             (Box::new(RunAction::new("quit").unwrap()), vec![MenuCommand::Run(action("quit").unwrap())]),
             (Box::new(About), vec![MenuCommand::About]),
             (Box::new(EmergencyUiReset), vec![MenuCommand::EmergencyReset]),

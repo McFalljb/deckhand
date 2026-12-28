@@ -133,10 +133,10 @@ pub enum Wants {
     OneOf(Vec<String>),
 }
 
-impl ModPrompt {
+impl Wants {
     /// The items to pick from, by their index, that every word of `filter` is in.
     fn matching(&self, filter: &str) -> Vec<usize> {
-        let Wants::OneOf(items) = &self.wants else { return Vec::new() };
+        let Wants::OneOf(items) = self else { return Vec::new() };
         let filter = filter.to_lowercase();
         let has = |item: &String| filter.split_whitespace().all(|word| item.to_lowercase().contains(word));
         items.iter().enumerate().filter(|(_, item)| has(item)).map(|(i, _)| i).collect()
@@ -197,8 +197,17 @@ impl CoreQuestion {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
+pub struct LookPicker {
+    pub current: Option<deckhand_protocol::settings::UiLook>,
+    pub recovery: bool,
+    pub options: Vec<deckhand_shell::LookOption>,
+    pub rows: Wants,
+}
+
+#[derive(Clone, PartialEq, Debug)]
 pub enum Prompt {
+    Look(Box<LookPicker>),
     Confirmation(Confirmation),
     ModReview(Ticket, ModReview),
     ModPrompt(ModPrompt),
@@ -209,6 +218,7 @@ pub enum Prompt {
 /// What makes two prompts the same question.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PromptKey {
+    Look,
     Confirmation(AskId),
     ModReview(String),
     ModPrompt(AskId),
@@ -278,21 +288,20 @@ impl Prompt {
             Self::Confirmation(c) => Some(c.ticket),
             Self::ModPrompt(p) => Some(p.ticket),
             Self::ModReview(t, _) => Some(*t),
-            Self::Quit(_) | Self::Core(_) => None,
+            Self::Quit(_) | Self::Core(_) | Self::Look(_) => None,
         }
     }
-    fn input(&self) -> Option<&ModPrompt> {
-        if let Self::ModPrompt(p) = self
-            && p.wants != Wants::Confirm
-        {
-            Some(p)
-        } else {
-            None
+    fn input(&self) -> Option<&Wants> {
+        match self {
+            Self::ModPrompt(p) if p.wants != Wants::Confirm => Some(&p.wants),
+            Self::Look(p) => Some(&p.rows),
+            _ => None,
         }
     }
 
     pub fn key(&self) -> PromptKey {
         match self {
+            Self::Look(_) => PromptKey::Look,
             Self::Confirmation(c) => PromptKey::Confirmation(c.id),
             Self::ModReview(_, m) => PromptKey::ModReview(m.id.to_string()),
             Self::ModPrompt(p) => PromptKey::ModPrompt(p.request_id),
@@ -303,6 +312,7 @@ impl Prompt {
 
     fn title(&self) -> String {
         match self {
+            Self::Look(_) => "Appearance & UI · Choose one change".into(),
             Self::Confirmation(_) => "Confirm this action?".into(),
             Self::ModReview(_, m) if m.held.is_some() && m.approved.is_some() => format!("Turn the mod {} on again?", one_line(&m.id.to_string())),
             Self::ModReview(_, m) => format!("Approve the mod {}?", one_line(&m.id.to_string())),
@@ -319,7 +329,7 @@ impl Prompt {
             Self::Confirmation(c) => c.origin.clone(),
             Self::ModReview(_, m) => Origin::Mod(m.id.to_string()),
             Self::ModPrompt(p) => Origin::Mod(p.mod_id.clone()),
-            Self::Quit(_) | Self::Core(_) => Origin::Bundled,
+            Self::Quit(_) | Self::Core(_) | Self::Look(_) => Origin::Bundled,
         }
     }
 
@@ -328,6 +338,9 @@ impl Prompt {
         match self {
             Self::ModReview(_, m) if m.capabilities.contains(&Cap::Exec) => Some(capability_text(Cap::Exec).0),
             Self::ModReview(_, m) if m.capabilities.contains(&Cap::Service) => Some(capability_text(Cap::Service).0),
+            Self::ModReview(_, m) if m.capabilities.contains(&Cap::UiOverride) => Some(capability_text(Cap::UiOverride).0),
+            Self::Look(p) if p.recovery && !p.options.is_empty() => Some("A new selection leaves recovery. Restart to load personal UI files."),
+            Self::Look(p) if p.options.is_empty() => Some("Only reset is available until Deckhand can verify the current look."),
             _ => None,
         }
     }
@@ -350,6 +363,7 @@ impl Prompt {
                 choices.push((Choice::Approve, "Approve This Version"));
                 choices
             }
+            Self::Look(_) => vec![(Choice::Cancel, "Cancel")],
             Self::ModPrompt(p) => match p.wants {
                 Wants::Confirm => vec![(Choice::Cancel, "Cancel"), (Choice::Approve, "Yes")],
                 Wants::Text { .. } => vec![(Choice::Cancel, "Cancel"), (Choice::Approve, "OK")],
@@ -378,7 +392,7 @@ impl Prompt {
     /// Whether `choice` is an answer to it.
     fn takes(&self, choice: Choice) -> bool {
         match (choice, self) {
-            (Choice::Item(i), Self::ModPrompt(ModPrompt { wants: Wants::OneOf(items), .. })) => i < items.len(),
+            (Choice::Item(i), _) => matches!(self.input(), Some(Wants::OneOf(items)) if i < items.len()),
             _ => self.choices().iter().any(|(own, _)| *own == choice),
         }
     }
@@ -402,7 +416,7 @@ fn capability_text(name: Cap) -> (&'static str, bool) {
         Cap::Network => ("Can open web pages, and read and act on them in browser tabs", true),
         Cap::HarnessRules => ("Can change the rules your agents follow", true),
         Cap::Exec => ("Can run any command on this Mac", true),
-        Cap::UiOverride => ("Can place panes in approved built-in slots on this Mac", true),
+        Cap::UiOverride => ("Can replace the status_bar on this Mac if you select it", true),
         Cap::Service => ("Can keep a program running on this Mac", true),
     }
 }
@@ -1005,12 +1019,12 @@ impl ProtectedHostLayer {
     }
 
     /// A key for what a mod asks: it types, moves in the list, or answers.
-    fn on_prompt_key(&mut self, prompt: &ModPrompt, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_prompt_key(&mut self, prompt: &Wants, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.typed.touched = true;
         let Keystroke { key, modifiers, key_char } = &event.keystroke;
         let (key, plain, secondary) = (key.as_str(), *modifiers == Modifiers::default(), *modifiers == Modifiers::secondary_key(cx));
         let found = prompt.matching(&self.typed.text);
-        let picks = matches!(prompt.wants, Wants::OneOf(_));
+        let picks = matches!(prompt, Wants::OneOf(_));
         let page = LIST_HEIGHT as usize / ITEM_HEIGHT as usize - 1;
         let (last, row) = (found.len().saturating_sub(1), self.typed.row);
         let moved = match key {
@@ -1397,8 +1411,8 @@ impl Render for ProtectedOverlay {
 
         let field = asked.map(|p| {
             let (typed, (entity, focus)) = (&layer_state.typed, (cx.entity(), self.focus.clone()));
-            let (label, hint) = match &p.wants {
-                Wants::Text { placeholder } => (short(&p.prompt), short(placeholder)),
+            let (label, hint) = match p {
+                Wants::Text { placeholder } => (prompt.title(), short(placeholder)),
                 Wants::Confirm => unreachable!("no input field"),
                 Wants::OneOf(_) => ("Filter".into(), "Type to filter".into()),
             };
@@ -1426,7 +1440,7 @@ impl Render for ProtectedOverlay {
                 .child(div().flex_1().min_w_0().overflow_hidden().children(hint).child(line(visible_text(after, false))))
                 .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)).absolute().top_0().left_0().size_full())
         });
-        let items = asked.and_then(|p| if let Wants::OneOf(items) = &p.wants { Some((p, items)) } else { None }).map(|(p, items)| {
+        let items = asked.and_then(|p| if let Wants::OneOf(items) = p { Some((p, items)) } else { None }).map(|(p, items)| {
             let found = p.matching(&layer_state.typed.text);
             let none = found.is_empty().then(|| div().h(px(ITEM_HEIGHT)).text_color(palette.text.muted.hsla()).child("Nothing matches"));
             let rows = found.into_iter().enumerate().map(|(row, i)| {
@@ -1575,12 +1589,21 @@ fn body(prompt: &Prompt, look: &DeckhandTheme, palette: &Palette) -> impl IntoEl
             column
                 .children(m.held.as_ref().map(|why| fact("It is off", one_line(why))))
                 .child(fact("Version", version))
+                .children(m.panel_overrides.iter().map(|s| {
+                    let description = s.description.as_ref().map(|d| format!(" · {d}")).unwrap_or_default();
+                    fact("Override", format!("{} · {} · {}{description}", s.panel, s.pane, s.title)).text_color(palette.status.warning.hsla())
+                }))
+                .children(m.themes.iter().map(|t| fact("Theme", format!("{} · {}", t.id, t.title))))
+                .children(m.layouts.iter().map(|l| fact("Layout", format!("{} · {}", l.id, l.title))))
+                .when(!m.panel_overrides.is_empty() || !m.themes.is_empty() || !m.layouts.is_empty(), |el| {
+                    el.child(deckhand_kit::read("Approval does not change the window. Choose each look in Settings → Appearance."))
+                })
                 .when(!m.version.is_empty(), |el| el.child(fact("Made by", if m.made_by_agent { "An agent" } else { "You, or someone you got it from" }.into())))
                 .child(fact("Hash", m.hash.to_string()).font_family(look.typography.mono_family.clone()).text_size(px(11.)))
                 .child(div().pt(px(6.)).font_weight(FontWeight::MEDIUM).child(if m.capabilities.is_empty() { "It asks for nothing." } else { "It asks for:" }))
                 .children(caps)
         }
-        Prompt::ModPrompt(_) => column, // the question is the title
+        Prompt::ModPrompt(_) | Prompt::Look(_) => column, // the question is the title
         Prompt::Quit(q) => column
             .when(!q.unsaved.is_empty(), |el| el.child("These files have unsaved changes. Closing now loses them:").children(q.unsaved.iter().map(|f| div().pl(px(10.)).child(one_line_path(f)))))
             .when(q.job_draft, |el| el.child("The job you are writing is not saved. Closing now loses it."))
@@ -2263,6 +2286,7 @@ mod tests {
         let pinned = |capabilities: &[Cap]| Prompt::ModReview(Ticket(1), ModReview { capabilities: capabilities.to_vec(), ..review() }).pinned_warning();
         assert_eq!([pinned(Cap::ALL), pinned(&[Cap::Network])], [Some("Can run any command on this Mac"), None]);
         assert!(pinned(&[Cap::Service]).is_some());
+        assert!(pinned(&[Cap::UiOverride]).is_some());
     }
 
     #[test]

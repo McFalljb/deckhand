@@ -339,6 +339,7 @@ pub struct DeckhandApp {
     explorer_asks: u64,
     data_dir: Option<PathBuf>,
     reset: Option<ResetMarker>,
+    acknowledged_look: Option<reset::Selection>,
     reset_dirty: bool,
     reset_waits_for_room: bool,
     user_files: UserFiles,
@@ -450,10 +451,11 @@ impl DeckhandApp {
                 }
                 ShellEvent::WorkResized => this.tell_panes(cx),
                 ShellEvent::UiChanged => this.tell_facts(cx),
+                ShellEvent::PanelReport(report) => this.command((**report).clone(), After::Nothing, cx),
                 ShellEvent::ScriptFailed(why) => {
                     eprintln!("Deckhand: {}: {}", why.name.as_deref().unwrap_or("a panel"), why.message);
                     // (its draft may be there still, but nobody knows of its dialog, which holds the keyboard)
-                    if why.name.as_deref() == Some("jobs") {
+                    if why.origin == Origin::Bundled && why.name.as_deref() == Some("jobs") {
                         this.change_job_form(|was| was.replacen("new", "edit", 1), cx);
                     }
                 }
@@ -506,6 +508,7 @@ impl DeckhandApp {
                 user_files: UserFiles::new(&Env::process(TEST_HOOKS), setup.data_dir.clone().unwrap_or_default()),
                 data_dir: setup.data_dir,
                 reset: if setup.shot { None } else { reset.as_ref().ok().copied().flatten() },
+                acknowledged_look: None,
                 reset_dirty: false,
                 reset_waits_for_room: false,
                 leaving: false,
@@ -962,6 +965,7 @@ impl DeckhandApp {
     fn run_menu(&mut self, command: MenuCommand, cx: &mut Context<Self>) {
         match command {
             MenuCommand::Run(action) => self.run_action(action, None, cx),
+            MenuCommand::ChooseUi => self.choose_ui(cx),
             MenuCommand::EmergencyReset => {
                 let _ = self.layer.update(cx, |layer, cx| layer.emergency_reset(cx));
             }
@@ -1395,6 +1399,7 @@ impl DeckhandApp {
     fn answered(&mut self, answer: &Answer, window: &mut Window, cx: &mut Context<Self>) {
         let yes = answer.choice() == Choice::Approve;
         match answer.prompt() {
+            Prompt::Look(picker) => self.picked(picker, answer.choice(), window, cx),
             Prompt::Quit(notice) if notice.then.is_some() => {
                 let Some((command, after, by)) = self.ending.take() else { return };
                 if yes {
@@ -1670,6 +1675,9 @@ impl DeckhandApp {
             Differs::Whole => true,
             Differs::Part(moved) => is(moved),
         };
+        if moved(|it| it.plugins.is_some() || it.settings.is_some()) {
+            self.finish_look(cx);
+        }
         if moved(|it| it.confirmations.is_some() || it.plugins.is_some()) {
             let shell = self.shell.read(cx);
             self.questions.step(shell.shown().core().expect("a whole revision"), shell.views());

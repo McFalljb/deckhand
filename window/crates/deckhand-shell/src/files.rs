@@ -352,6 +352,15 @@ impl ResetMarker {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut folders, 0o700);
         folders.recursive(true).create(data)?;
+        self.update(data, false)
+    }
+
+    /// A picker may release only the exact acknowledged marker it showed the user.
+    pub fn release(self, data: &Path) -> io::Result<()> {
+        self.update(data, true)
+    }
+
+    fn update(self, data: &Path, release: bool) -> io::Result<()> {
         let dir = Folder::open(data)?;
         // Lock the stable directory, not the file whose inode changes at rename. A
         // competing window must retry, never block the UI or overwrite a newer epoch.
@@ -359,7 +368,14 @@ impl ResetMarker {
         let lock = fs::File::from(dir.dir.try_clone()?);
         #[cfg(unix)]
         lock.try_lock()?;
-        if let Some(old) = Self::from_dir(&dir)?
+        let saved = Self::from_dir(&dir)?;
+        if release {
+            if self.pending || saved != Some(self) {
+                return Err(io::Error::other("the UI reset has changed"));
+            }
+            return dir.remove(Self::NAME);
+        }
+        if let Some(old) = saved
             && (old.epoch > self.epoch || old.epoch == self.epoch && !old.pending && self.pending)
         {
             return Err(io::Error::other("a newer UI reset was saved"));
@@ -439,7 +455,10 @@ mod tests {
         newer.save(data).unwrap();
         assert!(older.save(data).is_err());
         assert!(ResetMarker { pending: true, ..newer }.save(data).is_err());
+        assert!(ResetMarker { pending: false, ..older }.release(data).is_err());
         assert_eq!(ResetMarker::read(data).unwrap(), Some(newer));
+        newer.release(data).unwrap();
+        assert_eq!(ResetMarker::read(data).unwrap(), None);
     }
 
     #[test]

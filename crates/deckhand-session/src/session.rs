@@ -31,6 +31,7 @@ use crate::{
     plugin_is_live,
     redial::Redial,
     requests::{End, Nonsense, Requests, WhyNot},
+    retain_selected,
     terminals::Terminals,
 };
 
@@ -63,6 +64,9 @@ impl Package {
         }
         let code = vec![String::new(); bundle.files.len()];
         Some(Self { one: ModCode { bundle, code }, waiting })
+    }
+    fn placement(&self) -> bool {
+        self.one.bundle.manifest.panel_overrides.iter().flatten().next().is_some()
     }
     fn piece(&mut self, channel: Channel, piece: Piece) -> Option<()> {
         match piece {
@@ -98,6 +102,9 @@ pub enum News {
     Call(Called),
     /// Forget the previous package immediately, even if its replacement never finishes.
     PluginGone(PluginId),
+    /// A placement change may stream the very same package. Compare the header
+    /// against what is running, never use it to start a pane.
+    PluginRefresh(PluginBundle),
     /// Every file is complete, verified and from this link.
     Plugin(ModCode),
     /// `app.env`, `app.said`, `app.link` or `toast`.
@@ -537,18 +544,22 @@ impl Session {
             self.ready.push_back(News::PluginGone(id));
         }
         let mut seen = BTreeSet::new();
-        for bundle in changes.plugins {
+        for mut bundle in changes.plugins {
             let id = bundle.plugin.clone();
-            self.ready.push_back(News::PluginGone(id.clone()));
             self.packages.remove(&id);
             // A header can overtake the final pieces of a large view. Its files cannot.
             if !seen.insert(id.clone()) || self.packages.len() >= PACKAGES_IN_FLIGHT || (self.large.is_none() && (!self.is_whole || !plugin_is_live(&bundle, self.replica.views()))) {
+                self.ready.push_back(News::PluginGone(id));
                 continue;
             }
-            let Some(package) = Package::new(bundle) else { continue };
-            if self.packages.values().any(|other| package.waiting.keys().any(|c| other.waiting.contains_key(c))) {
-                continue;
+            if self.large.is_none() {
+                retain_selected(&mut bundle, self.replica.views());
             }
+            let Some(package) = Package::new(bundle).filter(|p| !self.packages.values().any(|other| p.waiting.keys().any(|c| other.waiting.contains_key(c)))) else {
+                self.ready.push_back(News::PluginGone(id));
+                continue;
+            };
+            self.ready.push_back(if package.placement() { News::PluginRefresh(package.one.bundle.clone()) } else { News::PluginGone(id.clone()) });
             self.packages.insert(id, package);
         }
     }
@@ -558,6 +569,9 @@ impl Session {
         } else if !self.requests.piece(channel, &piece) {
             if let Some((id, package)) = self.packages.iter_mut().find(|(_, p)| p.waiting.contains_key(&channel)) {
                 if package.piece(channel, piece).is_none() {
+                    if package.placement() {
+                        self.ready.push_back(News::PluginGone(id.clone()));
+                    }
                     let id = id.clone();
                     self.packages.remove(&id);
                 }
@@ -597,7 +611,10 @@ impl Session {
     }
     fn is_seen(&mut self, seen: Seen) {
         (self.is_whole, self.has_views) = (true, true);
-        self.packages.retain(|_, p| plugin_is_live(&p.one.bundle, self.replica.views()));
+        self.packages.retain(|_, p| {
+            retain_selected(&mut p.one.bundle, self.replica.views());
+            plugin_is_live(&p.one.bundle, self.replica.views())
+        });
         self.ready.push_back(News::Views(seen));
     }
 

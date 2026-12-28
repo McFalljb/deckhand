@@ -44,9 +44,9 @@ pub use inspect::{InspectRecorder, InspectedNode, PanelMeta};
 pub use keys::Keys;
 pub use layout::{Layout, Manifest, SLOTS};
 pub use provider::Failure;
-pub use shell::{ModCode, Shell, ShellEvent, ShellOptions, Watch};
+pub use shell::{LookOption, ModCode, Shell, ShellEvent, ShellOptions, Watch};
 pub use surface::{Chosen, Copied, Finds, HostApi, SurfaceHost, SurfaceKind, SurfaceMount};
-pub use trust::{End, Origin, REVIEW_MOD, Request, SAVE_AND_RENAME, SET_EDITOR, Trust, is_never_a_scripts};
+pub use trust::{CHOOSE_UI, End, Origin, REVIEW_MOD, Request, SAVE_AND_RENAME, SET_EDITOR, Trust, is_never_a_scripts};
 
 /// Call it once, after `gpui_kit::init` and `deckhand_kit::init`.
 pub fn init(cx: &mut gpui_kit::App) {

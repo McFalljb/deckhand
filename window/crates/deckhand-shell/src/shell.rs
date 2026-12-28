@@ -13,11 +13,14 @@ use deckhand_kit::{DeckhandTheme, KitThemeExt as _, Overlays, TextSize, ThemeApp
 use deckhand_protocol::{
     command::{
         Command,
+        automation::{PanelRun, PluginReport, PluginRun, PluginRunEnd, RunFailed, WentWell},
         desk::{LeftTab, ViewLayout},
     },
     id::PluginId,
+    number::Count,
     plugin::{PaneKind, PluginBundle, PluginCapability},
-    settings::{self, Appearance, Setting},
+    settings::{self, Appearance, LayoutSource, PanelSource, Setting, ThemeSource},
+    text::{Line, Sha256, Text},
     view::{NavigationView, Views, ViewsDelta},
 };
 pub use deckhand_session::ModCode;
@@ -42,6 +45,10 @@ use crate::{
     trust::{End, Origin, Request, Trust},
     views,
 };
+
+mod look;
+pub use look::LookOption;
+use look::report_panel;
 
 /// The least the column that grows is drawn at: the others get narrower first.
 const GROW_MIN: f32 = 360.;
@@ -86,6 +93,7 @@ pub enum ShellEvent {
     UiChanged,
     /// A script failed. It is contained: this is for the log.
     ScriptFailed(Failure),
+    PanelReport(Box<PluginReport>),
 }
 
 /// One panel in its slot.
@@ -104,6 +112,7 @@ struct Mod {
     verified: bool,
     themes: BTreeMap<String, Arc<DeckhandTheme>>,
     layouts: BTreeMap<String, Layout>,
+    scripts: Rc<Sources>,
     /// `None`: no script panes, it failed, or was stopped too often.
     provider: Option<Provider>,
 }
@@ -150,6 +159,7 @@ pub struct Shell {
     defaults: Sources,
     user: Sources,
     layout: Layout,
+    personal_layout: Option<Layout>,
     keys: Keys,
     /// The window's own, as they were valid last: what [`Self::reset_to_shipped`] goes back to while
     /// `defaults` is being edited.
@@ -166,6 +176,9 @@ pub struct Shell {
     panels: BTreeMap<String, Panel>,
     /// During recovery personal views keep their drafts, but no longer draw or receive updates.
     parked: Option<BTreeMap<String, Panel>>,
+    recovering: bool,
+    shipped_status: Option<Panel>,
+    failures: BTreeMap<(String, String), (Sha256, Count, u8)>,
     mods: BTreeMap<String, Mod>,
     /// What is wrong now, by file or script.
     problems: BTreeMap<String, String>,
@@ -215,12 +228,16 @@ impl Shell {
                 followed: Vec::new(),
                 page: false,
                 layout,
+                personal_layout: None,
                 keys,
                 themes: BTreeMap::new(),
                 bundled,
                 local: None,
                 panels: BTreeMap::new(),
                 parked: None,
+                recovering: false,
+                shipped_status: None,
+                failures: BTreeMap::new(),
                 mods: BTreeMap::new(),
                 problems: BTreeMap::new(),
                 generation: 0,
@@ -249,6 +266,7 @@ impl Shell {
         let started = Instant::now();
         let step = Rc::new(self.shown.step(core, now)?);
         if step.anew {
+            self.failures.clear();
             self.forget_mods(None, cx);
         }
         self.pend(cx, |pending| {
@@ -279,6 +297,17 @@ impl Shell {
         });
     }
 
+    /// The core streams the same files again to add or remove a replacement entry.
+    /// Keep the ordinary views only for the identical, still-authorized package.
+    /// Nothing in the header is mounted before the completed delivery.
+    pub fn refreshing(&mut self, header: PluginBundle, cx: &mut Context<Self>) {
+        let keep =
+            self.mods.get(&header.plugin.to_string()).is_some_and(|old| old.verified && same_files(&old.bundle, &header) && approved(&old.bundle, self.views()) && approved(&header, self.views()));
+        if !keep {
+            self.forget_mods(Some(header.plugin), cx);
+        }
+    }
+
     /// A removal, a refresh that may never finish, or (with `None`) the end of this link.
     pub fn forget_mods(&mut self, plugin: Option<PluginId>, cx: &mut Context<Self>) {
         self.pend(cx, |pending| {
@@ -294,7 +323,7 @@ impl Shell {
     /// Verified resources are not in the registry addressable by a setting or personal file.
     fn resources(&self, look: &settings::PluginLook) -> Option<&Mod> {
         let one = self.mods.get(&look.plugin.to_string())?;
-        (self.parked.is_none() && one.bundle.package == look.package && approved(&one.bundle, self.views())).then_some(one)
+        (!self.recovering && one.verified && one.bundle.package == look.package && approved(&one.bundle, self.views())).then_some(one)
     }
 
     pub fn plugin_theme(&self, look: &settings::PluginLook) -> Option<&Arc<DeckhandTheme>> {
@@ -357,8 +386,16 @@ impl Shell {
                 changes.get_or_insert_default().entry(id.clone()).or_default();
             }
         }
+        let rows = self.shown.views().plugins.as_ref();
+        self.failures.retain(|(id, _), (hash, generation, _)| {
+            rows.and_then(|all| all.0.get(&id.parse().ok()?)).is_some_and(|row| row.about.approved == Some(*hash) && row.about.generation == Some(*generation))
+        });
+        let look_changed = changes.is_some() || pending.steps.iter().any(|step| if let Moved::Part(moved) = &step.moved { moved.settings.is_some() } else { true });
         if let Some(changes) = changes {
             self.runs(changes, pending.reset_mods, window, cx);
+        }
+        if look_changed {
+            self.follow_look(window, cx);
         }
         if !pending.steps.is_empty() {
             let started = Instant::now();
@@ -366,9 +403,6 @@ impl Shell {
             let whole = pending.steps.iter().find(|step| step.moved == Moved::Whole);
             for step in whole.map_or(&pending.steps[..], std::slice::from_ref) {
                 self.tell(&step.moved, window, cx);
-            }
-            if pending.steps.iter().any(|step| if let Moved::Part(moved) = &step.moved { moved.settings.is_some() } else { true }) {
-                self.follow_theme(window, cx);
             }
             self.follow_layout(cx);
             self.link.took(Timing::Frame, "views", pending.took + started.elapsed());
@@ -426,11 +460,11 @@ impl Shell {
 
     /// The look the settings name, in the appearance they or the system ask for and the user's sizes.
     fn follow_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(settings) = &self.views().settings else { return };
+        let settings = self.views().settings.as_ref();
         let (mut name, mut wanted, mut sizes, mut still) = (deckhand_kit::DEFAULT_THEME, Appearance::System, (TextSize::default(), 0.), false);
-        for setting in &settings.settings.0 {
+        for setting in settings.into_iter().flat_map(|s| &s.settings.0) {
             match setting {
-                Setting::Theme(theme) if self.parked.is_none() => name = theme.as_str(),
+                Setting::Theme(theme) if !self.recovering => name = theme.as_str(),
                 Setting::Appearance(appearance) => wanted = *appearance,
                 Setting::TextSize(size) => {
                     sizes.0 = match size {
@@ -454,10 +488,17 @@ impl Shell {
             },
         };
         deckhand_kit::set_preferences(|p| ((p.text_size, p.code_size), p.reduce_motion) = (sizes, still), cx);
-        let wanted = cx.global::<ThemeRegistry>().get(name).or_else(|| ThemeRegistry::shipped(deckhand_kit::DEFAULT_THEME)).expect("the default ships");
+        let registry = cx.global::<ThemeRegistry>();
+        let preferred = match self.current_look().map(|look| &look.theme) {
+            Some(ThemeSource::Plugin(pin)) => self.plugin_theme(pin),
+            Some(ThemeSource::User(user)) => registry.get(user.name.as_str()),
+            Some(ThemeSource::Shipped(_)) => ThemeRegistry::shipped(name).or_else(|| ThemeRegistry::shipped(deckhand_kit::DEFAULT_THEME)),
+            None => None,
+        };
+        let wanted = preferred.or_else(|| registry.get(name)).or_else(|| ThemeRegistry::shipped(deckhand_kit::DEFAULT_THEME)).expect("the default ships");
         let now = cx.kit();
         if !Arc::ptr_eq(wanted, &now.theme) || now.appearance != appearance {
-            apply_theme(name, appearance, cx);
+            deckhand_kit::theme::apply_resolved(wanted.clone(), appearance, cx);
         }
     }
 
@@ -672,7 +713,8 @@ impl Shell {
     fn load_layout(&mut self) {
         let source = self.user.get("layouts/main.json").or(self.defaults.get("layouts/main.json")).cloned().unwrap_or_default();
         let result = Layout::parse(&source).map(|layout| {
-            self.layout = layout;
+            self.personal_layout = self.user.contains_key("layouts/main.json").then_some(layout);
+            self.choose_layout();
             self.replaced = true;
         });
         self.report("layouts/main", result);
@@ -778,6 +820,18 @@ impl Shell {
             }
             None => self.panels.remove(name),
         };
+        // Retain the shipped presentation even under a personal shadow. Nothing else
+        // needs a second view: a placement never mutates a panel or its controller.
+        if name == "status_bar" {
+            if self.panels.get(name).is_some_and(|p| p.origin == Origin::UserOverride) {
+                if before.as_ref().is_some_and(|p| p.origin == Origin::Bundled) {
+                    self.shipped_status = before;
+                    return;
+                }
+            } else if let Some(Panel { view: Ok(old), .. }) = self.shipped_status.take() {
+                self.bundled.retire(&old, window, cx);
+            }
+        }
         if let Some(Panel { view: Ok(view), .. }) = before {
             // its form went with it, and the window goes by what it said of that (panels/jobs/form.js)
             if name == "jobs" {
@@ -807,6 +861,9 @@ impl Shell {
     /// Recovery is independent of the core, file watchers and the mutable theme registry.
     /// Keep the bundled controllers (notably Jobs) in place. Don't replace or retire a draft.
     pub fn reset_to_shipped(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recovering = true;
+        self.personal_layout = None;
+        self.unplace(window, cx);
         self.options.user_dir = None;
         self._watcher = None;
         self.dragged = None;
@@ -825,6 +882,10 @@ impl Shell {
         cx.set_global(ThemeRegistry::builtin());
         apply_theme(deckhand_kit::DEFAULT_THEME, cx.kit().appearance, cx);
         self.set_ui(Map::from_iter([("kit_gallery".into(), Value::Null)]), cx);
+        if let Some(status) = self.shipped_status.take() {
+            restore.remove("status_bar");
+            self.panels.insert("status_bar".into(), status);
+        }
         self.load_panels(&restore, window, cx);
         self.replaced = true;
         self.count_generation();
@@ -836,23 +897,30 @@ impl Shell {
 
     fn runs(&mut self, changes: BTreeMap<String, Option<ModCode>>, reset: bool, window: &mut Window, cx: &mut Context<Self>) {
         for (id, next) in changes {
-            let next = next.and_then(|mut one| {
-                // A replacement root is never an ordinary destination, even if selected in a snapshot.
-                let spec = &mut one.bundle.manifest;
-                if let Some(panes) = &mut spec.panes {
-                    panes.retain(|p| !spec.panel_overrides.iter().flatten().any(|slot| slot.pane == p.id));
-                }
-                approved(&one.bundle, self.views()).then_some(one)
-            });
-            let checked = next.map(|one| {
+            let next = next.filter(|one| approved(&one.bundle, self.views()));
+            let checked = next.map(|mut one| {
                 let sources = mod_sources(&one.bundle, one.code);
+                deckhand_session::retain_selected(&mut one.bundle, self.views());
                 (one.bundle, sources)
             });
             if !reset
                 && let Some((bundle, Ok(_))) = &checked
-                && self.mods.get(&id).is_some_and(|old| old.verified && same_delivery(&old.bundle, bundle))
+                && let Some(old) = self.mods.get_mut(&id)
+                && old.verified
+                && same_files(&old.bundle, bundle)
             {
-                continue;
+                if old.bundle.manifest == bundle.manifest {
+                    continue;
+                }
+                // Both grants have exactly the same ordinary destinations. A new
+                // replacement descriptor must not restart those views or their budget.
+                if old.provider.is_some() && approved(&old.bundle, self.shown.views()) && script_panes(&old.bundle).count() != script_panes(bundle).count() {
+                    old.bundle.manifest.panes.clone_from(&bundle.manifest.panes);
+                    continue;
+                }
+            }
+            if self.link.placed.borrow().as_ref().is_some_and(|(own, _)| own == &id) {
+                self.unplace(window, cx);
             }
             self.replaced |= self.mods.remove(&id).is_some_and(|one| one.provider.is_some() || !one.themes.is_empty() || !one.layouts.is_empty());
             self.link.packages.borrow_mut().remove(&id);
@@ -889,55 +957,81 @@ impl Shell {
                 }
                 self.link.packages.borrow_mut().insert(id.clone(), (bundle.package, bundle.generation));
             }
-            let provider = self.run_mod(&id, &bundle, sources, window, cx);
+            let scripts = Rc::new(
+                sources
+                    .unwrap_or_else(|why| {
+                        self.problems.insert(format!("mod:{id}"), why);
+                        Sources::new()
+                    })
+                    .into_iter()
+                    .filter(|(path, _)| path.ends_with(".js"))
+                    .collect(),
+            );
+            let provider = self.run_mod(&id, &bundle, &scripts, verified, window, cx);
             self.replaced |= provider.is_some() || !themes.is_empty() || !layouts.is_empty();
-            self.mods.insert(id, Mod { bundle, verified, themes, layouts, provider });
+            self.mods.insert(id, Mod { bundle, verified, themes, layouts, scripts, provider });
         }
         self.mods_slice = views::mods_slice(self.mods.values().filter(|one| one.verified).map(|one| &one.bundle));
         let slice = self.mods_slice.to_string();
         for provider in std::iter::once(&self.bundled).chain(&self.local) {
             provider.call("mods", &slice, window, cx);
         }
-        self.follow_theme(window, cx);
         self.count_generation();
         self.show_problems(cx);
         self.redraw_panels(cx);
     }
 
     /// Mounts only script panes. Data files never become script modules.
-    fn run_mod(&mut self, id: &str, bundle: &PluginBundle, sources: Result<Sources, String>, window: &mut Window, cx: &mut Context<Self>) -> Option<Provider> {
-        let panes: Vec<(&str, &str)> = script_panes(bundle).collect();
-        if panes.is_empty() && sources.is_ok() {
-            return None;
-        }
-        let provider = sources.and_then(|mut sources| {
-            sources.retain(|path, _| path.ends_with(".js"));
-            let provider = Provider::new(Trust::Mod(id.into()), &self.defaults, &self.link).map_err(|error| format!("{error:#}"))?;
-            Ok((Rc::new(sources), provider))
-        });
-        let (sources, provider) = match provider {
-            Ok(made) => made,
-            Err(why) => {
-                self.problems.insert(format!("mod:{id}"), why.clone());
-                let mut shown = self.link.panes.borrow_mut();
-                shown.extend(panes.into_iter().map(|(pane, _)| ((id.to_string(), pane.to_string()), Pane::Failed(why.clone().into()))));
+    fn run_mod(&mut self, id: &str, bundle: &PluginBundle, sources: &Rc<Sources>, verified: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<Provider> {
+        script_panes(bundle).next()?;
+        let panes = script_panes(bundle).filter(|(pane, _)| !bundle.manifest.panel_overrides.iter().flatten().any(|o| o.pane.as_str() == *pane));
+        let provider = match verified.then(|| Provider::new(Trust::Mod(id.into()), &self.defaults, &self.link)) {
+            Some(Ok(provider)) => provider,
+            failed => {
+                let key = format!("mod:{id}");
+                if let Some(Err(why)) = failed {
+                    self.problems.insert(key.clone(), format!("{why:#}"));
+                }
+                let why = &self.problems[&key];
+                self.link.panes.borrow_mut().extend(panes.map(|(pane, _)| ((id.into(), pane.into()), Pane::Failed(why.clone().into()))));
                 return None;
             }
         };
         self.catch_up(&provider, window, cx);
         for (pane, entry) in panes {
-            let mounted = mod_entry(entry).map_err(anyhow::Error::msg).and_then(|entry| provider.mount(&sources, entry, &json!({ "pane": pane }), window, cx));
-            let shown = match mounted {
-                Ok(view) => Pane::View(view),
-                Err(error) => {
-                    let why = format!("{error:#}");
-                    self.problems.insert(format!("mod:{id}"), format!("{pane}: {why}"));
-                    Pane::Failed(why.into())
-                }
-            };
-            self.link.panes.borrow_mut().insert((id.into(), pane.into()), shown);
+            self.mount_pane(bundle, &provider, sources, (pane, entry), window, cx);
         }
         Some(provider)
+    }
+
+    fn mount_pane(&mut self, bundle: &PluginBundle, provider: &Provider, sources: &Rc<Sources>, (pane, entry): (&str, &str), window: &mut Window, cx: &mut Context<Self>) {
+        let id = bundle.plugin.to_string();
+        let mounted = mod_entry(entry).map_err(anyhow::Error::msg).and_then(|entry| provider.mount(sources, entry, &json!({ "pane": pane }), window, cx));
+        let key = (id.clone(), pane.to_string());
+        let shown = match mounted {
+            Ok(view) => {
+                if self.failures.remove(&key).is_some() {
+                    report_panel(bundle, pane, None, cx);
+                }
+                let root = key.clone();
+                cx.subscribe(&view, move |shell, view, _: &gpui_shell::view::Rebuilt, cx| {
+                    if shell.failures.contains_key(&root) && matches!(shell.link.panes.borrow().get(&root), Some(Pane::View(own)) if *own == view) {
+                        shell.rebuilt(&root, cx);
+                    }
+                })
+                .detach();
+                Pane::View(view)
+            }
+            Err(error) => {
+                let why = format!("{error:#}");
+                self.problems.insert(format!("mod:{id}"), format!("{pane}: {why}"));
+                let (_, _, n) = self.failures.entry(key.clone()).or_insert((bundle.package, bundle.generation, 0));
+                *n = n.saturating_add(1);
+                report_panel(bundle, pane, Some(&why), cx);
+                Pane::Failed(why.into())
+            }
+        };
+        self.link.panes.borrow_mut().insert(key, shown);
     }
 
     /// A panel may show any mod's pane, or hold the place of one.
@@ -962,6 +1056,9 @@ impl Shell {
         match (&origin, &name) {
             (Origin::UserOverride, Some(name)) => self.report(&format!("panels/{name}"), Err(message.clone())),
             (Origin::Mod(id), _) => {
+                // A queued callback from a previous root cannot speak for its successor.
+                let Some(pane) = &name else { return };
+                self.failed_root(id, pane, &message, cx);
                 self.problems.insert(format!("mod:{id}"), message.clone());
                 let why = "It took too long, again and again. It runs again when it is reloaded.";
                 if let Some(one) = self.mods.get_mut(id)
@@ -1228,6 +1325,11 @@ impl Shell {
 
     /// What is in `node`, as large as the place it is given.
     fn content(&self, node: &Node, fixed: bool, cx: &Context<Self>) -> Option<AnyElement> {
+        if matches!(node.kind(), Kind::Slot("status_bar"))
+            && let Some(status) = self.status(fixed, cx)
+        {
+            return Some(status);
+        }
         Some(match node.kind() {
             Kind::Slot(slot) if node.is_stacked() => div().relative().size_full().children(self.stacked(slot, cx)?).into_any_element(),
             Kind::Slot(slot) => self.slot(slot, fixed, cx)?,
@@ -1285,16 +1387,14 @@ impl Shell {
 
     /// Tells the recorder whose each view is, and what the tabs are called.
     fn note_inspected(&self, recorder: &InspectRecorder) {
-        let panels = self.panels.iter().filter_map(|(name, panel)| Some((panel.view.as_ref().ok()?.entity_id(), PanelMeta::new(&panel.origin, name))));
-        let rows = |value: &Value, list: &str| value[list].as_array().cloned().unwrap_or_default();
-        let entry = |id: &str, pane: &str| {
-            let one = rows(&self.mods_slice, "items").into_iter().find(|one| one["id"] == id)?;
-            rows(&one["contributes"], "panes").into_iter().find(|own| own["id"] == pane)?["entry"].as_str().map(String::from)
-        };
+        let panels = self.panels.iter().map(|(name, panel)| (name.as_str(), panel)).chain(self.shipped_status.iter().map(|p| ("status_bar", p)));
+        let panels = panels.filter_map(|(name, panel)| Some((panel.view.as_ref().ok()?.entity_id(), PanelMeta::new(&panel.origin, name))));
+        // The public destinations omit replacements. Inspect the actual verified entry instead.
         let panes = self.link.panes.borrow();
-        let panes = panes.iter().filter_map(|((id, pane), shown)| match shown {
-            Pane::View(view) => Some((view.entity_id(), PanelMeta::new(&Origin::Mod(id.clone()), entry(id, pane).as_deref().unwrap_or("ui/main.js")))),
-            Pane::Failed(_) => None,
+        let panes = panes.iter().filter_map(|((id, pane), shown)| {
+            let Pane::View(view) = shown else { return None };
+            let (_, entry) = script_panes(&self.mods.get(id)?.bundle).find(|(own, _)| *own == pane)?;
+            Some((view.entity_id(), PanelMeta::new(&Origin::Mod(id.clone()), entry)))
         });
         recorder.note(panels.chain(panes), TabNames::of(self.views()));
     }
@@ -1339,7 +1439,7 @@ impl Render for Shell {
         let look = |path: &str| self.look(path);
         let layers = self.layout.layers.iter().filter(|node| node.shown(&look)).filter_map(|node| match node.kind() {
             // (they are over the window, not beside each other)
-            Kind::Slot(slot) => self.stacked(slot, cx).map(|each| div().absolute().inset_0().children(each).into_any_element()),
+            Kind::Slot(slot) if slot != "status_bar" => self.stacked(slot, cx).map(|each| div().absolute().inset_0().children(each).into_any_element()),
             _ => self.content(node, true, cx).map(|content| div().absolute().inset_0().child(content).into_any_element()),
         });
         let mut host: Vec<_> = self.panels.iter().filter(|(name, panel)| self.host_layer(name, panel)).collect();
@@ -1410,7 +1510,12 @@ fn approved(bundle: &PluginBundle, views: &Views) -> bool {
     let display = overrides || adds.panes.iter().any(|p| p.kind == PaneKind::Panel) || spec.themes.iter().flatten().next().is_some() || spec.layouts.iter().flatten().next().is_some();
     deckhand_session::plugin_is_live(bundle, views)
         && spec.api == 1
-        && spec.panes.as_deref().unwrap_or_default() == adds.panes
+        && spec.panes.iter().flatten().filter(|p| !spec.panel_overrides.iter().flatten().any(|s| s.pane == p.id)).eq(adds.panes.iter())
+        && spec.panel_overrides.iter().flatten().all(|s| {
+            let mut panes = spec.panes.iter().flatten().filter(|p| p.id == s.pane);
+            s.panel.as_str() == "status_bar" && panes.next().is_none_or(|p| p.kind == PaneKind::Panel && p.entry.as_ref().is_some_and(|e| mod_entry(e.as_str()).is_ok())) && panes.next().is_none()
+        })
+        && spec.panel_overrides.iter().flatten().count() <= 1
         && spec.themes == adds.themes
         && spec.layouts == adds.layouts
         && spec.panel_overrides == adds.panel_overrides
@@ -1435,12 +1540,11 @@ fn script_panes(bundle: &PluginBundle) -> impl Iterator<Item = (&str, &str)> {
 }
 
 /// Channel numbers are transport details: a repeat must not reset a provider's budgets.
-fn same_delivery(a: &PluginBundle, b: &PluginBundle) -> bool {
+fn same_files(a: &PluginBundle, b: &PluginBundle) -> bool {
     a.package == b.package
         && a.generation == b.generation
-        && a.manifest == b.manifest
         && a.files.len() == b.files.len()
-        && a.files.iter().zip(&b.files).all(|(x, y)| x.path == y.path && x.code.hash == y.code.hash)
+        && a.files.iter().zip(&b.files).all(|(x, y)| x.path == y.path && x.code.bytes == y.code.bytes && x.code.hash == y.code.hash)
 }
 
 /// Verify every announced source before parsing any of them, even on a same-run refresh.

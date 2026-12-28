@@ -885,6 +885,11 @@ fn a_plugin_theme_is_registered_by_the_host_but_cannot_select_itself() {
         let wrong = PluginLook { package: a_mod("tidy", "other", &[]).bundle.package, ..look.clone() };
         assert!(shell.plugin_theme(&wrong).is_none());
     });
+    let mut settings = super::look("warm", "light");
+    settings["ui_look"] = json!({"theme":{"kind":"plugin","plugin":"tidy","package":look.package,"id":"sea"},"layout":{"kind":"auto"},"panels":{},"reset_epoch":1});
+    rig.delta(2, json!({"settings": settings}));
+    let active = |rig: &mut Rig| rig.update(|_, _, cx| cx.kit().theme.name.to_string());
+    assert_eq!(active(&mut rig), "plugin:tidy/sea");
     for bad in [
         package("{"),
         {
@@ -901,6 +906,7 @@ fn a_plugin_theme_is_registered_by_the_host_but_cannot_select_itself() {
     ] {
         rig.mods(vec![bad]);
         assert!(registered(&mut rig).is_none() && rig.problems()["mod:tidy"].is_string());
+        assert_eq!(active(&mut rig), "warm");
         rig.mods(vec![one.clone()]);
         assert!(registered(&mut rig).is_some());
     }
@@ -924,7 +930,10 @@ fn a_plugin_layout_cannot_write_the_job_draft() {
     rig.mods(vec![valid.clone()]);
     assert!(found(&mut rig));
     assert_eq!(rig.update(|shell, _, _| shell.state()["layout"].clone()), "main", "registration isn't activation");
+    rig.delta(1, json!({"settings":{"ui_look":{"theme":{"kind":"shipped"},"layout":{"kind":"plugin","plugin":"tidy","package":look.package,"id":"compact"},"panels":{},"reset_epoch":1}}}));
+    assert_eq!(rig.update(|shell, _, _| shell.state()["layout"].clone()), "tiny");
     rig.mods(vec![one]);
+    assert_eq!(rig.update(|shell, _, _| shell.state()["layout"].clone()), "main");
     assert!(!found(&mut rig));
     assert!(rig.problems()["mod:tidy"].as_str().unwrap_or_default().contains("ui.job_form"));
     rig.update(Shell::reset_to_shipped);

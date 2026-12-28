@@ -964,7 +964,20 @@ fn bundles_are_local_immutable_ordered_and_revocable() {
     first.local = false;
     assert!(serde_json::from_value::<PluginBundle>(json!(first)).is_err());
     let choose = select(json!({"panel":{"panel":"status_bar","source":{"kind":"plugin","plugin":"sample","package":hash,"pane":"compact"}}}), 0);
+    d.asks(&mut user, choose.clone());
+    rests(&mut d);
+    assert_eq!(bundle(&mut d, &mut user).manifest.panes.unwrap()[0].id, line("compact"));
+    d.asks(&mut user, choose.clone());
+    d.later(Duration::ZERO);
+    assert!(!d.is_at_work("ReadBundle"), "reaffirming the selection changes no descriptor");
+    // The window discarded compact on deselection. Supersede that read before it finishes.
+    d.asks(&mut user, select(json!({"panel":{"panel":"status_bar","source":{"kind":"shipped"}}}), 0));
+    d.later(Duration::ZERO);
+    assert!(d.is_at_work("ReadBundle"));
     d.asks(&mut user, choose);
+    d.works("ReadBundle");
+    d.later(Duration::ZERO);
+    assert!(d.is_at_work("ReadBundle"), "the prior delivery no longer satisfies a re-selection");
     rests(&mut d);
     assert_eq!(bundle(&mut d, &mut user).manifest.panes.unwrap()[0].id, line("compact"));
     d.asks(&mut user, disable());

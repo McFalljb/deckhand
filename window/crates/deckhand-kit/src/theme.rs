@@ -706,6 +706,11 @@ impl ThemeRegistry {
 pub fn apply_theme(name: &str, appearance: ThemeAppearance, cx: &mut App) {
     let registry = cx.global::<ThemeRegistry>();
     let theme = registry.get(name).or_else(|| ThemeRegistry::shipped(DEFAULT_THEME)).expect("the default look is always registered").clone();
+    apply_resolved(theme, appearance, cx);
+}
+
+/// A host-verified look, without making it addressable through a generic setting.
+pub fn apply_resolved(theme: Arc<DeckhandTheme>, appearance: ThemeAppearance, cx: &mut App) {
     let preferences = cx.try_global::<ActiveTheme>().map(|now| now.preferences).unwrap_or_default();
     show(theme, appearance, preferences, cx);
 }

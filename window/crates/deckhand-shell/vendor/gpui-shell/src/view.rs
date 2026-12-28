@@ -39,6 +39,10 @@ use crate::{
     spec::MAX_DESCRIPTION_DEPTH,
 };
 
+/// DECKHAND: a real successful build, not replay of a cached frame.
+pub struct Rebuilt;
+impl gpui::EventEmitter<Rebuilt> for ScriptView {}
+
 pub struct ScriptView {
     /// Declared before `runtime` because fields drop in declaration order, and
     /// a script value released after its engine aborts the process. A view that
@@ -292,6 +296,7 @@ impl ScriptView {
                 self.previous = self.current.replace(snapshot);
                 self.error = None;
                 self.refused = None;
+                cx.emit(Rebuilt); // DECKHAND
             }
             Err(error) => self.error = Some(error.to_string()),
         }

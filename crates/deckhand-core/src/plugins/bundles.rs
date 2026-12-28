@@ -88,6 +88,19 @@ pub(super) fn due(cx: &mut Cx<'_>) {
         }
     }
 }
+/// The window immediately drops this entry. Even if a second selection
+/// supersedes the read, the old delivery must no longer count as current.
+/// Keep its link for `stopped` until the replacement is sent.
+pub(super) fn deselected(cx: &mut Cx<'_>, pin: &deckhand_protocol::settings::PluginPanel) {
+    let now = cx.now().mono;
+    if let Some((sent, retry)) = cx.model[Plugins].deliveries.change(&pin.plugin)
+        && sent.run.package == pin.package
+        && sent.selected.contains(&pin.pane)
+    {
+        *retry = Some(now);
+    }
+}
+
 pub(super) fn stopped(cx: &mut Cx<'_>, run: &Run) {
     if let Some((sent, _)) = cx.model[Plugins].deliveries.remove(&run.plugin)
         && Some(sent.link) == cx.model.engine.window()

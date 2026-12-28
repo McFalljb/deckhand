@@ -85,9 +85,9 @@ const EXPECTED_FIND_SUFFIX: &str = r#"); then b=there; else b=none; fi; printf '
 const LOGIN_MARK: &[u8] = b"\0__deckhand_asks_for_it__\0";
 /// Kernel-enforced 25 s lifetime preserved across `execv` into `deckhand-core hold`.
 const HOLDER_ALARM_WRAPPER: &str = "import os, signal, sys; os.environ.pop('__PYVENV_LAUNCHER__', None); signal.alarm(25); os.execv(sys.argv[1], sys.argv[1:])";
-/// Single-process self-limiting PTY stand-in: hard 20 s kernel alarm, zero child processes,
-/// zero file writes, zero shell execution, closed line protocol.
-const STAND_IN: &str = r#"#!/usr/bin/python3
+/// Single-process self-limiting PTY stand-in: isolated mode (`-I`), hard 20 s kernel alarm,
+/// zero child processes, zero file writes, zero shell execution, closed line protocol.
+const STAND_IN: &str = r#"#!/usr/bin/python3 -I
 import os, signal, sys
 
 signal.alarm(20)
@@ -289,20 +289,22 @@ impl Sandbox {
     }
 }
 
-/// Bounded owner for `deckhand-core hold` (launched with kernel `alarm(20)`).
-/// Never signals a reaped PID; sends `SIGTERM` first so `deckhand-core` runs `end_everything()`.
+/// Exclusive owner for `deckhand-core hold` (launched with kernel `alarm(25)`).
+/// Never passes its PID to `holder::Link::children`, checks `try_wait()` + `process::born()`
+/// before signaling, and refuses to signal on any `Ok(Some(_))` or `Err(_)` (including `ECHILD`).
 struct Reap {
     child: Option<Child>,
+    started: Option<u64>,
 }
 
 impl Reap {
-    fn spawn_holder(sandbox: &Sandbox) -> (Self, ProcessId) {
+    fn spawn_holder(sandbox: &Sandbox) -> Self {
         let holder_exe = holder_bin();
         let mut cmd = Command::new(PYTHON3);
         cmd.env_clear()
             .envs(&sandbox.env)
             .current_dir(sandbox.path("h"))
-            .args(["-c", HOLDER_ALARM_WRAPPER])
+            .args(["-I", "-c", HOLDER_ALARM_WRAPPER])
             .arg(&holder_exe)
             .args(["hold", "--run"])
             .arg(sandbox.path("r"))
@@ -312,11 +314,16 @@ impl Reap {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
-        let mut reap = Self { child: Some(cmd.spawn().expect("spawn deckhand-core via alarm wrapper")) };
+        let child = cmd.spawn().expect("spawn deckhand-core via alarm wrapper");
+        let mut reap = Self { child: Some(child), started: None };
+        reap.started = reap.pid().and_then(process::born);
 
         let run = sandbox.path("r");
         let deadline = Instant::now() + SOON;
         loop {
+            if reap.started.is_none() {
+                reap.started = reap.pid().and_then(process::born);
+            }
             if places::holder_sockets(&run).is_ok_and(|s| !s.is_empty()) {
                 break;
             }
@@ -326,41 +333,59 @@ impl Reap {
             assert!(Instant::now() < deadline, "timed out waiting for holder socket in {}", run.display());
             thread::sleep(Duration::from_millis(5));
         }
-        let pid = reap.pid();
-        let who = ProcessId { pid: pid.as_raw_nonzero().get() as u32, started: process::born(pid).expect("holder born") };
-        (reap, who)
+        assert!(reap.started.is_some(), "holder birth time unreadable");
+        reap
     }
 
-    fn pid(&self) -> Pid {
-        Pid::from_raw(self.child.as_ref().expect("holder still owned").id() as i32).expect("valid holder pid")
+    fn pid(&self) -> Option<Pid> {
+        let raw = i32::try_from(self.child.as_ref()?.id()).ok()?;
+        Pid::from_raw(raw)
     }
 
     fn try_wait(&mut self) -> Option<ExitStatus> {
-        let status = self.child.as_mut()?.try_wait().expect("try_wait holder")?;
-        // Clear immediately upon reaping so Drop never targets a reaped PID.
-        self.child = None;
-        Some(status)
+        let child = self.child.as_mut()?;
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                // Clear immediately upon reaping so Drop never targets a reaped PID.
+                self.child = None;
+                Some(status)
+            }
+            Ok(None) => None,
+            Err(e) => {
+                // Unknown/unowned status (e.g. ECHILD): drop handle without signaling.
+                self.child = None;
+                panic!("try_wait holder failed unexpectedly: {e}");
+            }
+        }
     }
 }
 
 impl Drop for Reap {
     fn drop(&mut self) {
         let Some(mut child) = self.child.take() else { return };
-        if child.try_wait().ok().flatten().is_some() {
+        // Only signal when try_wait positively proves our direct child is still running & unreaped.
+        // On Ok(Some(_)) (reaped) or Err(_) (e.g. ECHILD / unknown status), never signal.
+        if !matches!(child.try_wait(), Ok(None)) {
             return;
         }
-        if let Some(pid) = Pid::from_raw(child.id() as i32) {
-            let _ = process::signal(pid, libc::SIGTERM);
+        let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) else { return };
+        let still_ours = |expected: Option<u64>| expected.is_some_and(|born| process::born(pid) == Some(born));
+        if !still_ours(self.started) {
+            return;
         }
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let _ = process::signal(pid, libc::SIGTERM);
+        // Exceeds release-default Waits::end (1 s) + Waits::reap (1 s) so end_everything() completes cleanly.
+        let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
-            if child.try_wait().ok().flatten().is_some() {
-                return;
+            match child.try_wait() {
+                Ok(None) => thread::sleep(Duration::from_millis(10)),
+                Ok(Some(_)) | Err(_) => return,
             }
-            thread::sleep(Duration::from_millis(10));
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        if matches!(child.try_wait(), Ok(None)) && still_ours(self.started) {
+            let _ = process::signal(pid, libc::SIGKILL);
+            let _ = child.wait();
+        }
     }
 }
 
@@ -385,6 +410,7 @@ impl MemState {
         disk.folder(sandbox.path("d"));
         disk.folder(sandbox.path("h"));
         disk.folder(sandbox.path("w"));
+        disk.folder(places::run_v2(&sandbox.path("r")).join("screens"));
         Rc::new(RefCell::new(Self {
             store: BTreeMap::new(),
             revision: 0,
@@ -498,8 +524,26 @@ impl Holder for HybridIo {
         }
         let wire = HolderFrame::parse(&frame, false).unwrap_or_else(|e| panic!("unparsed holder frame rejected (len={}): {e:?}", frame.len()));
         let msg = ToHolder::read(&wire).unwrap_or_else(|e| panic!("undecodable ToHolder frame rejected (type={}): {e:?}", wire.number_of_type));
-        if let ToHolder::Spawn { launch, .. } = msg {
-            self.sandbox.assert_shell_spawn(&launch);
+        match msg {
+            ToHolder::Spawn { launch, .. } => self.sandbox.assert_shell_spawn(&launch),
+            ToHolder::Confirm { .. }
+            | ToHolder::Input { .. }
+            | ToHolder::CloseInput { .. }
+            | ToHolder::InputIfIdle { .. }
+            | ToHolder::Resize { .. }
+            | ToHolder::Signal { .. }
+            | ToHolder::Release { .. }
+            | ToHolder::Front { .. }
+            | ToHolder::Keep { .. } => {}
+            other @ (ToHolder::Hello { .. }
+            | ToHolder::Upgrade { .. }
+            | ToHolder::Stored { .. }
+            | ToHolder::Ping { .. }
+            | ToHolder::Supervise(_)
+            | ToHolder::Goodbye(_)
+            | ToHolder::KeepLock) => {
+                panic!("unexpected ToHolder frame from Core rejected (default-deny): {other:?}");
+            }
         }
         self.holder.tell_holder(frame);
     }
@@ -572,22 +616,25 @@ struct WireWindow {
     views: Replica,
     messages: Vec<CoreMessage>,
     streams: BTreeMap<Channel, Vec<u8>>,
+    snapshots: BTreeSet<Channel>,
     large_views: BTreeMap<Channel, ViewRev>,
 }
 
-fn holder_looks(run: PathBuf, holder_who: ProcessId) -> Looks {
+/// Connects to the sandbox holder socket without handing `Reap`'s child PID to `holder::Link::children`:
+/// `Pid::from_raw(0)` is `None`, so `holder::Link::reap()` never calls `waitpid` on any child.
+fn holder_looks(run: PathBuf) -> Looks {
     Arc::new(move |_starts, _say| {
         let Some(path) = places::holder_sockets(&run).map_err(|e| Not::IsAway(e.to_string()))?.into_iter().next() else {
             return Ok(None);
         };
         let stream = sock::connect(&path).map_err(|e| Not::IsAway(e.to_string()))?;
-        Ok(Some(There { link: stream, who: holder_who, child: None }))
+        Ok(Some(There { link: stream, who: ProcessId { pid: 0, started: 0 }, child: None }))
     })
 }
 
-fn start_core(sandbox: &Arc<Sandbox>, holder_who: ProcessId, state: Rc<RefCell<MemState>>, run_id: u64) -> (Links, holder::Link, Core, WireWindow) {
+fn start_core(sandbox: &Arc<Sandbox>, state: Rc<RefCell<MemState>>, run_id: u64) -> (Links, holder::Link, Core, WireWindow) {
     let links = Links::new().expect("Links::new");
-    let holder_link = holder::Link::new(holder_looks(sandbox.path("r"), holder_who), &links, None, WAITS);
+    let holder_link = holder::Link::new(holder_looks(sandbox.path("r")), &links, None, WAITS);
     let First::Goes(marked) = holder_link.first(WAITS.holder, || false, |most, want| links.wait(most, want)).expect("holder first") else {
         panic!("holder did not attach cleanly");
     };
@@ -639,7 +686,7 @@ fn start_core(sandbox: &Arc<Sandbox>, holder_who: ProcessId, state: Rc<RefCell<M
     core.turn(Event::Said { link, bytes: hello }).expect("Hello");
     let Next::Send(Sending::Message(raw)) = state.borrow_mut().links.entry(link).or_default().take() else { panic!("missing Welcome") };
     let Ok(FromCore::Message(CoreMessage::Welcome(welcome))) = read_core(&raw) else { panic!("expected Welcome") };
-    let window = WireWindow { link, run_id, seq: 0, welcome, views: Replica::default(), messages: Vec::new(), streams: BTreeMap::new(), large_views: BTreeMap::new() };
+    let window = WireWindow { link, run_id, seq: 0, welcome, views: Replica::default(), messages: Vec::new(), streams: BTreeMap::new(), snapshots: BTreeSet::new(), large_views: BTreeMap::new() };
     (links, holder_link, core, window)
 }
 
@@ -655,7 +702,6 @@ struct RealDesk {
     window: WireWindow,
     state: Rc<RefCell<MemState>>,
     sandbox: Arc<Sandbox>,
-    holder_who: ProcessId,
     next_run: u64,
     // 4. Temporary root directory is deleted LAST, strictly after core and holder are gone.
     _root: tempfile::TempDir,
@@ -665,10 +711,10 @@ impl RealDesk {
     fn start() -> Self {
         let root = tempfile::Builder::new().prefix("dhs").tempdir_in(fs::canonicalize("/tmp").unwrap()).unwrap();
         let sandbox = Sandbox::new(root.path());
-        let (holder, holder_who) = Reap::spawn_holder(&sandbox);
+        let holder = Reap::spawn_holder(&sandbox);
         let state = MemState::new(&sandbox);
-        let (links, holder_link, core, window) = start_core(&sandbox, holder_who, Rc::clone(&state), 1);
-        let mut desk = Self { core, holder_link, links, _holder: holder, window, state, sandbox, holder_who, next_run: 2, _root: root };
+        let (links, holder_link, core, window) = start_core(&sandbox, Rc::clone(&state), 1);
+        let mut desk = Self { core, holder_link, links, _holder: holder, window, state, sandbox, next_run: 2, _root: root };
         desk.setup_window();
         desk
     }
@@ -710,7 +756,7 @@ impl RealDesk {
         }
         let run_id = self.next_run;
         self.next_run += 1;
-        let (links, holder_link, core, window) = start_core(&self.sandbox, self.holder_who, Rc::clone(&self.state), run_id);
+        let (links, holder_link, core, window) = start_core(&self.sandbox, Rc::clone(&self.state), run_id);
         (self.links, self.holder_link, self.core, self.window) = (links, holder_link, core, window);
         self.setup_window();
     }
@@ -764,11 +810,20 @@ impl RealDesk {
                     any = true;
                     let (frame, count) = Frame::split(&raw, FRAME_BYTES_MAX).expect("valid terminal frame").expect("whole terminal frame");
                     assert_eq!(count, raw.len(), "trailing bytes in Outbox terminal frame");
-                    if let Frame::Data { channel, bytes, .. } | Frame::Snapshot { channel, bytes, .. } = frame {
-                        self.window.streams.entry(channel).or_default().extend_from_slice(bytes);
-                        if !bytes.is_empty() {
-                            self.core.turn(Event::OnChannel { link: self.window.link, channel, said: OnChannel::Took(bytes.len() as u32) }).expect("OnChannel::Took");
+                    match frame {
+                        Frame::Snapshot { channel, bytes, .. } => {
+                            self.window.snapshots.insert(channel);
+                            if !bytes.is_empty() {
+                                self.core.turn(Event::OnChannel { link: self.window.link, channel, said: OnChannel::Took(bytes.len() as u32) }).expect("OnChannel::Took");
+                            }
                         }
+                        Frame::Data { channel, bytes, .. } => {
+                            self.window.streams.entry(channel).or_default().extend_from_slice(bytes);
+                            if !bytes.is_empty() {
+                                self.core.turn(Event::OnChannel { link: self.window.link, channel, said: OnChannel::Took(bytes.len() as u32) }).expect("OnChannel::Took");
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -855,15 +910,19 @@ impl RealDesk {
     fn attach_terminal(&mut self, tab: TabId, attach_no: u32) -> Channel {
         self.send(&ClientMessage::TerminalAttach(TerminalAttach { tab, attach: attach_no.into(), formats: vec![PictureFormat::Vt], have: None }));
         let deadline = Instant::now() + SOON;
-        loop {
+        let channel = loop {
             if let Some(pos) = self.window.messages.iter().position(|m| matches!(m, CoreMessage::TerminalAttached(a) if a.tab == tab)) {
                 let CoreMessage::TerminalAttached(attached) = self.window.messages.remove(pos) else { unreachable!() };
                 self.window.streams.entry(attached.channel).or_default();
                 self.core.turn(Event::OnChannel { link: self.window.link, channel: attached.channel, said: OnChannel::Took(256 * 1024) }).expect("initial credit");
-                return attached.channel;
+                break attached.channel;
             }
             self.pump_once(deadline);
-        }
+        };
+        // Wait for the initial VT snapshot before returning so subsequent TerminalSendText output
+        // always arrives as clean Frame::Data rather than being folded into the snapshot.
+        self.wait_until(|d| d.window.snapshots.contains(&channel));
+        channel
     }
 
     fn wait_line(&mut self, channel: Channel, prefix: &str) -> String {

@@ -11,6 +11,7 @@ import { setUi, store, toast, watch } from "deckhand";
 import { ask, unlisted } from "./ask.js";
 import { STEP_ICONS, STEP_INK, columns, preview } from "./editor.js";
 import { JobForm } from "./form.js";
+import { titleSpace, watchTitle } from "../sidebar/title.js";
 import { readNote } from "./note.js";
 import { STEPS_MAX, TITLES } from "./steps.js";
 import { ACTIVITIES, SCOPES, alone, count, duration, firstLine, keyOf, machines, moment, needsYou, owner, plural, result, schedule, sentence, status, unnamed } from "./words.js";
@@ -41,6 +42,7 @@ export function sessionsOf(run) {
 
 export default class Jobs extends View {
   init(_, cx) {
+    this.titleHere = watchTitle();
     this.cx = cx;
     // it is always there: closed, nothing of the store draws it
     const shown = (read) => (s) => (isOpen(s) ? read(s) : null);
@@ -448,8 +450,9 @@ export default class Jobs extends View {
 
   header(jobs) {
     const { primary, surface } = this.cx.theme().colors;
+    const header = HeaderBar.new().when(!!this.titleHere.value, (el) => el.child(titleSpace(this.titleHere.value)));
     if (this.compact && (this.form.editing || (this.showDetail && this.chosen && keyOf(this.current() ?? {}) === this.chosen))) {
-      return HeaderBar.new().child(Row.new().flex_1().inset("md", "xs").justify("between")
+      return header.child(Row.new().flex_1().inset("md", "xs").justify("between")
         .child(Button.new("jobs-back").icon("arrow-left").label("Back to jobs").variant("ghost").on_click((_, cx) => this.leave(cx, (cx) => this.set(cx, { showDetail: false }))))
         .when(jobs.paused, (el) => el.child(StatusPill.new("warning", "All jobs paused")))
         .child(this.closeButton()));
@@ -467,7 +470,7 @@ export default class Jobs extends View {
         ? Button.new("jobs-resume").label("Resume all").icon("play").on_click((_, cx) => ask(cx, { type: "jobs_resume" }))
         : Button.new("jobs-pause").label("Pause all").icon("pause").tooltip(PAUSING).variant("ghost").on_click((_, cx) => ask(cx, { type: "jobs_pause" })))
       .when(!this.homeless(), (el) => el.child(Button.new("jobs-new").label("New job").icon("plus").variant("primary").on_click((_, cx) => this.create(cx))));
-    return HeaderBar.new().child(
+    return header.child(
       Row.new().flex_1().min_w_0().inset("lg", "sm").spacing("sm").bg(Background.linear_gradient(110, primary, surface).opacity(0.1))
         .child(Row.new().flex_1().min_w_0().flex_wrap().justify("between").spacing("sm").child(summary).child(actions))
         .child(this.closeButton().flex_none()),

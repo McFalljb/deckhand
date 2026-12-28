@@ -3,9 +3,10 @@
 // does: the window asks for that itself, in a prompt no script can answer.
 
 import { View, div } from "gpui-kit";
-import { Badge, Button, ConfirmModal, Divider, EmptyState, Icon, IconButton, InputState, ListDetailShell, OverlayState, Row, ScrollArea, SearchInput, Select, SelectState, Stack, StatusPill, Text, WorkspacePage } from "deckhand-ui";
+import { Badge, Button, ConfirmModal, Divider, EmptyState, Icon, IconButton, InputState, ListDetailShell, OverlayState, Row, ScrollArea, SearchInput, Select, SelectState, Stack, StatusPill, Text } from "deckhand-ui";
 import { command, setUi, store, toast, watch } from "deckhand";
 import { follow, send } from "../sidebar/act.js";
+import { pageWithTitle, watchTitle } from "../sidebar/title.js";
 import { detail } from "./detail.js";
 import { FILTERS, STRIKES, capability, commandLine, countsOf, elsewhere, isOpen, modsOf, nameOf, placeOf, shortHash, shownMods, statusOf, versionOf } from "./model.js";
 
@@ -14,6 +15,7 @@ const COUNTED = [["running", "success"], ["pending", "warning"], ["disabled", "n
 
 export default class Mods extends View {
   init(_, cx) {
+    this.titleHere = watchTitle();
     this.cx = cx; // good across an `await`, which a handler's is not
 
     // This is always on screen: while the page is closed each of these is one and the same value,
@@ -281,8 +283,7 @@ export default class Mods extends View {
         .size_full()
         .spacing("none")
         .child(
-          WorkspacePage.new("mods-page", ["Mods"])
-            .when(!this.compact, (el) => el.status(summary))
+          pageWithTitle("mods-page", "Mods", this.titleHere.value, this.compact ? null : summary)
             .action(IconButton.new("mods-refresh", "refresh-cw", "Refresh: look for mods that changed on disk").variant("ghost").loading(this.busy.has("check")).on_click(() => this.act("check", { type: "mod_check" }, () => this.read())))
             .action(IconButton.new("mods-reload", "rotate-cw", "Reload every mod from its folder").variant("ghost").loading(this.busy.has("reload")).on_click(() => this.act("reload", { type: "mod_reload" }, () => this.read())))
             .when(this.folder !== "", (el) => el.action(IconButton.new("mods-folder", "folder-open", "Open the mods folder").variant("ghost").loading(this.busy.has("folder")).on_click(() => this.openFolder())))

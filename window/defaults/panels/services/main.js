@@ -2,9 +2,10 @@
 // A page over the work area, while the core has it in the left column or gives it the focus.
 
 import { View, div } from "gpui-kit";
-import { Badge, Card, CodeEditor, CodeEditorState, ConfirmModal, Divider, EmptyState, FormModal, IconButton, InputState, ListDetailShell, OverlayState, Row, ScrollArea, SearchInput, Stack, StatusPill, Text, WorkspacePage } from "deckhand-ui";
+import { Badge, Card, CodeEditor, CodeEditorState, ConfirmModal, Divider, EmptyState, FormModal, IconButton, InputState, ListDetailShell, OverlayState, Row, ScrollArea, SearchInput, Stack, StatusPill, Text } from "deckhand-ui";
 import { store, toast, watch } from "deckhand";
 import { ask, unlisted } from "../atlas/ask.js";
+import { pageWithTitle, watchTitle } from "../sidebar/title.js";
 import { entry, facts, line, matches, note, plural, press } from "../atlas/words.js";
 
 /** Each status: its tone, its word and its place in the list, the ones to look at first. @type {Record<string, [import("../atlas/words.js").Tone, string, number]>} */
@@ -63,6 +64,7 @@ export const isOpen = ({ navigation, ui }) => (navigation.left_tab === "services
 
 export default class Services extends View {
   init(_, cx) {
+    this.titleHere = watchTitle();
     this.cx = cx;
     this.search = InputState.new("Search services");
     this.search.on("change", (_, cx) => cx.notify());
@@ -236,8 +238,8 @@ export default class Services extends View {
       .on_mouse_down("right", keep)
       .on_scroll_wheel(keep)
       .child(
-        WorkspacePage.new("services-page", ["Services"])
-          .when(all.length > 0, (el) => el.status(Badge.new(String(all.length))).action(add("services-new")))
+        pageWithTitle("services-page", "Services", this.titleHere.value, all.length ? Badge.new(String(all.length)) : null)
+          .when(all.length > 0, (el) => el.action(add("services-new")))
           .action(IconButton.new("services-close", "close", "Close Services").on_click(() => this.close()))
           .child(content),
       )

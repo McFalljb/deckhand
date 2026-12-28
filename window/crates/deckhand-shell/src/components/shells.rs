@@ -260,7 +260,7 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                     this = this.right_rail(rail, px(width));
                 }
                 this = this.children(built.request.take_children()?);
-                built.finish(div().size_full().child(this))
+                built.finish(crate::shell::workspace_frame().child(this))
             },
         ),
         component(

@@ -7,6 +7,7 @@ import { Area, IconButton, Row, Stack, WorkspacePage } from "deckhand-ui";
 import { run, setUi, store, toast, watch } from "deckhand";
 import { ask } from "./ask.js";
 import { TABS, bar, pageOf } from "./bar.js";
+import { watchTitle } from "../sidebar/title.js";
 import { Inbox } from "./inbox.js";
 import { Log } from "./log.js";
 import { Memory } from "./memory.js";
@@ -38,6 +39,7 @@ function frontOf(s) {
 
 export default class Atlas extends View {
   init(_, cx) {
+    this.titleHere = watchTitle();
     this.cx = cx;
     this.atlasWidth = Infinity;
     this.tab = "inbox"; // the one that was asked for last

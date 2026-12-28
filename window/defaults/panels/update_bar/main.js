@@ -22,6 +22,7 @@ LINK.disconnected = LINK.offline;
 export default class UpdateBar extends View {
   init() {
     this.core = watch((s) => s.ui.core, shallow);
+    this.integrated = watch((s) => !!s.ui.traffic_lights);
     this.holderLost = watch((s) => s.desk.holder_lost === true);
     this.offer = watch((s) => s.settings.updates, shallow);
     this.warnings = watch(
@@ -63,6 +64,7 @@ export default class UpdateBar extends View {
       .child(
         Row.new()
           .spacing("sm")
+          .when(this.integrated.value, (row) => row.min_h(44))
           .inset("md", "xs")
           .child(Icon.new(icon).ink(tone))
           .child(Row.new().flex_1().min_w_0().flex_wrap().spacing("xs")

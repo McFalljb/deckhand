@@ -2,12 +2,14 @@
 // filter, and the other pages below them. Shut it is a rail of icons. The lists are made in model.js, what
 // the menus offer in menus.js, and the dialogs are in dialogs.js.
 
-import { Background, View, div } from "gpui-kit";
+import { View, div } from "gpui-kit";
+import { sidebarGround } from "./ground.js";
 import { Area, Badge, BrandMark, Button, CommandPalette, Divider, DropArea, EmptyState, FormModal, Icon, IconButton, InputState, OverlayState, PaletteState, Panel, Row, ScrollArea, SearchInput, SegmentedControl, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
 import { run, setUi, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { browse, count, follow, inner, lookAt, send, short, startIn } from "./act.js";
 import { Info, Prompt } from "./dialogs.js";
+import { bellTip } from "./title.js";
 import { approvalsOf } from "../modals/agents.js";
 import { folderMenu, kindFilter, machineMenu, newFolder, newMenu, newProject, projectMenu, projectsFilter, savedMenu, sessionMenu, sessionsFilter } from "./menus.js";
 import {
@@ -54,8 +56,6 @@ const SEARCH_SCOPES = ["All", "Open", "Projects", "Saved", "Chats"];
 const quiet = (text) => Text.new(text).size("xs").ink("muted");
 /** The Dry Docks' own green, wherever they are named. */
 const dockIcon = () => Area.new("dock").flex_none().child(Icon.new("dry-dock").ink("accent"));
-/** What the bell says: what is unread, and what agents wrote to each other that waits for the user's word. */
-const bellTip = ({ unread, approvals }) => ["Notifications", unread > 0 && `${unread} unread`, approvals > 0 && `${approvals} to approve`].filter(Boolean).join(", ");
 const needYou = (n) => (n === 1 ? "1 needs you" : `${n} need you`);
 /** What is under a heading of the tree, along a line that starts at its chevron. */
 const nest = (...children) =>
@@ -71,9 +71,7 @@ export default class Sidebar extends View {
     this.sessions = watch((s) => pick(s.sessions, SESSIONS), shallow);
     this.workspaces = watch((s) => pick(s.workspaces, WORKSPACES), shallow);
     this.open = watch((s) => s.desk.left_open === true); // as the layout has it: until the core says so there is room for the rail only
-    this.compact = watch((s) => (s.desk.left_width ?? 280) < 240);
     this.lights = watch((s) => Number(s.ui.traffic_lights) || 0);
-    this.withName = false;
     this.leftTab = watch((s) => s.desk.left_tab);
     this.homeOpen = watch((s) => s.desk.home_open === true);
     this.noPi = watch((s) => (s.settings.harnesses ?? []).some((one) => one.id === "pi" && !one.installed)); // Atlas is a pi
@@ -94,6 +92,12 @@ export default class Sidebar extends View {
     this.search.on("submit", () => this.openFirst());
     follow((s) => s.sessions.filter ?? "", (text) => this.filtered(text));
     follow((s) => s.navigation?.focus_widget === "sidebar_filter", (asked) => asked && this.filterAsked());
+    follow((s) => s.ui.bridge_search, (asked) => {
+      if (asked) Promise.resolve().then(() => {
+        setUi({ bridge_search: null });
+        this.openSearch();
+      });
+    });
     if (store.getState().navigation?.focus_widget === "sidebar_filter") this.filterAsked(); // it opened the left column
 
     this.menu = PaletteState.new();
@@ -875,37 +879,23 @@ export default class Sidebar extends View {
       .when(s.pinned === true, (row) => row.child(Icon.new("star-fill").size("sm").ink("muted")));
   }
 
-  header(at, colors) {
+  header(at) {
     const { inbox, unread, approvals } = this.numbers.value;
     const agent = at.sessions.agent_name || "Atlas";
     const lights = this.lights.value;
-    const mark = BrandMark.new().size("md");
-    const name = Text.new("Deckhand").weight("semibold").flex_1();
-    const actions = Row.new()
-      .spacing("xs")
-      .flex_none()
-      .child(IconButton.new("search-open", "search", "Search sessions, projects and chats").on_click((_, cx) => this.openSearch(cx)))
-      .child(IconButton.new("bell", "bell", bellTip(this.numbers.value)).on_click(() => run("notifications")))
-      .when(unread + approvals > 0, (row) => row.child(Badge.new(short(unread + approvals)).tone(approvals > 0 ? "warning" : "accent")))
-      .child(IconButton.new("hide-bridge", "panel-left", "Hide Bridge").on_click(() => run("toggle_left")));
-    // The host handles presses on the fixed logo area. Keep actions outside it.
-    // Measure the space left by the actions: a drag, a squeezed column or a badge can all change it.
-    const brand = lights
-      ? div().id("bridge-title").flex_1().min_w(lights + 24)
-          .on_size_change(({ width }, cx) => {
-            const fits = width >= lights + 108;
-            if (fits === this.withName) return;
-            this.withName = fits;
-            cx.notify();
-          })
-          .child(Row.new().spacing("xs").child(Stack.new().w(lights - 8).flex_none()).child(mark).when(this.withName, (row) => row.child(name)))
-      : Row.new().spacing("xs").flex_1().child(mark).child(this.compact.value ? Stack.new().flex_1() : name);
+    const title = lights ? Stack.new().h(28).flex_none() : Row.new().spacing("xs").flex_wrap()
+      .child(BrandMark.new().size("md"))
+      .child(Text.new("Deckhand").weight("semibold").flex_none())
+      .child(IconButton.new("search-open", "search", "Search sessions, projects and chats").size("sm").on_click((_, cx) => this.openSearch(cx)))
+      .child(Row.new().spacing("xs").flex_none().ml_auto()
+        .child(IconButton.new("bell", "bell", bellTip(this.numbers.value)).on_click(() => run("notifications")))
+        .when(unread + approvals > 0, (el) => el.child(Badge.new(short(unread + approvals)).tone(approvals > 0 ? "warning" : "accent")))
+        .child(IconButton.new("hide-bridge", "panel-left", "Hide Bridge").on_click(() => run("toggle_left"))));
     return Stack.new()
       .flex_none()
       .spacing("sm")
       .inset("sm")
-      .bg(Background.linear_gradient(118, colors.primary, colors.surface).opacity(0.13))
-      .child(Row.new().spacing("xs").when(!!lights, (row) => row.flex_wrap()).child(brand).child(actions))
+      .child(title)
       .child(
         Row.new()
           .spacing("xs")
@@ -927,7 +917,7 @@ export default class Sidebar extends View {
    * What else there is, each with its number, and a mark when something there needs the user. The first of
    * them, and Usage, open over the window; the pages open beside this column. The sessions stay listed.
    */
-  nav(at, colors) {
+  nav(at) {
     const { jobs, jobsUnread, mods, modsNeed, running, failed } = this.numbers.value;
     const left = this.leftTab.value;
     const page = (tab) => () => {
@@ -958,7 +948,6 @@ export default class Sidebar extends View {
     return Stack.new()
       .flex_none()
       .inset("xs")
-      .bg(Background.linear_gradient(80, colors.primary, colors.surface).opacity(0.055))
       .child(Area.new("dock").child(item("dry-dock", "accent", "Dry Docks", docks, () => setUi({ dry_dock_open: true }))))
       .child(item("folder", "accent", "Projects", projects, () => run("show_projects")))
       .child(item("inbox", "link", "Chats", chats, () => run("show_chats")))
@@ -983,25 +972,23 @@ export default class Sidebar extends View {
       .flex_1()
       .spacing("xs")
       .inset("xs", "sm")
-      .when(!!this.lights.value, (rail) => rail.child(
-        Stack.new().flex_none().child(Stack.new().h(36)).child(Row.new().justify("center").child(BrandMark.new().size("md"))),
-      ))
-      .child(item("panel-left", "Show Bridge, ⌘B", () => run("toggle_left")))
+      .when(!!this.lights.value, (rail) => rail.child(Stack.new().h(36).flex_none()))
+      .when(!this.lights.value, (rail) => rail.child(item("panel-left", "Show Bridge, ⌘B", () => run("toggle_left"))))
       .child(Divider.new())
       .child(item("plus", "New…", (cx) => this.openMenu(cx, newMenu(this, at)), "accent"))
       .when(!this.noPi.value, (el) => el.child(Area.new("atlas").child(item("bot", inbox > 0 ? `${agent}, ${inbox} for you` : agent, () => run("toggle_agent"), "accent", this.homeOpen.value))))
-      .child(item("search", "Search sessions, projects and chats", (cx) => this.openSearch(cx)))
+      .when(!this.lights.value, (rail) => rail.child(item("search", "Search sessions, projects and chats", (cx) => this.openSearch(cx))))
       .child(item("folder", "Projects", () => run("show_projects"), "accent"))
       .child(item("layout-dashboard", needing > 0 ? `Fleet, ${needYou(needing)}` : "Fleet", () => setUi({ fleet_open: true }), needing > 0 ? "warning" : "secondary"))
       .child(Stack.new().flex_1())
-      .child(item("bell", bellTip(this.numbers.value), () => run("notifications"), approvals > 0 ? "warning" : unread > 0 ? "accent" : "secondary"))
+      .when(!this.lights.value, (rail) => rail.child(item("bell", bellTip(this.numbers.value), () => run("notifications"), approvals > 0 ? "warning" : unread > 0 ? "accent" : "secondary")))
       .child(item("settings", "Global settings, ⌘,", () => run("settings")))
       .child(Stack.new().flex_none().inset("sm")); // keep the last action above the host's override label
   }
 
-  bridge(at, colors) {
+  bridge(at) {
     const tab = this.tab.value === "projects" ? "projects" : "sessions";
-    return [this.header(at, colors), tab === "projects" ? this.projectList(at) : this.sessionList(at), Divider.new(), this.nav(at, colors)];
+    return [this.header(at), tab === "projects" ? this.projectList(at) : this.sessionList(at), Divider.new(), this.nav(at)];
   }
 
   /** Folders of the Finder become projects. Files alone open, as they do anywhere else. */
@@ -1020,7 +1007,7 @@ export default class Sidebar extends View {
       .child(
         DropArea.new("sidebar-drop")
           .on_outside((folders, files) => void this.dropped(folders, files))
-          .child(Stack.new().size_full().spacing("none").children(this.open.value ? this.bridge(at, cx.theme().colors) : [this.rail(at)])),
+          .child(sidebarGround(cx.theme().colors).children(this.open.value ? this.bridge(at) : [this.rail(at)])),
       )
       .child(this.searchDialog(found))
       .child(CommandPalette.new(this.menu).on_run((id, cx) => this.choose(id, cx)))

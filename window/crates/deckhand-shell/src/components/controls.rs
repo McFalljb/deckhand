@@ -245,6 +245,8 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                     spaced(said, h_flex().rounded(radius), cx)
                         .id(id)
                         .role(gpui_kit::Role::Button)
+                        // Like a Button, a clickable row owns the press, not the title bar behind it.
+                        .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| window.prevent_default())
                         .aria_selected(selected)
                         .when_some(said.text("label"), |this, label| this.aria_label(label))
                         .map(|this| match (disabled, selected) {

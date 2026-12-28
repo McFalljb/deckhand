@@ -51,17 +51,20 @@ For developers: [commands and protocol](PROTOCOL.md), [building Deckhand](DEVELO
 
 ### Find work in the Bridge
 
-Look for Skipper, the orange-capped robot, at the top left. On macOS, the window controls
-sit beside Skipper in the Bridge header. The **Deckhand** name appears when it fits.
-Drag the logo to move the window, or double-click it for your macOS title bar action.
-Custom layouts and older Bridge overrides keep a separate strip for the controls.
+On macOS, the window controls sit beside Skipper (the orange-capped robot), **Deckhand**,
+Search, the notification bell and the Bridge toggle. They stay in the same top row when
+the Bridge collapses to a 48-point rail. **New…** and **Atlas** stay in the Bridge below
+and become icons when it collapses. Hover over the highlighted bell for unread and approval counts.
+Drag the logo, title or empty space across the top row to move the window. Double-click
+there for your macOS title bar action. Buttons, tabs and resize handles keep their own
+behavior. Custom layouts and older header overrides keep a separate strip for the controls.
 
 On desktop, **⌘B** collapses the Bridge to a narrow strip of icons. Use **Show Bridge**
 or press **⌘B** again to expand it. New, Atlas, Quick switch, Projects, Fleet, Notifications
 and Settings stay within reach. Hover over an icon for its name or a shortened session title
 to read it in full. In two-line rows, the status appears below the title so more of the name fits.
-In the native window, navigation icons keep their individual colors. Dialog headers pick up the
-theme accent, while Dry Docks keeps its own color.
+In the native window, a continuous tint runs down both sidebars. Navigation icons keep their
+individual colors. Dialog headers pick up the theme accent, while Dry Docks keeps its own color.
 Drag a column divider to resize it; double-click to reset its width.
 
 - **Sessions** lists **open sessions**, not all your projects. Select a card to switch.

@@ -3,7 +3,8 @@
 // is the window's own (search.js), and so are branches, fetch, pull and push (git.js) and the commits (history.js).
 // `ui.ide_open` shows it (layouts/main.json), `ui.ide_tab` is its tab.
 
-import { Background, View, div } from "gpui-kit";
+import { View, div } from "gpui-kit";
+import { sidebarGround } from "../sidebar/ground.js";
 import {
   Badge, Button, Divider, EmptyState, Icon, IconButton, Panel, Row, ScrollArea, Section, Stack, Tabs, Text, TextArea, TextAreaState, Tooltip,
 } from "deckhand-ui";
@@ -52,6 +53,7 @@ const note = (text) => muted(text).wrap();
 
 export default class Ide extends View {
   init(_, cx) {
+    this.titleHere = watch((s) => !!s.ui.title_over_ide);
     this.cx = cx; // good across an `await`, which a handler's is not
     this.at = watch(checkout, shallow);
     this.compact = Number(store.getState().ui.ide_width ?? 300) < 300; // until the first layout
@@ -649,7 +651,6 @@ export default class Ide extends View {
 
   render(cx) {
     const { root, name } = this.at.value;
-    const { primary, surface } = cx.theme().colors;
     // (git itself is asked more often than the core tells of another branch)
     const branch = this.branch.state && this.branch.of === root ? headOf(this.branch.state) : this.at.value.branch;
     const tab = this.tab.value;
@@ -663,13 +664,13 @@ export default class Ide extends View {
       .icon("folder")
       .description("Open a project to browse files, search code and review changes.")
       .action(Button.new("ide-add").label("Open a project").variant("primary").on_click(() => setUi({ new_menu_open: true })));
-    const panel = Panel.new()
+    const panel = sidebarGround(cx.theme().colors)
+      .when(this.titleHere.value, (el) => el.child(Stack.new().h(44).flex_none()))
       .child(
         Row.new()
           .flex_none()
           .spacing("sm")
           .inset("md", "sm")
-          .bg(Background.linear_gradient(110, primary, surface).opacity(0.12))
           .child(Icon.new("folder-open").ink("accent").size("sm"))
           .child(Tooltip.new(root || "IDE").flex_1().min_w_0().child(Text.new(name || "IDE").weight("semibold").truncate()))
           .child(IconButton.new("ide-close", "close", "Close the IDE").size("sm").on_click(() => setUi({ ide_open: false }))),
@@ -701,6 +702,6 @@ export default class Ide extends View {
       if (compact === this.compact) return;
       this.compact = compact;
       cx.notify();
-    }).child(panel);
+    }).child(Panel.new().child(panel));
   }
 }

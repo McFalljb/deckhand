@@ -7,6 +7,7 @@ import { ModSlot, Surface, command, run, setUi, store, toast, watch } from "deck
 import { pathsToType } from "../../lib/paths.js";
 import { shallow } from "../../lib/store.js";
 import { bar, waitsOf } from "../atlas/bar.js";
+import { titleSpace, watchTitle } from "../sidebar/title.js";
 import { refusalOf } from "../modals/agents.js";
 import { deck, deckOf } from "./deck.js";
 import { Handoff } from "./handoff.js";
@@ -34,6 +35,7 @@ const sameRows = (a, b) => a.length === b.length && a.every((one, i) => shallow(
 export default class Work extends View {
   init(_, cx) {
     this.cx = cx; // good across an `await`, which a handler's is not
+    this.titleHere = watchTitle();
     this.session = watch(sessionOf, shallow);
     this.place = watch(placeOf, shallow);
     this.tabs = watch(tabsOf, shallow);
@@ -108,6 +110,7 @@ export default class Work extends View {
     const work = Stack.new().spacing("none").flex_1().min_w_0().h_full();
     const notices = this.notices.render(session, session && this.focusedTab());
     if (session && !session.home) work.child(this.header(session));
+    if (!session && this.titleHere.value) work.child(HeaderBar.new().h(HEADER).child(titleSpace(this.titleHere.value)));
     if (notices) work.child(notices).child(Divider.new());
     const [note, commit] = [this.ideNote.value, this.ideCommit.value];
     if (commit) work.child(this.commitDiff(commit));
@@ -122,7 +125,7 @@ export default class Work extends View {
       .flex()
       .flex_row()
       .child(work)
-      .children(shut ? [div().flex_none().w(1).h_full().bg(this.colors.border), rail(shut, () => this.menus.show("notices", () => railNotices(store.getState())))] : []);
+      .children(shut ? [div().flex_none().w(1).h_full().bg(this.colors.border), rail(shut, this.colors, () => this.menus.show("notices", () => railNotices(store.getState())))] : []);
     return Area.new(session?.home ? "atlas" : this.place.value.dock ? "dock" : "none")
       .size_full()
       .when(session?.home === true, (it) => it.child(this.atlasBar(session)))
@@ -166,9 +169,11 @@ export default class Work extends View {
     const title = session.title || (session.agent === "files" ? "Files" : "Untitled session");
     const where = `${dock ? "Dry Dock · " : ""}${branch ? `${worktree ? "Worktree" : "Branch"} ${branch}` : project}`;
     return HeaderBar.new()
-      .h(HEADER)
+      .min_h(HEADER)
+      .flex_wrap()
       .inset("sm", "none")
       .spacing("sm")
+      .when(!!this.titleHere.value, (row) => row.child(titleSpace(this.titleHere.value, 8)))
       .child(
         Row.new()
           .flex_1()
@@ -185,7 +190,7 @@ export default class Work extends View {
           .when(renameOf(session, title) != null, (row) => row.child(IconButton.new("rename", "pencil", "Rename session").variant("ghost").size("sm").on_click(() => this.startRename(session))))
           .when(at !== "", (row) => row.child(Text.new(at).size("sm").ink("muted").flex_none())),
       )
-      .child(this.actions(session));
+      .child(this.actions(session).ml_auto());
   }
 
   /** Switches between the session's panes and the dedicated IDE view. */

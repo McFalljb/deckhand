@@ -38,7 +38,7 @@ const GROW_MIN: f32 = 360.;
 const GRIP: f32 = 5.;
 
 const LIGHTS_HEIGHT: Pixels = px(44.); // kit-lint-allow: no-raw-size (AppKit titlebar height including vertical margins)
-const BRIDGE_MIN: Pixels = px(144.); // kit-lint-allow: no-raw-size (room for the lights and logo, then the wrapped actions)
+const TITLE_WIDTH: Pixels = px(260.); // kit-lint-allow: no-raw-size (macOS controls, wordmark, Search, bell and Bridge toggle)
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Titlebar {
@@ -1010,7 +1010,8 @@ impl Shell {
             Titlebar::System
         } else if self.layout == self.shipped.0
             && matches!(self.panels_in("sidebar").as_slice(), [(name, panel)] if *name == "sidebar" && panel.view.is_ok() && panel.shipped_entry)
-            && self.panels_in("overlays").iter().all(|(_, panel)| panel.shipped_entry)
+            && ["work", "ide", "overlays"].iter().all(|name| self.panels.get(*name).is_some_and(|panel| panel.manifest.slot == *name && panel.view.is_ok() && panel.shipped_entry))
+            && self.panels.values().filter(|panel| matches!(panel.manifest.slot.as_str(), "work" | "ide" | "overlays")).all(|panel| panel.shipped_entry)
         {
             Titlebar::Bridge
         } else {
@@ -1039,7 +1040,20 @@ impl Shell {
         let content = self.content(node, fixed, cx)?;
         // (what does not fit in a column is not drawn over the one beside it)
         let content = if fixed && row.is_some() { div().size_full().overflow_hidden().child(content).into_any_element() } else { content };
-        let this = div().relative().min_w_0().min_h_0().child(content);
+        // Paint the drag surface first: controls, resize grips and overlays get first refusal
+        // on the press. A held pointer crossing the bar must never start a window move.
+        let this = div().relative().min_w_0().min_h_0();
+        let this = if self.titlebar == Titlebar::Bridge {
+            let drag = titlebar_drag().absolute().top_0().left_0().w_full();
+            match node.kind() {
+                Kind::Slot("update_bar") => this.child(drag.h_full()),
+                Kind::Row(_) => this.child(drag.h(LIGHTS_HEIGHT)),
+                _ => this,
+            }
+        } else {
+            this
+        };
+        let this = this.child(content);
         let this = match (node.grow, row) {
             (true, Some(_)) => this.flex_1().min_w(px(GROW_MIN)),
             (true, None) => this.flex_1(),
@@ -1054,22 +1068,11 @@ impl Shell {
             (None, false) => this.w_full(),
         };
         let this = match node.kind() {
-            // The collapsed rail is normally only 48pt. Even a squeezed open column must
-            // keep the buttons out of the next pane.
-            Kind::Slot("sidebar") if self.titlebar == Titlebar::Bridge => {
-                // The drag target ends at the logo, before Search or the first rail button.
-                // Start on the press, not a held pointer crossing over from a resize grip.
-                let drag = titlebar_drag().absolute().top_0().left_0();
-                if node.shown(&look) {
-                    this.min_w(BRIDGE_MIN).child(drag.w(LIGHTS_WIDTH + px(28.)).h(px(32.))) // kit-lint-allow: no-raw-size (Bridge logo and top inset)
-                } else {
-                    this.min_w(LIGHTS_WIDTH).child(drag.w(LIGHTS_WIDTH).h(LIGHTS_HEIGHT + px(24.))) // kit-lint-allow: no-raw-size (rail logo below traffic lights)
-                }
-            }
+            // Only the drawers' own controls constrain them. The window title spans columns.
+            Kind::Slot("sidebar") if self.titlebar == Titlebar::Bridge && node.shown(&look) => this.min_w(px(144.)), // kit-lint-allow: no-raw-size (New and Atlas)
+            Kind::Slot("ide" | "inspector") if self.titlebar == Titlebar::Bridge => this.min_w(px(56.)),             // kit-lint-allow: no-raw-size (keep drawer controls reachable)
             // The banner takes zero height when empty, so leave its height intrinsic.
-            Kind::Slot("update_bar") if self.titlebar == Titlebar::Bridge => {
-                this.pl(LIGHTS_WIDTH).bg(cx.kit().palette().bg.panel.hsla()).child(titlebar_drag().absolute().top_0().left_0().w(LIGHTS_WIDTH).h_full())
-            }
+            Kind::Slot("update_bar") if self.titlebar == Titlebar::Bridge => this.pl(TITLE_WIDTH).bg(cx.kit().palette().bg.panel.hsla()),
             _ => this,
         };
         let Some((side, bound)) = resized else { return Some(this.into_any_element()) };
@@ -1084,6 +1087,7 @@ impl Shell {
             .id(SharedString::from(format!("resize:{from}")))
             .absolute()
             .top_0()
+            .when(self.titlebar == Titlebar::Bridge, |grip| grip.top(LIGHTS_HEIGHT))
             .bottom_0()
             .w(px(GRIP))
             .map(|this| if side == Side::Right { this.right(px(-1.)) } else { this.left(px(-1.)) })
@@ -1137,7 +1141,7 @@ impl Shell {
             Kind::Slot(slot) if node.is_stacked() => div().relative().size_full().children(self.stacked(slot, cx)?).into_any_element(),
             Kind::Slot(slot) => self.slot(slot, fixed, cx)?,
             Kind::Row(nodes) => {
-                let line = || div().flex_none().w(px(1.)).h_full().bg(cx.kit().palette().border.subtle.hsla()).into_any_element();
+                let line = || div().flex_none().w(px(1.)).when(self.titlebar == Titlebar::Bridge, |line| line.mt(LIGHTS_HEIGHT)).bg(cx.kit().palette().border.subtle.hsla()).into_any_element();
                 let grows = nodes.iter().position(|node| node.grow).unwrap_or(nodes.len());
                 let columns = nodes.iter().enumerate().filter_map(|(i, node)| self.draw(node, Some(if i < grows { Side::Right } else { Side::Left }), cx));
                 let lined = columns.enumerate().flat_map(|(i, column)| (i > 0).then(line).into_iter().chain([column]));
@@ -1196,15 +1200,23 @@ impl Shell {
         recorder.note(panels.chain(panes), tabs);
     }
 
-    /// `work`, whose size the core has to know: it splits no pane that has no room for two.
-    fn measured(&self, work: AnyElement) -> AnyElement {
+    /// The core needs the work size for splits. Headers need the actual column edge, not its
+    /// requested width: the layout may have squeezed a drawer to keep the work usable.
+    fn measured(&self, panel: AnyElement, work: bool) -> AnyElement {
         let link = self.link.clone();
+        let integrated = self.titlebar == Titlebar::Bridge;
         let size = move |bounds: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
-            if link.work.replace(Some(bounds.size)) != Some(bounds.size) {
+            if work && link.work.replace(Some(bounds.size)) != Some(bounds.size) {
                 link.tell_in(cx, |_, cx| cx.emit(ShellEvent::WorkResized));
             }
+            let overlap = if integrated && bounds.top() < LIGHTS_HEIGHT { (TITLE_WIDTH - bounds.left()).max(px(0.)) } else { px(0.) };
+            let key = if work { "title_inset" } else { "title_over_ide" };
+            let width = f32::from(overlap).ceil() as u64;
+            if link.ui.borrow().get(key).and_then(Value::as_u64).unwrap_or(0) != width {
+                link.tell_in(cx, move |shell, cx| shell.set_ui(Map::from_iter([(key.into(), width.into())]), cx));
+            }
         };
-        div().relative().size_full().child(work).child(canvas(size, |_, _, _, _| {}).absolute().inset_0().size_full()).into_any_element()
+        div().relative().size_full().child(panel).child(canvas(size, |_, _, _, _| {}).absolute().inset_0().size_full()).into_any_element()
     }
 
     /// `fixed`: its size is not its own to say, so it is drawn again only when it or its size changed.
@@ -1220,7 +1232,7 @@ impl Shell {
             }
             (None, view) => components::problem(format!("The panel {name} could not start"), view.as_ref().err().cloned().unwrap_or_default()),
         };
-        let drawn = if name == "work" { self.measured(drawn) } else { drawn };
+        let drawn = if matches!(name, "work" | "ide") { self.measured(drawn, name == "work") } else { drawn };
         match &panel.origin {
             Origin::Bundled => drawn,
             origin => Marked { link: self.link.clone(), key: SharedString::from(format!("panel:{name}")), origin: origin.clone(), child: drawn }.into_any_element(),
@@ -1228,15 +1240,27 @@ impl Shell {
     }
 }
 
-/// The logo, blank part of a banner or safe inset above a custom layout, never a panel control.
+/// Kit buttons and focusable controls claim their mouse-down before the header sees it.
+fn press_titlebar(event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
+    if window.default_prevented() || window.is_fullscreen() {
+        return;
+    }
+    cx.stop_propagation();
+    if event.click_count == 2 {
+        window.titlebar_double_click();
+    } else {
+        window.start_window_move();
+    }
+}
+
 fn titlebar_drag() -> Div {
-    div().on_mouse_down(MouseButton::Left, |event, window, _| {
-        if event.click_count == 2 {
-            window.titlebar_double_click();
-        } else {
-            window.start_window_move();
-        }
-    })
+    div().on_mouse_down(MouseButton::Left, press_titlebar)
+}
+
+/// A page stacked over Work stops mouse events at its edge. Handle its header first.
+/// Use the page's own bounds so a banner above it never shifts the hit target.
+pub(crate) fn workspace_frame() -> Div {
+    div().relative().size_full().when(cfg!(target_os = "macos"), |frame| frame.child(titlebar_drag().absolute().top_0().left_0().w_full().h(LIGHTS_HEIGHT)))
 }
 
 impl Render for Shell {

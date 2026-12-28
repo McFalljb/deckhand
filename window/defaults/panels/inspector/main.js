@@ -2,7 +2,8 @@
 // session.js draws it; this has what is watched, what is folded and open, and the one field that is
 // written in at a time. While it is shut, the work has a slim rail in its place (panels/work/rail.js).
 
-import { Background, View, div } from "gpui-kit";
+import { View, div } from "gpui-kit";
+import { sidebarGround } from "../sidebar/ground.js";
 import { Button, Divider, IconButton, Input, InputState, OverlayState, Panel, Row, ScrollArea, Section, Stack, Text } from "deckhand-ui";
 import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
@@ -152,10 +153,8 @@ export default class Inspector extends View {
   // ---- the panel ----
 
   /** The way to shut it, as high as the header of the session beside it. */
-  header(cx) {
-    const { primary, surface } = cx.theme().colors;
+  header() {
     return Stack.new()
-      .bg(Background.linear_gradient(108, primary, surface).opacity(0.1))
       .flex_none()
       .child(
         Row.new().h(44).inset("sm", "none").spacing("sm")
@@ -167,12 +166,12 @@ export default class Inspector extends View {
 
   render(cx) {
     if (this.wanted.value) Promise.resolve().then(() => this.wanted.value && this.answerFirst());
-    const panel = Panel.new()
-      .child(this.header(cx))
+    const panel = sidebarGround(cx.theme().colors, true)
+      .child(this.header())
       .child(ScrollArea.new("inspector-session").child(sessionTab(this, cx)))
       .child(detail(this, cx))
       .child(this.answer.render());
     // a file that is dropped here is for nothing in it, and the window does not open it either
-    return div().size_full().on_drop(() => {}).child(panel);
+    return div().size_full().on_drop(() => {}).child(Panel.new().child(panel));
   }
 }

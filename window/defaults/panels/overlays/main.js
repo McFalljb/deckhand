@@ -9,6 +9,8 @@ import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
 import { browseButton, chooseFolder } from "../modals/folder.js";
 import { Prompt } from "../sidebar/dialogs.js";
+import { windowTitle } from "../sidebar/title.js";
+import { approvalsOf } from "../modals/agents.js";
 import { newChat, newSession } from "../sidebar/menus.js";
 import { Find } from "./find.js";
 import { machineRows } from "./machines.js";
@@ -95,6 +97,10 @@ export default class Overlays extends View {
       if (now !== had) this.asks = had = now;
       return now;
     });
+    this.windowTitle = watch((s) => s.ui.traffic_lights && !s.ui.kit_gallery ? {
+      open: s.desk.left_open === true,
+      unread: s.notifications?.unread ?? 0, approvals: approvalsOf(s),
+    } : null, shallow);
     this.leftTab = watch((s) => s.desk.left_tab);
     this.explorer = watch((s) => s.ui.ide_open === true && (s.ui.ide_tab ?? "explorer") === "explorer");
     this.ideOpen = watch((s) => s.ui.ide_open === true);
@@ -612,9 +618,10 @@ export default class Overlays extends View {
   render() {
     Promise.resolve().then(() => this.sync());
     const { palette_open, quick_open, folder_open } = this.layers;
-    // each is nothing at all while it is closed, and so is what holds them
+    // The title stays above the columns and below dialogs, regardless of which pages are open.
     const all = Stack.new()
-      .absolute()
+      .absolute().top_0().left_0()
+      .when(!!this.windowTitle.value, (el) => el.child(windowTitle(this.windowTitle.value)))
       .child(this.newSession())
       .child(this.welcome())
       .child(CommandPalette.new(palette_open).on_run((id) => void this.choose("palette_open", id)))

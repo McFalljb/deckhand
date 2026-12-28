@@ -3074,6 +3074,15 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(WINDOW_MIN.0), px(WINDOW_MIN.1))),
+            // Keep the titled NSWindow and its standard buttons. Only its background becomes ours.
+            #[cfg(target_os = "macos")]
+            titlebar: Some(gpui_kit::TitlebarOptions {
+                appears_transparent: true,
+                traffic_light_position: Some(gpui_kit::point(px(12.), px(14.))), // kit-lint-allow: no-raw-size (centre AppKit buttons on the Bridge header)
+                ..Default::default()
+            }),
+            #[cfg(target_os = "macos")]
+            app_owns_titlebar_drag: true,
             focus: !quiet,
             show: !quiet,
             // GPUI's own limits are 30 frames a second while another app is in front, and 60 on a hot
@@ -3088,6 +3097,8 @@ pub fn run_window(app_args: AppArgs, gui: bool) {
         #[cfg(unix)]
         quit_with_last_window(links.clone(), cx);
         let opening = open_desk(opts, launch, setup, cx, |app, window, cx| {
+            #[cfg(target_os = "macos")]
+            app.shell.update(cx, |shell, cx| shell.integrate_titlebar(window, cx));
             app.start_surfaces(SurfacesOptions::of_this_user((display_fps(window, cx), window.scale_factor()), WINDOW_SIZE), window, cx);
             app.start_menus(cx);
             app.start_machine(Env::process(TEST_HOOKS).autotest(), cx);

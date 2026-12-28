@@ -72,6 +72,8 @@ export default class Sidebar extends View {
     this.workspaces = watch((s) => pick(s.workspaces, WORKSPACES), shallow);
     this.open = watch((s) => s.desk.left_open === true); // as the layout has it: until the core says so there is room for the rail only
     this.compact = watch((s) => (s.desk.left_width ?? 280) < 240);
+    this.lights = watch((s) => Number(s.ui.traffic_lights) || 0);
+    this.withName = false;
     this.leftTab = watch((s) => s.desk.left_tab);
     this.homeOpen = watch((s) => s.desk.home_open === true);
     this.noPi = watch((s) => (s.settings.harnesses ?? []).some((one) => one.id === "pi" && !one.installed)); // Atlas is a pi
@@ -876,21 +878,34 @@ export default class Sidebar extends View {
   header(at, colors) {
     const { inbox, unread, approvals } = this.numbers.value;
     const agent = at.sessions.agent_name || "Atlas";
+    const lights = this.lights.value;
+    const mark = BrandMark.new().size("md");
+    const name = Text.new("Deckhand").weight("semibold").flex_1();
+    const actions = Row.new()
+      .spacing("xs")
+      .flex_none()
+      .child(IconButton.new("search-open", "search", "Search sessions, projects and chats").on_click((_, cx) => this.openSearch(cx)))
+      .child(IconButton.new("bell", "bell", bellTip(this.numbers.value)).on_click(() => run("notifications")))
+      .when(unread + approvals > 0, (row) => row.child(Badge.new(short(unread + approvals)).tone(approvals > 0 ? "warning" : "accent")))
+      .child(IconButton.new("hide-bridge", "panel-left", "Hide Bridge").on_click(() => run("toggle_left")));
+    // The host handles presses on the fixed logo area. Keep actions outside it.
+    // Measure the space left by the actions: a drag, a squeezed column or a badge can all change it.
+    const brand = lights
+      ? div().id("bridge-title").flex_1().min_w(lights + 24)
+          .on_size_change(({ width }, cx) => {
+            const fits = width >= lights + 108;
+            if (fits === this.withName) return;
+            this.withName = fits;
+            cx.notify();
+          })
+          .child(Row.new().spacing("xs").child(Stack.new().w(lights - 8).flex_none()).child(mark).when(this.withName, (row) => row.child(name)))
+      : Row.new().spacing("xs").flex_1().child(mark).child(this.compact.value ? Stack.new().flex_1() : name);
     return Stack.new()
       .flex_none()
       .spacing("sm")
       .inset("sm")
       .bg(Background.linear_gradient(118, colors.primary, colors.surface).opacity(0.13))
-      .child(
-        Row.new()
-          .spacing("xs")
-          .child(BrandMark.new().size("md"))
-          .child(this.compact.value ? Stack.new().flex_1() : Text.new("Deckhand").weight("semibold").flex_1())
-          .child(IconButton.new("search-open", "search", "Search sessions, projects and chats").on_click((_, cx) => this.openSearch(cx)))
-          .child(IconButton.new("bell", "bell", bellTip(this.numbers.value)).on_click(() => run("notifications")))
-          .when(unread + approvals > 0, (row) => row.child(Badge.new(short(unread + approvals)).tone(approvals > 0 ? "warning" : "accent")))
-          .child(IconButton.new("hide-bridge", "panel-left", "Hide Bridge").on_click(() => run("toggle_left"))),
-      )
+      .child(Row.new().spacing("xs").when(!!lights, (row) => row.flex_wrap()).child(brand).child(actions))
       .child(
         Row.new()
           .spacing("xs")
@@ -968,6 +983,9 @@ export default class Sidebar extends View {
       .flex_1()
       .spacing("xs")
       .inset("xs", "sm")
+      .when(!!this.lights.value, (rail) => rail.child(
+        Stack.new().flex_none().child(Stack.new().h(36)).child(Row.new().justify("center").child(BrandMark.new().size("md"))),
+      ))
       .child(item("panel-left", "Show Bridge, ⌘B", () => run("toggle_left")))
       .child(Divider.new())
       .child(item("plus", "New…", (cx) => this.openMenu(cx, newMenu(this, at)), "accent"))

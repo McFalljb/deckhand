@@ -21,13 +21,26 @@ type SubmitHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Where an overlay's card sits.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Dock {
-    Center,
+    Center(Pixels),
     /// Against the right edge, full height.
     Right,
     /// Centred, near the top: the palette.
     Top,
     /// Its corner at this point of the window, with nothing darkened around it: a menu.
     At(Point<Pixels>),
+}
+
+/// The three standard AppKit window buttons and their side margins.
+pub const TRAFFIC_LIGHTS_WIDTH: Pixels = px(84.);
+const CONFIRM_WIDTH: Pixels = px(400.);
+
+/// Only a centered dialog wide enough to reach the buttons needs extra space above it.
+pub fn dialog_vertical_margin(window: &Window, width: Pixels, margin: Pixels) -> Pixels {
+    if cfg!(target_os = "macos") && !window.is_fullscreen() && window.viewport_size().width - width < TRAFFIC_LIGHTS_WIDTH * 2. {
+        margin.max(px(32.)) // 14pt inset + button + gap
+    } else {
+        margin
+    }
 }
 
 /// An open overlay's scrim, focus trap and Escape around `card`. The topmost form also carries
@@ -53,7 +66,7 @@ pub(crate) fn overlay_layer(overlays: &Entity<Overlays>, id: OverlayId, dock: Do
         .flex()
         .when(!matches!(dock, Dock::At(_)), |this| this.bg(scrim.hsla()))
         .map(|this| match dock {
-            Dock::Center => this.items_center().justify_center().py(px(spacing)).px(if viewport.width < px(640.) { margin } else { px(spacing) }),
+            Dock::Center(width) => this.items_center().justify_center().py(dialog_vertical_margin(window, width, px(spacing))).px(if viewport.width < px(640.) { margin } else { px(spacing) }),
             Dock::Right => this.justify_end(),
             Dock::Top => this.justify_center().items_start().pt(px(96.)),
             Dock::At(_) => this,
@@ -136,7 +149,7 @@ pub(crate) fn card(cx: &App) -> Div {
 fn confirm_card(title: SharedString, message: SharedString, cancel: Button, confirm: Button, cx: &App) -> Div {
     let (p, t, s) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing());
     card(cx)
-        .w(px(400.))
+        .w(CONFIRM_WIDTH)
         .max_w_full()
         .rounded(cx.kit().radius_lg())
         .p(px(s.lg))
@@ -371,7 +384,7 @@ impl<P: FormPlacement> RenderOnce for FormLayer<P> {
                 })
                 .child(footer)
         };
-        div().absolute().children(overlay_layer(&self.overlays, id, if P::RIGHT { Dock::Right } else { Dock::Center }, self.title, card, window, cx))
+        div().absolute().children(overlay_layer(&self.overlays, id, if P::RIGHT { Dock::Right } else { Dock::Center(self.width) }, self.title, card, window, cx))
     }
 }
 
@@ -437,6 +450,6 @@ impl RenderOnce for ConfirmModal {
             ),
             cx,
         );
-        div().absolute().children(overlay_layer(&self.overlays, id, Dock::Center, self.title, card, window, cx))
+        div().absolute().children(overlay_layer(&self.overlays, id, Dock::Center(CONFIRM_WIDTH), self.title, card, window, cx))
     }
 }

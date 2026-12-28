@@ -64,6 +64,36 @@ fn a_line_is_between_the_columns_that_are_there() {
 }
 
 #[test]
+fn the_traffic_lights_keep_the_corner_only_while_present() {
+    let fill = panel("", "ui.Panel.new()");
+    let mut rig = Rig::new(&in_slot("sidebar", "sidebar", &fill), &in_slot("work", "work", &fill));
+    rig.full(desk(false, false, 280, 320));
+    let corner = |rig: &mut Rig| rig.update(|shell, _, _| shell.origin_labels()[0].1.origin);
+    assert_eq!(corner(&mut rig), point(px(49.), px(0.)));
+    rig.update(Shell::integrate_titlebar);
+    let room = corner(&mut rig);
+    assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), Some(json!(f32::from(room.x) - 1.)));
+    assert!(room.x >= px(80.) && room.y == px(0.), "no extra row over the rail");
+    rig.update(|_, window, _| window.toggle_fullscreen());
+    assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), None);
+    assert_eq!(corner(&mut rig), point(px(49.), px(0.)));
+    rig.update(|_, window, _| window.toggle_fullscreen());
+    assert_eq!(corner(&mut rig), room);
+    rig.delta(2, desk(true, false, 200, 320));
+    assert_eq!(corner(&mut rig), point(px(201.), px(0.)));
+    rig.edit(&[("panels/sidebar/main.js", &panel("", "div().size_full()"))]);
+    let labels = rig.update(|shell, _, _| shell.origin_labels());
+    assert_eq!(labels.len(), 2, "the override keeps its provenance");
+    assert!(labels.iter().all(|(_, bounds)| bounds.top() >= px(36.)), "an arbitrary override needs its own inset");
+    rig.edit(&[("panels/sidebar/main.js", &fill), ("panels/sidebar/panel.json", "{")]);
+    assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), None, "the old override is still mounted after a bad save");
+    rig.edit(&[("panels/sidebar/panel.json", "")]);
+    assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), Some(json!(f32::from(room.x) - 1.)), "a matching entry can share the header again");
+    rig.edit(&[("panels/extra/main.js", &fill), ("panels/extra/panel.json", r#"{"slot":"overlays"}"#)]);
+    assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), None, "a custom layer can also cover the corner");
+}
+
+#[test]
 fn a_small_window_takes_from_the_columns_beside_the_work() {
     let mut rig = columns(desk(true, true, 480, 560));
     let spans = rig.spans();

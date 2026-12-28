@@ -1486,15 +1486,20 @@ impl Render for ProtectedOverlay {
         });
 
         let viewport = window.viewport_size();
-        let room = |side: Pixels| (side - px(2. * MARGIN)).max(px(0.));
+        let margin = px(MARGIN);
+        let width = (viewport.width - margin * 2.).clamp(px(0.), px(CARD_WIDTH));
+        let top = deckhand_kit::dialog_vertical_margin(window, width, margin);
+        let padding = px(18.);
         let card = div()
             .relative()
             .flex()
             .flex_col()
             .gap(px(12.))
-            .w(room(viewport.width).min(px(CARD_WIDTH)))
-            .max_h(room(viewport.height))
-            .p(px(18.))
+            .w(width)
+            .max_h((viewport.height - top - margin).max(px(0.)))
+            // Take the extra clearance out of the card padding, never the scrollable review.
+            .px(padding)
+            .py(padding - (top - margin) * 0.5)
             .rounded(px(10.))
             .border_1()
             .border_color(palette.border.strong.hsla())
@@ -1551,6 +1556,7 @@ impl Render for ProtectedOverlay {
             .flex()
             .items_center()
             .justify_center()
+            .pt(top - margin)
             .cursor_default()
             .bg(Hsla { a: 0.8, ..palette.bg.base.hsla() })
             .font_family(look.typography.ui_family.clone())

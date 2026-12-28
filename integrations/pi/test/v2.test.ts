@@ -269,7 +269,7 @@ test("v2 stalled answers and shell notices coalesce after compaction, settle ret
 	assert.match((await f.fire("before_agent_start")).find((r) => r?.message).message.content, /command 3/);
 });
 
-for (const queued of [true, false]) test(`v2 deferred notices join the ${queued ? "queued prompt" : "next steer"} in order after compaction`, async (t) => {
+async function testDeferredNoticeAfterCompaction(t: any, queued: boolean) {
 	const { server, mount, heard } = standIn(t), f = await mount();
 	await f.begin();
 	if (queued) f.ctx.hasPendingMessages = () => true;
@@ -290,7 +290,10 @@ for (const queued of [true, false]) test(`v2 deferred notices join the ${queued 
 		await waitUntil(() => f.sent.length);
 		assert.match(f.sent[0].content, /"seq":1.*"seq":2/);
 	}
-});
+}
+
+test("v2 deferred notices join the queued prompt in order after compaction", (t) => testDeferredNoticeAfterCompaction(t, true));
+test("v2 deferred notices join the next steer in order after compaction", (t) => testDeferredNoticeAfterCompaction(t, false));
 
 test("v2 idle wait keeps its answer through settle and a compaction starting its notice cannot wake Pi twice", async (t) => {
 	const { server, mount, heard } = standIn(t), f = await mount();

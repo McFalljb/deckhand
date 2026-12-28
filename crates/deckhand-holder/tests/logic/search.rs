@@ -241,7 +241,7 @@ fn streams() -> Search {
         deep: 7,
         sample: 8,
         sees: vec![WordsOfADeadCoreDone, Refused(23), OutputFull, InputFull, UpgradeWithNewsUnread, RefusedUpgradeWithNewsUnread, EndedWithOutputUnread, ForeignOutputLeft],
-        later: &[Refused(23), InputFull],
+        later: &[],
     }
 }
 /// Two children of different kinds: how they start, end, and are released, and the end of everything.

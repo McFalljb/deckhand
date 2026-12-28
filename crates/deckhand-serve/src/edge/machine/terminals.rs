@@ -12,7 +12,10 @@ use deckhand_core::{
     },
     terminal::{PICTURE_FOR_MACHINE_MAX, Terminals},
 };
-use deckhand_protocol::frame::{Channel, Frame};
+use deckhand_protocol::{
+    frame::{Channel, Frame},
+    message::ClientMessage,
+};
 use std::collections::{BTreeMap, VecDeque};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -94,10 +97,18 @@ impl Outputs {
 pub(super) async fn send(link: &Link, offers: mpsc::Sender<Port>, wake: &Option<Waker>) {
     let mut tasks = JoinSet::new();
     loop {
-        // Don't cancel accept_stream midway through its header to reap another terminal.
-        while tasks.try_join_next().is_some() {}
-        let (channel, mut pipe) = match link.accept_stream().await {
-            Ok((Stream::Terminal(channel), pipe)) if tasks.len() < MAX => (channel, pipe),
+        // Reap even while idle. Pin the accept across completions: its header may be half read.
+        let accept = link.accept_stream();
+        tokio::pin!(accept);
+        let opened = loop {
+            tokio::select! {
+                biased;
+                _ = tasks.join_next(), if !tasks.is_empty() => (),
+                result = &mut accept, if tasks.len() < MAX => break result,
+            }
+        };
+        let (channel, mut pipe) = match opened {
+            Ok((Stream::Terminal(channel), pipe)) => (channel, pipe),
             Err(_) if !link.is_alive() => return,
             _ => {
                 tokio::task::yield_now().await;
@@ -105,8 +116,8 @@ pub(super) async fn send(link: &Link, offers: mpsc::Sender<Port>, wake: &Option<
             }
         };
         let (tx, mut queue) = mpsc::channel(1);
-        if offers.try_send((channel, tx)).is_err() {
-            continue;
+        if offers.send((channel, tx)).await.is_err() {
+            return;
         }
         let wake = wake.clone();
         if let Some(wake) = &wake {
@@ -119,25 +130,28 @@ pub(super) async fn send(link: &Link, offers: mpsc::Sender<Port>, wake: &Option<
                     if let Some(wake) = &wake {
                         wake.wake();
                     }
-                    if write.write_all(&bytes).await.is_err() {
+                    if !matches!(tokio::time::timeout(super::HELLO_WAIT, write.write_all(&bytes)).await, Ok(Ok(()))) {
                         return;
                     }
                 }
             };
             tokio::select! {
                 _ = read.read_u8() => (),
-                () = send => {
-                    // Let a replacement announced on control retire its previous pipe first.
-                    let _ = tokio::time::timeout(super::HELLO_WAIT,read.read_u8()).await;
-                }
+                () = send => (),
             }
         });
     }
 }
 
+struct Input {
+    stream: TerminalStream,
+    opening: Option<mpsc::Sender<Vec<u8>>>,
+    queue: mpsc::Receiver<Vec<u8>>,
+}
+
 pub(super) struct Inputs {
     open: mpsc::Sender<Port>,
-    active: BTreeMap<Channel, (TerminalStream, mpsc::Receiver<Vec<u8>>)>,
+    active: BTreeMap<Channel, Input>,
 }
 
 impl Inputs {
@@ -146,28 +160,48 @@ impl Inputs {
         (Self { open, active: BTreeMap::new() }, rx)
     }
     pub(super) fn attach(&mut self, core: &mut Core, stream: TerminalStream) -> Result<(), Broken> {
-        self.active.retain(|_, (old, _)| old.is_current(core.model()));
-        let (tx, rx) = mpsc::channel(1);
-        if self.active.len() < MAX && self.open.try_send((stream.channel(), tx)).is_ok() {
-            self.active.insert(stream.channel(), (stream, rx));
-        } else {
-            deliver(core, stream, &[])?;
+        self.active.retain(|_, input| input.stream.is_current(core.model()));
+        if self.active.len() >= MAX {
+            return deliver(core, stream, &[]);
         }
+        let (tx, queue) = mpsc::channel(1);
+        self.active.insert(stream.channel(), Input { stream, opening: Some(tx), queue });
         Ok(())
     }
-    pub(super) fn poll(&mut self, core: &mut Core) -> Result<(), Broken> {
-        self.active.retain(|_, (stream, _)| stream.is_current(core.model()));
-        for (stream, queue) in self.active.values_mut() {
-            match queue.try_recv() {
-                Ok(bytes) => deliver(core, *stream, &bytes)?,
-                Err(mpsc::error::TryRecvError::Disconnected) => deliver(core, *stream, &[])?,
-                Err(mpsc::error::TryRecvError::Empty) => (),
+    pub(super) fn poll(&mut self, core: &mut Core) -> Result<Vec<ClientMessage>, Broken> {
+        self.active.retain(|_, input| input.stream.is_current(core.model()));
+        let mut retry = Vec::new();
+        let mut closed = Vec::new();
+        for (&channel, input) in &mut self.active {
+            if input.opening.is_some()
+                && let Ok(room) = self.open.try_reserve()
+            {
+                room.send((channel, input.opening.take().expect("pending")));
+            }
+            match input.queue.try_recv() {
+                Ok(bytes) => deliver(core, input.stream, &bytes)?,
+                // A pipe can see transport EOF before control or the heartbeat notices FIN.
+                // Only explicit malformed bytes are a protocol violation. Reattach a still
+                // current viewer; if the link is gone its next welcome will do the same.
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    closed.push(channel);
+                    if !self.open.is_closed()
+                        && input.stream.is_current(core.model())
+                        && let Ok(ask) = core.try_unit(|cx| records::open_terminal(cx, input.stream.tab()))?
+                    {
+                        retry.push(ClientMessage::TerminalAttach(ask));
+                    }
+                }
+                Err(_) => (),
             }
         }
-        Ok(())
+        for channel in closed {
+            self.active.remove(&channel);
+        }
+        Ok(retry)
     }
     pub(super) fn more(&self) -> bool {
-        self.active.values().any(|(_, queue)| !queue.is_empty() || queue.is_closed())
+        self.active.values().any(|input| !input.queue.is_empty() || input.queue.is_closed())
     }
 }
 
@@ -181,21 +215,22 @@ fn deliver(core: &mut Core, stream: TerminalStream, bytes: &[u8]) -> Result<(), 
 
 pub(super) async fn receive(link: &Link, mut requests: mpsc::Receiver<Port>, wake: &Waker) {
     let mut tasks = JoinSet::new();
-    while let Some((channel, queue)) = requests.recv().await {
-        while tasks.try_join_next().is_some() {}
-        if queue.is_closed() || tasks.len() >= MAX {
-            drop(queue);
-            wake.wake();
-            continue;
-        }
-        let Ok(mut pipe) = link.open(Stream::Terminal(channel)).await else {
-            drop(queue);
-            wake.wake();
-            continue;
+    loop {
+        let (channel, queue) = tokio::select! {
+            biased;
+            _ = tasks.join_next(), if !tasks.is_empty() => continue,
+            request = requests.recv(), if tasks.len() < MAX => match request { Some(port) => port, None => return },
+        };
+        wake.wake(); // A replacement waiting for room can offer its pipe now.
+        let pipe = tokio::select! {
+            biased;
+            () = queue.closed() => continue,
+            pipe = link.open(Stream::Terminal(channel)) => pipe,
         };
         let wake = wake.clone();
         tasks.spawn(async move {
             let read = async {
+                let Ok(mut pipe) = pipe else { return };
                 let mut bytes = Vec::new();
                 let mut buf = vec![0; 8192];
                 while let Ok(room) = queue.reserve().await {
@@ -210,14 +245,22 @@ pub(super) async fn receive(link: &Link, mut requests: mpsc::Receiver<Port>, wak
                                 let Ok(n @ 1..) = pipe.read(&mut buf).await else { return };
                                 bytes.extend_from_slice(&buf[..n]);
                             }
-                            Err(_) => return,
+                            Err(_) => {
+                                room.send(Vec::new()); // The explicit R6 malformed-frame sentinel.
+                                wake.wake();
+                                return;
+                            }
                         }
                     }
                 }
             };
             tokio::select! {
                 _ = queue.closed() => (),
-                () = read => (),
+                () = read => {
+                    // Repeated immediate EOF must not turn into a tight reattach loop.
+                    // Detach and replacement release the slot without waiting.
+                    let _ = tokio::time::timeout(records::BACKOFF_MIN, queue.closed()).await;
+                }
             }
             drop(queue);
             wake.wake();

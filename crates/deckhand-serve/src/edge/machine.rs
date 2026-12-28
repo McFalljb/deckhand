@@ -229,8 +229,12 @@ impl Pump {
                 probe = incoming => if probe { true } else { return },
                 _ = self.input.closed() => return,
                 finished = outgoing => if finished { false } else { return },
-                _ = views::send(&self.link, self.output.views, &self.waker) => return,
-                _ = terminals::send(&self.link, self.output.terminals, &self.waker) => return,
+                // Auxiliary EOF is never control EOF. In particular it must not cancel
+                // a last refusal or the FIN drain if both data queues closed first.
+                _ = async {
+                    let _ = tokio::join!(views::send(&self.link, self.output.views, &self.waker), terminals::send(&self.link, self.output.terminals, &self.waker));
+                    std::future::pending::<()>().await;
+                } => unreachable!(),
             };
             // A probe already half-closed. Replacement may retire its provisional mailbox,
             // but must not abort its FIN. Revocation cancels either drain immediately.

@@ -399,10 +399,8 @@ impl Client {
             Err(mpsc::error::TryRecvError::Empty) if !self.offers.is_closed() => (),
             Err(_) => return Ok(false),
         }
-        // FIN stops all terminal readers together. Only a broken pipe on a live link
-        // ends the viewer; otherwise keep its last drawn place for resume.
-        if !control.ended() {
-            control.terminals.poll(core)?;
+        if !control.ended() && !control.terminals.poll(core)?.iter().all(|message| control.queue(write(message))) {
+            return Ok(false);
         }
         if control.welcome.is_none()
             && let Ok(view) = control.views.queue.try_recv()
@@ -541,6 +539,130 @@ mod tests {
         let (here, there) = (identity(), identity());
         let server = quic::Server::bind(addr, &there, &[here.public()]).await.unwrap();
         (Dialer::new(addr, &here, there.public(), server.addr(), server.addr()).unwrap(), server)
+    }
+
+    #[tokio::test]
+    async fn terminal_sender_reclaims_slots_while_waiting_for_the_next_open() {
+        use deckhand_protocol::frame::Channel;
+        use quic::Stream;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let (dial, server) = sockets().await;
+            let (hub, remote) = pair(&dial, &server).await;
+            let (offers, mut opened) = mpsc::channel::<terminals::Port>(1);
+            let exercise = async {
+                let mut held = vec![];
+                for n in 1..quic::STREAMS - 1 {
+                    let pipe = hub.open(Stream::Terminal(Channel::new(n as u32).unwrap())).await.unwrap();
+                    let (_, tx) = opened.recv().await.unwrap();
+                    held.push((pipe, tx));
+                }
+                for (pipe, tx) in held {
+                    drop(pipe);
+                    tx.closed().await;
+                }
+                let mut pipe = hub.open(Stream::Terminal(Channel::MAX)).await.unwrap();
+                let (channel, tx) = opened.recv().await.unwrap();
+                assert_eq!(channel, Channel::MAX);
+                tx.send(vec![7]).await.unwrap();
+                assert_eq!(pipe.read_u8().await.unwrap(), 7);
+                drop(tx);
+                assert!(pipe.read_u8().await.is_err(), "withdrawn output closes promptly");
+            };
+            tokio::select! {
+                biased;
+                _ = terminals::send(&remote, offers, &None) => panic!("lost sender"),
+                () = exercise => (),
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn terminal_replacement_waits_for_the_retiring_reader() {
+        use deckhand_protocol::frame::Channel;
+        use quic::Stream;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let (dial, server) = sockets().await;
+            let (hub, remote) = pair(&dial, &server).await;
+            let (wake, _wakes) = deckhand_os::wake::pair().unwrap();
+            let (offers, opened) = mpsc::channel(1);
+            let receive = terminals::receive(&hub, opened, &wake);
+            tokio::pin!(receive);
+            let mut held = vec![];
+            for n in 1..quic::STREAMS - 1 {
+                let (tx, rx) = mpsc::channel(1);
+                offers.try_send((Channel::new(n as u32).unwrap(), tx)).unwrap();
+                let pipe = tokio::select! {
+                    biased;
+                    _ = &mut receive => panic!("lost receiver"),
+                    got = remote.accept_stream() => got.unwrap(),
+                };
+                held.push((pipe, rx));
+            }
+            // Poll the pump in this same turn, before its released reader can retire.
+            drop(held.pop());
+            let (tx, mut rx) = mpsc::channel(1);
+            offers.try_send((Channel::MAX, tx)).unwrap();
+            let (Stream::Terminal(Channel::MAX), mut pipe) = tokio::select! (
+                biased;
+                _ = &mut receive => panic!("lost receiver"),
+                got = remote.accept_stream() => got.unwrap(),
+                _ = rx.recv() => panic!("dropped replacement"),
+            ) else {
+                panic!()
+            };
+            let mut bytes = vec![];
+            Frame::Credit { channel: Channel::MAX, bytes: 1 }.write(&mut bytes);
+            pipe.write_all(&bytes).await.unwrap();
+            assert_eq!(rx.recv().await.unwrap(), bytes);
+            bytes[..4].fill(0); // A known credit frame can't be on the message channel.
+            pipe.write_all(&bytes).await.unwrap();
+            assert_eq!(rx.recv().await, Some(vec![]), "malformed frames, not EOF, end the attachment");
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn saturated_tcp_does_not_close_control_or_lose_the_only_view() {
+        use deckhand_core::engine::outbox::Sending;
+        use deckhand_protocol::view::{ViewFull, ViewRev};
+        use quic::Stream;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let (dial, server) = sockets().await;
+            let (mut hub, mut remote) = pair(&dial, &server).await;
+            let (mut send, mut read) = (remote.take_control().unwrap(), hub.take_control().unwrap());
+            let mut held = vec![];
+            for _ in 1..quic::STREAMS {
+                held.push(tokio::try_join!(hub.open(Stream::Copy), remote.accept_stream()).unwrap());
+            }
+            let (tx, queue) = mpsc::channel(1);
+            let (reader, mut inbox) = views::Inbox::new();
+            inbox.subscribed();
+            let (wake, _wakes) = deckhand_os::wake::pair().unwrap();
+            let at = ViewRev { epoch: Serial::MAX, rev: Default::default() };
+            let message = CoreMessage::ViewFull(ViewFull { at, views: Default::default() });
+            tx.try_send(Sending::Message(write(&message))).unwrap();
+            let exercise = async {
+                // The view open was submitted first. A second one also has no room.
+                assert!(remote.open(Stream::Copy).await.is_err());
+                send.write_u8(9).await.unwrap();
+                assert_eq!(read.read_u8().await.unwrap(), 9);
+                assert!(inbox.queue.try_recv().is_err());
+                drop(held.pop());
+                let Some(View::Message(view, _)) = inbox.queue.recv().await else { panic!("missing whole view") };
+                assert_eq!(*view, message);
+            };
+            tokio::select! {
+                biased;
+                _ = views::send(&remote,queue,&None) => panic!("one failed view open ended the sender"),
+                _ = views::receive(&hub,reader,&wake) => panic!("lost receiver"),
+                () = exercise => (),
+            }
+        })
+        .await
+        .unwrap();
     }
 
     async fn final_frames(additive: bool) {
@@ -696,7 +818,7 @@ mod tests {
         let (welcome, mut accepted) = oneshot::channel();
         let (replace, offers) = mpsc::channel(1);
         let (_view_tx, views) = views::Inbox::new();
-        let (terminals, requests) = Inputs::new();
+        let (terminals, mut requests) = Inputs::new();
         let control = Control { input, output, views, terminals, waiting: VecDeque::new(), queued: 0, monitor: link.monitor(), viewer: true, welcome: Some(welcome) };
         let mut client = Client { peer, offers, owner: Owner::Live(generation, Box::new(control)) };
         let welcome =
@@ -734,27 +856,34 @@ mod tests {
             id::TabId,
             message::{TerminalAttached, TerminalTo},
         };
-        let tab = TabId::on(machine, 1);
-        let ask = core.try_unit(|cx| records::open_terminal(cx, tab)).unwrap().unwrap();
-        let attached = TerminalAttached {
-            tab: ask.tab,
-            to: TerminalTo::Attach(ask.attach),
-            channel: Channel::MIN,
-            run: "shell".into(),
-            input: Default::default(),
-            refused: Default::default(),
-            output: Default::default(),
-            grid: Grid { cols: 80, rows: 24, width: 0, height: 0 },
-            takes: true,
-        };
-        send.try_send(write(&CoreMessage::TerminalAttached(attached))).unwrap();
+        for n in 1..=2 {
+            let tab = TabId::on(machine, n);
+            let ask = core.try_unit(|cx| records::open_terminal(cx, tab)).unwrap().unwrap();
+            let attached = TerminalAttached {
+                tab: ask.tab,
+                to: TerminalTo::Attach(ask.attach),
+                channel: Channel::new(n as u32).unwrap(),
+                run: "shell".into(),
+                input: Default::default(),
+                refused: Default::default(),
+                output: Default::default(),
+                grid: Grid { cols: 80, rows: 24, width: 0, height: 0 },
+                takes: true,
+            };
+            send.try_send(write(&CoreMessage::TerminalAttached(attached))).unwrap();
+            assert!(client.poll(&mut core, machine, false).unwrap());
+        }
+        // An EOF on the data pipe can be seen before the heartbeat driver or control reader notices.
+        drop(requests.try_recv().unwrap());
+        send.try_send(write(&CoreMessage::Pong(Pong { n: Default::default() }))).unwrap();
         assert!(client.poll(&mut core, machine, false).unwrap());
-        assert_eq!(requests.len(), 1);
         send.try_send(write(&CoreMessage::Pong(Pong { n: Default::default() }))).unwrap();
         drop(send);
         drop(requests);
         assert!(client.poll(&mut core, machine, false).unwrap());
-        assert!(core.try_unit(|cx| Ok(records::close_terminal(cx, tab))).unwrap().unwrap().is_some());
+        for n in 1..=2 {
+            assert!(core.try_unit(|cx| Ok(records::close_terminal(cx, TabId::on(machine, n)))).unwrap().unwrap().is_some());
+        }
         // The subscription and EOF belong to the old generation, even after the same key returns.
         let new = core.try_unit(|cx| records::adopt_connection(cx, machine)).unwrap().unwrap().0;
         let mut runner = Runner::new(edge);

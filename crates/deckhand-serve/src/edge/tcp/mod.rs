@@ -13,13 +13,14 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    sync::{Mutex, mpsc, oneshot},
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
     task::JoinHandle,
 };
 
 pub(super) struct Mux {
     open: mpsc::Sender<oneshot::Sender<yamux::Stream>>,
-    incoming: Mutex<mpsc::Receiver<yamux::Stream>>,
+    incoming: Mutex<mpsc::Receiver<Stream>>,
+    slots: Arc<Semaphore>,
     closed: Arc<AtomicBool>,
     driver: JoinHandle<()>,
 }
@@ -33,7 +34,11 @@ impl Mux {
     pub(super) fn new(tls: Raw, mode: yamux::Mode) -> Self {
         let mut config = yamux::Config::default();
         // Keep a full data stream to one window and give control a turn every 8 KiB.
-        config.set_max_num_streams(STREAMS).set_max_connection_receive_window(Some(STREAMS * 256 * 1024)).set_split_send_size(8192).set_read_after_close(false);
+        // yamux closes the entire connection on TooManyStreams. Reserve a slot before
+        // opening in either direction. Dropped pipes can still be retiring inside yamux.
+        let slots = Arc::new(Semaphore::new(STREAMS));
+        let accepting = slots.clone();
+        config.set_max_num_streams(2 * STREAMS).set_max_connection_receive_window(Some(2 * STREAMS * 256 * 1024)).set_split_send_size(8192).set_read_after_close(false);
         let mut conn = yamux::Connection::new(Compat(tls), config, mode);
         let (open, mut requests) = mpsc::channel::<oneshot::Sender<yamux::Stream>>(1);
         let (send, incoming) = mpsc::channel(STREAMS);
@@ -66,10 +71,12 @@ impl Mux {
             })
             .await
             {
-                let _ = send.try_send(stream);
+                if let Ok(slot) = accepting.clone().try_acquire_owned() {
+                    let _ = send.try_send(Stream { stream, _slot: slot });
+                }
             }
         });
-        Self { open, incoming: Mutex::new(incoming), closed, driver }
+        Self { open, incoming: Mutex::new(incoming), slots, closed, driver }
     }
     pub(super) async fn wait_closed(&mut self) {
         let _ = (&mut self.driver).await;
@@ -78,12 +85,13 @@ impl Mux {
         self.closed.load(Ordering::Acquire)
     }
     pub(super) async fn open(&self) -> io::Result<Raw> {
+        let slot = self.slots.clone().try_acquire_owned().map_err(|_| io::ErrorKind::WouldBlock)?;
         let (tx, rx) = oneshot::channel();
         self.open.send(tx).await.map_err(|_| bad())?;
-        Ok(Box::new(Compat(rx.await.map_err(|_| bad())?)))
+        Ok(Box::new(Stream { stream: rx.await.map_err(|_| bad())?, _slot: slot }))
     }
     pub(super) async fn accept(&self) -> io::Result<Raw> {
-        Ok(Box::new(Compat(self.incoming.lock().await.recv().await.ok_or_else(bad)?)))
+        Ok(Box::new(self.incoming.lock().await.recv().await.ok_or_else(bad)?))
     }
 }
 
@@ -107,21 +115,25 @@ impl Write for Compat<Raw> {
         Pin::new(&mut self.0).poll_shutdown(cx)
     }
 }
-impl AsyncRead for Compat<yamux::Stream> {
+struct Stream {
+    stream: yamux::Stream,
+    _slot: OwnedSemaphorePermit,
+}
+impl AsyncRead for Stream {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        let n = ready!(Pin::new(&mut self.0).poll_read(cx, buf.initialize_unfilled()))?;
+        let n = ready!(Pin::new(&mut self.stream).poll_read(cx, buf.initialize_unfilled()))?;
         buf.advance(n);
         Poll::Ready(Ok(()))
     }
 }
-impl AsyncWrite for Compat<yamux::Stream> {
+impl AsyncWrite for Stream {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, b: &[u8]) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write(cx, b)
+        Pin::new(&mut self.stream).poll_write(cx, b)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
+        Pin::new(&mut self.stream).poll_flush(cx)
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_close(cx)
+        Pin::new(&mut self.stream).poll_close(cx)
     }
 }

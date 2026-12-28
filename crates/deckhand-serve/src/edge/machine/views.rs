@@ -33,6 +33,26 @@ async fn write(pipe: &mut (impl AsyncWrite + Unpin), frame: Frame<'_>) -> io::Re
     pipe.write_all(&zstd::bulk::compress(&wire, 1)?).await
 }
 
+// An open may fail before the peer sees a stream, so it cannot know to resubscribe.
+// Keep this same unsent header and its place in the bounded queue. Cancellation by
+// control or revocation drops this future, including an outstanding open or backoff.
+async fn open(link: &Link) -> io::Result<super::quic::Pipe> {
+    let mut delay = super::PROBE_BACKOFF_MIN;
+    let mut monitor = link.monitor();
+    loop {
+        match link.open(Stream::Views).await {
+            Ok(pipe) => return Ok(pipe),
+            Err(error) => {
+                let ended = async { while monitor.changed().await.is_some() {} };
+                if !link.is_alive() || tokio::time::timeout(delay, ended).await.is_ok() {
+                    return Err(error);
+                }
+                delay = (2 * delay).min(super::records::FULL_RETRY_WAIT);
+            }
+        }
+    }
+}
+
 pub(super) async fn send(link: &Link, mut queue: mpsc::Receiver<Sending>, wake: &Option<Waker>) -> io::Result<()> {
     let mut pipe = None;
     loop {
@@ -55,12 +75,12 @@ pub(super) async fn send(link: &Link, mut queue: mpsc::Receiver<Sending>, wake: 
             if !matches!(next, Sending::Message(_)) {
                 continue;
             }
-            pipe = Some(link.open(Stream::Views).await?);
+            pipe = Some(open(link).await?);
         }
         if send_one(pipe.as_mut().expect("open"), &next).await.is_err() {
             pipe = None;
             if matches!(next, Sending::Message(_)) {
-                let mut fresh = link.open(Stream::Views).await?;
+                let mut fresh = open(link).await?;
                 if send_one(&mut fresh, &next).await.is_ok() {
                     pipe = Some(fresh);
                 }

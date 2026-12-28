@@ -51,10 +51,21 @@ For developers: [commands and protocol](PROTOCOL.md), [building Deckhand](DEVELO
 
 ### Find work in the Bridge
 
-Look for Skipper, the orange-capped robot, and the **Deckhand** wordmark at the top left of
-the Bridge title bar. On desktop, **⌘B** collapses the Bridge to a narrow strip of icons.
-Use the top icon or press **⌘B** again to expand it. New, Atlas, Quick switch, Projects,
-Fleet, Notifications and Settings stay within reach. Hover over an icon for its name.
+On macOS, the window controls sit beside Skipper (the orange-capped robot), **Deckhand**,
+Search, the notification bell and the Bridge toggle. They stay in the same top row when
+the Bridge collapses to a 48-point rail. **New…** and **Atlas** stay in the Bridge below
+and become icons when it collapses. Hover over the highlighted bell for unread and approval counts.
+Drag the logo, title or empty space across the top row to move the window. Double-click
+there for your macOS title bar action. Buttons, tabs and resize handles keep their own
+behavior. Custom layouts and older header overrides keep a separate strip for the controls.
+
+On desktop, **⌘B** collapses the Bridge to a narrow strip of icons. Use **Show Bridge**
+or press **⌘B** again to expand it. New, Atlas, Quick switch, Projects, Fleet, Notifications
+and Global settings stay within reach. Hover over an icon for its name or a shortened session
+title to read it in full. In two-line rows, the status appears below the title so more of the name fits.
+In the native window, the theme tint runs across the top bar and down both sidebars. Navigation
+icons keep their individual colors. Dialog headers pick up the theme accent, while Dry Docks
+keeps its own color.
 Drag a column divider to resize it; double-click to reset its width.
 
 - **Sessions** lists **open sessions**, not all your projects. Select a card to switch.
@@ -62,7 +73,8 @@ Drag a column divider to resize it; double-click to reset its width.
   The filter control beside it names what is shown (**All**, **Needs you**, **Working**,
   **Waiting**, **Pinned**); click it to choose. A disconnected link marks an offline session.
 - **Projects** opens a two-pane finder for folders and their session history. Check the path
-  under the name if two folders look alike. **Chats** finds conversations outside projects.
+  under the name if two folders look alike. Use **Show more** below the saved sessions to see
+  older ones. **Chats** finds conversations outside projects.
   Opening either library leaves your current session running. **Folders** lists recent folders
   you opened without adding them as projects.
 - **New…** (⌘N) starts work. **Atlas** (⌘J) opens Deckhand's assistant with **Chat**, **Inbox**,
@@ -70,14 +82,16 @@ Drag a column divider to resize it; double-click to reset its width.
 - While sessions need you, a line under New… says how many (**2 need you**): click it for
   **Fleet**, activity across machines, or **Next** (⌥⌘A) to visit the next one. The **bell**
   opens [Notifications](#notifications), a history of events.
-- Click the magnifying glass beside **Atlas** for **Search**: open and saved sessions, projects and chats
-  by name. Its **Commands** button is **Quick switch** (⌘K).
-  The **…** beside it opens **Bridge actions**: **Search**, **Fleet**, **Notifications**,
-  **Usage**, **Inspect UI** and **Deck**. Right-click **New…** for the same menu.
+- Click the magnifying glass for **Search**: open and saved sessions, projects and chats
+  by name. Use **Show more** for a group with more than 30 matches. **Commands** opens
+  **Quick switch** (⌘K). Where available, the **…** opens **Bridge actions**: **Search**,
+  **Fleet**, **Notifications**, **Usage**, **Inspect UI** and **Deck**. Right-click **New…**
+  for the same menu.
 
 Below the session list you'll find [Dry Docks](#dry-docks), **Projects**, **Chats**,
-[**Machines**](#work-on-another-machine), **Open in IDE**, **All jobs**, [Mods](#the-mods-page), [Services](#services), [Usage](#usage) and **Settings** (⌘,). In a short window, hover over the icons
-for their names. **Mods** shows how many mods are installed, and a dot while any needs you.
+[**Machines**](#work-on-another-machine), **Open in IDE**, **All jobs**, [Mods](#the-mods-page),
+[Services](#services), [Usage](#usage) and **Global settings** (⌘,). In a short window, hover
+over the icons for their names. **Mods** shows how many mods are installed, and a dot while any needs you.
 **Services** shows how many services are running, and a red dot while any has failed.
 
 ### Switch project modes
@@ -110,15 +124,16 @@ Where there isn't a project override, **Edit** opens the shared setting or confi
 
 ### Monitor Crew
 
-Open the **Inspector** on the right with **⌥⌘B** or **Show Inspector** at the right of the
-project title bar. Close it with **Hide Inspector** or ⌥⌘B. In a narrow window it opens
-as a sheet; press Esc to close it.
+Use the sidebar icon at the top right or press **⌥⌘B** to show or hide the agent sidebar
+(the **Inspector**). In a narrow window it opens as a sheet; press Esc to close it.
 **Inspect UI** in the title bar is different: it [annotates Deckhand's interface](#inspect-ui).
 
 It shows the session on screen: its **Action items**, **Todos**, **Crew**, **Background shells**
 and any other panels of its agents and mods, also while a shell or the Changes tab is in front. Fold
-each section independently. While the Inspector is closed, a slim strip at the right edge counts
-them: click one to open it. The strip's bell lists this session's notifications, and
+each section independently. Task titles and answer choices wrap in a narrow Inspector. Hover over a
+shortened shell command to read it, or click the row for its output and actions.
+While the Inspector is closed, a slim strip at the right edge counts the items in each section.
+Click one to open it. The strip's bell lists this session's notifications, and
 **All notifications…** has the rest. Only the phone has a **Context** section for the harness,
 model and project tools. On a phone, **Usage** and **Notifications** also appear in the Inspector
 when there is information to show.
@@ -240,9 +255,10 @@ icon. Every part of it is optional.
 - **Agents on this Mac**: pi, Claude Code, Codex, Antigravity and Copilot, each **Installed** or
   **Not installed**. Deckhand finds them by looking where the binary links to; it never runs one
   to ask. One agent is enough; Settings › **Harnesses** has their accounts. The exact command is
-  under an agent that is missing or too old. **Install** or **Update** runs it in a terminal below
-  the agent: answer it there, or press **Control-C** to stop it. Setup stays open until the command
-  exits (Esc does not close it), and **Close output** then takes the terminal away. The button with two sheets copies the command
+  under an agent that is missing or too old. **Install** or **Update** opens a terminal at the top
+  of Setup with the agent's name and status. Answer prompts there or press **Control-C** to stop it.
+  Setup stays open until the command exits (Esc does not close it), and **Close output** then
+  takes the terminal away. The button with two sheets copies the command
   without running it. Where Deckhand cannot run it, there is only **Copy install command** or
   **Copy update command**; where another package manager has the agent, Setup says which.
   **Check again** looks for the agents anew. **Install agy…** downloads Antigravity from Google,
@@ -644,13 +660,15 @@ with it again according to their start rules. The Services page offers **Turn on
 
 **The Services page.** Click **Services** in the Bridge or choose **Services** in the palette
 (`view.left_tab`). Select a service to see its status, health, ports, restarts and last exit.
+In a narrow work area, **Back to services** returns from its controls and logs to the filtered list.
 If another program already holds a port, Deckhand tells you which one. A warning means the
 service listens on every address, so your network may be able to reach it. **Open** opens
 the service's page in a browser tab if it has one.
 
 **New service** opens a `service.toml` like the one below. **Save** (`service.save`) approves
 that exact text. If a key is unknown, a program can't be found or a port is already declared,
-the form shows the error and nothing is saved. **Edit…** opens the approved text again.
+the error appears beside **Save** and your draft stays open. Nothing is saved.
+**Edit…** opens the approved text again.
 
 **View logs** (`service.logs`) shows the latest output and follows it until you choose **Hide logs**.
 Use the copy button to copy the displayed text. You can save a service and read its logs from
@@ -809,7 +827,8 @@ or New session is shortened to fit the dialog.
 ### Work on another machine
 
 **Machines**, below the session list, opens a window with the other computers you work on, and the
-number beside it says how many there are. **Add machine** (or **Add a machine…** in the palette)
+number beside it says how many there are. Leaving the form asks before discarding an address or
+name you typed. **Add machine** (or **Add a machine…** in the palette)
 asks for the address you use with ssh, `user@host` or a name from `~/.ssh/config`, and a name if you
 want another one than the address's (for another port, add a `Host` entry with its `Port` to
 `~/.ssh/config` and type that name). Deckhand calls a machine by its host's name (`nuc` for
@@ -946,7 +965,8 @@ remembered.
 
 ### Status marks
 
-In the Bridge, an amber **!** above the agent icon means a session is waiting for you or
+The coral, blue and gold pi logo identifies the agent, not its status. In the Bridge,
+an amber **!** beside the agent icon means a session is waiting for you or
 has an open question or action item. It can appear while the agent is still working.
 The red **!** at the other end of a row means an error.
 
@@ -996,7 +1016,8 @@ counted once at its most urgent. Its glyph is the most urgent kind present. Hove
 breakdown: **waiting** (a permission, a question, a login), **approvals**, **questions**,
 **errors** and **unread** (a count of nothing is left out). Click the line to open **Fleet**. **Next** goes to the next session that needs you, as ⌥⌘A does ([To go to
 what needs you](#tabs)). **Fleet** opens every agent and subagent running, across sessions and
-machines. The same numbers are on the Dock icon (the sessions that need you) and next to each
+machines. A finished session marked **Unread** has output to review. **Waiting** means the
+agent needs a response. The same numbers are on the Dock icon (the sessions that need you) and next to each
 machine's name in the navigator (that machine's alone, also while it is folded; an offline machine
 shows none). On a phone, **Bridge** opens the actions above the vertical list.
 
@@ -1005,9 +1026,11 @@ shows none). On a phone, **Bridge** opens the actions above the vertical list.
 selected project when available. Opening a session restores your Inspector layout. Use **New…**
 for other ways to start.
 
+The focused tab has a tinted background and an underline in your theme’s accent color.
+Long tab titles shorten before the status marks and close button. Hover over a tab for details.
 In the tab strip, a bell means unread output, not necessarily a finished turn. A question mark
-means an open question; an hourglass marks a wait. The active tab has an underline, while the
-selected section in Settings has a tinted background and a leading edge.
+means an open question; an hourglass marks a wait. The selected section in Settings has a
+tinted background and a leading edge.
 
 **The Attention view** sorts open sessions across machines. Select **Needs you** in the Bridge
 or press **⌥⌘.** (**Attention view** in View; **Toggle Attention view** in the palette).
@@ -1134,8 +1157,14 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   In a browser, the path is on the host, not an upload. **Open in IDE…** skips registration.
   From a source build, `build/deckhand DIR` adds DIR and starts a session there.
 - **To start a session**, choose **New… › New session…** or press ⇧⌘N. The dialog highlights
-  the selected or current project. Press Enter to start with the defaults, even with only one harness.
-  Search by project, path, branch or machine. **+ Add project…** is the last row of the list in
+  the selected or current project. With a project selected, press Enter to start with the defaults.
+  In the native dialog, **Browse…** adds a folder from the Mac's chooser. **Add by path** reveals
+  the path field; with no project selected it is already visible. Here Enter or **Add folder**
+  adds and selects that folder without starting anything. If it doesn't appear, **Stop waiting**
+  lets you correct the path without losing your draft. **Use existing** returns to the project list.
+  When you choose **Browser**, the cursor starts in **Address**; for agents that accept a title,
+  it starts in **Title**.
+  In a browser, search by project, path, branch or machine. **+ Add project…** is the last row in
   **New session** and **Projects**, even when you have no projects or no matches. Use **Clear filters**
   to see everything again. Check the highlighted folder and machine, then pick
   a harness and account. Press Enter or the named start button, such as
@@ -1262,6 +1291,8 @@ On a phone, open **Tabs → Action items**. If the question changes, review it a
 Choose **Usage** below the Bridge session list to open the dashboard. The button
 becomes an icon in short windows. You can also choose
 **Usage** from **Bridge actions** or the command palette (⌘K).
+If an account says **Refresh failed**, select **Refresh** to try again. While it refreshes,
+previously reported figures stay visible. **Not reported** means no figure is available, not zero.
 
 The dashboard shows plan limits and recent token counts and costs on this Mac:
 one card per Codex account (Settings › Harnesses › Codex), once Codex is
@@ -1357,10 +1388,11 @@ as for Codex.
 A Dry Dock brings folders from several places into one workspace for an agent session. For
 example, work on an app and its API together without moving either source folder.
 
-Select **Dry Docks** in the Bridge to browse the yard. On a phone, scroll past the session
-list to reach the yard, then scroll within the yard to browse docks. Search **Docks** or
-**Templates** by name, folder alias, method, agent or session title. Select a dock to see its
-folders, which writes are live, and the **Resources** and **Tools** counts. The yard is green, and so
+Select **Dry Docks** in the Bridge to browse the yard. If using a template, duplicating a dock or
+switching docks would replace an unfinished draft, choose **Keep editing** or **Discard**.
+On a phone, scroll past the session list to reach the yard, then scroll within the yard to browse
+docks. Search **Docks** or **Templates** by name, folder alias, method, agent or session title.
+Select a dock to see its folders, which writes are live, and the **Resources** and **Tools** counts. The yard is green, and so
 is the bar over a session that is in a dock, with the dock's mark in it. **Open →** and
 **Open session** return to the current or most recently shown open session. Otherwise they
 resume the newest recent session, including indexed pi sessions even when another project is
@@ -1677,6 +1709,8 @@ A browser tab shows a web page (Chromium, inside Deckhand). The bar above the pa
   it. A `file:` address opens this way (or with **Open link in new tab**) only from a `file:` page.
 - **A page asking for notifications, your location, the camera or the microphone** gets a bar:
   **Allow** or **Block**, for this time only (nothing is remembered per site yet).
+  In a narrow pane, the site and its request wrap above the buttons. This also applies to
+  download requests and questions from the page.
 - **When the page crashes** a bar says so; **Reload** brings it back.
 - **DevTools** (⋯, **View ▸ Developer tools**, or Inspect in the right-click menu) opens
   Chromium's DevTools for the page in a window of its own.
@@ -1969,13 +2003,14 @@ models Claude Code offers you. If Claude is not ready within 30 seconds, a note 
 **After you change Claude's settings, or Claude Code updates,** a bar offers to restart the
 running Claude tabs that need it: see [Hot reload](#claude-tabs-claude-code-settings-and-updates).
 
-**Messages from Atlas and scripts never land in what you are typing.** Text Deckhand sends to a
-Claude tab (`agent.send`) waits until Claude has finished its turn and you have typed nothing
-since your last message; a bar over the tab says so: "1 message from Atlas waits: you are typing
-a message", the start of the text, **Drop** and **Send now** (it goes into the prompt as is, once
-Claude has finished its turn; not while it is starting or asking you something: answer Claude
-first). Text starting with `!`, `/`, `#` or `&` is never sent this way: Claude Code would run it
-as a command. When an agent resumes a Claude session, your extra flags are not used; only your
+**Messages from Atlas and scripts wait while you type.** Text Deckhand sends to a Claude tab
+(`agent.send`) waits until Claude has finished its turn and you have typed nothing since your
+last message. A bar over the tab explains the wait. **Send now** sends the first waiting message
+as is, even if you have typed something, but not while Claude is starting, working or asking you
+something. **Drop** removes a single waiting message. If several are waiting, **Drop all** shows
+the count and immediately removes them all. Text starting with `!`, `/`, `#` or `&` is never sent
+this way: Claude Code would run it as a command.
+When an agent resumes a Claude session, your extra flags are not used; only your
 own Resume brings them back. The palette has the
 same: **Claude: send the waiting message now** and **Claude: drop the waiting messages**, which asks
 first.
@@ -2322,10 +2357,13 @@ as it does anywhere else.
   A single-line selection pre-fills the query. Toggle `Aa` for case sensitivity and `.*` for
   regular expressions; **Enter** / **⌘G** (or **↓**) jumps to the next match, **Shift+Enter** /
   **⇧⌘G** (or **↑**) to the previous match, scrolling scrollback into view and highlighting matches
-  on the grid. **Esc** or **×** closes the bar and returns focus to the terminal.
+  on the grid. The arrows are disabled when there are no matches. **Esc** or **×** closes the bar
+  and returns focus to the terminal.
 - **Jump between prompts**: press **⇧⌘↑** (**Previous prompt**) or **⇧⌘↓** (**Next prompt**) to
   jump between shell prompts marked with OSC 133 semantic prompt integration.
-- **To scroll**, use the wheel or trackpad (pi handles its own scrolling).
+- **To scroll**, use the wheel or trackpad (pi handles its own scrolling). When you're in scrollback,
+  click **↓** (**Jump to bottom**) or focus it and press **Return** or **Space**. The keyboard returns
+  to the terminal without sending that key to the program.
 - **To make the text bigger or smaller**, press ⌘+ or ⌘− (⌘0: back to the look's size), or use
   the View menu. It sets the terminals' and the editor's text size and is remembered.
 - **Links**: hold **⌘** over a web link or local file path to underline it and see where it goes
@@ -2462,7 +2500,8 @@ Deckhand has a small code editor with syntax highlighting.
   Tab goes to **Replace with**; Enter there replaces one match, ⌘Enter all of them, as one undo step. At
   most 10,000 matches are marked; **Replace all** replaces every one. A Markdown preview has ⌘F for the text of its
   page, and a diff for the lines it shows.
-- **Go to line** ⌘L (or ⌃G). Undo ⌘Z, redo ⇧⌘Z.
+- **Go to line** ⌘L (or ⌃G). Enter a line (`12`) or a line and column (`12:5`). If the entry isn't
+  valid, it stays open for correction without moving the caret. Undo ⌘Z, redo ⇧⌘Z.
 - **The toolbar** has icons for undo, redo, find, replace, **Wrap** (⌥Z; Markdown starts wrapped, code does
   not), Diff with HEAD, and for a `.md` file its preview, then **Save** and **More** (…), which has the rest and
   all that does not fit a narrow pane. Between them it shows how many cursors there are when there are several, the language,
@@ -2567,7 +2606,10 @@ guide).
 ## The Files tab
 
 Choose **IDE** (⇧⌘E, View › Files) to browse the active session's project, or the selected
-project when no session is open. Use **Session** to go back.
+project when no session is open. Use **Session** to go back. Switching to a regular session or
+another work page closes the IDE sidebar without closing your files. You can still open Explorer
+or Search alongside the session you're working in. Search results that no longer match the query
+cannot be replaced.
 
 - **Open in IDE…** (⌘O, **File › Open in IDE…** or the palette) lists your projects and the folders
   you opened lately. Type part of a name, use ↑ and ↓ to move, Enter to open and Esc to cancel.
@@ -2599,6 +2641,9 @@ project when no session is open. Use **Session** to go back.
 - **The checkout** appears in the header when known. **Changes** opens the session's
   [Changes tab](#the-changes-tab). In the Mac window the branch's name opens a menu: the other
   checkouts, what to do in this one, and [its branches](#branches-fetch-pull-and-push).
+- When the native IDE drawer is narrow, **Explorer**, **Changes**, **History** and **Search**
+  switch to icons. Hover to see a tool's name, the full branch name or a changed file's path.
+  Widening the drawer keeps the same tool selected.
 - **Explorer**: type part of a name or path in **Filter files** to find files in the whole
   checkout. Enter opens the best match; ↓ goes to the list. With no project, **Open a project**
   is offered.
@@ -2869,11 +2914,13 @@ filter changes (Git LFS) no blame.
 ## The Settings page
 
 **⌘,** opens Settings as a dialog over the window. So do Deckhand › Settings… in the menu bar,
-**Settings** on The Bridge and the palette's **Settings…**; **Keyboard shortcuts** (⌘/) opens it
+**Global settings** on The Bridge and the palette's **Settings…**; **Keyboard shortcuts** (⌘/) opens it
 at **Notifications, Keys & Updates › Keyboard shortcuts**. Esc closes a form or a question first, then
 Settings itself, and the keyboard goes back to the pane it came from. Only you, at
 this window, open it: not Atlas or another agent, not a script, not another machine. The header
-names the page and says where its settings apply, for example **On this Mac, for every project**.
+names the page and says where its settings apply, for example **Global · All projects on this Mac**.
+Open **Project settings** in a project's toolbar to change just that project. Check the project
+name in the header before editing. Launch settings inherit global defaults unless overridden.
 **Undo last change** is there after a change that can be undone. **Return to _where you were_**
 beside it closes Settings.
 
@@ -2882,7 +2929,7 @@ The pages are on the left, in three groups:
 - **Workspace**: **Appearance** (theme, text, motion), **Inspector & Layout** (the columns, your UI
   folder, the [kit gallery](#change-the-window), how fast the window draws), **Sessions & Files**
   (folders, the agents' own files, sessions, setup and repair), **Editor**, and **Notifications,
-  Keys & Updates** (**Alerts, Keys & Updates** in the list).
+  Keys & Updates**.
 - **Agents**: **Harnesses** (accounts, defaults, updates), **Instructions** and **Tool Library**
   (which tools are on where; **Add and edit tools** is there too).
 - **System**: **Atlas & Jobs**, **Safety & Agent Access** and **Web & Machines**.
@@ -2924,8 +2971,9 @@ Open **Settings → Instructions** to see three layers:
 1. **Shared** is the library’s `AGENTS.md` for every harness. Choose **Edit** or **Create**.
 2. **Each harness** has a file of its own. **Nothing extra** leaves the shared rules alone.
    **Add to shared** sends both. **Replace shared** sends only the harness file instead of
-   the shared rules. An empty replacement leaves the harness with no shared rules. These
-   choices apply across projects, not just to the one you’re looking at.
+   the shared rules. An empty replacement leaves the harness with no shared rules; a warning
+   appears above the editor before you save. These choices apply across projects, not just
+   to the one you’re looking at.
 3. **This project** shows the project’s `AGENTS.md` and `CLAUDE.md`. These files stay in the
    project. Choose **Create** for a missing file, or **Edit** here or in its **Tools** tab.
 
@@ -3103,6 +3151,9 @@ until the connection returns. If the host terminal is wider than the phone, swip
 to read the rest of a line. Vertical swipes still scroll the terminal history.
 
 New installations start with the **Deckhand Signature** look and **Dark** appearance.
+Signature uses brass for selections and primary actions, and teal for links. In Light mode,
+white cards sit on a pale slate canvas. Ghostty pairs violet controls with cool gray panels,
+Standard uses graphite and blue, and Warm uses terracotta on brown or cream.
 
 - **Mode**: System (follows macOS), Light or Dark.
 - **Theme**: Deckhand Signature, Standard, Warm or Ghostty. The window, the terminals and the editor follow
@@ -3114,6 +3165,8 @@ New installations start with the **Deckhand Signature** look and **Dark** appear
 - **Reduce motion**: no fades, slides, pulsing dots, turning marks, status flashes or copy shines.
   Desk controls also honor macOS Reduce Motion or your browser’s reduced-motion preference.
   A fill marks the selected mode, an underline marks the active tab, and a ring shows keyboard focus.
+  Selected rows in the Bridge and command palette also have a short line along the left edge.
+  When a settings row is narrow, its controls move below the label.
 - **Dim inactive panes** (on by default): with split panes, the panes without the keyboard are
   dimmed slightly. Reduce motion keeps the dim and drops its fade.
 
@@ -3569,9 +3622,10 @@ can run any command on this Mac. Every new version asking for `exec`, `service` 
 needs your approval, even on Free. See [Mods and capabilities](#mods-and-capabilities).
 
 **Agent access.** Under **Settings › Safety & Agent Access › Agent access**, choose **New grant…**
-(`grant.create`) to let an agent change named items in one project. Choose the agent, what it
-may change (**Mods** for plugin source), the items and how long the grant lasts. A grant doesn't
-turn a denied action into an allowed one. **Pause**, **Resume**, **Narrow…** and **Revoke**
+(`grant.create`) to let an agent change named items in one project. Check both the **Agent**
+and **Project** selectors before granting access. Choose what the agent may change (**Mods**
+for plugin source), the items and how long the grant lasts. A grant doesn't turn a denied action
+into an allowed one. **Pause**, **Resume**, **Narrow…** and **Revoke**
 change that access (`grant.pause`, `grant.resume`, `grant.narrow`, `grant.revoke`). Revoking
 access doesn't undo edits. Use **Undo** on a group of saves (`grant.undo_group`); if the files
 have changed since, check the difference first.
@@ -3579,11 +3633,15 @@ have changed since, check the difference first.
 ### The Mods page
 
 Click **Mods** in the Bridge, or choose **Show mods** in the palette (`view.left_tab`). The mods
-are in a list on the left, and the chosen one's details beside it. A row has the mod's name and
-status, its id, version and the start of its hash, what it may do (amber for what to be careful
-with) and its errors. The header counts the mods that are running, pending, disabled and quarantined,
-and has **Refresh** (looks for mods that changed on disk), **Reload every mod**, **Open the mods
-folder** and **Close**.
+are in a list on the left, and the chosen one's details beside it. In a narrow work area,
+choose a mod to see its details and **Back to mods** to return to your filtered list.
+A row has the mod's name and status, its id, version and the start of its hash, what it may do
+(amber for what to be careful with) and its errors. The header counts the mods that are running,
+pending, disabled and quarantined, and has **Refresh** (looks for mods that changed on disk),
+**Reload every mod**, **Open the mods folder** and **Close**.
+
+Settings also asks before you reject, disable or revert a mod. If the mod changes while the
+question is open, review the new version before trying again.
 
 **The mods that need you come first**, then the others, each by name. Once you use one, the order
 stays until you leave the page, so none moves under the pointer; a mod added meanwhile goes last. A
@@ -3801,7 +3859,12 @@ when the build session finishes").
   Atlas's terminal says so and its next start resumes the old conversation where it was.
 
 ### The Atlas tabs
-What is in each, in the order of the bar.
+
+In a narrow work area, the tabs move below the toolbar. **Status and safety** opens the
+Inbox side panel. **Memory** and **Activity & Audit** show one pane at a time; use **Back** to return
+without losing your filters. Inbox asks before rejecting and turning off a mod. **Undo everything
+since…** covers eligible changes across projects, including those hidden by filters. It skips
+project harness settings and changes that cannot be undone.
 
 Every Atlas section loads its sections from a separate core without blocking the window, showing **Loading…** while waiting for a reply and a short error (keeping any rows already loaded) with **Refresh** (or **Search** / clicking a hit in Memory Search) to retry if a load fails or times out. After you change a row (approve, dismiss, restore, turn on or off, undo), its buttons show **Updating…** and take no further clicks until the refreshed data arrives.
 
@@ -4025,24 +4088,33 @@ choose an owner under them. **Attention** includes broken notes, failed runs and
 you. Select a job of this Mac to see it beside the list: its name, status, schedule in plain words
 (*Daily at 09:00*), owner and folder, with **Run now** or **Stop run**, **Edit**, and buttons to pause
 or resume it, edit it as a note, change its owner and delete it (hover over one to see what it does).
-A schedule the words can't describe exactly stays as written.
+A schedule the words can't describe exactly stays as written. In a narrow work area, select a job
+to open it in place of the list. **Back to jobs** returns to the same filters.
 
-When a run finishes with **Needs you**, a **Needs you** callout appears at the top with the flagged items
+When a run finishes with **Needs you**, a callout on **Overview** shows the flagged items
 and three actions: **Ask Atlas** (opens Atlas with the run's context prefilled so you can discuss
 or act on it), **View output** (shows the run's report on the Jobs page) and **Mark
 handled** (clears the waiting status while keeping the run history).
 
-**Overview** shows when it runs next (with a switch for its schedule), how the last run went (with
+**Overview** shows when it runs next (with the **Enabled** switch for its schedule), how the last run went (with
 **View output**), the steps from the first to the last, and the main settings. Click a step to edit
 it. **Runs** lists each run's time, result, duration, turns, tokens, cost and headline; click one to
-read its output under the list, with how each of its steps ended when it had several.
+read its output above **Run history**, including the result of each step in a multi-step job.
 
-**Edit** opens the job in the room of the whole page, and **New job** opens the same form in a
-dialog: see [the job sheet](#the-job-sheet). **Cancel**, **Esc** or **Jobs** at the top goes back,
-and asks before it discards changes. What you typed is still there when something else covers the page
-and you come back to it. Editing loads the complete saved definition, never the shortened preview.
+When there’s enough room, **Overview** shows multiline script and prompt previews in the center.
+The right column keeps the schedule, owner, limits and up to four recent runs beside the workflow.
+Select a run to read its output, or **View all** for the full history. In a narrower window the
+settings and steps stack instead.
 
-**Reassign owner** moves a job to another group: a project, Atlas, Chats or none. Only its
+On the Mac, edit in place on **Overview**. Choose **Schedule & settings**, click a step or
+choose **Add step**. **Edit** starts at the first step. The jobs list stays beside your work where
+it fits. You can check **Runs** and return to **Overview** without saving or losing the draft.
+**Save** applies the changes. If you choose **Cancel**, press **Esc**, switch jobs or use **Back to
+jobs** in a narrow window, Deckhand asks before discarding unsaved changes. Editing loads the
+complete saved definition, never the shortened preview.
+**New job** uses the same controls in a dialog: see [the job sheet](#the-job-sheet).
+
+**Change owner** shows the current owner and lets you choose a project, Atlas, Chats or Standalone. Only its
 note's `for_project:` line changes (`job.set_owner`), so a note with more steps than the job
 sheet lists is reassigned too, and Atlas needs no main folder here; where it runs (`folder:`), its
 id and its run history (each run's folder) stay as they were. **Jobs** in a workspace starts
@@ -4078,11 +4150,13 @@ job with an owner, run folder and schedule. **View job…** shows a read-only su
 complete note. On a phone, manage existing jobs.
 
 - The **name** is at the top, with **Cancel** and **Save** (or **Create job**; **⌘Return** does the
-  same). On the left are **Settings** and, under them, the job's [steps](#steps) in the order they run.
-  What you choose there is beside it.
-- **Steps**: each has its number, its kind and its name, or its first line. Its text has the rest of
-  the window, as code: line numbers, **Wrap** (⌥Z), **Find** (⌘F) and several cursors (⌘D). Write a
-  **Script**'s command alone, without ```` ``` ```` lines: Deckhand writes the fence. Under a prompt is
+  same). **Schedule & settings** shows the schedule and owner beside or above the [steps](#steps).
+  Expand it to change when the job runs, its folder, access, notifications or limits.
+  Clicking an expanded heading folds it up without discarding anything.
+- **Steps** appear in the order they run. Each shows its number, kind, optional name and a preview.
+  Click a step to expand its editor with line numbers, **Wrap** (⌥Z), **Find** (⌘F) and several
+  cursors (⌘D). Write a **Script**'s command alone, without ```` ``` ```` lines: Deckhand writes
+  the fence. Under a prompt is
   what it can say in braces, such as `{prev}` for the output of the step above.
 - **Add step** offers the kinds that can be added, each with what it does: **Prompt**, **Script**,
   **Follow-up** (once there is a Prompt) and **Handoff** (one, always the last). A job has at most 12
@@ -4093,7 +4167,7 @@ complete note. On a phone, manage existing jobs.
   back. **⌃⌥↑** and **⌃⌥↓** go to the step above or below; with **⇧** they move this one there.
   A Script after a Prompt gets a name (*script*) when none of the steps has one: without it, the
   Script would run first.
-- **Settings › When it runs**: a **Schedule** from the list, or **Another schedule** to type a cron line,
+- **Schedule & settings › When it runs**: a **Schedule** from the list, or **Another schedule** to type a cron line,
   `every 30m` or `at 2026-11-03 09:00`; **Active hours**; and **Enabled**, for a job there is already. A new
   job runs only when you choose **Run now**, until you give it a schedule.
 - **Where it runs**: **Belongs to** (a project, Atlas, Chats or Standalone), **Runs in** (the run folder,
@@ -4107,7 +4181,7 @@ complete note. On a phone, manage existing jobs.
   in the note), one with a handoff has **Handoff model** (`handoff_model`).
 - **Limits**: **Timeout**, **Max turns**, **Max cost**, **Script timeout** (`script_timeout`, default 5m,
   for each script step) and **Handoff sessions** (`max_sessions`, 1 to 20, default 5).
-- What is not right is marked at its step or at **Settings**, and saving takes you to it: a step without
+- What is not right is marked at its step or at **Schedule & settings**, and saving takes you to it: a step without
   text, a heading such as `## Script` inside a step's text, a `{name}` of a step that has not run by then,
   a handoff after a prompt with read-only access (the agent could not write its items), a misspelled model.
 - **Create job** writes the job's note (`enabled: true`); **Save** rewrites only the settings the
@@ -4524,13 +4598,13 @@ what happened while you were looking elsewhere. To see what still needs a respon
 - Looking at a session marks its entries read. Entries from the same session within 10 seconds
   replace each other, so a flapping session does not flood the list. At most 200 entries are
   kept, and they are not saved: the bell empties when Deckhand Core stops.
-- **To choose what you hear about**, use the **Notify me about** grid in Settings › Notifications, Keys & Updates, one row per kind
-  (Needs you, Finished, Errors: errors and exits, Jobs: runs that need you or failed). Click a
-  cell (or move to it with the arrow keys and press Enter or Space) to step to its next choice:
+- **To choose what you hear about**, open **What you hear of** in Settings › Notifications, Keys & Updates.
+  For each event, switch **Bell** on or off and choose **macOS** and **Sound** separately.
+  In a narrow window the two selectors appear below the event name.
 
   | Notify me about | Bell | macOS | Sound |
   |---|---|---|---|
-  | Needs you | on | background | Tink |
+  | Waiting | on | background | Tink |
   | Finished | on | never | none |
   | Errors | on | background | none |
   | Jobs | on | background | none |
@@ -5258,6 +5332,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Deckhand user guide |  | this guide, in a Markdown tab (Atlas's copy in the data dir) |
 | Keyboard shortcuts | ⌘/ | the shortcuts sheet (in an editor: toggle comment) |
 | Appearance & UI… | | choose a window theme, layout or status bar, or reset the window |
+| Reload UI Files |  | renew the file watcher and pick up saved UI changes without restarting or resetting the layout |
 | Emergency UI Reset (⌃⌥⇧Esc) | ⌃⌥⇧Esc | restore the shipped theme, layout, panels and shortcuts, even offline ([Change the window](#change-the-window)) |
 
 Approving a local mod doesn’t change the window. In **Settings → Appearance** or **Help → Appearance & UI…**, choose the exact version to use for each change. If it stops running, the window falls back without deleting your files or drafts. Emergency reset stays on across restarts. Once Deckhand reconnects and confirms the reset, make a new choice in the picker to leave recovery. Restart to load your personal UI files again.

@@ -5,6 +5,12 @@
 pub const SOCKET: &str = "DECKHAND_SOCKET";
 pub const TOKEN: &str = "DECKHAND_TOKEN";
 
+/// What a verified library export can give a program.
+pub const AGY_MANAGED_ONLY: &str = "DECKHAND_AGY_MANAGED_ONLY";
+pub const INSTRUCTIONS_FILE: &str = "DECKHAND_INSTRUCTIONS_FILE";
+pub const PI_SKILL_DIRS: &str = "DECKHAND_PI_SKILL_DIRS";
+pub const TOOLS_OFF: &str = "DECKHAND_TOOLS_OFF";
+
 /// What a running Claude Code tells the programs that it starts: which session they are in, and how to reach it.
 pub const CLAUDES: [&str; 11] = [
     "CLAUDECODE",
@@ -24,10 +30,10 @@ pub const CLAUDES: [&str; 11] = [
 pub const OURS: [&str; 18] = [
     SOCKET,
     TOKEN,
-    "DECKHAND_AGY_MANAGED_ONLY",
-    "DECKHAND_INSTRUCTIONS_FILE",
-    "DECKHAND_PI_SKILL_DIRS",
-    "DECKHAND_TOOLS_OFF",
+    AGY_MANAGED_ONLY,
+    INSTRUCTIONS_FILE,
+    PI_SKILL_DIRS,
+    TOOLS_OFF,
     "DECKHAND_CLI",
     "DECKHAND_COPILOT_SESSION",
     "DECKHAND_STATUSLINE_DEPTH",

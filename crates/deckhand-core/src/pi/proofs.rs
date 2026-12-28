@@ -497,24 +497,23 @@ fn plan_builds_args_for_confinement_model_tags_copy_and_atlas() {
         fork_id: Some(ConversationId::named(fork).unwrap()),
         extra_args: vec!["--append-system-prompt".into(), "/fake/ATLAS.md".into()],
     }));
-    let own_atlas = PI
-        .plan(&Ready {
-            model: desk.model(),
-            wish: &wish_atlas,
-            applied: &Applied::default(),
-            way,
-            program: &program,
-            account: None,
-            prompt: None,
-            conversation_file: Some(&source_file),
-            confine: Confinement::None,
-            shell: false,
-            tools: None,
-            data: desk.model().engine.data(),
-            installed: None,
-            fresh: fork,
-        })
-        .expect("atlas plan succeeds");
+    let atlas_ready = Ready {
+        model: desk.model(),
+        wish: &wish_atlas,
+        applied: &Applied::default(),
+        way,
+        program: &program,
+        account: None,
+        prompt: None,
+        conversation_file: Some(&source_file),
+        confine: Confinement::None,
+        shell: false,
+        tools: None,
+        data: desk.model().engine.data(),
+        installed: None,
+        fresh: fork,
+    };
+    let own_atlas = PI.plan(&atlas_ready).expect("atlas plan succeeds");
     assert!(!own_atlas.shell);
     assert!(own_atlas.args.windows(2).any(|w| w == ["--session-dir", "/fake/home"]));
     assert!(own_atlas.args.windows(2).any(|w| w == ["--fork", "/fake/home/session.jsonl"]));
@@ -522,6 +521,30 @@ fn plan_builds_args_for_confinement_model_tags_copy_and_atlas() {
     assert!(own_atlas.args.windows(2).any(|w| w == ["--append-system-prompt", "/fake/ATLAS.md"]));
     assert!(own_atlas.args.windows(2).any(|w| w == ["--tools", "read,grep,find,ls,edit,write"]));
     assert!(own_atlas.args.windows(2).any(|w| w == ["--skill", "/fake/dev/integrations/pi/skills/deckhand-desk"]));
+
+    let stage = Place::new("/stage/fallback 2").unwrap();
+    let args = ["--skill", "/stage/fallback 2/skills", "--prompt-template", "/stage/fallback 2/prompts/check.md"].map(String::from);
+    let env = [("DECKHAND_PI_SKILL_DIRS".into(), r#"["/stage/fallback 2/skills","/stage/fallback 2/explicit"]"#.into()), ("DECKHAND_TOOLS_OFF".into(), r#"["prompt:pi:check"]"#.into())];
+    let library = harness::LaunchInputs { stage_dir: &stage, args: &args, env: &env, codex_skills_catalog: None, delivery_digest: deckhand_protocol::text::Sha256([4; 32]) };
+    let staged = PI.plan_with_library(&atlas_ready, &library).unwrap();
+    assert_eq!(staged.args, [own_atlas.args.as_slice(), &args].concat());
+    assert!(!staged.shell);
+    assert!(env.iter().all(|(k, v)| staged.sets[k].as_ref() == Some(v)));
+    let mut job = launch::Spec {
+        program: program.at.clone(),
+        folder: wish.folder.clone(),
+        args: ["--no-mcp", "--", "--tools bash"].map(String::from).into(),
+        env: launch::Env { is_for: launch::For::Nobody { path: None, passes: vec![] }, sets: [("PI_KIT_READONLY".into(), Some("1".into()))].into() },
+    };
+    for bad in [["--skill", "/stage/fallback 2/explicit"], ["--tools", "bash"], ["--prompt-template", "/stage/fallback 2/prompts/../other.md"]] {
+        assert!(super::give_job(&mut job, &harness::LaunchInputs { args: &bad.map(String::from), ..library }).is_err());
+    }
+    assert!(super::give_job(&mut job, &harness::LaunchInputs { env: &[("PI_CODING_AGENT_DIR".into(), "/other".into())], ..library }).is_err());
+    super::give_job(&mut job, &library).unwrap();
+    assert_eq!(job.args, ["--no-mcp", "--skill", "/stage/fallback 2/skills", "--prompt-template", "/stage/fallback 2/prompts/check.md", "--", "--tools bash"]);
+    assert!(matches!(&job.env.is_for, launch::For::Nobody { passes, .. } if passes.is_empty()));
+    assert_eq!(job.env.sets.len(), env.len() + 1);
+    assert_eq!(job.env.sets["PI_KIT_READONLY"].as_deref(), Some("1"));
 
     // 3. GoesOn with `From::Before` preserves Pi's own model (omits `--model`) and passes `--session <file>`.
     let existing = ConversationId::named("44444444-4444-4444-8444-444444444444").unwrap();

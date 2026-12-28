@@ -30,7 +30,7 @@
 //! **One agent starts again** in the same way, with `restarts` in the step: its old program is ended first, as two would write into one
 //! conversation. So nothing is ended before all of that was asked.
 
-use std::{fmt, time::Duration};
+use std::{collections::BTreeMap, fmt, time::Duration};
 
 use deckhand_holder_wire::{
     ChildKey,
@@ -268,6 +268,33 @@ pub struct LaunchInputs<'a> {
     pub env: &'a [(String, String)],
     pub codex_skills_catalog: Option<&'a str>,
     pub delivery_digest: Sha256,
+}
+
+impl LaunchInputs<'_> {
+    /// Exporters select the content. Never let a delivery select an account, replace a credential or change PATH.
+    pub fn environment(&self, harness: &str) -> Result<BTreeMap<String, Option<String>>, Refusal> {
+        use deckhand_protocol::environment::{AGY_MANAGED_ONLY, INSTRUCTIONS_FILE, PI_SKILL_DIRS, TOOLS_OFF};
+        if self.codex_skills_catalog.is_some() {
+            return Err(Refusal::new(ErrorCode::Unsupported, "Codex cannot yet receive a staged skill catalogue as session context."));
+        }
+        let mut sets = BTreeMap::new();
+        for (key, value) in self.env {
+            let allowed = match (harness, key.as_str()) {
+                ("pi" | "claude" | "copilot" | "codex", INSTRUCTIONS_FILE) => self.stage_dir.inside("instructions.md").is_some_and(|file| file.told().as_str() == value),
+                ("claude", "ENABLE_CLAUDEAI_MCP_SERVERS") => value == "false",
+                ("pi", AGY_MANAGED_ONLY) => value == "1",
+                ("pi", TOOLS_OFF) => serde_json::from_str::<Vec<String>>(value).is_ok(),
+                ("pi", PI_SKILL_DIRS) => serde_json::from_str::<Vec<String>>(value).is_ok_and(|dirs| {
+                    (1..=2).contains(&dirs.len()) && dirs.iter().all(|dir| ["skills", "explicit"].iter().any(|name| self.stage_dir.inside(name).is_some_and(|at| at.told().as_str() == dir)))
+                }),
+                _ => false,
+            };
+            if !allowed || sets.insert(key.clone(), Some(value.clone())).is_some() {
+                return Err(Refusal::new(ErrorCode::BadArguments, "Invalid or repeated library environment setting."));
+            }
+        }
+        Ok(sets)
+    }
 }
 
 /// Looks for the program and for the conversation: `cx.wait(on::work(looks), …)`.
@@ -786,7 +813,12 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str, delivery: Delivery<'
     {
         return Err(Refusal::new(ErrorCode::Stale, "The launch choices changed while preparing the library."));
     }
-    let Selected { mut asked, now, applied, way, program } = selected;
+    let Selected { mut asked, mut now, applied, way, program } = selected;
+    if delivery.is_none()
+        && let Some(agents) = saw.prepared.as_ref().and_then(|p| p.bundled_agents.as_ref())
+    {
+        now.chosen.flags.extend(["--agents".into(), agents.clone()]);
+    }
     let (adapter, facts) = (asked.adapter, asked.adapter.facts());
     let looks = &saw.looked;
     let on_disk = saw.conversation.as_ref();

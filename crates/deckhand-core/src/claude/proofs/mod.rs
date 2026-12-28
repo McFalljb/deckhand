@@ -600,7 +600,8 @@ fn only_the_launch_changes_and_the_users_agents_and_status_line_win() {
     let value = |key| -> Value { serde_json::from_str(&wrapped.flags.windows(2).find(|pair| pair[0] == key).unwrap()[1]).unwrap() };
     assert_eq!(value("--settings")["theme"], "dark");
     assert_eq!(value("--settings")["statusLine"]["padding"], 7);
-    assert_eq!(value("--agents")["worker"]["tools"], json!(["Edit", "Read"]));
+    let bundled: Value = serde_json::from_str(wrapped.bundled_agents.as_deref().unwrap()).unwrap();
+    assert_eq!(bundled["worker"]["tools"], json!(["Edit", "Read"]));
     assert_eq!(wrapped.sets[crate::usage::USERS_FOOTER].as_deref(), Some("footer"));
     for own in ["broken", "{", "[]", "file.json", r#"{"statusLine":{}}"#, r#"{"disableAllHooks":true}"#] {
         let theirs = prepare(&["--agents={}", "--settings", own]);

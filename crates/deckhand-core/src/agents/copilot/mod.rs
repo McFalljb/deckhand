@@ -125,6 +125,25 @@ impl Harness for Copilot {
         let sets = [("DECKHAND_CLI".into(), Some(cli)), ("DECKHAND_COPILOT_SESSION".into(), Some(id.into()))].into();
         Ok(Own { args, sets, conversation: Some(conversation), confinement: Confinement::NotKnown, shell })
     }
+    fn plan_with_library(&self, ready: &Ready<'_>, inputs: &harness::LaunchInputs<'_>) -> Result<Own, Refusal> {
+        let mut own = self.plan(ready)?;
+        let mut words = inputs.args.iter();
+        while let Some(flag) = words.next() {
+            let allowed = match flag.as_str() {
+                "--plugin-dir" => words.next().is_some_and(|path| path == inputs.stage_dir.told().as_str()),
+                "--disable-builtin-mcps" => true,
+                _ => flag
+                    .strip_prefix("--disable-mcp-server=")
+                    .is_some_and(|name| !name.is_empty() && name != "deckhand" && !name.starts_with('-') && !name.contains(['=', '\0']) && !name.contains(char::is_whitespace)),
+            };
+            if !allowed {
+                return Err(Refusal::new(ErrorCode::BadArguments, "Invalid staged Copilot plugin or MCP option."));
+            }
+        }
+        own.sets.extend(inputs.environment(FACTS.harness)?);
+        own.args.extend_from_slice(inputs.args);
+        Ok(own)
+    }
     fn find(&self, outside: &mut dyn Outside, home: &Place, which: Which<'_>) -> Found {
         chats::find(outside, home, which)
     }

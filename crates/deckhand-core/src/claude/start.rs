@@ -116,7 +116,7 @@ impl Harness for Code {
                     }
                 }
                 if !agents.is_empty() {
-                    it.flags.extend(["--agents".into(), serde_json::Value::Object(agents).to_string()]);
+                    it.bundled_agents = Some(serde_json::Value::Object(agents).to_string());
                 }
             }
         } else {
@@ -178,6 +178,30 @@ impl Harness for Code {
         };
         // A tool list is not a sandbox. The harness gate refuses a start that requires one.
         Ok(harness::Own { args, sets: Default::default(), conversation, confinement: Confinement::None, shell: true })
+    }
+    fn plan_with_library(&self, ready: &harness::Ready<'_>, inputs: &harness::LaunchInputs<'_>) -> Result<harness::Own, Refusal> {
+        let mut own = self.plan(ready)?;
+        let mut agents = ready.wish.chosen.flags.iter().any(|a| a == "--agents" || a.starts_with("--agents="));
+        let mut words = inputs.args.iter();
+        while let Some(flag) = words.next() {
+            let allowed = match flag.as_str() {
+                "--plugin-dir" => words.next().is_some_and(|path| path == inputs.stage_dir.told().as_str()),
+                // Only the exporter knows which global profiles qualify. Never combine them with a user's override.
+                "--agents" if !agents => {
+                    agents = true;
+                    words.next().is_some_and(|value| value.len() <= 128 * 1024 && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(value).is_ok())
+                }
+                "--setting-sources" => words.next().is_some_and(|v| v == "project,local"),
+                "--strict-mcp-config" => words.next().is_some_and(|v| v == "--mcp-config") && words.next().is_some_and(|v| v == r#"{"mcpServers":{}}"#),
+                _ => false,
+            };
+            if !allowed {
+                return Err(Refusal::new(ErrorCode::BadArguments, "Invalid or conflicting staged Claude Code options."));
+            }
+        }
+        own.sets.extend(inputs.environment(FACTS.harness)?);
+        own.args.splice(ready.wish.chosen.flags.len()..ready.wish.chosen.flags.len(), inputs.args.iter().cloned());
+        Ok(own)
     }
     fn act(&self, cx: &mut Cx<'_>, agent: AgentId, what: harness::Do) -> Result<On<()>, Refusal> {
         let harness::Do::Prompt(text) = what else { return Err(Refusal::new(ErrorCode::Unsupported, "Use Claude Code's terminal.")) };

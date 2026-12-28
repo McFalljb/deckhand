@@ -67,13 +67,25 @@ pub fn read(data: &Path, skills: Result<PathBuf, Not>, stores: &Stores) -> Libra
 
 pub(super) fn read_with_evidence(data: &Path, skills: Result<PathBuf, Not>, stores: &Stores) -> (Library, FileEvidence, DirEvidence) {
     let (antigravity, accounts_ev, profiles_ev) = accounts_with_evidence(&data.join("antigravity"));
+    let (skill_uses, skill_uses_seen) = activity(data);
     let library = Library {
         skills: skills.and_then(|folder| self::skills(&folder, stores)),
         plugins: defined(&data.join("mods"), "mod.toml"),
         services: defined(&data.join("services"), "service.toml"),
         adoptions: each_folder(&data.join("adoption-backups"), adoption),
-        skill_uses: here(|at| lines(&data.join("metrics/skill-usage.jsonl"), 64 * MIB, at, |_, line, at| SkillUse::stored(parse(line.as_bytes()).map_err(|why| at.lose(why)).ok()?, at))),
-        skill_uses_seen: here(|at| {
+        skill_uses,
+        skill_uses_seen,
+        done_once: markers(data),
+        antigravity,
+        others: here(|at| others(data, "", at)),
+    };
+    (library, accounts_ev, profiles_ev)
+}
+
+pub(super) fn activity(data: &Path) -> (Found<Vec<SkillUse>>, Found<Vec<(String, String)>>) {
+    (
+        here(|at| lines(&data.join("metrics/skill-usage.jsonl"), 64 * MIB, at, |_, line, at| SkillUse::stored(parse(line.as_bytes()).map_err(|why| at.lose(why)).ok()?, at))),
+        here(|at| {
             lines(&data.join("metrics/codex-skill-seen.txt"), 64 * MIB, at, |_, line, at| {
                 // (two lines that have grown together aren't one of either)
                 let is_id = |of: &str| !of.is_empty() && of.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte));
@@ -81,11 +93,7 @@ pub(super) fn read_with_evidence(data: &Path, skills: Result<PathBuf, Not>, stor
                 seen.map(|(of, skill)| (of.into(), skill.into())).or_else(|| (at.lose("it isn't a conversation and a skill"), None).1)
             })
         }),
-        done_once: markers(data),
-        antigravity,
-        others: here(|at| others(data, "", at)),
-    };
-    (library, accounts_ev, profiles_ev)
+    )
 }
 
 pub(super) fn markers(data: &Path) -> Found<Vec<String>> {

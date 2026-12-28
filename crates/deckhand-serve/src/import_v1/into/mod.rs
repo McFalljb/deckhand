@@ -1,6 +1,7 @@
 //! Converts v1's plain read values into v2's SQLite rows inside a staging store before publication.
 
 mod jobs;
+mod library;
 pub mod notes;
 #[cfg(test)]
 mod notes_tests;
@@ -44,6 +45,7 @@ pub struct WorkspaceSettingsReport {
     pub workspace: WorkspaceImportReport,
     pub settings: SettingsImportReport,
     pub jobs: jobs::Report,
+    pub library: library::Report,
     pub recovery: recovery::Report,
 }
 
@@ -51,7 +53,7 @@ impl WorkspaceSettingsReport {
     /// All filenames that the user-facing report must name across workspace and settings.
     pub fn all_names(&self) -> Vec<String> {
         let mut out = self.workspace.names.clone();
-        for name in self.settings.names.iter().chain(&self.jobs.names).chain(&self.recovery.names) {
+        for name in self.settings.names.iter().chain(&self.jobs.names).chain(&self.library.names).chain(&self.recovery.names) {
             if !out.contains(name) {
                 out.push(name.clone());
             }
@@ -98,6 +100,7 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
     let mut st_report = SettingsImportReport::default();
 
     let mut jobs = jobs::Report::default();
+    let mut library = library::Report::default();
     let unit = core
         .try_unit(|cx| {
             cx.lasts();
@@ -110,6 +113,7 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
             // 3. Settings, policy (zero approvals), memory prefs/links, update checks.
             stage_settings_in_unit(cx, v1, &mut st_report)?;
             jobs::stage(cx, v1, &mut st_report, &mut jobs)?;
+            library::stage(cx, v1, &ws_report, &mut library)?;
             #[cfg(test)]
             maybe_inject_late_refusal(&ws_report)?;
             Ok(())
@@ -143,6 +147,7 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
     let actual = Snapshot::capture(&reopened);
     verify_snapshot(&expected, &actual, &ws_report, &st_report)?;
     jobs.verify(&actual.jobs)?;
+    library.verify(&actual)?;
     let mut staged_endpoints = actual.staged_endpoints();
     let (recovery, copies) = recovery::prepare(reopened.model(), v1, &mut staged_endpoints)?;
     verify_staged_endpoints(places, v1, &staged_endpoints)?;
@@ -153,7 +158,7 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
     // 4. Write, fsync, hash-verify, recheck all invariants and staged endpoints, and install via strict native NOREPLACE rename.
     temp.install(&image, staged_endpoints, final_ownership, &copies)?;
 
-    Ok(WorkspaceSettingsOutcome::Imported(Box::new(WorkspaceSettingsReport { workspace: ws_report, settings: st_report, jobs, recovery })))
+    Ok(WorkspaceSettingsOutcome::Imported(Box::new(WorkspaceSettingsReport { workspace: ws_report, settings: st_report, jobs, recovery, library })))
 }
 
 #[cfg(test)]
@@ -188,6 +193,9 @@ struct Snapshot {
     memory_links: Vec<(Place, Place)>,
     update_checks: bool,
     jobs: deckhand_core::jobs::History,
+    ledger: deckhand_core::ledger::Past,
+    usage: deckhand_core::library::UsageHistory,
+    choices: BTreeMap<(Option<ProjectId>, deckhand_protocol::text::HarnessId), harness::Choice>,
 }
 
 impl Snapshot {
@@ -220,6 +228,9 @@ impl Snapshot {
             memory_links: memory::linked_pairs(model),
             update_checks: updates::checks_enabled(model),
             jobs: deckhand_core::jobs::stored_history(model),
+            ledger: deckhand_core::ledger::stored_past(model),
+            usage: deckhand_core::library::stored_usage(model),
+            choices: harness::stored_choices(model),
         }
     }
 

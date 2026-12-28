@@ -88,6 +88,8 @@ state! {
     pub struct Ledger {
         /// Every change that is remembered, by its number.
         changes: Kept<ChangeId, Row> = "changes",
+        /// Files whose last transaction cannot be proved complete. No undo work is scheduled for them.
+        review: Kept<(), Review> = "ledger_review",
         /// Folders in the ledger's own that no change needs, by their names. A row goes once its folder is gone.
         unneeded: Kept<String, ()> = "ledger_unneeded",
         /// Changes that this core is at. Each has one who is at it, who holds it: `change::holds`.
@@ -508,3 +510,53 @@ pub fn last_change(model: &Model, who: &Caller) -> Option<ChangeId> {
 }
 
 stubs! {}
+
+/// A read-only record never confers the power to undo another program's changes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PastChange {
+    pub kind: LedgerKind,
+    pub action: Line,
+    pub subject: Line,
+    pub summary: Option<Words>,
+    pub why: Option<Words>,
+    pub by: Option<Caller>,
+    pub at: Wall,
+}
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Review {
+    pub all: bool,
+    pub files: std::collections::BTreeSet<Place>,
+}
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Past {
+    pub changes: Vec<PastChange>,
+    pub review: Review,
+}
+pub fn brings_past(cx: &mut Cx<'_>, past: Past) -> Result<(), Refusal> {
+    use deckhand_protocol::error::ErrorCode;
+    let ledger = &cx.model[Ledger];
+    if ledger.review.has_unread() || !ledger.review.is_empty() || ledger.changes.has_unread() || !ledger.changes.is_empty() {
+        return Err(Refusal::new(ErrorCode::AlreadyExists, "A change history already exists."));
+    }
+    if past.review != Review::default() {
+        cx.model[Ledger].review.insert((), past.review);
+    }
+    for item in past.changes {
+        let row = Row { at: item.at, summary: item.summary, why: item.why, by: item.by, ..Row::new(cx, item.kind, item.action.as_str()) };
+        change::chooses(cx, row, item.subject, None, |_| None);
+    }
+    change::check(cx.model);
+    Ok(())
+}
+pub fn stored_past(model: &Model) -> Past {
+    let ledger = &model[Ledger];
+    let changes = ledger
+        .changes
+        .iter()
+        .filter_map(|(_, row)| {
+            let [Piece::Choice { what, back: None }] = row.parts.as_slice() else { return None };
+            Some(PastChange { kind: row.kind, action: row.action.clone(), subject: what.clone(), summary: row.summary.clone(), why: row.why.clone(), by: row.by.clone(), at: row.at })
+        })
+        .collect();
+    Past { changes, review: ledger.review.get(&()).cloned().unwrap_or_default() }
+}

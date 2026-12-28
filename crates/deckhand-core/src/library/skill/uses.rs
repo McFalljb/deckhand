@@ -249,3 +249,34 @@ pub(super) fn check(model: &Model) {
         assert!(uses.count > 0, "stored uses for {skill} must be positive");
     }
 }
+
+/// Previously counted uses, separate from trust and activation. Never replay them as new activity.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct UsageHistory {
+    pub counts: std::collections::BTreeMap<SkillId, Uses>,
+    pub seen: std::collections::BTreeMap<(String, SkillId), Wall>,
+}
+pub fn brings_usage(cx: &mut Cx<'_>, history: UsageHistory) -> Result<(), Refusal> {
+    let lib = &mut cx.model[Library];
+    if !lib.skill_uses.is_empty() || !lib.skill_seen_chats.is_empty() || lib.skill_uses.has_unread() || lib.skill_seen_chats.has_unread() {
+        return Err(Refusal::new(ErrorCode::AlreadyExists, "Skill usage already exists."));
+    }
+    if history.seen.len() > SEEN_CHATS_MAX
+        || history.counts.iter().any(|(id, row)| row.count == 0 || is_deckhands_own(id))
+        || history.seen.keys().any(|(chat, id)| chat.trim().is_empty() || is_deckhands_own(id))
+    {
+        return Err(Refusal::new(ErrorCode::BadArguments, "Invalid skill usage history."));
+    }
+    for (id, uses) in history.counts {
+        lib.skill_uses.insert(id, uses);
+    }
+    for (key, at) in history.seen {
+        lib.skill_seen_chats.insert(key, at);
+    }
+    check(cx.model);
+    Ok(())
+}
+pub fn stored_usage(model: &Model) -> UsageHistory {
+    let lib = &model[Library];
+    UsageHistory { counts: lib.skill_uses.iter().map(|(k, v)| (k.clone(), v.clone())).collect(), seen: lib.skill_seen_chats.iter().map(|(k, v)| (k.clone(), *v)).collect() }
+}

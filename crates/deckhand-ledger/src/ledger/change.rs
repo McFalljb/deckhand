@@ -306,11 +306,18 @@ fn open(model: &Model) -> impl Iterator<Item = (ChangeId, &Place, &Known)> {
 /// Whether nobody else is at these places. `but`: the change that asks, and one that it settles.
 fn is_free<'a>(model: &Model, but: &[ChangeId], places: impl IntoIterator<Item = &'a Place>, known: &Known) -> Result<(), Refusal> {
     let open: Vec<_> = open(model).filter(|(id, ..)| !but.contains(id)).map(|(id, at, known)| (id, Spot::new(at, known))).collect();
-    if open.is_empty() {
+    let review = &model[Ledger].review;
+    if review.has_unread() || review.get(&()).is_some_and(|r| r.all) {
+        return Err(Refusal::new(ErrorCode::Busy, "The change history needs review."));
+    }
+    if open.is_empty() && review.is_empty() {
         return Ok(());
     }
     for place in places {
         let spot = Spot::new(place, known);
+        if review.get(&()).is_some_and(|r| r.files.iter().any(|p| Spot::new(p, &UNSEEN).overlaps(&spot))) {
+            return Err(Refusal::new(ErrorCode::Busy, "An interrupted change needs review."));
+        }
         if let Some((id, _)) = open.iter().find(|(_, its)| its.overlaps(&spot)) {
             return Err(Refusal::new(ErrorCode::Busy, format!("Another change of {} isn't over yet: {id}.", place.name())));
         }

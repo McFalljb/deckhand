@@ -64,6 +64,7 @@ pub use list::{Searchable, for_search, library};
 use profile::{ROLES, role};
 use scan::{Root, Stands};
 use scope::For;
+pub use skill::uses::{UsageHistory, brings_usage, stored_usage};
 pub use skill::{Trusted, Uses, VerifiedAsset, VerifiedAssets, load_trusted_assets, record_chat_uses};
 
 state! {

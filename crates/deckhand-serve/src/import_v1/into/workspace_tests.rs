@@ -220,6 +220,9 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
 
     // Reopen committed SQLite store and verify every staged value directly from disk.
     let reopened = open_offline(&places[0], stage_db).unwrap();
+    assert_eq!(report.library.choices, expected["project_harnesses"].as_array().unwrap().len());
+    assert_eq!(report.library.seen as u64, expected["skill_uses_seen"].as_u64().unwrap());
+    assert_eq!(report.library.changes as u64, expected["ledger_changes"].as_u64().unwrap());
     let jobs = deckhand_core::jobs::stored_history(reopened.model());
     assert!(!jobs.rules.paused);
     assert_eq!(jobs.rules.offered.len(), 2);
@@ -1592,4 +1595,25 @@ fn a_changed_staged_journal_prevents_publication() {
     drop(stage);
     assert!(publish::publish(sw).is_err());
     assert!(!root.join("data/v2/core.db").exists());
+}
+
+#[test]
+fn an_unfinished_undo_names_every_protected_member() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let expected = make_fixture(&root, Some("undo-restoring"));
+    let places = places_pair(&root);
+    let v1 = read::read(&places[0]);
+    let stage = make_stage(&places, &v1, 1).unwrap();
+    let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else { panic!() };
+    let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
+    let ledger = deckhand_core::ledger::stored_past(reopened.model());
+    assert!(!ledger.review.all);
+    assert_eq!(ledger.review.files.len(), 3);
+    for path in &ledger.review.files {
+        assert!(deckhand_core::ledger::is_open(reopened.model(), path));
+    }
+    for item in expected["expected"]["held"].as_object().unwrap().keys() {
+        assert!(report.all_names().contains(item), "missing {item}");
+    }
 }

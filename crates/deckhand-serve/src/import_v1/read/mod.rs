@@ -402,6 +402,22 @@ impl<T: Unread> Unread for Folder<T> {
 
 impl V1 {
     pub(crate) fn verify_domains(&self, data: &Path) -> io::Result<()> {
+        if ledger::read(data) != self.ledger {
+            return Err(io::Error::other("ledger changed while staging"));
+        }
+        let (usage, seen) = library::activity(data);
+        if usage != self.library.skill_uses || seen != self.library.skill_uses_seen {
+            return Err(io::Error::other("skill usage changed while staging"));
+        }
+        let stores = stores::read(data);
+        if stores.tools != self.stores.tools
+            || stores.instructions_applied != self.stores.instructions_applied
+            || stores.overlays != self.stores.overlays
+            || stores.skill_uses != self.stores.skill_uses
+            || stores.project_harnesses != self.stores.project_harnesses
+        {
+            return Err(io::Error::other("library changed while staging"));
+        }
         if recovery::read(data) != self.recovery {
             return Err(io::Error::other("recovery copies changed while staging"));
         }

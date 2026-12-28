@@ -188,9 +188,20 @@ fn each(what: &str, how: How, settings: &[Settings], mut cases: Vec<[usize; 4]>)
 fn ordinary() -> Vec<[usize; 4]> {
     let what = what();
     let mut cases = every_pair([what.len(), ENDS.len(), Reach::ALL.len(), presets().len()]);
-    // (a script is refused by a setting for one command only, on Strict. No pair says so)
-    let writes = what.iter().position(|(it, _)| *it == CommandName::SkillWrite).expect("it is there");
-    cases.push([writes, ENDS.iter().position(|(it, _)| *it == Who1::Script).expect("it is there"), 0, 0]);
+    // Pairs alone needn't put all four together to reach these outcomes.
+    for (command, who, at, level) in [
+        // The only command a setting refuses a script, and only on Strict.
+        (CommandName::SkillWrite, Who1::Script, Reach::OwnSession, Level::Strict),
+        // A tab agent needs a yes to pin a note in its own project on Balanced.
+        (CommandName::MemoryPin, Who1::Tab, Reach::SameProject, Level::Balanced),
+    ] {
+        cases.push([
+            what.iter().position(|(it, _)| *it == command).unwrap(),
+            ENDS.iter().position(|(it, _)| *it == who).unwrap(),
+            Reach::ALL.iter().position(|it| *it == at).unwrap(),
+            Level::ALL.iter().position(|it| *it == level).unwrap(),
+        ]);
+    }
     cases
 }
 #[test]

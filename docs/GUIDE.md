@@ -666,9 +666,9 @@ can't find, a port another service declares), the error shows under the text and
 
 **Logs** opens the service's log beside the cards (in their place on a narrow window or a phone):
 the end of its log in a monospace face, the newest line at the bottom, read again every second
-while it is open (`service_logs`). **Copy** puts the last 256 KiB on the clipboard. **Logs** again,
-or ×, closes it. Logs are available on your Mac only: a paired browser or a phone shows a service's
-status and controls but no log text (its drawer, if open, says "Logs are available on your Mac.").
+while it is open (`service.logs`). **Copy** puts the last 256 KiB on the clipboard. **Logs** again,
+or ×, closes it. Only your Mac's own window can read logs, including from a paired machine after
+naming that machine for your approval. A paired browser or phone shows status and controls but no log text.
 
 **Making one.** A service is a `service.toml`, saved at your Mac (`service_save`; the save is your
 approval). Deckhand keeps it in `<data dir>/services/<name>/service.toml` with its logs beside it:
@@ -726,18 +726,21 @@ its record. When something that holds the run lock can't be stopped by Deckhand 
 another user's process), the card says so ("its run lock can't be freed: held by sleep (pid
 4120)"), and Delete refuses and keeps everything until that process ends.
 
-**Logs.** Everything the program prints goes to `logs/current.log` in the service's folder, with
-Deckhand's own lines: "— started pid N, spec 3f2a…" and "— exited code 1 after 4 m". The log turns
-over at 10 MiB, keeping two older ones (`current.log.1`, `.2`). **Logs** shows the end of it and
-follows it (`service_logs`). Only you and local interactive Atlas at the Mac read it there: a browser, a phone, a script,
-a job run or another machine is told "Logs are available on your Mac" (a log can hold anything the
-program prints, secrets too). The program's output is not a terminal: as under launchd, it is a
-file.
+**Logs.** Everything the program prints goes straight to `logs/current.log` in the service's folder.
+It can contain secrets. **Logs** shows whole lines, waiting for the last line to end before showing it.
+To keep reads small, `service.logs` returns up to 64 KiB by default (256 KiB at most). It reads the
+current 10 MiB section and the two before it. This limits what you can read through Deckhand, **not**
+how large the file can grow on disk. Deckhand doesn't yet reclaim the older bytes.
+
+Without a cursor you get the tail (`log: previous` for the preceding section). To keep reading,
+pass `next` as `after`. A reply with `after` has more complete lines ready now. A `gap` means you
+missed output: the log changed, your place fell outside the available history, or a whole line was
+too large for the requested page. Positions count file bytes, not characters. Only a local read
+includes the file path.
 
 **Who can do what.** You, a paired browser, scripts and Atlas see services (`service_list`) and
-Start, Stop and Restart them. You and local interactive Atlas at the Mac can read logs
-(`service_logs`); saving and deleting a service are yours at the Mac. Another machine's Deckhand and job runs can do none of it; agents in tabs and mods can't
-yet.
+Start, Stop and Restart them. Only your Mac's own window can read logs (`service.logs`), not
+Atlas, agents, scripts, plugins, job runs, browsers or phones. Saving and deleting a service are yours at the Mac.
 
 ## Projects, sessions and chats
 

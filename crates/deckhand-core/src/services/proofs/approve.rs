@@ -7,7 +7,7 @@ use deckhand_protocol::{
     caller::{Caller, Placement},
     command::{
         CommandName,
-        automation::{ServiceList, ServiceSave, ServiceStatus},
+        automation::{ServiceList, ServiceLogs, ServiceSave, ServiceStatus},
         library::{LedgerKind, LedgerList},
     },
     error::ErrorCode,
@@ -158,7 +158,7 @@ fn save_and_list_approve_persist_round_trip_and_respect_callers() {
 #[test]
 fn d10_authority_refuses_agents_scripts_and_plugins_for_save_and_logs() {
     let (mut desk, mut window) = a_desk();
-    let _ = save(&mut desk, &mut window, WEB_SPEC, None, None).unwrap();
+    let service = save(&mut desk, &mut window, WEB_SPEC, None, None).unwrap().service;
     assert!(window.welcome.commands.contains(&OrNew::Known(CommandName::ServiceSave)));
     assert!(window.welcome.commands.contains(&OrNew::Known(CommandName::ServiceLogs)));
 
@@ -171,6 +171,8 @@ fn d10_authority_refuses_agents_scripts_and_plugins_for_save_and_logs() {
         assert!(!caller.welcome.commands.contains(&OrNew::Known(CommandName::ServiceSave)));
         assert!(!caller.welcome.commands.contains(&OrNew::Known(CommandName::ServiceLogs)));
         assert_eq!(save(&mut desk, caller, WEB_SPEC, None, None).unwrap_err().code(), ErrorCode::UserOnly);
+        let read = ServiceLogs { service: service.clone(), after: None, max_bytes: None, log: None };
+        assert_eq!(send(&mut desk, caller, read).unwrap_err().code(), ErrorCode::UserOnly);
     }
 }
 

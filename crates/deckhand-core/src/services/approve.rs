@@ -1020,7 +1020,7 @@ impl Step for AfterWrite {
 
 // ---- refusals
 
-fn not_found(id: &ServiceId) -> Refusal {
+pub(super) fn not_found(id: &ServiceId) -> Refusal {
     Refusal::new(ErrorCode::NotFound, format!("There is no service {id}."))
 }
 

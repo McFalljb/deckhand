@@ -877,7 +877,7 @@ export default class Sidebar extends View {
     const { inbox, unread, approvals } = this.numbers.value;
     const agent = at.sessions.agent_name || "Atlas";
     const lights = this.lights.value;
-    const title = lights ? Stack.new().h(28).flex_none() : Row.new().spacing("xs").flex_wrap()
+    const title = lights ? null : Row.new().spacing("xs").flex_wrap()
       .child(BrandMark.new().size("md"))
       .child(Text.new("Deckhand").weight("semibold").flex_none())
       .child(Row.new().flex_none().ml_auto().child(IconButton.new("hide-bridge", "panel-left", "Hide Bridge").on_click(() => run("toggle_left"))));
@@ -885,7 +885,7 @@ export default class Sidebar extends View {
       .flex_none()
       .spacing("sm")
       .inset("sm")
-      .child(title)
+      .when(!!title, (el) => el.child(title))
       .child(
         Row.new()
           .spacing("xs")
@@ -973,8 +973,7 @@ export default class Sidebar extends View {
       .child(Stack.new().flex_1())
       .child(item("settings", "Global settings, ⌘,", () => run("settings")))
       .child(Stack.new().flex_none().inset("sm")); // keep the last action above the host's override label
-    // Continue the workspace border across the full rail, outside the icons' padding.
-    return this.lights.value ? [Stack.new().h(44).flex_none(), Divider.new(), icons] : [icons];
+    return [icons];
   }
 
   bridge(at) {
@@ -992,14 +991,13 @@ export default class Sidebar extends View {
     const found = this.read();
     const at = { ...found, query: "" }; // what is typed is for the search alone
     this.first = null;
-    return Panel.new().frame("sidebar")
-      .w_full()
-      .h_full()
-      .child(
-        DropArea.new("sidebar-drop")
-          .on_outside((folders, files) => void this.dropped(folders, files))
-          .child(sidebarGround(cx.theme().colors).children(this.open.value ? this.bridge(at) : this.rail(at))),
-      )
+    const body = Panel.new().frame("sidebar").flex_1().min_h_0()
+      .child(sidebarGround(cx.theme().colors).children(this.open.value ? this.bridge(at) : this.rail(at)));
+    return Stack.new().size_full().spacing("none")
+      .when(!!this.lights.value, (el) => el.child(Stack.new().h(45).flex_none()))
+      .child(DropArea.new("sidebar-drop").flex_1().min_h_0().w_full()
+        .on_outside((folders, files) => void this.dropped(folders, files))
+        .child(body))
       .child(this.searchDialog(found))
       .child(CommandPalette.new(this.menu).on_run((id, cx) => this.choose(id, cx)))
       .child(this.prompt.draw())

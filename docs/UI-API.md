@@ -160,7 +160,7 @@ browser gets no dock roots, sources or mount paths.
   `layout` and `split_axes`. `split_axes[destinationPane][sourcePane]` lists allowed axes for
   a tab drag (`x` for left/right, `y` for up/down, `xy` for both, or empty). `Panel.new().frame("work")`
   clips a pane and its tab strip to the theme's medium radius. Use `.frame("sidebar")` for a
-  drawer on the divider color. Neither adds padding or shrinks the drop target. The Work panel
+  drawer. Both draw a rounded hairline over the content without padding or shrinking the drop target. The Work panel
   gives `DropArea.on_tab_drop` the tab IDs allowed to join, split horizontally or split
   vertically. Only internal `/deckhand-tab/<id>/<name>` drags use those targets; Finder
   drops still go to the file handler. Pane and split IDs are unique across both trees. `status.active_tab`

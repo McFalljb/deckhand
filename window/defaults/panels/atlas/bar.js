@@ -25,7 +25,7 @@ export const waitsOf = (s) => waiting(s.atlas, s.settings).count;
 
 /**
  * `on`: which of `IDS` is on screen, "" for a tab that Atlas has open. `go` takes one of them, `back` leaves Atlas.
- * @param {{ atlasWidth?: number, titleHere: { value: number } }} view
+ * @param {{ atlasWidth?: number, titleHere: { value: number }, integrated: { value: boolean } }} view
  * @param {{ name?: string, on: string, waits: number, go: (id: string) => void, back: () => void }} what
  */
 export function bar(view, { name, on, waits, go, back }, ...actions) {
@@ -48,7 +48,7 @@ export function bar(view, { name, on, waits, go, back }, ...actions) {
       view.atlasWidth = width;
       cx.notify();
     })
-    .child(HeaderBar.new().inset("xs", "none").child(compact
+    .child((view.integrated.value ? Stack.new().w_full().flex_none().spacing("none").h(compact ? 73 : HEIGHT + 1) : HeaderBar.new()).inset("xs", "none").child(compact
       ? Stack.new().spacing("none").w_full().child(row).child(Row.new().h(36).child(tabs))
       : row));
 }

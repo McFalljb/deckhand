@@ -534,7 +534,7 @@ fn a_component_has_the_room_its_place_gives_it() {
     };
     const MARK: &str = "deckhand.ModSlot.new('mark', { mod: 'none', pane: 'none' })";
 
-    // Rounding clips the child's paint at all four corners, not its layout or the straight edges.
+    // A full-bleed child cannot hide the stroke. Follow it from the straight edges around each bend.
     for surface in ["sidebar", "work"] {
         let body = format!("div().w(240).h(160).child(ui.Panel.new().frame('{surface}').child(div().size_full().bg('#ff0000').child({MARK})))");
         let mut rig = drawn(&panel("", &body));
@@ -544,12 +544,19 @@ fn a_component_has_the_room_its_place_gives_it() {
             let image = rig.cx.capture_screenshot(rig.window).unwrap();
             let scale = image.width() / 1200;
             let (right, bottom) = (240 * scale - 1, 160 * scale - 1);
-            let center = image.get_pixel(right / 2, bottom / 2);
+            use deckhand_kit::KitThemeExt as _;
+            let (radius, line) = rig.cx.update(|cx| (f32::from(cx.kit().radius_md()), cx.kit().palette().border.subtle.0));
+            let stroke = |x, y| (0..3).all(|i| image.get_pixel(x, y).0[i].abs_diff(line[i]) <= 2);
+            assert_eq!(image.get_pixel(right / 2, bottom / 2).0[..3], [255, 0, 0]);
             for x in [0, right] {
-                assert_eq!(image.get_pixel(x, bottom / 2), center);
+                assert!(stroke(x, bottom / 2), "{surface}: missing side outline");
                 for y in [0, bottom] {
-                    assert_ne!(image.get_pixel(x, y), center, "{surface} at {x},{y}");
-                    assert_eq!(image.get_pixel(right / 2, y), center);
+                    assert!(stroke(right / 2, y), "{surface}: missing horizontal outline");
+                    assert!(!stroke(x, y), "{surface}: square joint");
+                    // Along the diagonal, red starts one stroke inside the medium-radius arc.
+                    let red = (0..right / 2).find(|&d| image.get_pixel(x.abs_diff(d), y.abs_diff(d)).0[0] > 160).unwrap();
+                    let edge = (radius - (radius - 1.) * std::f32::consts::FRAC_1_SQRT_2) * scale as f32;
+                    assert!((red as f32 - edge).abs() <= 0.55, "{surface}: red at {red}, expected {edge}");
                 }
             }
         }

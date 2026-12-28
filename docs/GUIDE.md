@@ -52,7 +52,8 @@ For developers: [commands and protocol](PROTOCOL.md), [building Deckhand](DEVELO
 ### Find work in the Bridge
 
 On macOS, the window controls sit beside Skipper (the orange-capped robot), **Deckhand**
-and the Bridge toggle. **Atlas**, Search and the notification bell sit just below in the
+and the Bridge toggle. The session or Atlas controls and the Inspector toggle share that
+full-width title bar. **Atlas**, Search and the notification bell sit just below in the
 Bridge and stay available when it collapses to a 48-point rail. Hover over the highlighted
 bell for unread and approval counts.
 Drag the logo, title or empty space across the top row to move the window. Double-click
@@ -63,9 +64,8 @@ On desktop, **⌘B** collapses the Bridge to a narrow strip of icons. Use **Show
 or press **⌘B** again to expand it. Atlas, Search, Projects, Fleet, Notifications
 and Settings stay within reach. Hover over an icon for its name or a shortened session title
 to read it in full. In two-line rows, the status appears below the title so more of the name fits.
-In the native window, the theme tint runs across the top bar and down both sidebars. The Bridge,
-IDE drawer, Inspector and split panes have rounded corners. The straight dividers keep their full
-drag area. Navigation icons keep their individual colors. In Ghostty, Atlas has a teal mark and casts a soft glow onto the header and
+The Bridge, IDE drawer, work panes and Inspector start below the title bar, each with a rounded
+outline. The gaps between them keep their full drag area. Navigation icons keep their individual colors. In Ghostty, Atlas has a teal mark and casts a soft glow onto the header and
 sidebars, outside the work area. Dialog headers pick up the theme accent, while Dry Docks keeps its own color.
 Drag a column divider to resize it; double-click to reset its width.
 

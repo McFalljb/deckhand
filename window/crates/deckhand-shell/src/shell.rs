@@ -1060,7 +1060,7 @@ impl Shell {
             let drag = titlebar_drag().absolute().top_0().left_0().w_full();
             match node.kind() {
                 Kind::Slot("update_bar") => this.child(drag.h_full()),
-                Kind::Row(_) => this.child(drag.h(LIGHTS_HEIGHT).bg(cx.kit().palette().title_gradient())),
+                Kind::Row(_) => this.child(drag.h(LIGHTS_HEIGHT + COLUMN_LINE).bg(cx.kit().palette().title_gradient())),
                 _ => this,
             }
         } else {
@@ -1154,18 +1154,30 @@ impl Shell {
             Kind::Slot(slot) if node.is_stacked() => div().relative().size_full().children(self.stacked(slot, cx)?).into_any_element(),
             Kind::Slot(slot) => self.slot(slot, fixed, cx)?,
             Kind::Row(nodes) => {
-                let line = || div().flex_none().w(COLUMN_LINE).when(self.titlebar == Titlebar::Bridge, |line| line.mt(LIGHTS_HEIGHT)).bg(cx.kit().palette().border.subtle.hsla()).into_any_element();
+                // Bundled panes draw their own rounded outlines. Keep the gap (and the grip)
+                // without running a square line through their corners or the common title row.
+                let framed = self.layout == self.shipped.0
+                    && ["sidebar", "work"].iter().all(|name| self.panels.get(*name).is_some_and(|panel| panel.manifest.slot == *name))
+                    && self
+                        .panels
+                        .values()
+                        .filter(|panel| matches!(panel.manifest.slot.as_str(), "sidebar" | "ide" | "work" | "inspector"))
+                        .all(|panel| panel.origin == Origin::Bundled && panel.view.is_ok());
+                let line = || {
+                    div()
+                        .flex_none()
+                        .w(COLUMN_LINE)
+                        .when(!framed, |line| line.when(self.titlebar == Titlebar::Bridge, |line| line.mt(LIGHTS_HEIGHT)).bg(cx.kit().palette().border.subtle.hsla()))
+                        .into_any_element()
+                };
                 let grows = nodes.iter().position(|node| node.grow).unwrap_or(nodes.len());
                 let columns = nodes.iter().enumerate().filter_map(|(i, node)| self.draw(node, Some(if i < grows { Side::Right } else { Side::Left }), cx));
                 let lined = columns.enumerate().flat_map(|(i, column)| (i > 0).then(line).into_iter().chain([column]));
                 let row = div().size_full().flex().flex_row().children(lined);
                 let kit = cx.kit();
-                if self.layout == self.shipped.0
+                if framed
                     && kit.theme.name == "ghostty"
                     && let Some(rail) = self.atlas_rail()
-                    // Only bundled columns share the header and rail geometry used by the mask.
-                    && self.panels.values().filter(|panel| matches!(panel.manifest.slot.as_str(), "sidebar" | "ide" | "work" | "inspector"))
-                        .all(|panel| panel.origin == Origin::Bundled && panel.view.is_ok())
                     && let Some(atlas) = kit.palette().area(deckhand_kit::Area::Atlas)
                 {
                     // Paint after all columns, so their clip rectangles cannot split the glow.

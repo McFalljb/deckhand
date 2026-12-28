@@ -644,7 +644,7 @@ export default class KitGallery extends View {
           .child(
             Row.new()
               .spacing("sm")
-              .child(Card.new().flex_1().min_w_0().child(Text.new("Nested").weight("medium")).child(Text.new("Radius lg, inset md").size("sm").ink("muted")))
+              .child(Card.new().flex_1().min_w_0().child(Text.new("Nested").weight("medium")).child(Text.new("Radius md, inset md").size("sm").ink("muted")))
               .child(Card.new().flex_1().min_w_0().child(Text.new("Nested").weight("medium")).child(Text.new("Border default").size("sm").ink("muted"))),
           ),
       )

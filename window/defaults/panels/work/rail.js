@@ -56,7 +56,7 @@ export function railNotices(s) {
 }
 
 /** @param {NonNullable<ReturnType<typeof railOf>>} at @param {() => void} bell */
-export function rail(at, colors, bell) {
+export function rail(at, colors, bell, integrated = false) {
   const open = () => run("toggle_right");
   /** @type {(id: string, icon: string, label: string, count: string | number, ink: any, go: () => void) => any} */
   const item = (id, icon, label, count, ink, go) =>
@@ -69,14 +69,17 @@ export function rail(at, colors, bell) {
         .child(Stack.new().spacing("xxs").align("center").child(Icon.new(icon).ink(ink)).when(Boolean(count), (el) => el.child(Text.new(String(count)).size("xs").ink(ink)))),
     );
   const crew = [at.working > 0 && `${at.working} working`, at.waiting > 0 && `${at.waiting} waiting`].filter(Boolean).join(", ") || (at.crew > 0 ? `${at.crew} finished` : "none");
+  const toggle = item("rail-open", "panel-right", "Show the agent sidebar, ⌥⌘B", "", "secondary", open);
   const icons = sidebarGround(colors, true)
     .spacing("xs")
     .inset("xs", "sm")
-    .child(item("rail-open", "panel-right", "Show the agent sidebar, ⌥⌘B", "", "secondary", open))
+    .when(!integrated, (el) => el.child(toggle))
     .child(item("rail-bell", "bell", at.unread > 0 ? `Notifications of this session, ${at.unread} unread` : "Notifications of this session", at.unread, at.unread > 0 ? "accent" : "secondary", bell))
     .child(item("rail-asks", "inbox", at.asks > 0 ? `Action items, ${at.asks} open` : "Action items, none open", at.asks, at.asks > 0 ? "warning" : "secondary", open))
     .child(item("rail-todos", "list-checks", at.todos > 0 ? `Todos, ${at.done} of ${at.todos} done` : "Todos, none", at.todos > 0 ? `${at.done}/${at.todos}` : "", "secondary", open))
     .child(item("rail-crew", "users", `Subagents, ${crew}`, at.working + at.waiting, at.waiting > 0 ? "warning" : at.working > 0 ? "info" : "secondary", open))
     .child(item("rail-shells", "terminal", at.running > 0 ? `Background shells, ${at.running} running` : "Background shells, none running", at.running, at.running > 0 ? "info" : "secondary", open));
-  return Panel.new().frame("sidebar").flex_none().w(WIDTH).h_full().child(icons);
+  return Stack.new().spacing("none").flex_none().w(WIDTH).h_full()
+    .when(integrated, (el) => el.child(Row.new().flex_none().h(45).justify("center").child(toggle)))
+    .child(Panel.new().frame("sidebar").flex_1().min_h_0().child(icons));
 }

@@ -294,13 +294,10 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                     let frame = said.text("frame");
                     let ground = if frame.as_deref() == Some("work") { p.bg.base } else { p.bg.panel };
                     spaced(said, v_flex().size_full().min_h_0().bg(ground.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)), cx)
-                        .when(frame.is_some(), |panel| panel.rounded(kit.radius_md()).overflow_hidden())
                 })?;
-                // Split panes share a continuous ground under their corners and divider grips.
-                if built.text("frame").as_deref() == Some("sidebar") {
+                if built.text("frame").is_some() {
                     panel = panel.children(built.request.take_children()?);
-                    let line = built.themed(|_, cx| cx.kit().palette().border.subtle.hsla())?;
-                    return built.finish(div().size_full().min_h_0().min_w_0().bg(line).child(panel));
+                    panel = built.themed(|_, cx| deckhand_kit::pane_frame(panel, cx))?;
                 }
                 built.finish(panel)
             },

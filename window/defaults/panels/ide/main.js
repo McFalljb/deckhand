@@ -53,7 +53,7 @@ const note = (text) => muted(text).wrap();
 
 export default class Ide extends View {
   init(_, cx) {
-    this.titleHere = watch((s) => !!s.ui.title_over_ide);
+    this.titleHere = watch((s) => !!s.ui.traffic_lights);
     this.cx = cx; // good across an `await`, which a handler's is not
     this.at = watch(checkout, shallow);
     this.compact = Number(store.getState().ui.ide_width ?? 300) < 300; // until the first layout
@@ -665,7 +665,6 @@ export default class Ide extends View {
       .description("Open a project to browse files, search code and review changes.")
       .action(Button.new("ide-add").label("Open a project").variant("primary").on_click(() => setUi({ new_menu_open: true })));
     const panel = sidebarGround(cx.theme().colors)
-      .when(this.titleHere.value, (el) => el.child(Stack.new().h(44).flex_none()))
       .child(
         Row.new()
           .flex_none()
@@ -704,6 +703,8 @@ export default class Ide extends View {
       if (compact === this.compact) return;
       this.compact = compact;
       cx.notify();
-    }).child(Panel.new().frame("sidebar").child(panel));
+    }).child(Stack.new().size_full().spacing("none")
+      .when(this.titleHere.value, (el) => el.child(Stack.new().h(45).flex_none()))
+      .child(Panel.new().frame("sidebar").flex_1().min_h_0().child(panel)));
   }
 }

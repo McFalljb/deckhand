@@ -39,6 +39,19 @@ use crate::{
     theme::{Color, KitThemeExt as _, StatusTokens},
 };
 
+/// Clip to the same curve that carries the hairline. Paint it last, without adding a hitbox
+/// or subtracting a border from the bounds of the surface or its drag targets.
+pub fn pane_frame(body: Div, cx: &App) -> Div {
+    let (radius, line) = (cx.kit().radius_md(), cx.kit().palette().border.subtle.hsla());
+    let rim = gpui_kit::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            window.paint_quad(gpui_kit::outline(bounds, line, gpui_kit::BorderStyle::Solid).corner_radii(radius));
+        },
+    );
+    div().relative().size_full().min_h_0().min_w_0().child(body.rounded(radius).overflow_hidden()).child(rim.absolute().inset_0().size_full())
+}
+
 /// The places a dragged tab can land in one pane. A refused edge is not a center drop.
 #[derive(Clone, Copy, Default)]
 pub struct PaneDrop {

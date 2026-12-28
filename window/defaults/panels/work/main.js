@@ -21,7 +21,7 @@ import { Notices } from "./notices.js";
 import { rail, railNotices, railOf } from "./rail.js";
 import { follow, reopen, send } from "./send.js";
 
-const HEADER = 45; // HeaderBar includes its bottom border; the sidebar has a 44pt row plus a divider.
+const HEADER = 45; // The shared window row ends where the pane outlines begin.
 const STRIP = 36;
 const UNDERLINE = 2; // as high as the accent's own (`Divider`)
 const TITLE_MIN = 120;
@@ -36,6 +36,7 @@ export default class Work extends View {
   init(_, cx) {
     this.cx = cx; // good across an `await`, which a handler's is not
     this.titleHere = watchTitle();
+    this.integrated = watch((s) => !!s.ui.traffic_lights);
     this.session = watch(sessionOf, shallow);
     this.place = watch(placeOf, shallow);
     this.tabs = watch(tabsOf, shallow);
@@ -112,7 +113,7 @@ export default class Work extends View {
     const work = Stack.new().spacing("none").flex_1().min_w_0().h_full();
     const notices = this.notices.render(session, session && this.focusedTab());
     if (session && !session.home) work.child(this.header(session));
-    if (!session && this.titleHere.value) work.child(HeaderBar.new().h(HEADER).child(titleSpace(this.titleHere.value)));
+    if (!session && this.integrated.value) work.child(Stack.new().h(HEADER).flex_none());
     if (notices) work.child(notices).child(Divider.new());
     const [note, commit] = [this.ideNote.value, this.ideCommit.value];
     if (commit) work.child(this.commitDiff(commit));
@@ -127,7 +128,7 @@ export default class Work extends View {
       .flex()
       .flex_row()
       .child(work)
-      .children(shut ? [div().flex_none().w(1).h_full().bg(this.colors.border), rail(shut, this.colors, () => this.menus.show("notices", () => railNotices(store.getState())))] : []);
+      .children(shut ? [div().flex_none().w(1).h_full(), rail(shut, this.colors, () => this.menus.show("notices", () => railNotices(store.getState())), !session.home && this.integrated.value)] : []);
     return Area.new(session?.home ? "atlas" : this.place.value.dock ? "dock" : "none")
       .size_full()
       .when(session?.home === true, (it) => it.child(this.atlasBar(session)))
@@ -170,7 +171,7 @@ export default class Work extends View {
     const back = this.backSession.value;
     const title = session.title || (session.agent === "files" ? "Files" : "Untitled session");
     const where = `${dock ? "Dry Dock · " : ""}${branch ? `${worktree ? "Worktree" : "Branch"} ${branch}` : project}`;
-    return HeaderBar.new()
+    return (this.integrated.value ? Row.new().flex_none().w_full() : HeaderBar.new())
       .min_h(HEADER)
       .flex_wrap()
       .inset("sm", "none")
@@ -386,10 +387,10 @@ export default class Work extends View {
     const zoomed = tree?.zoomed ? panes.find((pane) => pane.id === tree.zoomed) : null;
     const shown = (pane) => this.pane(session, pane, panes.length > 1);
     let content;
-    if (panes.length === 0) content = this.takesDrops(session, null, this.emptySet(session));
+    if (panes.length === 0) content = Panel.new().frame("work").child(this.takesDrops(session, null, this.emptySet(session)));
     else if (zoomed || panes.length === 1 || !tree?.layout) content = shown(zoomed ?? this.focusedPane());
     else content = this.split(tree.layout, (id) => shown(panes.find((pane) => pane.id === id)));
-    return Panel.new().flex_1().min_h_0().w_full().child(content);
+    return Stack.new().spacing("none").flex_1().min_h_0().w_full().child(content);
   }
 
   /** A node of the core's tree: a pane, or two nodes with a divider to drag between them. */
@@ -409,8 +410,7 @@ export default class Work extends View {
         this.drag = twice ? null : { split: node.split, share };
         if (twice) void send({ type: "set_split", split: node.split, ratio: 0.5 });
         cx.notify();
-      })
-      .child(Divider.new().vertical(right));
+      });
     return div()
       .id(`split-${node.split}`)
       .size_full()

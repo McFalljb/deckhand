@@ -5,7 +5,16 @@ use std::{collections::BTreeSet, fs, path::Path};
 use deckhand_protocol::environment::OURS;
 
 /// Each with the place that sets it, and how.
-const SET: [(&str, &str, &str); 21] = [
+const SET: [(&str, &str, &str); 30] = [
+    ("DECKHAND_AGY_MANAGED_ONLY", "crates/deckhand-core/src/library/give/antigravity.rs", "env.push((\"DECKHAND_AGY_MANAGED_ONLY\".into(), "),
+    ("DECKHAND_AGY_MANAGED_ONLY", "crates/deckhand-core/src/library/give/pi.rs", "env.push((\"DECKHAND_AGY_MANAGED_ONLY\".into(), "),
+    ("DECKHAND_INSTRUCTIONS_FILE", "crates/deckhand-core/src/library/give/antigravity.rs", "env.push((\"DECKHAND_INSTRUCTIONS_FILE\".into(), "),
+    ("DECKHAND_INSTRUCTIONS_FILE", "crates/deckhand-core/src/library/give/claude.rs", "env.push((\"DECKHAND_INSTRUCTIONS_FILE\".into(), "),
+    ("DECKHAND_INSTRUCTIONS_FILE", "crates/deckhand-core/src/library/give/codex.rs", "env.push((\"DECKHAND_INSTRUCTIONS_FILE\".into(), "),
+    ("DECKHAND_INSTRUCTIONS_FILE", "crates/deckhand-core/src/library/give/copilot.rs", "env.push((\"DECKHAND_INSTRUCTIONS_FILE\".into(), "),
+    ("DECKHAND_INSTRUCTIONS_FILE", "crates/deckhand-core/src/library/give/pi.rs", "env.push((\"DECKHAND_INSTRUCTIONS_FILE\".into(), "),
+    ("DECKHAND_PI_SKILL_DIRS", "crates/deckhand-core/src/library/give/pi.rs", "env.push((\"DECKHAND_PI_SKILL_DIRS\".into(), "),
+    ("DECKHAND_TOOLS_OFF", "crates/deckhand-core/src/library/give/pi.rs", "env.push((\"DECKHAND_TOOLS_OFF\".into(), "),
     ("DECKHAND_CLI", "crates/deckhand-core/src/agents/antigravity/mod.rs", "(\"DECKHAND_CLI\".into(), "),
     ("DECKHAND_CLI", "crates/deckhand-core/src/agents/copilot/mod.rs", "(\"DECKHAND_CLI\".into(), "),
     ("DECKHAND_CLI", "crates/deckhand-core/src/jobs/script.rs", "\"DECKHAND_CLI\""),

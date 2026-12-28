@@ -2101,9 +2101,8 @@ fn an_attached_shot_obeys_recovery_before_reading_personal_files() {
     let defaults = defaults_with(|_| false);
     let shell = ShellOptions { defaults_dir: defaults.path().into(), user_dir: Some(user.clone()), watch: Watch::Nothing };
     let args = ShotArgs { attach: true, size: Some((320, 200)), ..Default::default() };
-    draw_shot(&args, shell, Some(data.path().to_owned()), |cx, app| {
-        cx.read_entity(app, |v, cx| assert!(v.shell.read(cx).ui("ran").is_none()));
-    })
-    .unwrap();
+    let mut cx = HeadlessAppContext::with_asset_source(Arc::new(NoopTextSystem::new()), Arc::new(DeckhandAssets));
+    let (_, app) = open_shot(&mut cx, &args, shell, Some(data.path().to_owned())).unwrap();
+    cx.read_entity(&app, |v, cx| assert!(v.shell.read(cx).ui("ran").is_none()));
     assert!(!user.join("keys.error").exists());
 }

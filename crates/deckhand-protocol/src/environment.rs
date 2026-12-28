@@ -21,9 +21,13 @@ pub const CLAUDES: [&str; 11] = [
 ];
 /// What Deckhand sets for its own. **Exactly these:** the user can have a `DECKHAND_…` of their own. (`tests/it/environment.rs` finds
 /// whoever sets one that isn't here.)
-pub const OURS: [&str; 14] = [
+pub const OURS: [&str; 18] = [
     SOCKET,
     TOKEN,
+    "DECKHAND_AGY_MANAGED_ONLY",
+    "DECKHAND_INSTRUCTIONS_FILE",
+    "DECKHAND_PI_SKILL_DIRS",
+    "DECKHAND_TOOLS_OFF",
     "DECKHAND_CLI",
     "DECKHAND_COPILOT_SESSION",
     "DECKHAND_STATUSLINE_DEPTH",

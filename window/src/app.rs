@@ -2000,6 +2000,18 @@ pub(crate) fn ready<T: 'static>(task: Task<T>) -> T {
     }
 }
 
+/// Open in shot mode, including the recovery check before any personal panel can run.
+fn open_shot(cx: &mut HeadlessAppContext, args: &ShotArgs, shell: ShellOptions, data_dir: Option<PathBuf>) -> anyhow::Result<(AnyWindowHandle, Entity<DeckhandApp>)> {
+    cx.update(init);
+    let (width, height) = args.size.unwrap_or(if args.panel.is_some() { PANEL_SHOT_SIZE } else { SHOT_SIZE });
+    let bounds = Bounds { origin: Default::default(), size: size(px(width as f32), px(height as f32)) };
+    let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: false, show: false, ..Default::default() };
+    let opening = cx.update(|cx| open_desk(options, Launch::None, Setup { shell, data_dir, shot: true }, cx, |_, _, _| {}));
+    cx.run_until_parked();
+    let (window, app) = ready(opening)?;
+    Ok((window, app.upgrade().ok_or_else(|| anyhow::anyhow!("the window closed"))?))
+}
+
 /// The window off screen, once it settled. `fill`: what is in it.
 fn draw_shot(args: &ShotArgs, shell: ShellOptions, data_dir: Option<PathBuf>, fill: impl FnOnce(&mut HeadlessAppContext, &Entity<DeckhandApp>)) -> anyhow::Result<(image::RgbaImage, CoreSnapshot)> {
     #[cfg(all(test, target_os = "macos"))]
@@ -2009,14 +2021,7 @@ fn draw_shot(args: &ShotArgs, shell: ShellOptions, data_dir: Option<PathBuf>, fi
     #[cfg(not(target_os = "macos"))]
     let text = gpui_kit::platform::current_platform(true).text_system();
     let mut cx = HeadlessAppContext::with_platform(text, Arc::new(DeckhandAssets), gpui_kit::platform::current_headless_renderer);
-    cx.update(init);
-    let (width, height) = args.size.unwrap_or(if args.panel.is_some() { PANEL_SHOT_SIZE } else { SHOT_SIZE });
-    let bounds = Bounds { origin: Default::default(), size: size(px(width as f32), px(height as f32)) };
-    let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), focus: false, show: false, ..Default::default() };
-    let opening = cx.update(|cx| open_desk(options, Launch::None, Setup { shell, data_dir, shot: true }, cx, |_, _, _| {}));
-    cx.run_until_parked();
-    let (window, app) = ready(opening)?;
-    let app = app.upgrade().ok_or_else(|| anyhow::anyhow!("the window closed"))?;
+    let (window, app) = open_shot(&mut cx, args, shell, data_dir)?;
     fill(&mut cx, &app);
     cx.run_until_parked();
     cx.update(|cx| {

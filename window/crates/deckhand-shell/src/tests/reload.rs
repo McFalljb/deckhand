@@ -161,9 +161,20 @@ fn the_windows_own_files_reload_too_where_they_are_developed() {
 fn the_watcher_picks_up_an_edit() {
     let mut rig = Rig::watching(&own_panel(), &[], Watch::UserFiles);
     rig.cx.allow_parking();
-    write(rig.user.path(), &[("panels/work/main.js", &text("edited"))]);
+    expect_watched_edit(&mut rig, "edited");
+    // Replacing the UI directory can strand a native watch on the old directory.
+    let old = TempDir::new().unwrap();
+    fs::rename(rig.user.path(), old.path().join("moved")).unwrap();
+    rig.update(Shell::reload);
+    assert!(rig.user.path().is_dir(), "manual reload restores the watched directory");
+    rig.cx.advance_clock(Duration::from_millis(100)); // drain any pending event from the old watch
+    expect_watched_edit(&mut rig, "after-recovery");
+}
+
+fn expect_watched_edit(rig: &mut Rig, value: &str) {
+    write(rig.user.path(), &[("panels/work/main.js", &text(value))]);
     let until = Instant::now() + Duration::from_secs(60);
-    while !rig.tree("work").contains("edited") {
+    while !rig.tree("work").contains(value) {
         assert!(Instant::now() < until, "the edit was never noticed: {}", rig.tree("work"));
         std::thread::sleep(Duration::from_millis(20));
         rig.cx.advance_clock(Duration::from_millis(100));

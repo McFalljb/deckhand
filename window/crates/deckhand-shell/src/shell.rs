@@ -212,7 +212,6 @@ impl Shell {
             };
             let shipped: BTreeSet<String> = layout::panels(&this.defaults).into_keys().map(String::from).collect();
             this.load_panels(&shipped, window, cx);
-            this.watch(window, cx);
             this.reload(window, cx);
             this
         }))
@@ -453,14 +452,17 @@ impl Shell {
             Ok(watcher)
         });
         match started {
-            Ok(watcher) => self._watcher = Some(watcher),
-            Err(error) => return drop(self.problems.insert("watch".into(), format!("Changes to your files show after a restart: {error}"))),
+            Ok(watcher) => {
+                self._watcher = Some(watcher);
+                self.problems.remove("watch");
+            }
+            Err(error) => return drop(self.problems.insert("watch".into(), format!("Could not watch UI files. Try Help → Reload UI Files: {error}"))),
         }
         cx.spawn_in(window, async move |this, cx| {
             while receiver.recv().await.is_ok() {
                 cx.background_executor().timer(SETTLE).await;
                 receiver.try_recv().ok();
-                if this.update_in(cx, Self::reload).is_err() {
+                if this.update_in(cx, Self::read_changes).is_err() {
                     return;
                 }
             }
@@ -468,9 +470,15 @@ impl Shell {
         .detach();
     }
 
-    /// Takes over what changed in the files. A file that does not load leaves what it replaces on
-    /// screen, and says why in `<name>.error` beside it.
+    /// At startup and on explicit reload, renew the watch before scanning so the next save is
+    /// covered even if the previous watch went silent. Ordinary edits reuse the same watcher.
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.watch(window, cx);
+        self.read_changes(window, cx);
+    }
+
+    /// A file that does not load leaves what it replaces on screen and says why in `<name>.error`.
+    fn read_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut touched = BTreeSet::new();
         if self.options.watch == Watch::Everything {
             match files::read(&self.options.defaults_dir) {

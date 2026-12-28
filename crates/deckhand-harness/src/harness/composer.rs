@@ -162,7 +162,12 @@ pub(super) enum Draft {
 /// How one is typed for this agent, if one is.
 pub(super) fn types_for(model: &Model, agent: AgentId) -> Option<&'static Types> {
     let its = started(model, agent).filter(|its| its.terminal)?;
-    adapter::of(model, &its.harness).ok()?.facts().types
+    let adapter = adapter::of(model, &its.harness).ok()?;
+    let way = super::start::way(adapter.facts(), true, its.program.version)?;
+    if adapter.plain_terminal(way).is_some() {
+        return None;
+    }
+    adapter.facts().types
 }
 fn is_unread(model: &Model, agent: AgentId) -> bool {
     let its = &model[Harnesses];

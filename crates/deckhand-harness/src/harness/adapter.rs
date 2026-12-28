@@ -44,6 +44,34 @@ pub trait Harness: Sync {
     }
     /// All that is this harness's own of a start. The program, its folder and its token aren't: `start` adds them.
     fn plan(&self, ready: &Ready<'_>) -> Result<Own, Refusal>;
+    /// A release with only a plain terminal gets no token, integration or automated typing. Say why at start.
+    fn plain_terminal(&self, _way: &Way) -> Option<&'static str> {
+        None
+    }
+    /// Some programs must resume in the very folder in which they started.
+    fn check_resume(&self, _folder: &Place, _chat: &Conversation) -> Result<(), Refusal> {
+        Ok(())
+    }
+    /// Reserve any native channel in the launch unit, before output can arrive.
+    fn open(&self, _cx: &mut Cx<'_>, _agent: AgentId, _it: &super::Started) -> Result<(), Refusal> {
+        Ok(())
+    }
+    /// A native launch can depend on the home resolved by the file worker and whether it owes a single result.
+    fn open_for(&self, cx: &mut Cx<'_>, agent: AgentId, it: &super::Started, _resolved_home: Option<&Place>, _one_shot: bool) -> Result<(), Refusal> {
+        self.open(cx, agent, it)
+    }
+    /// Pin the program's account variable to the folder checked by the launch worker.
+    fn pins_home(&self, _way: &Way) -> bool {
+        false
+    }
+    /// Only inherited flags may be omitted, and only when the adapter can say why this is safe.
+    fn skip_saved_flags(&self, _way: &Way, _flags: &[String]) -> Option<&'static str> {
+        None
+    }
+    /// A native handshake can hold the first prompt even after the program starts.
+    fn ready(&self, _model: &Model, _agent: AgentId, _what: &Do) -> Can {
+        Can::Yes
+    }
     /// Which tools and models it has, for what profiles say of them. (Until its adapter says that, nobody can tell.)
     fn has(&self) -> Has<'static> {
         Has { words: &[], tools: None, models: Models::Any }

@@ -253,6 +253,17 @@ pub(crate) fn named_exceptions_table_early_commands_sign_in_and_dual_initialize(
     assert!(sent[0].get("jsonrpc").is_none());
     rig.push_stdout_json(c_bare, &json!({ "id": cid, "result": { "thread": "th_1" } }));
     assert!(channel(rig.desk.model(), c_bare).unwrap().is_open());
+    // Bare framing alone must not choose another adapter or change the permission result.
+    let init = rig.desk.tries(|cx| send_initialize(cx, c_bare, &ClientInfo::default())).unwrap();
+    rig.push_stdout_json(c_bare, &json!({"id":init,"result":{"protocolVersion":2}}));
+    let new = rig.desk.tries(|cx| send_session_new(cx, c_bare, "/app", None)).unwrap();
+    rig.push_stdout_json(c_bare, &json!({"id":new,"result":{"sessionId":"bare"}}));
+    rig.desk.tries(|cx| send_prompt(cx, c_bare, "do it", SendGuard::default())).unwrap();
+    rig.take_stdin(c_bare);
+    rig.push_stdout_json(c_bare,&json!({"id":7,"method":"session/request_permission","params":{"sessionId":"bare","toolCall":{"toolCallId":"run","kind":"execute","rawInput":{"command":"pwd"}},"options":[{"optionId":"yes","kind":"allow_once","name":"yes"}]}}));
+    let ask = channel(rig.desk.model(), c_bare).unwrap().server_requests[&RpcId::Int(7)].ask().unwrap();
+    rig.desk.tries(|cx| decline_permission(cx, ask)).unwrap();
+    assert_eq!(rig.take_stdin(c_bare), [json!({"id":7,"result":{"outcome":{"outcome":"cancelled"}}})]);
 }
 
 #[test]

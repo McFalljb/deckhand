@@ -103,7 +103,7 @@ fn saw(major: u32, wish: &Wish) -> Saw {
         Talk::New => vec![],
         Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) => vec![Conversation { conversation: conversation.clone(), folder: None, began: None, file: None }],
     };
-    Saw { prepared: None, looked: looked(wish), program: Sought::There(program), conversation: Some(Found { them, whole: Ok(()) }), works_in: WorksIn::named(&wish.folder) }
+    Saw { prepared: None, resolved_home: None, looked: looked(wish), program: Sought::There(program), conversation: Some(Found { them, whole: Ok(()) }), works_in: WorksIn::named(&wish.folder) }
 }
 fn looked(wish: &Wish) -> Looks {
     let conversation = if let Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) = &wish.talk { Some(conversation.clone()) } else { None };
@@ -118,6 +118,7 @@ fn looked(wish: &Wish) -> Looks {
         data: setup.data,
         installed: setup.installed,
         home: place(&format!("/home/ada/.{}", wish.harness)),
+        resolve_home: false,
         sure: None,
         source: None,
         preparation: None,
@@ -233,6 +234,7 @@ fn a_wish_is_refused_before_anything_of_it_has_begun() {
     it.chosen = Chosen { thinking: Some(line("high")), account: Some("work".parse().unwrap()), flags: vec!["--fast".into(), "--go-on=a secret".into()], ..Chosen::default() };
     it.tools = ["deckhand_ask", "bg_control", "bg_shell", "its_own"].map(line).into();
     let mut seen = Saw {
+        resolved_home: None,
         looked: looked(&it),
         prepared: None,
         program: Sought::Unsure(Refusal::new(ErrorCode::Busy, "Not everywhere.")),
@@ -433,7 +435,10 @@ fn what_couldnt_be_looked_at_isnt_gone() {
     };
     let it = wish(1, goes_on("one"));
     let nothing = sees(&mut desk, &it);
-    assert_eq!(nothing, Saw { prepared: None, looked: looked(&it), program: Sought::NotThere, conversation: Some(Found { them: vec![], whole: Ok(()) }), works_in: WorksIn::named(&it.folder) });
+    assert_eq!(
+        nothing,
+        Saw { prepared: None, resolved_home: None, looked: looked(&it), program: Sought::NotThere, conversation: Some(Found { them: vec![], whole: Ok(()) }), works_in: WorksIn::named(&it.folder) }
+    );
     // (neither a folder nor a file that nobody can run is a program, and what stands nowhere in particular isn't looked at)
     disk.folder("/home/ada/bin/scripted");
     disk.put("/w/bin/scripted", "");

@@ -450,6 +450,18 @@ impl ChatLog {
         self.push(at, said);
     }
 
+    pub(super) fn complete_agent(&mut self, at: Wall, text: &str) {
+        if let Some((_, last)) = self.items.iter_mut().next_back()
+            && let ChatSaid::Agent(it) = &mut last.said
+            && it.unfinished == Some(true)
+        {
+            it.text = truncate_utf8(text, CHAT_TEXT_BYTES_MAX);
+        } else {
+            self.push_sanitized_chunk(at, false, text);
+        }
+        self.finish_streaming();
+    }
+
     /// Marks any trailing unfinished agent/thinking item as finished.
     pub fn finish_streaming(&mut self) {
         if let Some((_, last)) = self.items.iter_mut().next_back() {

@@ -1,0 +1,8 @@
+{"id":1,"result":{"codexHome":"/test-home","userAgent":"codex-cli/0.167.2"}}
+{"id":2,"result":{"account":{"type":"apiKey"},"requiresOpenaiAuth":true}}
+{"id":3,"result":{"thread":{"id":"01a1d0d6-5353-7ff3-9308-ff91070ad530"},"model":"example","approvalPolicy":"on-request"}}
+{"id":4,"result":{"turn":{"id":"one","status":"inProgress"}}}
+{"method":"turn/started","params":{"threadId":"01a1d0d6-5353-7ff3-9308-ff91070ad530","turn":{"id":"one","status":"inProgress"}}}
+{"method":"item/agentMessage/delta","params":{"threadId":"01a1d0d6-5353-7ff3-9308-ff91070ad530","turnId":"one","itemId":"reply","delta":"Done."}}
+{"method":"item/completed","params":{"threadId":"01a1d0d6-5353-7ff3-9308-ff91070ad530","turnId":"one","item":{"id":"reply","type":"agentMessage","text":"Done."}}}
+{"method":"turn/completed","params":{"threadId":"01a1d0d6-5353-7ff3-9308-ff91070ad530","turn":{"id":"one","status":"completed"}}}

@@ -193,7 +193,9 @@ pub struct Program {
 pub struct Saw {
     /// What for: it counts for nothing else.
     pub looked: Looks,
-    pub(super) prepared: Option<super::Prepared>,
+    pub prepared: Option<super::Prepared>,
+    /// Resolved on this lookup, never read from disk by the writer.
+    pub resolved_home: Option<Place>,
     pub program: Sought,
     /// If it is to go on with one, or with a copy.
     pub conversation: Option<Found>,
@@ -225,6 +227,7 @@ pub struct Looks {
     pub(super) installed: Option<Line>,
     /// The folder of the account.
     pub(super) home: Place,
+    pub(super) resolve_home: bool,
     /// What has to be so of the account right then.
     pub(super) sure: Option<Sure>,
     pub(super) preparation: Option<super::Preparation>,
@@ -259,6 +262,7 @@ impl Looks {
             data: setup.data.clone(),
             installed: setup.installed.clone(),
             home,
+            resolve_home: account.is_some() && ways(adapter.facts(), wish.size.is_some()).any(|way| adapter.pins_home(way)),
             sure,
             preparation: adapter.preparation(model, &flags::words(&settled.flags)),
             conversation,
@@ -289,7 +293,7 @@ impl Work for Looks {
         self.sure.as_ref().map_or(Ok(()), |sure| sure.check(outside, &self.home))?;
         let program = find::now(outside.files(), &self.places, self.harness.facts(), &self.shell);
         if let Sought::There(found) = &program
-            && self.harness.facts().ways.iter().any(|way| found.version.is_none_or(|version| version >= way.from))
+            && self.harness.facts().ways.iter().any(|way| self.harness.plain_terminal(way).is_none() && found.version.is_none_or(|version| version >= way.from))
         {
             self.harness.check_installation(outside.files(), &self.data, self.installed.as_ref().map(Line::as_str))?;
         }
@@ -310,7 +314,8 @@ impl Work for Looks {
         });
         let works_in = WorksIn::look(outside.files(), &self.folder);
         let prepared = self.preparation.as_ref().map(|it| self.harness.prepare(outside, &self.home, &self.folder, it));
-        Ok(Saw { looked: self, program, conversation, works_in, prepared })
+        let resolved_home = self.resolve_home.then(|| outside.files().at(&self.home, Last::Followed).map(|it| it.real)).transpose()?;
+        Ok(Saw { looked: self, resolved_home, program, conversation, works_in, prepared })
     }
 }
 
@@ -358,7 +363,7 @@ fn is_enough_to_say(by_hand: bool, doubt: Doubt) -> bool {
 pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> {
     let agent = wish.agent;
     let fresh = fresh(cx);
-    let Planned { plan, way, program, own, applied, asked: Asked { settled, others, warnings, .. } } = plan(&cx.see(), wish, saw, &fresh)?;
+    let Planned { plan, way, program, own, applied, asked: Asked { adapter, settled, others, warnings } } = plan(&cx.see(), wish, saw, &fresh)?;
     if others.own.is_some() {
         return Err(still_ending());
     }
@@ -380,7 +385,7 @@ pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> 
         let parent = if let StartedBy::Agent { agent, .. } = wish.by { Some(agent) } else { None };
         activity::comes(cx, agent, activity::New { role, harness: wish.harness.clone(), parent, reporter: way.reporter, answers: wish.tab().is_none(), known });
     }
-    let child = launch::start(cx, wish.owner.clone(), plan)?;
+    let child = if plan.speaks.is_none() { launch::plain_terminal(cx, wish.owner.clone(), plan, agent)? } else { launch::start(cx, wish.owner.clone(), plan)? };
     activity::began(cx, agent, child);
     let is_given = way.can.first_prompt == Can::Yes;
     if is_given && wish.prompt.is_some() {
@@ -409,6 +414,7 @@ pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> 
     if its.terminal {
         composer::is_new(cx, agent, child, &its.harness);
     }
+    adapter.open_for(cx, agent, &its, saw.resolved_home.as_ref(), wish.tab().is_none())?;
     let runs = started::started(cx.model, agent).cloned();
     let version = its.program.version;
     cx.model[Harnesses].started.insert(agent, Row { runs, begins: Some(its) });
@@ -570,9 +576,18 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
         now.chosen.flags.clone_from(&it.flags);
         asked.warnings.extend(it.warnings.iter().cloned());
     }
+    if settled.own.others.is_empty()
+        && !now.chosen.flags.is_empty()
+        && let Some(why) = adapter.skip_saved_flags(way, &now.chosen.flags)
+    {
+        now.chosen.flags.clear();
+        asked.warnings.push(Line::cleaned(why));
+    }
     if !matches!(wish.talk, Talk::New) {
         let found = on_disk.expect("a worker has looked for it");
-        if found.them.is_empty() {
+        if let Some(chat) = found.them.first() {
+            adapter.check_resume(&wish.folder, chat)?;
+        } else {
             found.whole.clone()?;
             if !saw.looked.or_new {
                 return Err(Refusal::new(ErrorCode::Gone, "This conversation isn't there any more."));
@@ -611,6 +626,13 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
     if !keeps(own.confinement, confine) || own.shell && !shell {
         return Err(Refusal::new(ErrorCode::CantNarrow, format!("{} can't be kept to less than it has, and this one was to have less.", facts.name)));
     }
+    let plain = adapter.plain_terminal(way);
+    if let Some(why) = plain {
+        asked.warnings.push(Line::cleaned(why));
+        if !wish.tools.is_empty() {
+            return Err(Refusal::new(ErrorCode::MissingTools, why));
+        }
+    }
     let lacks = lacks(wish, own.shell);
     if !lacks.is_empty() {
         return Err(Refusal::new(ErrorCode::MissingTools, format!("{} doesn't have {}.", facts.name, lacks.join(", "))));
@@ -623,9 +645,15 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
     }
     // (these count more than the user's own, and than what an adapter says)
     own.sets.extend(asked.settled.account.iter().flat_map(|it| &it.sets).map(|(name, is)| ((*name).into(), is.clone())));
+    if adapter.pins_home(way)
+        && let Some(var) = facts.accounts.and_then(|it| it.var)
+        && let Some(home) = saw.resolved_home.as_ref().filter(|home| **home != saw.looked.home)
+    {
+        own.sets.insert(var.into(), Some(home.clone().into()));
+    }
     let env = Env { is_for, sets: std::mem::take(&mut own.sets) };
     let spec = Spec { program: program.at.clone(), args: std::mem::take(&mut own.args), folder: wish.folder.clone(), env };
-    let plan = LaunchPlan { spec, role: wish.size.map_or(Role::Stdio, Role::Terminal), placement: wish.placement, speaks: Some(speaks) };
+    let plan = LaunchPlan { spec, role: wish.size.map_or(Role::Stdio, Role::Terminal), placement: wish.placement, speaks: plain.is_none().then_some(speaks) };
     own.conversation = wish.goes_on().map(|(conversation, _)| conversation.clone()).or(own.conversation);
     Ok(Planned { plan, way, program: program.clone(), own, applied, asked })
 }

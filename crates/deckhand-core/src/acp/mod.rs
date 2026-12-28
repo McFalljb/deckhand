@@ -28,9 +28,25 @@ pub use channel::{
     channel, channel_of_agent, close, decline_permission, in_confirmations, open, send_authenticate, send_custom_request, send_initialize, send_prompt, send_session_fork, send_session_new,
     send_session_resume, send_set_config_option, send_set_mode, set_policy,
 };
+pub(crate) use channel::{NativeOp, NativeRun, cancel_native, open_native, send_native_prompt};
 pub use chat::{ChatLog, StreamRedactor, StreamSuppress, chat};
 pub use evidence::{ActionFingerprint, ToolEvidence};
+pub(crate) use framing::IncomingMessage;
 pub use framing::RawBytes;
+
+/// A native dialect translates *before* the next line, in the unit that stores this line's offset.
+pub(crate) struct Dialect {
+    pub translate: fn(&Model, &mut Channel, IncomingMessage, deckhand_protocol::text::Wall) -> Result<Native, ChannelError>,
+    pub interrupt: fn(&mut Channel, deckhand_protocol::text::Wall) -> bool,
+}
+pub(crate) enum Native {
+    Message(IncomingMessage),
+    Bound(deckhand_protocol::activity::Seen),
+    Final(String),
+    Finished(TurnEnd),
+    Accepted(NativeOp),
+    Handled,
+}
 pub use permissions::{
     ApprovalBinding, AskingKind, BindingMismatch, CheckPurpose, DecisionRecord, DecisionSource, DecisionVerdict, ElicitationAnswer, ElicitationField, ElicitationFieldType, PendingServerRequest,
     PermissionMode, PermissionOption, PermissionPolicy, QueuedReply, ResolutionPolicyKey, ServerRequestPhase, VerificationKey,
@@ -67,6 +83,8 @@ state! {
         paused_input: Live<ChildKey, ()>,
         /// Live transport cursor: highest stdin byte offset offered to the holder over the current link (NOT durable acceptance).
         stdin_told: Live<ChildKey, u64>,
+        /// Interrupts that settled before their caller could register its waiter. Drained on the next turn.
+        settled_interrupts: Live<(ChildKey, u64), Result<(), Refusal>>,
         /// Monotonic cancel-grace deadlines for active `session/cancel` notifications.
         cancel_deadlines: Live<ChildKey, Moment>,
         /// Retry deadline when `Pool::Files` is temporarily full during permission symlink verification.
@@ -99,8 +117,8 @@ impl Domain for Acp {
         channel::start(cx);
     }
 
-    fn next(model: &Model, _: Now) -> Option<Moment> {
-        channel::next(model)
+    fn next(model: &Model, now: Now) -> Option<Moment> {
+        if model[Acp].settled_interrupts.is_empty() { channel::next(model) } else { Some(now.mono) }
     }
 
     fn due(cx: &mut Cx<'_>) {

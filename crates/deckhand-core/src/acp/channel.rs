@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Acp, News,
+    Acp, Dialect, Native, News,
     chat::{ChatLog, STREAM_RAW_CONTEXT_MAX, STREAM_RAW_PENDING_MAX, StreamRedactor, StreamSuppress, truncate_utf8},
     evidence::{ActionFingerprint, ToolEvidence, clean_one_line},
     framing::{self, IncomingMessage, RawBytes, StdoutEvent},
@@ -97,6 +97,13 @@ pub struct ActiveTurn {
     pub seq: u64,
     pub request_id: u64,
     pub started_at: Wall,
+    /// A native server acknowledges the prompt with an id before it reports completion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_id: Option<String>,
+    #[serde(default)]
+    pub remote_started: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupt_request: Option<u64>,
     #[serde(default)]
     pub cancelling: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -211,6 +218,23 @@ impl QueuedFrame {
     }
 }
 
+/// Set only by open_native. Framing and handshake state do not identify a dialect.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct NativeRun {
+    pub home: Place,
+    pub one_shot: bool,
+}
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum NativeOp {
+    Prompt,
+    Interrupt,
+}
+impl NativeOp {
+    pub fn key(self, child: ChildKey, turn: u64) -> String {
+        format!("native:{}:{turn}:{self:?}", child.get())
+    }
+}
+
 /// Stored native-channel record (`Kept<ChildKey, Channel>`): one per holder child.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Channel {
@@ -220,6 +244,8 @@ pub struct Channel {
     #[serde(default)]
     pub open_seq: u64,
     pub wire: WireMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) native: Option<NativeRun>,
     pub state: ChannelState,
     #[serde(default)]
     pub handshake: HandshakeState,
@@ -325,6 +351,7 @@ impl Channel {
             agent,
             open_seq,
             wire,
+            native: None,
             state: ChannelState::Open,
             handshake: HandshakeState::Idle,
             session_id: None,
@@ -376,6 +403,28 @@ impl Channel {
 
     pub fn outbox_bytes(&self) -> usize {
         self.outbox.iter().map(|f| f.bytes.len()).sum()
+    }
+
+    fn native(&self) -> bool {
+        self.native.is_some()
+    }
+    pub(crate) fn notify(&mut self, method: &str, params: &Value) -> Result<(), ChannelError> {
+        self.enqueue_bytes(wire::encode_notification(self.wire, method, params), None).map(drop)
+    }
+    pub(crate) fn request(&mut self, method: &str, params: &Value, now: Wall) -> Result<u64, ChannelError> {
+        if self.client_requests.len() >= ACP_PENDING_REQUESTS_MAX {
+            return Err(ChannelError::ProtocolViolation { detail: "too many pending requests".into() });
+        }
+        let id = self.alloc_client_id();
+        self.enqueue_bytes(wire::encode_request(self.wire, id, method, params), None)?;
+        self.client_requests.insert(id, OutgoingRequest { kind: ClientRequestKind::Custom { method: method.into() }, sent_at: now });
+        Ok(id)
+    }
+    fn interrupt(&mut self, model: &Model, now: Wall) -> bool {
+        if self.native() {
+            return (model.given::<Dialect>().interrupt)(self, now);
+        }
+        self.notify("session/cancel", &json!({"sessionId":self.session_id})).is_ok()
     }
 
     fn alloc_client_id(&mut self) -> u64 {
@@ -662,6 +711,17 @@ pub fn open(cx: &mut Cx<'_>, child: ChildKey, agent: AgentId, wire: WireMode, po
     Ok(())
 }
 
+/// Store the hello with the launch. The first holder record will drain it, including after a crash.
+pub(crate) fn open_native(cx: &mut Cx<'_>, child: ChildKey, agent: AgentId, policy: PermissionPolicy, native: NativeRun, params: Value) -> Result<(), Refusal> {
+    open(cx, child, agent, WireMode::BareJsonl, policy)?;
+    let now = cx.now().wall;
+    let ch = cx.model[Acp].channels.change(&child).expect("just opened");
+    ch.native = Some(native);
+    let request_id = ch.request("initialize", &params, now).map_err(|_| Refusal::new(ErrorCode::QueueFull, "No room for the app-server hello."))?;
+    ch.handshake = HandshakeState::Initializing { request_id };
+    Ok(())
+}
+
 /// Updates the permission policy for an open channel, invalidating ephemeral dispatch clearance
 /// and pulling back any unoffered positive approval frames for fresh re-verification under the new policy.
 pub fn set_policy(cx: &mut Cx<'_>, child: ChildKey, policy: PermissionPolicy) -> Result<(), Refusal> {
@@ -756,8 +816,14 @@ fn check_send_guard(ch: &Channel, guard: &SendGuard) -> Result<(), Refusal> {
 
 /// Sends `session/prompt`, checking `SendGuard` at BOTH queue time and dispatch time (never silently substitutes).
 pub fn send_prompt(cx: &mut Cx<'_>, child: ChildKey, prompt: &str, guard: SendGuard) -> Result<u64, Refusal> {
+    let sid = channel(cx.model, child).and_then(|ch| ch.session_id.as_ref());
+    let params = json!({"sessionId":sid,"prompt":[{"type":"text","text":prompt}]});
+    send_native_prompt(cx, child, prompt, guard, "session/prompt", params)
+}
+
+pub(crate) fn send_native_prompt(cx: &mut Cx<'_>, child: ChildKey, prompt: &str, guard: SendGuard, method: &str, params: Value) -> Result<u64, Refusal> {
     let mut ch = open_channel(cx.model, child)?;
-    let sid = ch.session_id.clone().ok_or_else(|| Refusal::new(ErrorCode::NotNow, "No ACP session is bound yet."))?;
+    ch.session_id.as_ref().ok_or_else(|| Refusal::new(ErrorCode::NotNow, "No ACP session is bound yet."))?;
     if ch.turn.is_some() {
         return Err(Refusal::new(ErrorCode::Busy, "A turn is already running on this ACP channel."));
     }
@@ -773,11 +839,7 @@ pub fn send_prompt(cx: &mut Cx<'_>, child: ChildKey, prompt: &str, guard: SendGu
     let wire = ch.wire;
     let agent = ch.agent;
 
-    let params = json!({
-        "sessionId": sid,
-        "prompt": [{ "type": "text", "text": prompt }],
-    });
-    let frame = wire::encode_request(wire, req_id, "session/prompt", &params);
+    let frame = wire::encode_request(wire, req_id, method, &params);
     let has_guard = guard.expected_session.is_some() || guard.expected_mode.is_some() || guard.expected_model.is_some();
     let frame_guard = has_guard.then_some(FrameGuard::Prompt { request_id: req_id, turn: turn_seq, guard });
     if ch.enqueue_bytes(frame, frame_guard).is_err() {
@@ -789,6 +851,9 @@ pub fn send_prompt(cx: &mut Cx<'_>, child: ChildKey, prompt: &str, guard: SendGu
         seq: turn_seq,
         request_id: req_id,
         started_at: now,
+        remote_id: None,
+        remote_started: false,
+        interrupt_request: None,
         cancelling: false,
         cancel_at_wall: None,
         cancel_frame_pending: false,
@@ -805,6 +870,21 @@ pub fn send_prompt(cx: &mut Cx<'_>, child: ChildKey, prompt: &str, guard: SendGu
     Ok(req_id)
 }
 
+/// A native interrupt can withdraw an unsent prompt or close a broken channel synchronously.
+/// Commit that change first: `end_of` only sees waiters registered by earlier units.
+pub(crate) fn cancel_native(cx: &mut Cx<'_>, child: ChildKey, turn: u64) -> Result<(), Refusal> {
+    if cx.model[Acp].settled_interrupts.len() >= ACP_PENDING_REQUESTS_MAX {
+        return Err(Refusal::new(ErrorCode::QueueFull, "Too many interrupts are waiting to be reported."));
+    }
+    cancel_turn(cx, child)?;
+    let ch = channel(cx.model, child).expect("cancel keeps the channel record");
+    if ch.turn.is_none() {
+        let result = if ch.is_open() { Ok(()) } else { Err(Refusal::new(ErrorCode::Interrupted, "The app-server stopped.")) };
+        cx.model[Acp].settled_interrupts.insert((child, turn), result);
+    }
+    Ok(())
+}
+
 /// Sends `session/cancel`, transitions all open server requests to durable cancellation (`ReplyDue`),
 /// and ALWAYS arms the 10 s cancel grace timeout (even if the outbox is full).
 pub fn cancel_turn(cx: &mut Cx<'_>, child: ChildKey) -> Result<(), Refusal> {
@@ -818,8 +898,6 @@ pub fn cancel_turn(cx: &mut Cx<'_>, child: ChildKey) -> Result<(), Refusal> {
     let now = cx.now();
     turn.cancelling = true;
     turn.cancel_at_wall = Some(now.wall);
-    let sid = ch.session_id.clone().unwrap_or_default();
-    let wire = ch.wire;
     let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
     let mut fx = SideEffects::default();
 
@@ -830,8 +908,7 @@ pub fn cancel_turn(cx: &mut Cx<'_>, child: ChildKey) -> Result<(), Refusal> {
         return Ok(());
     }
 
-    let frame = wire::encode_notification(wire, "session/cancel", &json!({ "sessionId": sid }));
-    if ch.enqueue_bytes(frame, None).is_err()
+    if !ch.interrupt(cx.model, now.wall)
         && let Some(turn) = ch.turn.as_mut()
     {
         turn.cancel_frame_pending = true;
@@ -1185,6 +1262,11 @@ pub(super) fn next(model: &Model) -> Option<Moment> {
 }
 
 pub(super) fn due(cx: &mut Cx<'_>) {
+    let settled: Vec<_> = cx.model[Acp].settled_interrupts.iter().map(|(key, _)| *key).collect();
+    for (child, turn) in settled {
+        let result = cx.model[Acp].settled_interrupts.remove(&(child, turn)).expect("just listed");
+        cx.end_of(&NativeOp::Interrupt.key(child, turn), &result);
+    }
     let now = cx.now();
     let timed_out: Vec<ChildKey> = cx.model[Acp].cancel_deadlines.iter().filter(|(_, at)| **at <= now.mono).map(|(child, _)| *child).collect();
     for child in timed_out {
@@ -1399,7 +1481,8 @@ pub(super) fn on_stdio_record(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRe
         // Pull back ALL unaccepted positive frames so approvals, questions, and prompts MUST revalidate
         // (and positive approvals MUST re-run disk verification) before offering byte 0 again!
         pull_back_unaccepted_positive_frames(&mut ch, now);
-        revalidate_unaccepted_prompts(&mut ch, now, &mut fx);
+        let accepted = ch.stdin_accepted;
+        revalidate_unaccepted_prompts(&mut ch, accepted, now, &mut fx);
     } else if let Some(&told) = cx.model[Acp].stdin_told.get(&child)
         && told < ch.stdin_accepted
     {
@@ -1413,13 +1496,19 @@ pub(super) fn on_stdio_record(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRe
         let received_all = confirm.saturating_add(tail_len) >= out_end;
         cx.model[Acp].channels.insert(child, ch);
         flush_side_effects(cx, fx);
-        let _ = terminal::stdio_confirm(cx, child, confirm);
+        terminal::confirm_stdio(cx, child, confirm);
         if received_all {
             finish_at_eof(cx, child);
         }
         return;
     }
 
+    if ch.stdin_closed && record.input.state == InputState::Closed {
+        terminal::confirm_stdio(cx, child, ch.confirmed_stdout_offset());
+        cx.model[Acp].channels.insert(child, ch);
+        flush_side_effects(cx, fx);
+        return;
+    }
     if record.input.state == InputState::Broken {
         flush_side_effects(cx, fx);
         end_channel_with(cx, ch, Some(ChannelError::ProcessEnded { detail: "child stdin closed".into() }));
@@ -1429,15 +1518,17 @@ pub(super) fn on_stdio_record(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRe
     // 4. Drain any `ReplyDue` requests now that holder confirmed accepted bytes (freeing outbox room) or resumed!
     drain_due_replies(cx, &mut ch, now, home.as_deref(), &mut fx);
 
+    // After reattachment there may be no more output. Restore the terminal's drain cursor too, or it never reports exit.
     let confirm = ch.confirmed_stdout_offset();
     let agent = ch.agent;
     let in_turn = ch.turn.is_some();
     cx.model[Acp].channels.insert(child, ch);
     flush_side_effects(cx, fx);
-    if cx.model[Acp].channels.get(&child).is_some_and(Channel::is_open) && matches!(activity::does(cx.model, agent), Some((ActivityState::Unknown(_), _))) {
+    if cx.model[Acp].channels.get(&child).is_some_and(|ch| ch.is_open() && (!ch.native() || ch.session_id.is_some())) && matches!(activity::does(cx.model, agent), Some((ActivityState::Unknown(_), _)))
+    {
         let _ = activity::saw(cx, agent, child, Seen { began: None, conversation: None, facts: vec![Fact::Now(NowFact { turn: in_turn, running: vec![], dialogs: vec![] })] });
     }
-    let _ = terminal::stdio_confirm(cx, child, confirm);
+    terminal::confirm_stdio(cx, child, confirm);
     flush_outbox(cx, child);
 }
 
@@ -2350,7 +2441,7 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
                 match permissions::recheck_binding(&binding, ch.child, ch.session_id.as_deref(), active_turn, &ev, &ch.policy, ch.session_cwd.as_deref(), home) {
                     Ok((checked_opt, resolved_paths)) if checked_opt == option_id => {
                         let reply = QueuedReply::ApprovePermission { binding, option_id, source, detail };
-                        let frame = permissions::encode_queued_reply(ch.wire, &req_id, &reply);
+                        let frame = permissions::encode_queued_reply(ch, &req_id, &reply);
                         if frame.len() > ACP_OUTBOX_BYTES_MAX {
                             clear_verified_dispatch_for(cx, ch.child, &req_id);
                             let fatal = handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "approval reply exceeds outbox limit", fx);
@@ -2412,7 +2503,7 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
                             detail: format!("invalidated before dispatch: {reason}"),
                             decision_recorded: false,
                         };
-                        let frame = permissions::encode_queued_reply(ch.wire, &req_id, &neg);
+                        let frame = permissions::encode_queued_reply(ch, &req_id, &neg);
                         if frame.len() > ACP_OUTBOX_BYTES_MAX {
                             if handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "refusal reply exceeds outbox limit", fx) {
                                 mutated = true;
@@ -2433,7 +2524,7 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
                             detail: "approval invalidated before dispatch".into(),
                             decision_recorded: false,
                         };
-                        let frame = permissions::encode_queued_reply(ch.wire, &req_id, &neg);
+                        let frame = permissions::encode_queued_reply(ch, &req_id, &neg);
                         if frame.len() > ACP_OUTBOX_BYTES_MAX {
                             if handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "cancellation reply exceeds outbox limit", fx) {
                                 mutated = true;
@@ -2461,7 +2552,7 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
                     && ev.fingerprint() == fingerprint;
                 if valid {
                     let reply = QueuedReply::AnswerQuestion { option_id, label, action_rev, fingerprint };
-                    let frame = permissions::encode_queued_reply(ch.wire, &req_id, &reply);
+                    let frame = permissions::encode_queued_reply(ch, &req_id, &reply);
                     if frame.len() > ACP_OUTBOX_BYTES_MAX {
                         let fatal = handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "question reply exceeds outbox limit", fx);
                         mutated = true;
@@ -2480,7 +2571,7 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
                         detail: "question answer invalidated before dispatch".into(),
                         decision_recorded: false,
                     };
-                    let frame = permissions::encode_queued_reply(ch.wire, &req_id, &neg);
+                    let frame = permissions::encode_queued_reply(ch, &req_id, &neg);
                     if frame.len() > ACP_OUTBOX_BYTES_MAX {
                         if handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "question cancellation exceeds outbox limit", fx) {
                             mutated = true;
@@ -2496,7 +2587,7 @@ fn drain_due_replies(cx: &mut Cx<'_>, ch: &mut Channel, now: Wall, home: Option<
             }
 
             reply @ (QueuedReply::RefuseOrCancelPermission { .. } | QueuedReply::AnswerElicitation { .. }) => {
-                let frame = permissions::encode_queued_reply(ch.wire, &req_id, &reply);
+                let frame = permissions::encode_queued_reply(ch, &req_id, &reply);
                 if frame.len() > ACP_OUTBOX_BYTES_MAX {
                     let fatal = handle_oversized_reply(ch, &req_id, req.is_elicitation, now, "response exceeds outbox limit", fx);
                     mutated = true;
@@ -2522,7 +2613,7 @@ fn handle_oversized_reply(ch: &mut Channel, req_id: &RpcId, is_elicitation: bool
     } else {
         QueuedReply::RefuseOrCancelPermission { option_id: None, verdict: DecisionVerdict::Cancelled, source: DecisionSource::Policy, detail: detail.to_owned(), decision_recorded: false }
     };
-    let cancel_frame = permissions::encode_queued_reply(ch.wire, req_id, &cancel_reply);
+    let cancel_frame = permissions::encode_queued_reply(ch, req_id, &cancel_reply);
     if cancel_frame.len() > ACP_OUTBOX_BYTES_MAX {
         if let Some(removed) = ch.server_requests.remove(req_id) {
             ch.record_decision(cancel_reply.to_decision_record(req_id.clone(), removed.session_id, removed.turn, removed.tool_call_id, now));
@@ -2715,14 +2806,15 @@ fn check_confirmed_prefix_invalidation(ch: &Channel, home: Option<&str>) -> Resu
 }
 
 /// Drops any unaccepted `FrameGuard::Prompt` whose `SendGuard` or turn is no longer valid and ends its turn cleanly.
-fn revalidate_unaccepted_prompts(ch: &mut Channel, now: Wall, fx: &mut SideEffects) -> bool {
+fn revalidate_unaccepted_prompts(ch: &mut Channel, told: u64, now: Wall, fx: &mut SideEffects) -> bool {
     let old = std::mem::take(&mut ch.outbox);
     let mut kept = VecDeque::with_capacity(old.len());
     let mut invalidated_prompts: Vec<(u64, u64)> = vec![];
     let mut first_removed_offset: Option<u64> = None;
 
     for frame in old {
-        if !frame.prefix_confirmed
+        if frame.offset >= told
+            && !frame.prefix_confirmed
             && let Some(FrameGuard::Prompt { request_id, turn, guard }) = &frame.guard
         {
             let turn_ok = ch.turn.as_ref().is_some_and(|t| t.seq == *turn && !t.cancelling);
@@ -2747,6 +2839,9 @@ fn revalidate_unaccepted_prompts(ch: &mut Channel, now: Wall, fx: &mut SideEffec
             let active = ch.turn.take();
             if let Some(t) = &active {
                 ch.last_turn_user_refused = t.user_refused;
+            }
+            if ch.native() {
+                fx.invalidated = Some((ch.child, turn_seq, how));
             }
             fx.clear_cancel_deadline = Some(ch.child);
             let msg = "SendGuard changed before prompt was dispatched";
@@ -2822,6 +2917,7 @@ struct SideEffects {
     seen: Vec<(AgentId, ChildKey, Seen)>,
     news: Vec<News>,
     clear_cancel_deadline: Option<ChildKey>,
+    invalidated: Option<(ChildKey, u64, TurnEnd)>,
     path_checks: Vec<PendingPathCheck>,
     fatal_error: Option<(ChildKey, ChannelError)>,
 }
@@ -2841,6 +2937,12 @@ impl SideEffects {
 }
 
 fn flush_side_effects(cx: &mut Cx<'_>, effects: SideEffects) {
+    if let Some((child, turn, how)) = effects.invalidated {
+        cx.end_of::<()>(&NativeOp::Prompt.key(child, turn), &Err(Refusal::new(ErrorCode::Interrupted, "The prompt was withdrawn before it was sent.")));
+        if how == TurnEnd::Interrupted {
+            cx.end_of(&NativeOp::Interrupt.key(child, turn), &Ok(()));
+        }
+    }
     if let Some(child) = effects.clear_cancel_deadline {
         cx.model[Acp].cancel_deadlines.remove(&child);
     }
@@ -2871,6 +2973,43 @@ fn flush_side_effects(cx: &mut Cx<'_>, effects: SideEffects) {
 }
 
 fn apply_incoming(cx: &mut Cx<'_>, ch: &mut Channel, msg: IncomingMessage, fx: &mut SideEffects) -> Result<(), ChannelError> {
+    let msg = if ch.native() {
+        let now = cx.now().wall;
+        match (cx.model.given::<Dialect>().translate)(cx.model, ch, msg, now)? {
+            Native::Message(msg) => msg,
+            Native::Bound(seen) => {
+                fx.seen.push((ch.agent, ch.child, seen));
+                fx.news.push(News::SessionBound { agent: ch.agent, child: ch.child, session_id: ch.session_id.clone().expect("bound") });
+                return Ok(());
+            }
+            Native::Accepted(op) => {
+                let turn = ch.turn.as_ref().expect("matched native request");
+                cx.end_of(&op.key(ch.child, turn.seq), &Ok(()));
+                return Ok(());
+            }
+            Native::Final(text) => {
+                // A complete native item supersedes its deltas, including a redaction tail lost with the previous core.
+                cx.model[Acp].stream_buffers.remove(&ch.child);
+                ch.stream_suppress = None;
+                let clean = secrets::hidden(&text);
+                ch.chat.complete_agent(now, &clean);
+                ch.turn.as_mut().expect("matched active turn").last_agent_text = truncate_utf8(&clean, TURN_RESULT_BYTES_MAX);
+                return Ok(());
+            }
+            Native::Finished(how) => {
+                let turn = ch.turn.as_ref().expect("matched active turn");
+                if turn.cancelling && (turn.interrupt_request.is_some() || turn.cancel_frame_pending) {
+                    let outcome = if how == TurnEnd::Interrupted { Ok(()) } else { Err(Refusal::new(ErrorCode::Interrupted, "The turn failed before the interrupt was confirmed.")) };
+                    cx.end_of(&NativeOp::Interrupt.key(ch.child, turn.seq), &outcome);
+                }
+                ch.client_requests.remove(&turn.request_id);
+                return finish_turn(cx, ch, turn.seq, how, None, now, fx);
+            }
+            Native::Handled => return Ok(()),
+        }
+    } else {
+        msg
+    };
     match msg {
         IncomingMessage::SignInLine(url) => {
             ch.sign_in_url = Some(url.clone());
@@ -3208,7 +3347,7 @@ fn finish_turn(cx: &mut Cx<'_>, ch: &mut Channel, turn_seq: u64, how: TurnEnd, e
     fx.clear_cancel_deadline = Some(ch.child);
     let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
     cancel_all_open_server_requests(cx, ch, now, DecisionSource::TurnEnded, "turn ended", home.as_deref(), fx)?;
-    let result_text = active.as_ref().map(|t| t.last_agent_text.trim()).filter(|s| !s.is_empty()).map(permissions::text);
+    let result_text = active.as_ref().filter(|_| how == TurnEnd::Finished).map(|t| t.last_agent_text.trim()).filter(|s| !s.is_empty()).map(permissions::text);
     let message = error_msg.as_deref().map(|m| Line::cleaned(&secrets::hidden(m)));
     if let Some(err) = &error_msg {
         ch.chat.push_note(now, err);
@@ -3252,6 +3391,17 @@ fn end_channel_with(cx: &mut Cx<'_>, mut ch: Channel, error: Option<ChannelError
     ch.stdout_partial_bytes = 0;
     let had_turn = ch.turn.take();
     let open_asks: Vec<AskId> = std::mem::take(&mut ch.server_requests).into_values().filter_map(|r| r.ask()).collect();
+    if ch.native()
+        && let Some(turn) = &had_turn
+    {
+        let why = Err::<(), _>(Refusal::new(ErrorCode::Interrupted, "The app-server stopped."));
+        if turn.remote_id.is_none() {
+            cx.end_of(&NativeOp::Prompt.key(child, turn.seq), &why);
+        }
+        if turn.cancelling {
+            cx.end_of(&NativeOp::Interrupt.key(child, turn.seq), &why);
+        }
+    }
     if let Some(err) = &error {
         ch.chat.push_note(now, &format!("ACP channel ended: {err:?}"));
     }
@@ -3297,15 +3447,11 @@ fn flush_outbox(cx: &mut Cx<'_>, child: ChildKey) {
     let mut fx = SideEffects::default();
 
     // If a cancel notification couldn't fit earlier because outbox was full, try enqueueing it now.
-    if ch.turn.as_ref().is_some_and(|t| t.cancelling && t.cancel_frame_pending) {
-        let sid = ch.session_id.clone().unwrap_or_default();
-        let frame = wire::encode_notification(ch.wire, "session/cancel", &json!({ "sessionId": sid }));
-        if ch.enqueue_bytes(frame, None).is_ok() {
-            if let Some(t) = ch.turn.as_mut() {
-                t.cancel_frame_pending = false;
-            }
-            mutated = true;
+    if ch.turn.as_ref().is_some_and(|t| t.cancelling && t.cancel_frame_pending) && ch.interrupt(cx.model, now) {
+        if let Some(t) = ch.turn.as_mut() {
+            t.cancel_frame_pending = false;
         }
+        mutated = true;
     }
 
     // Drain any durable `ReplyDue` responses now that outbox may have capacity.
@@ -3321,7 +3467,7 @@ fn flush_outbox(cx: &mut Cx<'_>, child: ChildKey) {
     let mut told = cx.model[Acp].stdin_told.get(&child).copied().unwrap_or(ch.stdin_accepted).max(ch.stdin_accepted);
 
     // Revalidate any unaccepted (`frame.offset >= told && !prefix_confirmed`) guarded prompts right before offering byte 0.
-    if ch.outbox.iter().any(|f| f.offset >= told && !f.prefix_confirmed && matches!(f.guard, Some(FrameGuard::Prompt { .. }))) && revalidate_unaccepted_prompts(&mut ch, now, &mut fx) {
+    if ch.outbox.iter().any(|f| f.offset >= told && !f.prefix_confirmed && matches!(f.guard, Some(FrameGuard::Prompt { .. }))) && revalidate_unaccepted_prompts(&mut ch, told, now, &mut fx) {
         mutated = true;
     }
 
@@ -3373,6 +3519,10 @@ fn flush_outbox(cx: &mut Cx<'_>, child: ChildKey) {
         if pull_back_unoffered_positive_frames(&mut ch, told, now) {
             mutated = true;
         }
+    }
+
+    if ch.stdin_closed && told == ch.stdin_next && ch.server_requests.is_empty() && cx.holder_has_room() {
+        let _ = terminal::stdio_close_input(cx, child, told);
     }
 
     // FrameGuard is intentionally KEPT until holder confirms acceptance via `StdioRecord` (`record.input.accepted`)!
@@ -3468,6 +3618,11 @@ pub(super) fn check(model: &Model) {
 
         if ch.is_open() {
             if let Some(turn) = &ch.turn {
+                assert!(!turn.remote_started || turn.remote_id.is_some(), "a native turn starts only after acknowledgement");
+                if let Some(id) = turn.interrupt_request {
+                    assert!(ch.native() && turn.cancelling && turn.remote_id.is_some() && !turn.cancel_frame_pending);
+                    assert!(ch.client_requests.contains_key(&id) && id != turn.request_id);
+                }
                 let req = ch.client_requests.get(&turn.request_id).expect("active turn has open client prompt request");
                 assert_eq!(req.kind, ClientRequestKind::Prompt { turn: turn.seq }, "turn request kind matches turn seq");
             }

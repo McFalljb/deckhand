@@ -215,6 +215,16 @@ fn users(cx: &Cx<'_>) -> Result<Arc<UsersOwn>, Refusal> {
 /// request passes the refusal on, and whoever wants something by itself is called again in `due`. For the same reason a `hear`
 /// can't start anything, if it is the world that did something: that can't be undone, and the drive may lack the record.
 pub fn start(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan) -> Result<ChildKey, Refusal> {
+    start_as(cx, owner, plan, None)
+}
+
+/// Still an agent's writer, even on a terminal too old to report or to use Deckhand's tools.
+pub fn plain_terminal(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan, agent: AgentId) -> Result<ChildKey, Refusal> {
+    assert!(plan.speaks.is_none() && matches!(plan.role, deckhand_holder_wire::launch::Role::Terminal(_)));
+    start_as(cx, owner, plan, Some(agent))
+}
+
+fn start_as(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan, plain: Option<AgentId>) -> Result<ChildKey, Refusal> {
     let (child, speaks) = (cx.new_child(), plan.speaks);
     let secret = match speaks {
         None => None,
@@ -235,7 +245,7 @@ pub fn start(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan) -> Result<ChildKey
     };
     let epoch = Some(cx.model.engine.epoch());
     let boot = Some(cx.model.engine.boot().into());
-    let speaker = Some(speaks.map_or(Speaker::Script, |it| it.speaker));
+    let speaker = Some(speaks.map_or_else(|| plain.map_or(Speaker::Script, Speaker::Agent), |it| it.speaker));
     cx.model[Launches].starts.insert(child, Start { owner, how: How::Sent, holder, epoch, boot, speaker, token });
     Ok(child)
 }

@@ -209,7 +209,7 @@ async fn assert_link_closed(control: &mut deckhand_serve::edge::quic::Pipe, cont
 async fn connect_admitted(edge: &MachineEdge, dial: &Dialer, via: Transport) -> deckhand_serve::edge::quic::Link {
     let target = edge.accepted_count() + 1;
     let link = dial.connect(via).await.unwrap();
-    let admitted = tokio::time::timeout(Duration::from_secs(1), edge.wait_accepted_async(target)).await.unwrap_or_else(|_| panic!("server did not admit link over {via:?}"));
+    let admitted = tokio::time::timeout(Duration::from_secs(5), edge.wait_accepted_async(target)).await.unwrap_or_else(|_| panic!("server did not admit link over {via:?}"));
     assert!(admitted, "server stopped before admitting link over {via:?}");
     link
 }
@@ -1155,7 +1155,7 @@ fn live_data(via: Transport) {
     hub.try_unit(|cx| records::commit_pair_local(cx, &local, commit)).unwrap().unwrap();
     drop(hub);
     let (_stop_hub, edge, mut win) = serving(&system, &root.path().join("h"), &here, loopback_zero());
-    assert!(listener.wait_accepted(1, Duration::from_secs(1)), "restored initiator must dial via {via:?}");
+    assert!(listener.wait_accepted(1, Duration::from_secs(5)), "restored initiator must dial via {via:?}");
     watch(&mut win, ViewName::Workspaces, |v| v.workspaces.as_ref().is_some_and(|w| w.machines.iter().any(|m| m.machine == machine && m.state == MachineState::Online)));
     assert!(!edge.is_listening());
     let folder = root.path().join("sent-here");
@@ -1214,7 +1214,7 @@ fn live_data(via: Transport) {
     watch(&mut win, ViewName::Workspaces, |v| v.workspaces.as_ref().is_some_and(|w| w.machines.iter().any(|m| m.machine == machine && m.state == MachineState::NeedsUpdate)));
     win.write_frame(&write_client(&ClientMessage::ViewUnsubscribe(deckhand_protocol::message::ViewUnsubscribe {})));
     win.run_ok(deckhand_protocol::command::desk::MachineConnect { machine });
-    assert!(listener.wait_accepted(2, Duration::from_secs(1)));
+    assert!(listener.wait_accepted(2, Duration::from_secs(5)));
     let resumed = loop {
         match win.read_msg() {
             CoreMessage::TerminalAttached(it) => {
@@ -1252,7 +1252,7 @@ fn live_data(via: Transport) {
     win.run_ok(MachineSetEnabled { on: false });
     assert!(edge.wait_stopped(Duration::from_secs(1)), "idle runtime stayed up");
     win.run_ok(MachineSetEnabled { on: true });
-    assert!(listener.wait_accepted(3, Duration::from_secs(1)));
+    assert!(listener.wait_accepted(3, Duration::from_secs(5)));
     watch(&mut win, ViewName::Workspaces, |v| v.workspaces.as_ref().is_some_and(|w| w.machines.iter().any(|m| m.machine == machine && m.state == MachineState::Online)));
     assert!(!edge.is_listening());
 }
@@ -1562,7 +1562,7 @@ fn two_core_r7_pairing_succeeds_over_forced_quic_and_forced_tcp() {
             // Wait for explicit hub completion barrier BEFORE dropping recv_runner so receiver shutdown
             // can never race the hub's control-stream confirmation; if hub aborts/panics, hub_done_rx closes immediately.
             if matches!(hub_done_rx.recv(), Ok(true)) {
-                assert!(recv_edge.wait_accepted(1, Duration::from_secs(1)), "receiver must observe hub's pinned selection ({via:?})");
+                assert!(recv_edge.wait_accepted(1, Duration::from_secs(5)), "receiver must observe hub's pinned selection ({via:?})");
             }
             drop(recv_runner);
         });

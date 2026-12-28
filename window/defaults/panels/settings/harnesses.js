@@ -149,17 +149,23 @@ function askAccount(v, cx, id) {
   }
   v.ask(cx, {
     title: "Add an Antigravity account",
-    description: "Use a profile folder you have, or name a new one. You sign in from a pi tab, with /antigravity login.",
+    description: "Choose a folder or name a new profile. For Google, run /antigravity login <name> in a pi tab after adding the account.",
     submit: "Add account",
     fields: [
-      { key: "dir", label: "Profile folder", hint: "One that is there. Leave it empty to make a new profile.", optional: true, folder: true },
-      { key: "label", label: "Name", hint: "As it is shown in lists. A new profile needs one.", optional: true },
+      { key: "dir", label: "Profile folder", hint: "Leave blank to create a new profile.", optional: true, folder: true },
       { key: "method", label: "Sign in with", kind: "choice", value: METHODS[0][0], options: METHODS },
+      { key: "label", label: "Name", hint: "As it is shown in lists. A new profile needs one.", optional: true },
       { key: "gcp_project", label: "Google Cloud project", hint: "For Google Workspace.", optional: true },
       { key: "gcp_location", label: "Google Cloud location", hint: "For Google Workspace.", optional: true },
     ],
-    check: ({ dir, label, method, gcp_project, gcp_location }) =>
-      whole(dir) || (!dir && !label ? "Give a folder, or the name of a new profile." : method === "oauth-business" && !(gcp_project && gcp_location) ? "Google Workspace needs a project and a location." : ""),
+    check: ({ dir, label, method, gcp_project, gcp_location }) => {
+      if (!dir && !label) return "Give a folder, or the name of a new profile.";
+      const problem = whole(dir);
+      if (problem || method !== "oauth-business") return problem;
+      if (!gcp_project && !gcp_location) return "Enter the Google Cloud project and location.";
+      if (!gcp_project) return "Enter the Google Cloud project.";
+      return gcp_location ? "" : "Enter the Google Cloud location.";
+    },
     run: ({ dir, label, method, gcp_project, gcp_location }) => ({ type: "agent.account.add", harness, ...given({ folder: dir, label }), sign_in: { method, ...given({ cloud_project: gcp_project, cloud_location: gcp_location }) } }),
   });
 }
@@ -337,7 +343,7 @@ function askProject(v, cx, h, { id: project, name }) {
   const all = [...h.accounts.map(({ account }) => account), ...(gone ? [before.account] : [])];
   v.ask(cx, {
     title: `${harnessName(h.id)} in ${name}`,
-    description: "What a project sets goes before the choices for every project. For new tabs.",
+    description: "New tabs use these choices instead of the global defaults. Leave a field empty to inherit its default.",
     submit: "Save",
     fields: [
       ...(HARNESSES[h.id].accounts
@@ -348,7 +354,10 @@ function askProject(v, cx, h, { id: project, name }) {
       { key: "flags", label: "Launch options", hint: `One line, as in a shell. Empty follows the default.${own?.flag_count > 0 && !own.flags ? " What is saved is not shown here." : ""}`, value: before.flags, optional: true },
     ],
     check: ({ account }) => (account && account !== before.account && lost(account) ? "That account's folder is gone: choose another." : ""),
-    warn: (values) => warnOf(h.id, values),
+    warn: (values) => facts(
+      values.account && values.account === before.account && lost(values.account) && "The saved account is unavailable. Choose another account or use the default.",
+      warnOf(h.id, values),
+    ),
     run: (values) => configure(h, { project }, choiceOf(v, h.id, project), changedOf(values, before)),
     saved: (values) => (before = { ...before, ...values }),
   });
@@ -371,8 +380,8 @@ export function projectChoices(v, h, project, id) {
         fieldsOf(h.id).map(([field, name, none]) => {
           const [value, source] = comesFrom(h, own, field);
           return line(
-            dim(name).w(120).flex_none(),
-            Text.new(value || none).size("sm").flex_1().min_w_0(),
+            dim(name).w(104).flex_none(),
+            Text.new(value || none).size("sm").wrap().flex_1().flex_basis(104).min_w_0(),
             pill([source === "This project" ? "info" : "neutral", source]),
             chose(own, field) && act(v, "agent.configure", `${id}-${field}-default`, "Use default", (cx) => free(v, cx, h, project.id, [field]), quiet),
           );

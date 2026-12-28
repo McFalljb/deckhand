@@ -3,7 +3,7 @@
 import { Kbd, Row, Select, Stack, Text } from "deckhand-ui";
 import { run } from "deckhand";
 import { TABS, facts, lacking, valueOf, when } from "./model.js";
-import { beside, button, columns, dim, group, hero, parts, pill, row, said, slim, spot, toggle } from "./parts.js";
+import { beside, button, columns, dim, group, hero, line, note, parts, pill, row, said, slim, spot, toggle, wide } from "./parts.js";
 import { CHANGE_KEYS, EDITOR_KEYS, LIST_KEYS, SHORTCUTS } from "./shortcuts.js";
 import { setting } from "./switches.js";
 
@@ -30,33 +30,27 @@ function hear(v, cx, change, kinds = EACH) {
   return v.do(cx, { type: "setting.set", setting: { name: "notifications", value: Object.fromEntries(kinds.map((kind) => [kind, { ...now[kind], ...change(kind) }])) } });
 }
 
-/** A line of the grid: what it is about, then a cell for each way to hear of it, as wide as the heading of that. */
-const cells = (what, list, desk, sound) =>
-  Row.new()
-    .spacing("md")
-    .inset("lg", "sm")
-    .child(Stack.new().flex_1().min_w_0().children(what))
-    .children([[list, 88], [desk, 150], [sound, 130]].map(([cell, width]) => Row.new().flex_none().w(width).child(cell)));
-
-/** Every kind of notification on one line: whether it is listed, when macOS shows it, and what it sounds like. @param {Settings} v */
+/** Keep labels with their controls when the selectors wrap below the event. @param {Settings} v */
 const grid = (v) => {
   const busy = v.sending > 0 || v.views.offline;
-  return [
-    cells([dim("When")], dim("In Deckhand"), dim("macOS"), dim("Sound")),
-    EACH.map((kind) => {
-      const [label, hint] = KINDS[kind];
-      const now = noticesOf(v)?.[kind];
-      const choice = (/** @type {"os" | "sound"} */ way, /** @type {string} */ name, /** @type {(value: string) => Partial<NotifyBy>} */ change) =>
-        now ? Select.new(v.selects[`${way}_${kind}`]).label(`${label}: ${name}`).w_full().disabled(busy).on_change((value, cx) => void hear(v, cx, () => change(value), [kind])) : Text.new("");
-      const one = cells(
-        [Text.new(label).weight("medium"), dim(facts(lacking(v.views.settings, now), hint))],
-        toggle(`bell-${kind}-on`, now?.bell, (bell, cx) => hear(v, cx, () => ({ bell }), [kind]), busy),
-        choice("os", "macOS notification", (system) => ({ system: /** @type {NotifyBy["system"]} */ (system) })),
-        choice("sound", "sound", (sound) => ({ sound: /** @type {NotifyBy["sound"]} */ (sound) })),
-      );
-      return kind === "finished" ? spot("notify_grid", spot("sound-finished", one)) : one;
-    }),
-  ];
+  return EACH.map((kind) => {
+    const [label, hint] = KINDS[kind];
+    const now = noticesOf(v)?.[kind];
+    const choice = (/** @type {"os" | "sound"} */ way, /** @type {string} */ name, /** @type {(value: string) => Partial<NotifyBy>} */ change) =>
+      now ? Select.new(v.selects[`${way}_${kind}`]).label(`${label}: ${name}`).w_full().disabled(busy).on_change((value, cx) => void hear(v, cx, () => change(value), [kind])) : Text.new("");
+    const one = Stack.new().inset("lg", "md").child(
+      columns(272,
+        Row.new().spacing("sm")
+          .child(Stack.new().flex_1().min_w_0().child(Text.new(label).weight("medium")).child(dim(facts(lacking(v.views.settings, now), hint)).wrap()))
+          .child(toggle(`bell-${kind}-on`, now?.bell, (bell, cx) => hear(v, cx, () => ({ bell }), [kind]), busy).label("Bell")),
+        columns(132,
+          Stack.new().spacing("xs").child(dim("macOS")).child(choice("os", "macOS notification", (system) => ({ system: /** @type {NotifyBy["system"]} */ (system) }))),
+          Stack.new().spacing("xs").child(dim("Sound")).child(choice("sound", "sound", (sound) => ({ sound: /** @type {NotifyBy["sound"]} */ (sound) }))),
+        ),
+      ),
+    );
+    return kind === "finished" ? spot("notify_grid", spot("sound-finished", one)) : one;
+  });
 };
 
 /** @param {Settings} v */
@@ -100,21 +94,25 @@ function updates(v) {
         {
           icon: "deckhand",
           title: `Deckhand ${status?.version ?? ""}`.trim(),
-          about: facts(u.version && `Latest: ${u.version}, ${u.signed ? "signed" : "no signature seen"}`, u.checked && `Checked ${when(u.checked / 1000)}`),
+          about: facts(!offered && u.state !== "ready" && u.version && `Latest: ${u.version}, ${u.signed ? "signed" : "no signature seen"}`, u.checked && `Checked ${when(u.checked / 1000)}`),
           state: STATES[u.state] ?? ["neutral", !status ? "Not read yet" : u.checked ? "Up to date" : "Not checked"],
         },
         button("update-check", "Check for Updates", send("update.check"), { disabled: busy || !status, loading: u.state === "checking" }),
       ),
       u.state === "failed" && u.problem && said(u.problem, "danger"),
       u.cannot && said(u.cannot),
-      offered &&
-        row(
-          "update-offer",
-          `Deckhand ${u.version}`,
-          "",
-          beside(pill(seal), button("update-skip", "Skip this version", send("update.skip"), { variant: "ghost" }), button("update-later", "Later", send("update.later"), { variant: "ghost" }), button("update-download", "Download", send("update.download"), { variant: "primary" })),
+      (offered || u.state === "ready") && spot(
+        offered ? "update-offer" : "update-ready",
+        wide(
+          line(Text.new(`Deckhand ${u.version}${offered ? "" : " is ready"}`).wrap(), pill(seal)),
+          !offered && u.effects && note(u.effects),
+          line(
+            offered && button("update-skip", "Skip this version", send("update.skip"), { variant: "ghost" }),
+            offered && button("update-later", "Later", send("update.later"), { variant: "ghost" }),
+            offered ? button("update-download", "Download", send("update.download"), { variant: "primary" }) : button("update-install", "Restart to Update", send("update.install"), { variant: "primary", disabled: !u.signed || Boolean(u.cannot) }),
+          ),
         ),
-      u.state === "ready" && row("update-ready", `Deckhand ${u.version} is ready`, u.effects, beside(pill(seal), button("update-install", "Restart to Update", send("update.install"), { variant: "primary", disabled: !u.signed || Boolean(u.cannot) }))),
+      ),
       setting(v, "update_checks"),
     ),
   ];

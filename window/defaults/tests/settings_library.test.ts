@@ -339,6 +339,17 @@ describe("who has what", () => {
     }
   });
 
+  test("all the project tool categories remain reachable when the detail pane narrows", async () => {
+    await open("project_tools");
+    const labels = named("Tabs", "place-kinds")[0].args[1];
+    const resize = last(named("div").find((one) => last(one, "id") === "settings-detail"), "on_size_change");
+    resize({ width: 350 }, cx);
+    expect(named("Button").filter(({ args }) => args[0].startsWith("place-kinds-")).map((one) => last(one, "label"))).toEqual(labels);
+    await press(`place-kinds-${labels.length - 1}`);
+    resize({ width: 800 }, cx);
+    expect(last(named("Tabs", "place-kinds")[0], "index")).toBe(labels.length - 1);
+  });
+
   test("what the agents keep themselves is only shown, and what is not known of it is said", async () => {
     await open("library");
     await go("MCP servers");
@@ -469,19 +480,23 @@ describe("a place, and its tools", () => {
 });
 
 describe("the instructions", () => {
-  const row = (id: string) => all(named("Row").find((it) => all({ drawn: it }).some(({ component, args }) => component === "Button" && args[0] === `instructions-${id}-edit`))! && { drawn: named("Row").filter((it) => all({ drawn: it }).some(({ component, args }) => component === "Button" && args[0] === `instructions-${id}-edit`)).at(-1)! }).filter(({ component }) => ["Badge", "StatusPill", "Text"].includes(component)).map(({ component, args }) => args[component === "StatusPill" ? 1 : 0]);
+  const row = (id: string) => named("Row").map((drawn) => all({ drawn })).findLast((items) =>
+    items.some(({ component }) => component === "Text") && items.some(({ component, args }) => component === "Button" && args[0] === `instructions-${id}-edit`),
+  )!.filter(({ component }) => ["Badge", "StatusPill", "Text"].includes(component)).map(({ component, args }) => args[component === "StatusPill" ? 1 : 0]);
   const save = (harness: object, more: object) => ({ type: "library.instructions_set", harness, ...more });
 
   test("each agent's own says how it goes with the shared ones, and one that gets nothing is warned about", async () => {
     await open("instructions");
     expect([row("pi"), row("codex"), off("instructions-copilot-edit")]).toEqual([["pi", "The shared ones, then its own", "Append"], ["Codex", "Only its own", "Gets no rules", "Replace"], true]);
-    for (const text of ["2 agents have more", "AGENTS.md", "The agent's own file may say the same again.", "A newer Deckhand wrote it"]) expect(texts()).toContain(text);
+    for (const text of ["2 agents have their own", "AGENTS.md", "The agent's own file may say the same again.", "A newer Deckhand wrote it"]) expect(texts()).toContain(text);
     await press("instructions-pi-edit");
     field("mode").set_value("replace");
     const warned = () => texts().includes("pi then gets no shared rules and none of its own.");
     expect(warned()).toBe(false);
     field("text").set_value("  ");
     expect(warned()).toBe(true);
+    const dialog = all({ drawn: named("FormModal", view.dialog)[0] });
+    expect(dialog.findIndex((one) => one.args[0] === "pi then gets no shared rules and none of its own.")).toBeLessThan(dialog.findIndex((one) => one.component === "CodeEditor"));
     await fill({ text: "" });
     await press("instructions-agy-edit");
     await fill({ text: "Agy." });

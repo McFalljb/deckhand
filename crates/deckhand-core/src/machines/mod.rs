@@ -527,30 +527,34 @@ pub fn begin_pair_with_identity(cx: &mut Cx<'_>, peer: MachineId, peer_key: Publ
     Ok((PairHandle { key, attempt }, offer))
 }
 
+// The window must not ask about an offer we already know we cannot accept. Run the same
+// checks again at acceptance: other pairings and removals can happen while the user decides.
+fn preflight_offer(model: &Model, offer: &PairOffer, responder_key: PublicKey) -> Result<(PairKey, u64), Refusal> {
+    let state = &model[Machines];
+    let key = PairKey { local: model.engine.machine(), peer: offer.initiator_machine };
+    pairing::check_not_self(key.local, Some(local_public_key(model).unwrap_or(responder_key)), key.peer, offer.initiator_key)?;
+    if offer.initiator_attempt == 0 || offer.initiator_key.0 == [0; 32] {
+        return Err(Refusal::new(ErrorCode::BadArguments, "The pairing attempt or public key is missing."));
+    }
+    if state.pending.has_unread() || state.records.has_unread() || state.pending.get(&key).is_some_and(|p| p.side != PairSide::Responder || p.peer_key != Some(offer.initiator_key)) {
+        return Err(Refusal::new(ErrorCode::AlreadyExists, "Another pairing owns this identity, or its record cannot be read."));
+    }
+    pairing::check_capacity(&state.records, key.peer)?;
+    pairing::check_peer_reservation(&state.records, &state.pending, key.peer, offer.initiator_key, Some(&key))?;
+    pairing::check_pending_capacity(&state.pending, &key)?;
+    if matches!(state.removed.find(&key.peer), Some(Err(_))) {
+        return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand recorded a removal for this machine that this version can't read."));
+    }
+    Ok((key, removal_rev_of(model, offer.initiator_machine)))
+}
+
 /// Step 2 (responder): refuses self-pairing, writes down the pending exchange by BOTH identities BEFORE trusting,
 /// and returns its [`PairHandle`] and [`PairCommit`]. The initiator is NOT yet trusted by `lets_in` until `commit_pair_remote` runs!
 pub fn accept_pair_offer(cx: &mut Cx<'_>, offer: PairOffer, responder_key: PublicKey, responder_addresses: &[Line]) -> Result<(PairHandle, PairCommit), Refusal> {
-    let self_id = cx.model.engine.machine();
-    let local_key = cx.model[Machines].local_key.get(&()).copied().or(Some(responder_key));
-    pairing::check_not_self(self_id, local_key, offer.initiator_machine, offer.initiator_key)?;
-
-    let (key, rev, name) = {
-        let state = &cx.model[Machines];
-        let key = PairKey { local: self_id, peer: offer.initiator_machine };
-        if state.pending.has_unread() || state.records.has_unread() || state.pending.get(&key).is_some_and(|p| p.side != PairSide::Responder || p.peer_key != Some(offer.initiator_key)) {
-            return Err(Refusal::new(ErrorCode::AlreadyExists, "Another pairing owns this identity, or its record cannot be read."));
-        }
-        pairing::check_capacity(&state.records, offer.initiator_machine)?;
-        pairing::check_peer_reservation(&state.records, &state.pending, offer.initiator_machine, offer.initiator_key, Some(&key))?;
-        pairing::check_pending_capacity(&state.pending, &key)?;
-        if matches!(state.removed.find(&offer.initiator_machine), Some(Err(_))) {
-            return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand recorded a removal for this machine that this version can't read."));
-        }
-        let rev = pairing::removal_rev(&state.removed, offer.initiator_machine);
-        let name = pairing::pick_responder_name(&state.records, &state.pending, &offer.initiator_name, offer.initiator_machine);
-        (key, rev, name)
-    };
-
+    let (key, rev) = preflight_offer(cx.model, &offer, responder_key)?;
+    let self_id = key.local;
+    let state = &cx.model[Machines];
+    let name = pairing::pick_responder_name(&state.records, &state.pending, &offer.initiator_name, key.peer);
     let attempt = next_pair_attempt(cx);
     let started_removal_clock = current_removal_clock(cx);
     let empty = Line::new("").expect("empty");
@@ -669,6 +673,7 @@ pub fn commit_pair_local(cx: &mut Cx<'_>, handle: &PairHandle, commit: PairCommi
         cx.model[Machines].ssh.remove(&handle.key.peer);
     }
     cx.model[Machines].pending.remove(&handle.key);
+    consent::invalidate(cx, commit.responder_machine);
     cx.model[Machines].records.insert(commit.responder_machine, record);
     let _ = ensure_link(cx, commit.responder_machine);
     sync_journal(cx, commit.responder_machine);
@@ -926,6 +931,12 @@ pub fn may_pair_here(model: &Model, first_install: bool) -> bool {
             && !state.removed.has_unread())
 }
 
+/// A removed peer must start a new Pair, not continue an old Repair. A verified first install
+/// is the only case where the receiver need not already allow connections.
+pub fn may_accept_ssh(model: &Model, hub: MachineId, repair: bool, first_install: bool) -> bool {
+    may_pair_here(model, first_install && !repair) && (!repair || removal_rev_of(model, hub) == 0 || record_of(model, hub).is_some() || pending_handle_of(model, hub).is_some())
+}
+
 /// A failed store commit takes back both changes together. No SSH message can turn a previous refusal into consent.
 pub fn confirm_ssh(cx: &mut Cx<'_>, handle: &PairHandle, rev: u64, first_install: bool) -> Result<MachineId, Refusal> {
     if !may_pair_here(cx.model, first_install) {
@@ -1001,6 +1012,7 @@ pub fn bind_ssh(cx: &mut Cx<'_>, handle: &PairHandle, peer: MachineId, public: P
     pair.peer_key = Some(public);
     pair.key = key.clone();
     pair.removal_rev = removal_rev_of(cx.model, peer);
+    consent::invalidate(cx, peer);
     cx.model[Machines].pending.remove(&handle.key);
     cx.model[Machines].ssh.remove(&handle.key.peer);
     cx.model[Machines].pending.insert(key.clone(), pair);

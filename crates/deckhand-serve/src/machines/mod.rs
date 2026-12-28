@@ -262,10 +262,14 @@ impl Writer {
     }
 
     fn unit<T: Send + 'static>(&self, run: impl FnOnce(&mut Cx<'_>) -> Result<T, Refusal> + Send + 'static) -> Result<T, Failure> {
+        self.write(move |core| core.try_unit(run))
+    }
+
+    fn write<T: Send + 'static>(&self, run: impl FnOnce(&mut Core) -> Result<Result<T, Refusal>, Broken> + Send + 'static) -> Result<T, Failure> {
         let (reply, recv) = mpsc::sync_channel(1);
         self.send
             .try_send(Box::new(move |core, _| {
-                let value = core.try_unit(run)?;
+                let value = run(core)?;
                 let _ = reply.send(value);
                 Ok(())
             }))
@@ -356,9 +360,7 @@ fn respond(writer: &Writer, edge: &dyn Edge, own: Identity, socket: OwnedFd, ori
                 still_here(&socket)?;
                 return records::accept_consented(cx, ask, offer, own.key, repair, &addresses);
             }
-            if !records::may_pair_here(cx.model, first_install)
-                || (repair && records::removal_rev_of(cx.model, hub.machine) > 0 && records::record_of(cx.model, hub.machine).is_none() && records::pending_handle_of(cx.model, hub.machine).is_none())
-            {
+            if !records::may_accept_ssh(cx.model, hub.machine, repair, first_install) {
                 return Err(Refusal::new(ErrorCode::NotAccepting, "This machine does not accept this pairing."));
             }
             records::accept_pair_offer(cx, offer, own.key, &addresses)
@@ -370,15 +372,17 @@ fn respond(writer: &Writer, edge: &dyn Edge, own: Identity, socket: OwnedFd, ori
         if confirm.peer != own || confirm.hub != hub || confirm.attempt != handle.attempt || confirm.revision != revision || (approval.is_some() && own.key != PublicKey(edge.public())) {
             return Err(Failure::Identity);
         }
-        let done = writer
-            .unit(move |cx| {
-                if let Some((ask, socket)) = approval {
-                    still_here(&socket)?;
-                    return records::confirm_consented(cx, ask, &handle, revision);
+        let done = if let Some((ask, socket)) = approval {
+            writer.write(move |core| {
+                if let Err(why) = still_here(&socket) {
+                    return Ok(Err(why));
                 }
-                records::confirm_ssh(cx, &handle, revision, first_install)
+                records::confirm_consented(core, ask, &handle, revision)
             })
-            .is_ok();
+        } else {
+            writer.unit(move |cx| records::confirm_ssh(cx, &handle, revision, first_install))
+        }
+        .is_ok();
         send(input.get_mut(), &done)
     })();
     if watch.is_some() {
@@ -870,6 +874,52 @@ mod tests {
             assert_eq!(origin(Allow, || Allow, mac, || true), Some(Origin::Verified));
             assert_eq!(origin(Allow, || Allow, mac, || false), mac.then_some(Origin::Window));
         }
+    }
+
+    #[test]
+    fn unverified_login_cannot_use_first_install_a_disabled_receiver_or_a_missing_window() {
+        use deckhand_protocol::command::desk::{MachineSetEnabled, MachineSetReachable};
+        let (_tmp, mut core, mut service, wakes) = desk();
+        service.prepare(&mut core).unwrap();
+        let own = Identity { machine: core.model().engine.machine(), key: PublicKey(Local.public()) };
+        let mut refuse = |core: &mut Core| {
+            let reachable = records::is_reachable(core.model());
+            service.requested = Some(reachable);
+            let (server, client) = sock::pair().unwrap();
+            let writer = service.writer.clone();
+            let responder = thread::spawn(move || {
+                let mut initial = true;
+                respond(&writer, &Local, own, server, Origin::Window, &mut initial, Arc::new(AtomicBool::new(false))).unwrap();
+                assert!(initial, "only a verified login may spend first-install eligibility");
+            });
+            let mut app = BufReader::new(ssh::Session::new(client, 2));
+            assert_eq!(receive::<Identity>(&mut app).unwrap(), own);
+            let request = offer(own);
+            let hub = request.offer.initiator_machine;
+            send(app.get_mut(), &request).unwrap();
+            wait(&wakes);
+            service.poll(core).unwrap();
+            assert!(questions(core).is_empty());
+            assert!(receive::<Option<Accepted>>(&mut app).unwrap().is_none());
+            responder.join().unwrap();
+            wakes.clear();
+            assert_eq!(records::is_reachable(core.model()), reachable);
+            assert!(records::pending_handle_of(core.model(), hub).is_none() && records::record_of(core.model(), hub).is_none());
+        };
+        assert!(records::may_pair_here(core.model(), true));
+        refuse(&mut core); // A fresh Linux account, eligible only over verified SSH.
+        let mut say = window(&mut core);
+        refuse(&mut core); // A Mac with the window but reachability off.
+        say(&mut core, MachineSetReachable { on: true }.into());
+        let yes = questions(&core).pop().unwrap();
+        say(&mut core, yes.into());
+        say(&mut core, MachineSetEnabled { on: false }.into());
+        assert!(records::is_reachable(core.model()) && !records::is_enabled(core.model()));
+        refuse(&mut core);
+        say(&mut core, MachineSetEnabled { on: true }.into());
+        core.turn(deckhand_core::engine::Event::Closed { link: core.model().engine.window().unwrap(), by_them: true }).unwrap();
+        assert!(records::may_pair_here(core.model(), false) && core.model().engine.window().is_none());
+        refuse(&mut core);
     }
 
     #[test]

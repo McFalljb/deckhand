@@ -402,6 +402,7 @@ fn capability_text(name: Cap) -> (&'static str, bool) {
         Cap::Network => ("Can open web pages, and read and act on them in browser tabs", true),
         Cap::HarnessRules => ("Can change the rules your agents follow", true),
         Cap::Exec => ("Can run any command on this Mac", true),
+        Cap::UiOverride => ("Can place panes in approved built-in slots on this Mac", true),
         Cap::Service => ("Can keep a program running on this Mac", true),
     }
 }
@@ -1829,6 +1830,9 @@ mod tests {
             hash: "ab".repeat(32).parse().unwrap(),
             made_by_agent: true,
             capabilities: vec![Cap::Display, Cap::Exec],
+            themes: vec![],
+            layouts: vec![],
+            panel_overrides: vec![],
             approved: Some(vec![Cap::Display]),
             has_previous: true,
             held: None,

@@ -767,7 +767,7 @@ wire! {
     pub struct SettingsView {
         settings: Settings, policy: PolicyView, accounts: Vec<AccountRow>, choices: Vec<HarnessChoice>, folders: Vec<FolderRow>, extensions: Vec<ExtensionRow>, usage_sources: Vec<UsageSourceRow>, web: WebView, reachable: bool, machines_on: bool,
         memory_on: bool, memory_days: u32, memory_links: Vec<MemoryLink>, plugins_on: bool, plugins_paused: bool, plugins_hide_rows: bool, remote_panels: Vec<RemoteUiApproved>, setup_done: bool
-        ; job_pi: FileArg, choices_problem: Line, setup: OnlyHere<SetupSheet>
+        ; ui_look: OnlyHere<crate::settings::UiLook>, job_pi: FileArg, choices_problem: Line, setup: OnlyHere<SetupSheet>
     }
     /// Present while Setup is open. `suggestion` is a possible main folder, not a choice.
     pub struct SetupSheet { ; suggestion: HostPath }

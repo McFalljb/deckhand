@@ -71,7 +71,12 @@ fn dispatch(cx: &mut Cx<'_>, run: Run, event: PluginActionEvent) -> Result<(), R
 impl Handle<Plugins> for PluginAction {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let run = current(cx.model, &self.plugin).filter(|r| r.package == self.package).ok_or_else(stale)?;
-        if matches!(cx.caller, Caller::Plugin { .. }) && worker::caller(cx)? != run {
+        if matches!(cx.caller, Caller::UserHere {}) {
+            super::look::window(cx)?;
+            if self.generation.map(|n| n.get()) != Some(run.generation) {
+                return Err(stale());
+            }
+        } else if self.generation.is_some() || matches!(cx.caller, Caller::Plugin { .. }) && worker::caller(cx)? != run {
             return Err(stale());
         }
         if self.session.is_some_and(|s| !sessions::may_see_session(&cx.see(), s)) {

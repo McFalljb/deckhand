@@ -2669,6 +2669,7 @@ answer.mod_id = "gone: self"
 answer.action_id = "gone: echo"
 answer.actions = "plugin.list: plugins.actions"
 [mod_report_error]
+args.mod_id = "panel.plugin"
 args.error = "ended.error"
 args.kind = "ended.during"
 answer.mod_id = "gone: echo"

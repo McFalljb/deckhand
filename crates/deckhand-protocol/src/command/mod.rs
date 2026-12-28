@@ -338,6 +338,8 @@ commands! {
     // Settings and Deckhand itself
     #[doc = "Change a setting."]
     "setting.set" SettingSet -> Done;
+    #[doc = "Choose a local theme, layout or panel, or reset them to shipped defaults."]
+    "ui.look.set" UiLookSet -> Done;
     #[doc = "Change what agents may do and how far they reach."]
     "policy.set" PolicySet -> Done;
     #[doc = "Tells agents what you approve. Doesn't change their permissions."]

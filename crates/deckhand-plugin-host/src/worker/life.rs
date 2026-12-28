@@ -140,7 +140,7 @@ impl Desk<'_> {
     }
     /// An error: the core doesn't answer, or doesn't take it. Whoever isn't counted runs no more.
     fn reports(&mut self, ended: PluginRunEnd) -> Result<(), String> {
-        match self.core.call(PluginReport { ended, plugin: None }, Instant::now() + ANSWERS) {
+        match self.core.call(PluginReport { ended, panel: None }, Instant::now() + ANSWERS) {
             Ok(Answer::Done(_)) => Ok(()),
             Ok(Answer::Refused(refusal)) => Err(refusal.to_string()),
             Ok(Answer::Asks(_)) => Err("the user is asked about a report".into()),

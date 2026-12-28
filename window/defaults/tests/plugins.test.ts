@@ -26,7 +26,7 @@ describe("the files", () => {
 
   test("what a capability allows is said in the words of the window's own prompt", () => {
     const prompt = [...read(`${REPO}window/src/protected.rs`).matchAll(/^        Cap::(\w+) => \("([^"]+)", (true|false)\),$/gm)];
-    expect(prompt).toHaveLength(10);
+    expect(prompt).toHaveLength(11);
     const snake = (s: string) => s.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase();
     for (const [, cap, text, warns] of prompt) {
       const name = snake(cap);
@@ -319,13 +319,14 @@ describe("a mod", () => {
   });
 
   test("an edit changes nothing of what runs until it is approved", async () => {
-    const edited: typeof GIT = { ...GIT, state: "waiting_for_review", package: HASH("x"), asks_for: ["file_write"], would_add: { ...NOTHING, actions: [{ id: "wipe", title: "Wipe it" }] } } as const;
+    const edited: typeof GIT = { ...GIT, generation: 7, state: "waiting_for_review", package: HASH("x"), asks_for: ["file_write"], would_add: { ...NOTHING, actions: [{ id: "wipe", title: "Wipe it" }] } } as const;
     await open({ plugins: seen(edited) });
     const under = (title: string) => all({ drawn: named("Section").find((one) => one.args[0] === title)! }).filter((one) => one.component === "Badge").map((one) => one.args[0]);
     expect([under("What it may do"), under("It asks for")]).toEqual([["display", "exec"], ["file_write"]]);
     expect([button("action-fetch"), button("action-wipe")].map(Boolean)).toEqual([true, false]);
     press("action-fetch");
     expect(of("plugin.action")[0].package).toBe(GIT.approved);
+    expect(of("plugin.action")[0].generation).toBe(7);
     show({ plugins: seen({ ...edited, state: "running", approved: HASH("x"), asks_for: undefined, would_add: undefined, capabilities: ["file_write"], adds: edited.would_add, actions: [] }) });
     await settle();
     expect([under("What it may do"), button("action-fetch"), !!button("action-wipe"), said().includes("Waiting for your approval")]).toEqual([["file_write"], undefined, true, false]);
@@ -342,7 +343,7 @@ describe("a mod", () => {
   });
 
   test("one of another machine says so, and is offered only what can be done from here", async () => {
-    const at = "00000000000000a2", far = { ...GIT, plugin: `git@${at}` };
+    const at = "00000000000000a2", far = { ...GIT, generation: 8, plugin: `git@${at}` };
     const machine = (id: string, name: string) => ({ machine: id, name, state: "online", os: "Linux", arch: "arm64" });
     await open({ plugins: seen(far), workspaces: { here: { ...machine("00000000000000a1", "Mac"), state: "here" }, machines: [machine(at, "Tower")], order: [], recent: [], docks: [], recipes: [] } });
     for (const text of ["· Tower", "On Tower", "Can run any command on Tower"]) expect(said()).toContain(text);

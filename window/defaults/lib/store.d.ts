@@ -36,7 +36,7 @@ import type { CommandName, Commands, Refusal, Views, ViewsDelta } from "./protoc
  */
 export type NeverFromAPanel =
   | "confirm.accept" | "confirm.cancel" | "ask.answer" | "plugin.approve" | "plugin.propose" | "plugin.prompt_reply" | "holder.replace"
-  | "plugin.approve_remote_panel" | "plugin.report" | "browser.take_over" | "request.cancel" | "request.outcome"
+  | "plugin.approve_remote_panel" | "plugin.report" | "ui.look.set" | "browser.take_over" | "request.cancel" | "request.outcome"
   | "browser.answer_dialog" | "browser.answer_permission" | "browser.answer_popup" | "browser.answer_upload" | "browser.download";
 export type PanelCommandName = Exclude<CommandName, NeverFromAPanel>;
 export type PanelCommand<T extends PanelCommandName = PanelCommandName> = { readonly type: T } & Commands[T]["arguments"];

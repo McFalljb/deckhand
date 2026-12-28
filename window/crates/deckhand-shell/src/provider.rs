@@ -10,7 +10,7 @@ use std::{
 };
 
 use deckhand_kit::{ACTIONS, ActionSpec, Toast};
-use deckhand_protocol::text::Sha256;
+use deckhand_protocol::{number::Count, text::Sha256};
 use gpui_kit::{AnyElement, AnyWindowHandle, App, AppContext as _, Entity, EntityId, IntoElement as _, Pixels, SharedString, Size, WeakEntity, Window};
 use gpui_shell::{
     Capabilities, ComponentArgs, EmbedOptions, HostError, HostModule, HostResult, HostValue, ScopePhase, ScriptBudgets, ScriptError, ScriptView, ShellRuntime,
@@ -81,7 +81,7 @@ pub(crate) struct Link {
     /// The mods' panes that are scripts, by mod and pane.
     pub panes: RefCell<HashMap<(String, String), Pane>>,
     /// The package of each mod that runs: what the core is told of who asks.
-    pub packages: RefCell<HashMap<String, Sha256>>,
+    pub packages: RefCell<HashMap<String, (Sha256, Count)>>,
     pub marks: Marks,
     /// The size of the panel `work`, once it is drawn.
     pub work: Cell<Option<Size<Pixels>>>,
@@ -372,9 +372,9 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
             Ok(HostValue::from(live))
         });
     let (own, to) = (trust.clone(), link.clone());
+    let package = if let Trust::Mod(id) = &own { to.packages.borrow().get(id).copied() } else { None };
     let module = module.async_function("action", move |args| {
         let mod_id = args.get(1).and_then(HostValue::as_str);
-        let package = if let Trust::Mod(id) = &own { to.packages.borrow().get(id).copied() } else { None };
         let request = trust::gate(&own, Call::Action { mod_id, package, action_id: args.string(0)? }, gpui_shell::in_user_gesture());
         // (whose it is comes first: what a mod may never do isn't a question of a press)
         if request.is_ok() {

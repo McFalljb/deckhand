@@ -4,6 +4,7 @@ use deckhand_kit::ActionSpec;
 use deckhand_protocol::{
     command::{Command, CommandName},
     error::{ErrorCode, Refusal},
+    number::Count,
     plugin::PluginCall,
     text::{Line, Sha256},
 };
@@ -98,7 +99,7 @@ pub const WINDOWS_OWN: [&str; 4] = [REVIEW_MOD, REVIEW_REMOTE_PANEL, SET_EDITOR,
 
 /// `NeverFromAPanel` in `window/defaults/lib/store.d.ts`, which says why: what answers for the user, and what the window says for
 /// itself. Neither a panel of Deckhand's nor one of the user's can send it, whatever its types say.
-pub(crate) const NEVER: [CommandName; 17] = {
+pub(crate) const NEVER: [CommandName; 18] = {
     use CommandName as C;
     [
         C::ConfirmAccept,
@@ -110,6 +111,7 @@ pub(crate) const NEVER: [CommandName; 17] = {
         C::HolderReplace,
         C::PluginApproveRemotePanel,
         C::PluginReport,
+        C::UiLookSet,
         C::BrowserTakeOver,
         C::RequestCancel,
         C::RequestOutcome,
@@ -195,7 +197,7 @@ pub(crate) enum Call<'a> {
     /// `package`: the one of this mod that runs.
     Action {
         mod_id: Option<&'a str>,
-        package: Option<Sha256>,
+        package: Option<(Sha256, Count)>,
         action_id: &'a str,
     },
 }
@@ -228,8 +230,8 @@ pub(crate) fn gate(trust: &Trust, call: Call, by_hand: bool) -> Result<Request, 
                 return Err(No::Throws(format!("the mod {id} may not run an action of the mod {}", mod_id.unwrap_or_default())));
             }
             let action = Line::new(action_id).ok().filter(|_| !action_id.is_empty()).ok_or_else(|| No::Throws("action(id) needs an id".into()))?;
-            let (Ok(plugin), Some(package)) = (id.parse(), package) else { return Err(No::Throws(format!("the mod {id} doesn't run"))) };
-            Ok(Request::ModAction(PluginCall { plugin, package, action, args: None, session: None }))
+            let (Ok(plugin), Some((package, generation))) = (id.parse(), package) else { return Err(No::Throws(format!("the mod {id} doesn't run"))) };
+            Ok(Request::ModAction(PluginCall { plugin, package, generation: Some(generation), action, args: None, session: None }))
         }
         (_, Call::Action { .. }) => Err(No::Throws("action(id) is a mod's; a panel sends command({type: \"plugin.action\", ...})".into())),
     }
@@ -256,7 +258,7 @@ mod tests {
     #[test]
     fn a_mod_can_only_ever_make_its_own_action() {
         let own = Trust::Mod("tidy".into());
-        let package = Some(Sha256([7; 32]));
+        let package = Some((Sha256([7; 32]), 2.into()));
         let commands = [json!({"type": "session.close"}), json!({"type": "plugin.action", "plugin": "tidy", "action": "x"}), json!({"type": "review_mod"}), json!({}), json!("quit"), Value::Null];
         for command in &commands {
             assert!(matches!(sends(&own, command, true), Err(No::Throws(why)) if why.contains("tidy")), "{command}");
@@ -265,7 +267,7 @@ mod tests {
             let made = gate(&own, Call::Action { mod_id, package, action_id: "refresh" }, true);
             assert_eq!(made.is_ok(), ok, "{mod_id:?}");
             if let Ok(made) = made {
-                assert_eq!(made.json(), json!({"type": "plugin.action", "plugin": "tidy", "package": "07".repeat(32), "action": "refresh"}));
+                assert_eq!(made.json(), json!({"type": "plugin.action", "plugin": "tidy", "package": "07".repeat(32), "generation": 2, "action": "refresh"}));
                 assert_eq!(made.origin(), Origin::Mod("tidy".into()));
             }
         }

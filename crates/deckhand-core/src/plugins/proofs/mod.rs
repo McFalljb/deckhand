@@ -197,8 +197,13 @@ fn both_manifest_spellings_and_capability_checks() {
 
 #[test]
 pub(crate) fn manifest_bounds() {
-    let header = "[plugin]\nid='sample'\nversion='a'\napi=1\ncapabilities=['read_state','exec']\n";
+    // The eligible set is smaller than the wire ceiling; nine placements must still fail.
+    let many = format!("{LOOK}{}", "[[panel_overrides]]\npanel='status_bar'\npane='compact'\ntitle='More'\n".repeat(8));
+    assert!(manifest::parse(&id(), &many).is_err());
+    let header = "[plugin]\nid='sample'\nversion='a'\napi=1\ncapabilities=['read_state','exec','display']\n";
     for (limit, part) in [
+        (16, "[[themes]]\nid='tN'\ntitle='T'\nfile='ui/t.json'\n"),
+        (8, "[[layouts]]\nid='lN'\ntitle='L'\nfile='ui/l.json'\n"),
         (64, "[[actions]]\nid='aN'\ntitle='Go'\n"),
         (32, "[[events]]\nevent='a*'\n"),
         (16, "[[panes]]\nid='pN'\ntitle='P'\nkind='terminal'\nargv=['a']\n"),
@@ -321,7 +326,7 @@ fn safety_table_and_exact_undo_thresholds() {
         assert!(!brakes::admits(Level::Strict, None, &next));
         assert_eq!(brakes::admits(Level::Balanced, None, &next), matches!(cap, Cap::Display | Cap::ReadState | Cap::Focus));
         assert_eq!(brakes::admits(Level::Balanced, Some(&base), &next), *cap == Cap::Display);
-        assert_eq!(brakes::admits(Level::Free, None, &next), !matches!(cap, Cap::Exec | Cap::Service));
+        assert_eq!(brakes::admits(Level::Free, None, &next), !matches!(cap, Cap::Exec | Cap::Service | Cap::UiOverride));
     }
     for (level, min, percent) in [(Level::Strict, 5, 30), (Level::Balanced, 10, 50), (Level::Free, 1, 100)] {
         for n in 0..=20 {
@@ -671,4 +676,60 @@ pub(crate) fn metric_tail() {
     d.later(Duration::from_secs(5));
     rests(&mut d);
     assert_eq!(metric(&mut d, &mut user), Some(1.));
+}
+
+const LOOK: &str = "id='sample'\nversion='1'\napi=1\ncapabilities=['display','ui_override']
+[[themes]]
+id='night'
+title='Night'
+file='ui/theme.json'
+[[layouts]]
+id='focus'
+title='Focus'
+file='ui/layout.json'
+[[panes]]
+id='compact'
+title='Compact'
+kind='panel'
+entry='ui/main.js'
+[[panel_overrides]]
+panel='status_bar'
+pane='compact'
+title='Compact status'
+";
+fn look_files(text: &str) -> BTreeMap<String, String> {
+    let mut files = make(text);
+    for (path, content) in [("ui/theme.json", "{}"), ("ui/layout.json", "[]"), ("ui/main.js", "panel()"), ("ui/unlisted.json", "private")] {
+        files.insert(path.into(), content.into());
+    }
+    files
+}
+#[test]
+fn only_declared_panel_placements_and_local_resources() {
+    let good = |files| Package::proposed(&id(), files).is_ok();
+    assert!(good(look_files(LOOK)));
+    for invalid in [
+        LOOK.replace("'ui_override'", "'focus'"),
+        LOOK.replace("status_bar", "settings"),
+        LOOK.replace("pane='compact'", "pane='absent'"),
+        LOOK.replace("'display'", "'display','exec'").replace("kind='panel'\nentry='ui/main.js'", "kind='terminal'\nargv=['show']"),
+        format!("{LOOK}[[link_handlers]]\nid='open'\npattern='.'\npane='compact'\n"),
+        format!("{LOOK}[[themes]]\nid='night'\ntitle='Second'\nfile='ui/theme.json'\n"),
+        format!("{LOOK}[[panel_overrides]]\npanel='status_bar'\npane='compact'\ntitle='More'\n"),
+        LOOK.split("[[panes]]").next().unwrap().replace("'display'", "'focus'"),
+    ] {
+        assert!(!good(look_files(&invalid)), "{invalid}");
+    }
+    for file in ["theme.json", "ui/../theme.json", "ui/a:b.json", "ui/b.js", "ui/a\\b.json"] {
+        let mut files = look_files(&LOOK.replace("ui/theme.json", file));
+        files.insert(file.into(), "{}".into());
+        assert!(!good(files));
+    }
+    for file in ["ui/theme.json", "ui/layout.json"] {
+        let mut files = look_files(LOOK);
+        files.remove(file);
+        assert!(!good(files.clone()));
+        files.insert(file.into(), "{}\0".into());
+        assert!(!good(files));
+    }
 }

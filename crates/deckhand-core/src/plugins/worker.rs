@@ -17,12 +17,12 @@ use deckhand_protocol::{
     caller::Caller,
     command::{
         CommandName,
-        automation::{PluginReport, PluginRunEnd, PluginUse},
+        automation::{PluginReport, PluginRun, PluginRunEnd, PluginUse},
         desk::{Done, NoticeKind},
     },
     error::{ErrorCode, Refusal},
     id::PluginId,
-    plugin::{HostSettings, WorkerBudget, WorkerSettings},
+    plugin::{HostSettings, PaneKind, WorkerBudget, WorkerSettings},
     text::{HostPath, Line, Sha256},
 };
 use std::{fmt, time::Duration};
@@ -181,7 +181,7 @@ impl Step for Runs {
         cx.model[Plugins].starting.remove(id);
         let (host, source) = match came {
             Ok(launched) => launched,
-            Err(why) if matches!(why.code(), ErrorCode::NotFound | ErrorCode::BadArguments | ErrorCode::TooLarge | ErrorCode::Stale) => {
+            Err(why) if package::damaged(&why) => {
                 failed(cx, &run);
                 return Ok(Done {}.into());
             }
@@ -288,23 +288,40 @@ pub(super) fn used(cx: &mut Cx<'_>, run: &Run, error: bool) {
 }
 impl Handle<Plugins> for PluginReport {
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
-        let run = caller(cx)?;
-        if self.plugin.is_some_and(|plugin| plugin != run.plugin) {
+        if let PluginRunEnd::Failed(failure) = &self.ended
+            && (failure.during == PluginRun::Panel) != self.panel.is_some()
+        {
             return Err(stale());
         }
-        let row = cx.model[Plugins].records.change(&run.plugin).unwrap();
-        match self.ended {
-            PluginRunEnd::Well(_) => row.strikes = 0,
-            PluginRunEnd::Failed(failure) => {
-                row.strikes += 1;
-                row.errors = row.errors.saturating_add(1);
-                row.last_error = Some(Line::cleaned(failure.error.as_str()));
-                let quarantine = row.strikes >= PLUGIN_STRIKES;
-                used(cx, &run, true);
-                if quarantine {
-                    holds::hold(cx, &run.plugin, Hold::Blame);
-                    activity::post(cx, NoticeKind::Plugin, &format!("Plugin {} disabled after three consecutive failures.", run.plugin), None);
-                }
+        let failed = matches!(self.ended, PluginRunEnd::Failed(_));
+        let (run, strikes) = if let Some(panel) = self.panel {
+            super::look::window(cx)?;
+            let run = current(cx.model, &panel.plugin).filter(|r| r.package == panel.package && r.generation == panel.generation.get()).ok_or_else(stale)?;
+            let state = &mut cx.model[Plugins];
+            let spec = &state.records.get(&panel.plugin).unwrap().approved.as_ref().unwrap().version.manifest.spec;
+            if !spec.panes.iter().flatten().any(|p| p.kind == PaneKind::Panel && p.id == panel.pane) {
+                return Err(stale());
+            }
+            let key = (run.clone(), panel.pane);
+            let strikes = state.failures.remove(&key).unwrap_or_default() + 1;
+            if failed {
+                state.failures.insert(key, strikes);
+            }
+            (run, strikes)
+        } else {
+            let run = caller(cx)?;
+            let row = cx.model[Plugins].records.change(&run.plugin).unwrap();
+            row.strikes = if failed { row.strikes + 1 } else { 0 };
+            (run, row.strikes)
+        };
+        if let PluginRunEnd::Failed(failure) = self.ended {
+            let row = cx.model[Plugins].records.change(&run.plugin).unwrap();
+            row.errors = row.errors.saturating_add(1);
+            row.last_error = Some(Line::cleaned(failure.error.as_str()));
+            used(cx, &run, true);
+            if strikes >= PLUGIN_STRIKES {
+                holds::hold(cx, &run.plugin, Hold::Blame);
+                activity::post(cx, NoticeKind::Plugin, &format!("Plugin {} disabled after three consecutive failures.", run.plugin), None);
             }
         }
         Ok(Done {}.into())

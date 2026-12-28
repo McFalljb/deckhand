@@ -9,7 +9,9 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::COMMENTS_MAX | W::COMMENT_TEXT_BYTES_MAX | W::COMMENT_LABEL_BYTES_MAX => crate::comments::proofs::only_the_oldest_resolved_note_makes_room,
         W::COMMENT_IMAGES_MAX | W::COMMENT_IMAGE_BYTES_MAX => crate::comments::proofs::pictures_are_bounded_but_the_words_stay,
         W::PLUGIN_FILES_MAX | W::PLUGIN_BYTES_MAX | W::PLUGIN_DEPTH_MAX | W::PLUGIN_MANIFEST_MAX | W::PLUGIN_WORKER_MAX => crate::plugins::proofs::package_bounds,
-        W::PLUGIN_ACTIONS_MAX | W::PLUGIN_EVENTS_MAX | W::PLUGIN_PANES_MAX | W::PLUGIN_LINKS_MAX => crate::plugins::proofs::manifest_bounds,
+        W::PLUGIN_ACTIONS_MAX | W::PLUGIN_EVENTS_MAX | W::PLUGIN_PANES_MAX | W::PLUGIN_THEMES_MAX | W::PLUGIN_LAYOUTS_MAX | W::PLUGIN_PANEL_OVERRIDES_MAX | W::PLUGIN_LINKS_MAX => {
+            crate::plugins::proofs::manifest_bounds
+        }
         W::PLUGIN_BARS_MAX | W::PLUGIN_BAR_BYTES_MAX | W::PLUGIN_STYLES_MAX | W::PLUGIN_ORDER_MAX => crate::plugins::proofs::surface_bounds,
         W::PLUGIN_CHOICES_MAX | W::PLUGIN_GESTURE_MS | W::PLUGIN_PROMPT_MS_MAX => crate::plugins::proofs::prompt_bounds,
         W::PLUGIN_KEYS_MAX | W::PLUGIN_VALUE_MAX | W::PLUGIN_STORE_MAX => crate::plugins::proofs::store_bounds,

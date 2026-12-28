@@ -99,6 +99,7 @@ pub const fn remote(command: CommandName) -> Remote {
         | RequestCancel
         | RequestOutcome
         | SettingSet
+        | UiLookSet
         | TokenCopyControl
         | PolicySet
         | StandingApprovalAdd

@@ -341,9 +341,14 @@ fn link_handlers(views: &Views) -> Vec<LinkHandler> {
         for handler in &adds.link_handlers {
             let pane = || handler.pane.as_ref().filter(|pane| adds.panes.iter().any(|there| there.id == **pane));
             let opens = match &handler.action {
-                Some(action) if !action.as_str().is_empty() => {
-                    Some(Opens::Action(Box::new(PluginAction { plugin: plugin.plugin.clone(), package: plugin.package, action: action.clone(), args: None, session: None })))
-                }
+                Some(action) if !action.as_str().is_empty() => Some(Opens::Action(Box::new(PluginAction {
+                    plugin: plugin.plugin.clone(),
+                    generation: plugin.generation,
+                    package: plugin.package,
+                    action: action.clone(),
+                    args: None,
+                    session: None,
+                }))),
                 _ => pane().cloned().map(Opens::Pane),
             };
             // (one that this window can't read is for no link)

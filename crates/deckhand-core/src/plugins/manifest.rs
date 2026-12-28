@@ -5,14 +5,14 @@ use deckhand_protocol::{
     command::automation::PluginPromise,
     error::Refusal,
     id::PluginId,
-    plugin::{PaneKind, PluginCapability as Cap, PluginManifest},
+    plugin::{ELIGIBLE_REPLACEMENT_SLOTS, PaneKind, PluginCapability as Cap, PluginManifest},
     text::Line,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::bad;
-use crate::limits::{PLUGIN_ACTIONS_MAX, PLUGIN_EVENTS_MAX, PLUGIN_LINKS_MAX, PLUGIN_PANES_MAX};
+use crate::limits::{PLUGIN_ACTIONS_MAX, PLUGIN_EVENTS_MAX, PLUGIN_LAYOUTS_MAX, PLUGIN_LINKS_MAX, PLUGIN_PANEL_OVERRIDES_MAX, PLUGIN_PANES_MAX, PLUGIN_THEMES_MAX};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Manifest {
@@ -112,6 +112,28 @@ fn normalize(fields: &mut Fields) -> Result<(), Refusal> {
     Ok(())
 }
 
+fn resources<'a>(display: bool, entries: impl Iterator<Item = (&'a Line, &'a Line, &'a Line)>, limit: usize) -> Result<(), Refusal> {
+    let mut ids = BTreeSet::new();
+    for (id, title, file) in entries {
+        let path = file.as_str();
+        if !display
+            || !name(id.as_str())
+            || !ids.insert(id)
+            || ids.len() > limit
+            || !(1..=128).contains(&title.as_str().len())
+            || title.as_str().trim().is_empty()
+            || !path.starts_with("ui/")
+            || !path.ends_with(".json")
+            || path.len() > 512
+            || path.contains(['\\', ':', '\0'])
+            || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err(bad("Themes and layouts need display, distinct ids, titles and JSON files under ui/."));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn parse(id: &PluginId, text: &str) -> Result<Manifest, Refusal> {
     let invalid = || bad("Invalid plugin.toml.");
     let mut fields: Fields = toml_edit::de::from_str(text).map_err(|_| invalid())?;
@@ -186,6 +208,24 @@ pub(super) fn parse(id: &PluginId, text: &str) -> Result<Manifest, Refusal> {
         {
             return Err(bad("Invalid pane or missing display or exec capability."));
         }
+    }
+    resources(has(Cap::Display), spec.themes.iter().flatten().map(|t| (&t.id, &t.title, &t.file)), PLUGIN_THEMES_MAX)?;
+    resources(has(Cap::Display), spec.layouts.iter().flatten().map(|l| (&l.id, &l.title, &l.file)), PLUGIN_LAYOUTS_MAX)?;
+    let mut targets = BTreeSet::new();
+    for slot in spec.panel_overrides.iter().flatten() {
+        if !has(Cap::UiOverride)
+            || !ELIGIBLE_REPLACEMENT_SLOTS.contains(&slot.panel.as_str())
+            || !targets.insert(&slot.panel)
+            || targets.len() > PLUGIN_PANEL_OVERRIDES_MAX
+            || !fits(&slot.title, 128)
+            || slot.title.as_str().trim().is_empty()
+            || slot.description.as_ref().is_some_and(|s| !fits(s, 512))
+            || !spec.panes.iter().flatten().any(|p| p.id == slot.pane && p.kind == PaneKind::Panel)
+        {
+            return Err(bad("A panel override needs ui_override, an eligible slot and a declared panel pane."));
+        }
+        // The pane has no independent destination, not even through a link.
+        panes.remove(slot.pane.as_str());
     }
     let mut links = BTreeSet::new();
     for link in spec.link_handlers.iter().flatten() {

@@ -180,7 +180,7 @@ fn word(capability: PluginCapability) -> String {
 }
 /// Programs that report their end, and services, are for a plugin that goes on.
 fn for_scripts() -> impl Iterator<Item = PluginCapability> {
-    PluginCapability::ALL.iter().copied().filter(|it| !matches!(it, PluginCapability::Exec | PluginCapability::Service))
+    PluginCapability::ALL.iter().copied().filter(|it| !matches!(it, PluginCapability::Exec | PluginCapability::Service | PluginCapability::UiOverride))
 }
 fn capability(named: &str) -> Result<PluginCapability, String> {
     let there = || for_scripts().map(word).collect::<Vec<_>>().join(", ");

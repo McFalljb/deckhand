@@ -9428,6 +9428,28 @@
         },
         {
           "additionalProperties": false,
+          "description": "Choose a local theme, layout or panel, or reset them to shipped defaults.",
+          "properties": {
+            "change": {
+              "$ref": "#/$defs/LookChange"
+            },
+            "reset_epoch": {
+              "$ref": "#/$defs/Count"
+            },
+            "type": {
+              "const": "ui.look.set",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reset_epoch",
+            "change"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Change what agents may do and how far they reach.",
           "properties": {
             "change": {
@@ -17630,6 +17652,16 @@
                 }
               ]
             },
+            "generation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Count"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "package": {
               "$ref": "#/$defs/Sha256"
             },
@@ -17698,10 +17730,10 @@
             "ended": {
               "$ref": "#/$defs/PluginRunEnd"
             },
-            "plugin": {
+            "panel": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/PluginId"
+                  "$ref": "#/$defs/PanelRun"
                 },
                 {
                   "type": "null"
@@ -18401,6 +18433,11 @@
         {
           "const": "setting.set",
           "description": "Change a setting.",
+          "type": "string"
+        },
+        {
+          "const": "ui.look.set",
+          "description": "Choose a local theme, layout or panel, or reset them to shipped defaults.",
           "type": "string"
         },
         {
@@ -28923,6 +28960,78 @@
       ],
       "type": "string"
     },
+    "LayoutSource": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "auto",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "shipped",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "user",
+              "type": "string"
+            },
+            "name": {
+              "$ref": "#/$defs/Line"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/Line"
+            },
+            "kind": {
+              "const": "plugin",
+              "type": "string"
+            },
+            "package": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "plugin": {
+              "$ref": "#/$defs/PluginId"
+            }
+          },
+          "required": [
+            "kind",
+            "plugin",
+            "package",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "LedgerCheck": {
       "additionalProperties": false,
       "properties": {
@@ -30003,6 +30112,59 @@
       ],
       "type": "object"
     },
+    "LookChange": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "theme": {
+              "$ref": "#/$defs/ThemeSource"
+            }
+          },
+          "required": [
+            "theme"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "layout": {
+              "$ref": "#/$defs/LayoutSource"
+            }
+          },
+          "required": [
+            "layout"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "panel": {
+              "$ref": "#/$defs/PanelChoice"
+            }
+          },
+          "required": [
+            "panel"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "emergency_reset": {
+              "const": true,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "emergency_reset"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Lost": {
       "type": "object"
     },
@@ -30518,6 +30680,26 @@
       ],
       "type": "object"
     },
+    "ManifestLayout": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/Line"
+        },
+        "id": {
+          "$ref": "#/$defs/Line"
+        },
+        "title": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "file"
+      ],
+      "type": "object"
+    },
     "ManifestLinkHandler": {
       "additionalProperties": false,
       "properties": {
@@ -30610,6 +30792,56 @@
         "id",
         "title",
         "kind"
+      ],
+      "type": "object"
+    },
+    "ManifestPanelOverride": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Line"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pane": {
+          "$ref": "#/$defs/Line"
+        },
+        "panel": {
+          "$ref": "#/$defs/Line"
+        },
+        "title": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "panel",
+        "pane",
+        "title"
+      ],
+      "type": "object"
+    },
+    "ManifestTheme": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/Line"
+        },
+        "id": {
+          "$ref": "#/$defs/Line"
+        },
+        "title": {
+          "$ref": "#/$defs/Line"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "file"
       ],
       "type": "object"
     },
@@ -33161,6 +33393,10 @@
       "$ref": "#/$defs/SetupSheet",
       "description": "Only for the user at this machine's own window. A browser, another machine, an agent and a plugin are never told it."
     },
+    "OnlyHere_UiLook": {
+      "$ref": "#/$defs/UiLook",
+      "description": "Only for the user at this machine's own window. A browser, another machine, an agent and a plugin are never told it."
+    },
     "OpenOutside": {
       "properties": {
         "url": {
@@ -34467,6 +34703,22 @@
       ],
       "type": "object"
     },
+    "PanelChoice": {
+      "additionalProperties": false,
+      "properties": {
+        "panel": {
+          "$ref": "#/$defs/Line"
+        },
+        "source": {
+          "$ref": "#/$defs/PanelSource"
+        }
+      },
+      "required": [
+        "panel",
+        "source"
+      ],
+      "type": "object"
+    },
     "PanelDetails": {
       "additionalProperties": false,
       "description": "What a subagent's card shows when it is opened. The folders only at this machine.",
@@ -34828,6 +35080,30 @@
       ],
       "type": "object"
     },
+    "PanelRun": {
+      "additionalProperties": false,
+      "properties": {
+        "generation": {
+          "$ref": "#/$defs/Count"
+        },
+        "package": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "pane": {
+          "$ref": "#/$defs/Line"
+        },
+        "plugin": {
+          "$ref": "#/$defs/PluginId"
+        }
+      },
+      "required": [
+        "plugin",
+        "package",
+        "generation",
+        "pane"
+      ],
+      "type": "object"
+    },
     "PanelSet": {
       "additionalProperties": false,
       "properties": {
@@ -34856,6 +35132,61 @@
         "rows"
       ],
       "type": "object"
+    },
+    "PanelSource": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "shipped",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "user",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "plugin",
+              "type": "string"
+            },
+            "package": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "pane": {
+              "$ref": "#/$defs/Line"
+            },
+            "plugin": {
+              "$ref": "#/$defs/PluginId"
+            }
+          },
+          "required": [
+            "kind",
+            "plugin",
+            "package",
+            "pane"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Parked": {
       "properties": {
@@ -35106,11 +35437,29 @@
           },
           "type": "array"
         },
+        "layouts": {
+          "items": {
+            "$ref": "#/$defs/ManifestLayout"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "link_handlers": {
           "items": {
             "$ref": "#/$defs/ManifestLinkHandler"
           },
           "type": "array"
+        },
+        "panel_overrides": {
+          "items": {
+            "$ref": "#/$defs/ManifestPanelOverride"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "panes": {
           "items": {
@@ -35123,6 +35472,15 @@
             "$ref": "#/$defs/ServiceSpec"
           },
           "type": "array"
+        },
+        "themes": {
+          "items": {
+            "$ref": "#/$defs/ManifestTheme"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [
@@ -35255,7 +35613,8 @@
       "type": "object"
     },
     "PluginBundle": {
-      "description": "A plugin's window code, as the core approved it.",
+      "additionalProperties": false,
+      "description": "A plugin's window code and declared resources, as the core approved them.",
       "properties": {
         "capabilities": {
           "items": {
@@ -35268,6 +35627,9 @@
             "$ref": "#/$defs/BundleFile"
           },
           "type": "array"
+        },
+        "generation": {
+          "$ref": "#/$defs/Count"
         },
         "local": {
           "type": "boolean"
@@ -35285,6 +35647,7 @@
       "required": [
         "plugin",
         "package",
+        "generation",
         "local",
         "capabilities",
         "files",
@@ -35293,22 +35656,30 @@
       "type": "object"
     },
     "PluginBundles": {
+      "description": "Changes for this window link, starting from empty. Forget removals before accepting new generations.",
       "properties": {
         "plugins": {
           "items": {
             "$ref": "#/$defs/PluginBundle"
           },
           "type": "array"
+        },
+        "removed": {
+          "items": {
+            "$ref": "#/$defs/PluginId"
+          },
+          "type": "array"
         }
       },
       "required": [
-        "plugins"
+        "plugins",
+        "removed"
       ],
       "type": "object"
     },
     "PluginCall": {
       "additionalProperties": false,
-      "description": "A plugin's action, with who asks: the machine it is on is in `plugin`, and the package that asks is\nnamed by its hash. A window fills in both; the plugin's own code has no say in them. The core runs\nit as that plugin, never as the user.",
+      "description": "A plugin's action, with who asks: the machine it is on is in `plugin`, and the package that asks is\nnamed by its hash. A window fills in both; the plugin's own code has no say in them. The core runs\nit as that plugin, never as the user.\n`generation` is mandatory from a local window. Other clients are ordinary callers, never a pane.",
       "properties": {
         "action": {
           "$ref": "#/$defs/Line"
@@ -35317,6 +35688,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Json"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
             },
             {
               "type": "null"
@@ -35387,6 +35768,11 @@
         {
           "const": "service",
           "description": "Keep a program running. Always asks, for each version.",
+          "type": "string"
+        },
+        {
+          "const": "ui_override",
+          "description": "Place panes in approved built-in UI slots locally. Always asks for each version at every safety level, naming every slot.",
           "type": "string"
         }
       ]
@@ -35606,6 +35992,15 @@
         "id": {
           "$ref": "#/$defs/PluginId"
         },
+        "layouts": {
+          "items": {
+            "$ref": "#/$defs/ManifestLayout"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "link_handlers": {
           "items": {
             "$ref": "#/$defs/ManifestLinkHandler"
@@ -35628,6 +36023,15 @@
             }
           ]
         },
+        "panel_overrides": {
+          "items": {
+            "$ref": "#/$defs/ManifestPanelOverride"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "panes": {
           "items": {
             "$ref": "#/$defs/ManifestPane"
@@ -35640,6 +36044,15 @@
         "services": {
           "items": {
             "$ref": "#/$defs/ServiceSpec"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "themes": {
+          "items": {
+            "$ref": "#/$defs/ManifestTheme"
           },
           "type": [
             "array",
@@ -35987,15 +36400,15 @@
     },
     "PluginReport": {
       "additionalProperties": false,
-      "description": "How a run of a plugin's own code ended. Whoever fails too often in a row is switched off: its token is gone then, and\nits links end. The core counts, and nobody else. A run that went well begins that count anew. So a worker's host says it\nof the first one after a load or a failure, and not of each.",
+      "description": "How a run of a plugin's own code ended. Whoever fails too often in a row is switched off: its token is gone then, and\nits links end. The core counts, and nobody else. A run that went well begins that count anew. So a worker's host says it\nof the first one after a load or a failure, and not of each.\nOnly the window supplies `panel`; a worker reports under its credential.",
       "properties": {
         "ended": {
           "$ref": "#/$defs/PluginRunEnd"
         },
-        "plugin": {
+        "panel": {
           "anyOf": [
             {
-              "$ref": "#/$defs/PluginId"
+              "$ref": "#/$defs/PanelRun"
             },
             {
               "type": "null"
@@ -36141,6 +36554,16 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "generation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "icon": {
           "anyOf": [
@@ -39513,6 +39936,22 @@
           "properties": {
             "command": {
               "const": "setting.set",
+              "type": "string"
+            },
+            "reply": {
+              "$ref": "#/$defs/Done"
+            }
+          },
+          "required": [
+            "command",
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "ui.look.set",
               "type": "string"
             },
             "reply": {
@@ -46863,6 +47302,16 @@
         "setup_done": {
           "type": "boolean"
         },
+        "ui_look": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnlyHere_UiLook"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "usage_sources": {
           "items": {
             "$ref": "#/$defs/UsageSourceRow"
@@ -50413,6 +50862,65 @@
       ],
       "type": "string"
     },
+    "ThemeSource": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "shipped",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "user",
+              "type": "string"
+            },
+            "name": {
+              "$ref": "#/$defs/Line"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/Line"
+            },
+            "kind": {
+              "const": "plugin",
+              "type": "string"
+            },
+            "package": {
+              "$ref": "#/$defs/Sha256"
+            },
+            "plugin": {
+              "$ref": "#/$defs/PluginId"
+            }
+          },
+          "required": [
+            "kind",
+            "plugin",
+            "package",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "TheseHarnesses": {
       "additionalProperties": false,
       "properties": {
@@ -51287,6 +51795,53 @@
       "type": "object"
     },
     "Typed": {},
+    "UiLook": {
+      "additionalProperties": false,
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/LayoutSource"
+        },
+        "panels": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[^\\x00-\\x1f\\x7f]*$": {
+              "$ref": "#/$defs/PanelSource"
+            }
+          },
+          "type": "object"
+        },
+        "reset_epoch": {
+          "$ref": "#/$defs/Count"
+        },
+        "theme": {
+          "$ref": "#/$defs/ThemeSource"
+        }
+      },
+      "required": [
+        "theme",
+        "layout",
+        "panels",
+        "reset_epoch"
+      ],
+      "type": "object"
+    },
+    "UiLookSet": {
+      "additionalProperties": false,
+      "description": "From a local window gesture. The epoch of the displayed look must still be current.",
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/LookChange"
+        },
+        "reset_epoch": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "reset_epoch",
+        "change"
+      ],
+      "type": "object"
+    },
     "UndoConflict": {
       "properties": {
         "before": {
@@ -57039,6 +57594,15 @@
       "about": "Copy a new control token for scripts to the clipboard.",
       "arguments": {
         "$ref": "#/$defs/TokenCopyControl"
+      },
+      "reply": {
+        "$ref": "#/$defs/Done"
+      }
+    },
+    "ui.look.set": {
+      "about": "Choose a local theme, layout or panel, or reset them to shipped defaults.",
+      "arguments": {
+        "$ref": "#/$defs/UiLookSet"
       },
       "reply": {
         "$ref": "#/$defs/Done"

@@ -123,6 +123,28 @@ async fn key_alpn_and_stream_header_corpus_is_closed_and_bounded() {
 }
 
 #[tokio::test]
+async fn pipelined_input_cannot_cancel_the_final_control_slice() {
+    // Leave a peer slice ready while the last reply cannot fit on the wire. The
+    // local consumer has finished: nobody is allowed to handle that input now.
+    let (mut peer, raw) = tokio::io::duplex(8);
+    peer.write_all(&[0, 1, 7]).await.unwrap();
+    let (mut control, pump) = tokio::io::duplex(32);
+    let reply = b"final control reply";
+    control.write_all(reply).await.unwrap();
+    control.shutdown().await.unwrap();
+    drop(control);
+    let (last, _) = tokio::sync::watch::channel((Instant::now(), true));
+    let (_viewer, changes) = tokio::sync::watch::channel(true);
+    let receive = async move {
+        let mut bytes = vec![];
+        peer.read_to_end(&mut bytes).await.unwrap();
+        bytes
+    };
+    let (_, bytes) = timeout(Duration::from_secs(1), async { tokio::join!(biased; super::heartbeat(Box::new(raw), pump, last, changes), receive) }).await.unwrap();
+    assert_eq!(bytes, [&(reply.len() as u16).to_be_bytes()[..], reply].concat());
+}
+
+#[tokio::test]
 async fn late_heartbeat_cannot_cancel_a_committed_replacement() {
     let (a, b) = (identity(), identity());
     let server = Server::bind(local(), &b, &[a.public()]).await.unwrap();

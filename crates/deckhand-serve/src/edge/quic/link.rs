@@ -270,6 +270,7 @@ async fn heartbeat(raw: Raw, pump: DuplexStream, last: watch::Sender<(Instant, b
     let input = async {
         let mut buf = [0; 8192];
         let mut fast = true;
+        let mut forwarding = true;
         loop {
             match timeout(Duration::from_secs(30), rx.read_u16()).await?? {
                 0 => fast = true,
@@ -277,7 +278,14 @@ async fn heartbeat(raw: Raw, pump: DuplexStream, last: watch::Sender<(Instant, b
                 n => {
                     let part = buf.get_mut(..n as usize).ok_or_else(bad)?;
                     timeout(Duration::from_secs(30), rx.read_exact(part)).await??;
-                    receive.write_all(part).await?;
+                    // After local shutdown, discard pipelined input. A closed application
+                    // reader must not cancel the final output slices or their FIN.
+                    if forwarding && let Err(error) = receive.write_all(part).await {
+                        if error.kind() != io::ErrorKind::BrokenPipe {
+                            return Err(error);
+                        }
+                        forwarding = false;
+                    }
                 }
             }
             last.send_replace((Instant::now(), fast));

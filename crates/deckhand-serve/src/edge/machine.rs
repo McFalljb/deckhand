@@ -135,13 +135,16 @@ struct Pump {
 impl Pump {
     async fn run(mut self, accepted: AuthSnapshot, auth: watch::Receiver<AuthSnapshot>) {
         let key = self.link.peer();
-        let (mut read, mut write) = tokio::io::split(self.link.take_control().expect("new R2 link"));
+        let (read_half, write_half) = tokio::io::split(self.link.take_control().expect("new R2 link"));
         let wake = || {
             if let Some(waker) = &self.waker {
                 waker.wake();
             }
         };
+        // Drop both pipe halves with these futures before waiting for the driver.
+        // Late input must not fill a buffer the writer no longer consumes.
         let incoming = async {
+            let mut read = read_half;
             let mut frames = Reading::default();
             frames.begins(0); // No line mode on a machine link.
             let mut buf = vec![0; CONTROL_CHUNK];
@@ -166,6 +169,7 @@ impl Pump {
             false
         };
         let outgoing = async {
+            let mut write = write_half;
             // Nothing is sent until the engine answers the first bounded message.
             let Ok(Some(mut bytes)) = tokio::time::timeout(HELLO_WAIT, self.output.recv()).await else { return false };
             loop {
@@ -1102,10 +1106,18 @@ mod tests {
                         let mut pipe = link.take_control().unwrap();
                         let mut bytes = vec![];
                         Frame::Message(&hello(id_a)).write(&mut bytes);
+                        let ping = write(&ClientMessage::Ping(Ping { n: Default::default() }));
+                        Frame::Message(&ping).write(&mut bytes);
                         pipe.write_all(&bytes).await.unwrap();
                         let mut got = vec![0; expected.len()];
                         tokio::time::timeout(Duration::from_secs(1), async {
-                            pipe.read_exact(&mut got).await.unwrap();
+                            let (first, rest) = got.split_at_mut(CONTROL_CHUNK);
+                            pipe.read_exact(first).await.unwrap();
+                            // The writer has ended this link; race another frame against its drain.
+                            bytes.clear();
+                            Frame::Message(&ping).write(&mut bytes);
+                            pipe.write_all(&bytes).await.unwrap();
+                            pipe.read_exact(rest).await.unwrap();
                             assert_eq!(got, expected);
                             assert_eq!(pipe.read(&mut [0]).await.unwrap(), 0);
                         })
@@ -1122,6 +1134,7 @@ mod tests {
                     links.incoming(core.model(), runner.incoming());
                     links.hear(false);
                     while let Some(event) = links.next() {
+                        assert!(!sent || matches!(event, Event::Closed { .. }), "no dispatch after end_link");
                         links.dispatch(&mut core, event).unwrap();
                         if let Some((&id, _)) = core.model().engine.links().next() {
                             assert!(!sent);

@@ -12,6 +12,12 @@ Either way it owns the socket. [How Deckhand runs](GUIDE.md#how-deckhand-runs) e
 window, the core and the session holder for users; the design is
 [background-core.md](plans/background-core.md).
 
+**Rust v2 — managed library acknowledgements.** `agent.report` accepts an optional
+`delivery_digest` (SHA-256). Only the current running child may send it, after verifying
+and loading that exact staged delivery. The core checks the child identity and digest
+against the pinned launch before accepting the report. Launch, exit and an ordinary
+report without this field never mark tools `Loaded`; unconfirmed tools stay `Configured`.
+
 ## 1. Transport and envelope
 
 - A Unix socket `core.sock` (mode `0600`) in the runtime dir, `<data dir>/run` (`0700`);

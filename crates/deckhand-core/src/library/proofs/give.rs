@@ -3218,3 +3218,275 @@ fn agy_alias_launch_stages_under_antigravity_and_rejects_mismatched_plan() {
     wrong.harness = HarnessId::new("codex").unwrap();
     assert_eq!(run_stage(&mut desk, &wrong, Wall::at(1000)).unwrap_err().code(), ErrorCode::Stale);
 }
+
+fn live_pi() -> (Desk, Someone, deckhand_protocol::command::agents::AgentStart) {
+    let (mut desk, window, start) = crate::pi::proofs::pi_before_load();
+    files(&desk).folder("/home/ada/chats");
+    files(&desk).put(skill_file("alpha"), a_skill("alpha", ""));
+    rests(&mut desk);
+    desk.does(|cx| reads_from(cx, all_five_folders()));
+    (desk, window, start)
+}
+
+#[test]
+fn live_delivery_session_and_atlas_require_the_reporting_child_and_retire_on_exit() {
+    use deckhand_protocol::{
+        agent::{Integration, NowFact},
+        command::{agents::AgentReport, desk::AtlasStart},
+        hello::{Client, IntegrationHello},
+        text::Secret,
+    };
+    for atlas in [false, true] {
+        let (mut desk, mut window, start) = live_pi();
+        if atlas {
+            desk.asks(&mut window, AtlasStart {});
+        } else {
+            desk.asks(&mut window, start);
+        }
+        rests(&mut desk);
+        desk.holder(|h| h.reads_all());
+        let child = desk.there.0.borrow().holder.starting()[0];
+        let mount = desk.model()[Library].live_mounts.get(&child).expect("live launch pins its own delivery").clone();
+        let agent = mount.agent.unwrap();
+        let dir = mount.stage_dir.inside("skills").unwrap();
+        let launch = desk.there.0.borrow().holder.launch(child);
+        assert!(launch.argv.windows(2).any(|w| w == ["--skill", dir.told().as_str()]));
+        assert!(files(&desk).get(format!("{}/alpha/SKILL.md", dir.told().as_str())).is_some());
+        desk.holder(|h| vec![h.starts(child)]);
+        assert!(crate::harness::started(desk.model(), agent).unwrap().chosen.flags.is_empty());
+        let state = |desk: &mut Desk, window: &mut Someone| {
+            let tools = LibraryTools { place: Some(mount.tool_place.clone()), harness: Some(harness("pi")), model: None, kind: None, trace: None, compare: None };
+            run_cmd(desk, window, tools).unwrap().tools.into_iter().find(|r| r.tool.as_str() == "skill:alpha").unwrap().state
+        };
+        assert_eq!(state(&mut desk, &mut window), ToolState::Configured);
+        let report = |digest: Sha256| -> AgentReport {
+            let now = Fact::Now(NowFact { turn: false, dialogs: vec![], running: vec![] });
+            serde_json::from_value(serde_json::json!({"facts": [now], "delivery_digest": digest})).unwrap()
+        };
+        assert!(run_cmd(&mut desk, &mut window, report(mount.delivery_digest)).is_err());
+        // Knowing the right agent id and digest is not proof of this launch.
+        let role = if atlas { AgentRole::Atlas } else { AgentRole::TabAgent };
+        let mut unbound = desk.program(Token { caller: Caller::Agent { agent, role }, ..testing::for_agent(1) });
+        assert_eq!(run_cmd(&mut desk, &mut unbound, report(mount.delivery_digest)).unwrap_err().code(), ErrorCode::Stale);
+        let pid = desk.there.0.borrow().holder.ran.last().unwrap().id();
+        let token = launch.env.iter().find_map(|v| v.strip_prefix("DECKHAND_TOKEN=")).unwrap();
+        let integration = Integration { harness: harness("pi"), version: line("1.4.0"), tools: vec![], abilities: vec![], failed: None };
+        let mut bridge =
+            desk.opens(crate::engine::io::Peer::Program { line: vec![pid], ours: None }, Client::Integration(IntegrationHello { token: Secret::new(token.to_owned()), integration })).unwrap();
+        assert_eq!(run_cmd(&mut desk, &mut bridge, report(Sha256([0; 32]))).unwrap_err().code(), ErrorCode::Stale);
+        assert_eq!(state(&mut desk, &mut window), ToolState::Configured);
+        run_cmd(&mut desk, &mut bridge, report(mount.delivery_digest)).unwrap();
+        assert_eq!(state(&mut desk, &mut window), ToolState::Loaded);
+        let child = if atlas {
+            child
+        } else {
+            use deckhand_protocol::{
+                agent::AgentRef,
+                command::agents::{AgentRestart, AgentSet, OneAgent},
+            };
+            let restart = AgentRestart { which: AgentSet::One(OneAgent { agent: AgentRef::Agent(agent) }), losing_work: Some(true) };
+            run_cmd(&mut desk, &mut window, restart).unwrap();
+            assert!(desk.model()[Library].pending_mounts.is_empty());
+            assert_eq!(desk.model()[Library].live_mounts.len(), 1, "preflight must not pin a replacement");
+            desk.holder(|h| h.over().into_iter().map(|key| h.says(key)).collect());
+            rests(&mut desk);
+            desk.holder(|h| h.reads_all());
+            let replacement = desk.there.0.borrow().holder.starting()[0];
+            assert_ne!(replacement, child);
+            assert!(desk.model()[Library].live_mounts.get(&child).is_none());
+            assert_eq!(desk.model()[Library].live_mounts.get(&replacement).unwrap().agent, Some(agent));
+            assert!(desk.model()[Library].loaded_reports.is_empty());
+            desk.holder(|h| vec![h.starts(replacement)]);
+            assert_eq!(state(&mut desk, &mut window), ToolState::Configured);
+            replacement
+        };
+        desk.holder(|h| vec![h.ends(child, Some(0))]);
+        assert!(desk.model()[Library].live_mounts.is_empty());
+        assert!(desk.model()[Library].loaded_reports.is_empty());
+        assert_eq!(state(&mut desk, &mut window), ToolState::Configured);
+    }
+}
+
+#[test]
+fn live_delivery_cancel_and_stale_verification_release_before_spawn() {
+    for cancel in [true, false] {
+        let (mut desk, mut window, start) = live_pi();
+        let request = desk.asks(&mut window, start);
+        desk.works("Looks { harness");
+        desk.works("GatherGive");
+        assert_eq!(desk.model()[Library].pending_mounts.len(), 1);
+        if cancel {
+            desk.asks(&mut window, deckhand_protocol::command::desk::RequestCancel { request });
+        } else {
+            desk.works("StageGive");
+            desk.does(|cx| changed(cx, &[]));
+        }
+        rests(&mut desk);
+        desk.holder(|h| h.reads_all());
+        assert!(desk.there.0.borrow().holder.starting().is_empty(), "cancel={cancel}");
+        assert!(desk.model()[Library].pending_mounts.is_empty());
+        assert!(desk.model()[Library].live_mounts.is_empty());
+    }
+}
+
+#[test]
+fn live_delivery_without_main_stages_project_profiles_but_not_builtins_alone() {
+    use deckhand_protocol::command::agents::{AgentPlace, AsSession};
+    for custom in [false, true] {
+        let (mut desk, _, mut start) = crate::pi::proofs::pi_before_load();
+        rests(&mut desk);
+        let [site] = projects(&mut desk, [SITE]);
+        let mut window = desk.window();
+        if custom {
+            files(&desk).put(format!("{SITE}/.deckhand/agents/reader.md"), "---\ndescription: Project reader\nmode: read-only\n---\nOnly this project.\n");
+        }
+        desk.does(|cx| reads_from(cx, Folders::default()));
+        start.place = AgentPlace::Session(AsSession { project: Some(site) });
+        desk.asks(&mut window, start);
+        rests(&mut desk);
+        desk.holder(|h| h.reads_all());
+        let starting = desk.there.0.borrow().holder.starting();
+        assert_eq!(starting.len(), 1, "{:?}", desk.hears(&mut window));
+        let child = starting[0];
+        let mount = desk.model()[Library].live_mounts.get(&child);
+        assert_eq!(mount.is_some(), custom);
+        if let Some(mount) = mount {
+            assert_eq!(mount.project, Some(site));
+            let path = mount.stage_dir.inside("agents/reader.md").unwrap();
+            assert!(String::from_utf8(files(&desk).get(String::from(path)).unwrap()).unwrap().contains("Only this project."));
+        }
+    }
+}
+
+#[test]
+fn live_delivery_tab_close_ends_each_wait_with_its_own_refusal() {
+    use deckhand_protocol::command::{
+        agents::{AgentPlace, AgentStart, AsTab},
+        desk::TabClose,
+    };
+    for phase in ["GatherGive", "VerifyDelivery", "StageGive"] {
+        let (mut desk, mut window, mut start) = live_pi();
+        desk.does(|cx| {
+            let session = crate::sessions::begin(cx, false);
+            crate::sessions::works_in(cx, session, crate::workspace::OpenIn { folder: place("/home/ada/chats"), project: None, alone: true });
+            start.place = AgentPlace::Tab(AsTab { session: Some(session), reason: None });
+        });
+        desk.watch(&mut window, &[ViewName::Tabs]);
+        let request = desk.asks(&mut window, start);
+        desk.works("Looks { harness");
+        if phase != "GatherGive" {
+            desk.works("GatherGive");
+        }
+        if phase == "VerifyDelivery" {
+            desk.works("StageGive");
+        }
+        assert!(desk.is_at_work(phase));
+        desk.hears(&mut window);
+        let tab = *window.views.views().tabs.as_ref().unwrap().0.keys().next().unwrap();
+        desk.asks(&mut window, TabClose { tab, comments: None, unsaved: None });
+        assert!(desk.model()[crate::sessions::Sessions].tab(tab).is_err(), "tab must close");
+        if phase == "StageGive" {
+            // The writer must stop before its pin is released, even on tab close.
+            assert_eq!(desk.model()[Library].pending_mounts.len(), 1);
+            desk.works(phase);
+        }
+        let why = desk
+            .hears(&mut window)
+            .into_iter()
+            .find_map(|m| match m {
+                CoreMessage::Finished(f) if f.id == request => Some(f.answer.read::<AgentStart>().unwrap_err()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{phase}: the caller is still waiting"));
+        assert_eq!((why.code(), why.message()), (ErrorCode::Cancelled, "Its tab was closed."), "{phase}");
+        assert!(desk.model()[Library].pending_mounts.is_empty());
+        assert!(!desk.is_at_work("VerifyDelivery") || phase == "VerifyDelivery");
+        rests(&mut desk);
+        if phase == "GatherGive" {
+            assert!(desk.model()[Library].give_reservation_seq.get(&()).is_none());
+        }
+        desk.holder(|h| h.reads_all());
+        assert!(desk.there.0.borrow().holder.starting().is_empty());
+    }
+}
+
+#[test]
+fn live_delivery_claude_never_reinjects_withheld_builtins() {
+    for count in [0, 1, 4] {
+        let (mut desk, mut window, mut start) = crate::pi::proofs::pi_before_load();
+        let disk = files(&desk);
+        disk.folder("/home/ada/chats");
+        disk.put("/usr/bin/claude", "");
+        disk.mode("/usr/bin/claude", 0o755);
+        let version = desk.model().engine.setup().installed.as_ref().unwrap();
+        let plugin = if cfg!(target_os = "macos") { "Deckhand Core.app/Contents/Resources/integrations/claude-code" } else { "claude-code" };
+        let root = format!("{}/v2/core/{}/{plugin}", data_dir(&desk).told().as_str(), version.as_str());
+        disk.put(format!("{root}/.claude-plugin/plugin.json"), "{}");
+        for (i, name) in ["reviewer", "worker", "researcher", "simplifier"].iter().enumerate() {
+            disk.put(format!("{root}/agents/{name}.md"), "---\ndescription: Shipped\n---\nShipped body");
+            if i < count {
+                disk.put(profile_file(&format!(".archived/{name}")), "archived");
+            }
+        }
+        rests(&mut desk);
+        desk.does(|cx| reads_from(cx, all_five_folders()));
+        start.harness = harness("claude");
+        desk.asks(&mut window, start);
+        rests(&mut desk);
+        desk.holder(|h| h.reads_all());
+        let children = desk.there.0.borrow().holder.starting();
+        assert_eq!(children.len(), 1, "{:?}", desk.hears(&mut window));
+        let child = children[0];
+        let argv = desk.there.0.borrow().holder.launch(child).argv;
+        assert_eq!(argv.windows(2).any(|pair| pair[0] == "--agents" && pair[1].contains("reviewer")), count == 0, "{count} archived");
+        let mount = desk.model()[Library].live_mounts.get(&child);
+        assert_eq!(mount.is_some(), count > 0);
+        if let Some(mount) = mount {
+            assert_eq!(mount.delivered_tools.len(), 4 - count);
+            assert!(!mount.delivered_tools.contains(&line("subagent:reviewer")));
+        }
+    }
+}
+
+#[test]
+fn live_delivery_busy_again_before_lookup_finishes_defers_without_preparing() {
+    use deckhand_protocol::{
+        agent::{AgentRef, NowFact},
+        command::agents::{AgentRestart, AgentSet, OneAgent},
+    };
+    let (mut desk, mut window, start) = live_pi();
+    desk.asks(&mut window, start);
+    rests(&mut desk);
+    desk.holder(|h| h.reads_all());
+    let child = desk.there.0.borrow().holder.starting()[0];
+    desk.holder(|h| vec![h.starts(child)]);
+    let agent = desk.model()[Library].live_mounts.get(&child).unwrap().agent.unwrap();
+    let turn = |desk: &mut Desk, turn| {
+        let facts = vec![Fact::Now(NowFact { turn, running: vec![], dialogs: vec![] })];
+        desk.does(|cx| drop(activity::saw(cx, agent, child, Seen { began: None, conversation: None, facts }).unwrap()));
+    };
+    let id = &crate::harness::started(desk.model(), agent).unwrap().conversation.as_ref().unwrap().local;
+    files(&desk).put(format!("{HOME}/.pi/agent/sessions/--chats--/2026-01-02T03-04-05-000Z_{id}.jsonl"), format!("{{\"type\":\"session\",\"id\":\"{id}\",\"cwd\":\"/home/ada/chats\"}}\n"));
+    turn(&mut desk, true);
+    turn(&mut desk, false);
+    desk.hears(&mut window);
+    desk.asks(&mut window, AgentRestart { which: AgentSet::One(OneAgent { agent: AgentRef::Agent(agent) }), losing_work: None });
+    assert_eq!(desk.reply::<AgentRestart>(&mut window).now, [agent]);
+    turn(&mut desk, true);
+    desk.works("Looks { harness");
+    assert!(!desk.is_at_work("GatherGive"), "a new turn wins before any library preparation");
+    turn(&mut desk, false);
+    desk.later(Duration::ZERO);
+    desk.works("Looks { harness");
+    assert!(desk.is_at_work("GatherGive"), "the same restart proceeds once idle");
+    // A second turn wins during gather, even if its snapshot is now stale.
+    turn(&mut desk, true);
+    desk.does(|cx| changed(cx, &[]));
+    desk.works("GatherGive");
+    assert!(!desk.is_at_work("StageGive"));
+    turn(&mut desk, false);
+    desk.later(Duration::ZERO);
+    desk.works("Looks { harness");
+    desk.works("GatherGive");
+    assert!(desk.is_at_work("StageGive"));
+}

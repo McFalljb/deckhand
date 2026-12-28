@@ -177,7 +177,7 @@ impl Hook {
             Saw::Reads(path) => return uses(skills::at(&path)?, until),
         };
         let takes_news = matches!(self.way, Way::Prompt { .. }).then_some(true);
-        let report = AgentReport { facts, conversation, began: Serial::new(began), takes_news };
+        let report = AgentReport { facts, conversation, began: Serial::new(began), takes_news, delivery_digest: None };
         let mut core = connect(until)?;
         let reply = ask::reply_by(&mut core, report.clone(), until)?;
         self.way.tells(core, reply, report, until)

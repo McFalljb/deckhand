@@ -46,7 +46,7 @@ use crate::{
         rows::state,
     },
     policy::StartedBy,
-    sessions::{self, Change, Front, Its, Kind, Sessions, Side, Tab, To},
+    sessions::{self, AgentLaunch, Change, Front, Its, Kind, LaunchAgent, Sessions, Side, Tab, To},
     settings::{self, Settings},
     terminal,
     views::See,
@@ -718,8 +718,19 @@ impl Step for AfterLooks {
         if cx.model[Atlas].starting.get(&()) != Some(&self.unit) {
             return Ok(Done {}.into());
         }
-        let saw = came?;
-        let begun = harness::start(cx, &self.wish, &saw)?;
+        let wish = self.wish.clone();
+        self.prepare(cx, &wish, came?)
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
+        finish_start(cx, self.unit, Err(said.clone()));
+    }
+}
+impl LaunchAgent for AfterLooks {
+    fn launch(self, cx: &mut Cx<'_>, launch: AgentLaunch) -> Outcome<Done> {
+        if cx.model[Atlas].starting.get(&()) != Some(&self.unit) || !cx.is_awaited::<SessionReply>(&START_END_KEY) {
+            return Err(GivenUp::Refused.into());
+        }
+        let begun = launch.start(cx, &self.wish, false)?.expect("not a restart");
         // Publish the session and binding only with a successful launch. Any refusal
         // rolls back this entire unit; given_up ends the wait in its own unit.
         let mut cfg = config(cx.model);
@@ -766,9 +777,6 @@ impl Step for AfterLooks {
 
         finish_start(cx, self.unit, Ok(SessionReply { session: self.session, tab: Some(self.tab) }));
         Ok(Done {}.into())
-    }
-    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
-        finish_start(cx, self.unit, Err(said.clone()));
     }
 }
 impl Unasked for AfterLooks {

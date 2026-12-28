@@ -879,3 +879,27 @@ fn a_full_worker_queue_cannot_strand_a_step() {
     assert_eq!(ended.phase.status(), Some(RunStatus::Failed));
     assert!(ended.owes.contains(&Owed::Report));
 }
+
+#[test]
+fn live_delivery_read_job_keeps_isolation_and_its_literal_prompt() {
+    use crate::library::{self, Folders, LiveMount};
+    let mut room = with_holder();
+    let root = super::desk::place("/w/skills");
+    files(&room.desk).put("/w/skills/alpha/SKILL.md", "---\nname: alpha\ndescription: Alpha\n---\n\n# Alpha\n\nLearn alpha.\n");
+    room.desk.does(|cx| library::reads_from(cx, Folders { skills: Some(root), ..Folders::default() }));
+    room.has("read", "---\nid: read\nenabled: true\nschedule: manual\nfolder: /w/site\naccess: read\n---\n## Prompt\n--help\n");
+    room.passes(LOOK);
+    room.runs_now("read").unwrap();
+    let (child, launch) = spawn_and_start(&mut room);
+    let key = ("library_mounts".into(), child.get().to_string());
+    let mount: LiveMount = serde_json::from_str(room.desk.there.0.borrow().store.get(&key).expect("job pin")).unwrap();
+    assert!(mount.agent.is_none());
+    let dir = mount.stage_dir.inside("skills").unwrap();
+    assert!(launch.argv.windows(2).any(|w| w == ["--skill", dir.told().as_str()]));
+    assert!(launch.argv.ends_with(&["--".into(), "--help".into()]));
+    assert!(launch.argv.iter().any(|w| w == "--no-mcp"));
+    assert_eq!(env_of(&launch, "PI_KIT_READONLY").as_deref(), Some("1"));
+    assert!(env_of(&launch, "DECKHAND_TOKEN").is_none());
+    exit_child(&mut room, child, Some(0));
+    assert!(!room.desk.there.0.borrow().store.contains_key(&key));
+}

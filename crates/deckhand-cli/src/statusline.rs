@@ -44,7 +44,7 @@ pub fn run() -> u8 {
 fn users_own(input: &[u8], began: u64, until: Instant) -> Option<String> {
     let usage = serde_json::from_slice(input).map_or(NOTHING, |input: Value| used(&input["rate_limits"]));
     let facts = if usage == NOTHING { vec![] } else { vec![Fact::Usage(usage)] };
-    let report = AgentReport { facts, conversation: None, began: Serial::new(began), takes_news: None };
+    let report = AgentReport { facts, conversation: None, began: Serial::new(began), delivery_digest: None, takes_news: None };
     let core = if edge::is_in_deckhand() { ask::connect(until).ok() } else { None };
     match core.and_then(|mut core| ask::reply_by(&mut core, report, until)) {
         // (without one, the user has none any more)

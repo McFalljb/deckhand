@@ -12,7 +12,7 @@ use crate::{
     macros::{args, choice, union, wire},
     number::{Count, Positive, Serial},
     policy::{Bounds, Level},
-    text::{AccountName, FileArg, HarnessId, HostPath, Line, SomeText, Text, Wall},
+    text::{AccountName, FileArg, HarnessId, HostPath, Line, Sha256, SomeText, Text, Wall},
     view::BannerKind,
     which::{OneTab, OrAll, Place},
 };
@@ -282,7 +282,8 @@ args! {
     /// 4. Say `tasks` only when there is a list, even if empty. A background-only list (Claude's `Stop` or `SubagentStop`)
     ///    says `background`. If any running entries could not be included, say `cut`: absence does not mean an end.
     /// 5. `turn_ended` without `how` if all that is known is that no turn runs, as after Esc.
-    pub struct AgentReport { facts: Vec<Fact> ; conversation: ConversationFact, began: Serial, takes_news: bool }
+    /// `delivery_digest`: only after this child verified and loaded that exact managed library delivery.
+    pub struct AgentReport { facts: Vec<Fact> ; conversation: ConversationFact, began: Serial, takes_news: bool, delivery_digest: Sha256 }
     pub struct PanelSet { panel: Line, rows: Vec<PanelRow> ; title: Line }
     pub struct PanelRemove { panel: Line }
     /// `row` and `action`: by the ids the panel gave them. `rev`: of the panel that the user saw (`AgentPanel`). If what they pressed is

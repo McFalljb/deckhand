@@ -107,7 +107,7 @@ impl Tab {
     fn late(&mut self, behind: u64, facts: Value) {
         self.desk.later(Duration::from_millis(1));
         let began = Serial::new((self.desk.there.0.borrow().now - behind) * 1_000_000);
-        self.desk.asks(&mut self.hook, AgentReport { facts: serde_json::from_value(facts).unwrap(), began, conversation: None, takes_news: None });
+        self.desk.asks(&mut self.hook, AgentReport { facts: serde_json::from_value(facts).unwrap(), began, conversation: None, delivery_digest: None, takes_news: None });
         assert_eq!(self.desk.answer(&mut self.hook), Heard::Done);
     }
     fn prints(&mut self, bytes: &str) {
@@ -486,7 +486,7 @@ fn a_new_conversation_drops_the_private_lists_but_compaction_keeps_them() {
     let conversation = |tab: &mut Tab, name: &str| {
         tab.desk.later(Duration::from_millis(1));
         let conversation = serde_json::from_value(json!({"conversation":name,"resumed":false})).unwrap();
-        tab.desk.asks(&mut tab.hook, AgentReport { conversation: Some(conversation), facts: vec![], began: None, takes_news: None });
+        tab.desk.asks(&mut tab.hook, AgentReport { conversation: Some(conversation), facts: vec![], began: None, delivery_digest: None, takes_news: None });
         assert_eq!(tab.desk.answer(&mut tab.hook), Heard::Done);
     };
     conversation(&mut it, "conv_first");

@@ -599,7 +599,10 @@ fn pi_wire_readiness_first_prompt_and_turn_lifecycle() {
     bridge.assert_no_call_before_pong();
 
     // Report `Fact::Now(turn: false)` -> core immediately dispatches the held first prompt over the real socket.
-    let report_id = bridge.ask(&bridge_welcome, AgentReport { facts: vec![Fact::Now(NowFact { turn: false, running: vec![], dialogs: vec![] })], conversation: None, began: None, takes_news: None });
+    let report_id = bridge.ask(
+        &bridge_welcome,
+        AgentReport { facts: vec![Fact::Now(NowFact { turn: false, running: vec![], dialogs: vec![] })], conversation: None, began: None, delivery_digest: None, takes_news: None },
+    );
     assert!(matches!(bridge.wait_final(report_id), Final::Ok(_)));
 
     let call = bridge.recv_call();
@@ -613,7 +616,7 @@ fn pi_wire_readiness_first_prompt_and_turn_lifecycle() {
     bridge.answer_call(call.call, Final::ok::<AgentExtension>(&Done {}));
 
     // Report `TurnBegan` -> window observes `Working`; report `TurnEnded` -> window observes `Idle`.
-    let began_id = bridge.ask(&bridge_welcome, AgentReport { facts: vec![Fact::TurnBegan(TurnBeganFact { prompt: None })], conversation: None, began: None, takes_news: None });
+    let began_id = bridge.ask(&bridge_welcome, AgentReport { facts: vec![Fact::TurnBegan(TurnBeganFact { prompt: None })], conversation: None, began: None, delivery_digest: None, takes_news: None });
     assert!(matches!(bridge.wait_final(began_id), Final::Ok(_)));
 
     let st_id = window.ask(&win_welcome, AgentStatus { agent: AgentRef::Agent(agent), tail: None });
@@ -622,7 +625,13 @@ fn pi_wire_readiness_first_prompt_and_turn_lifecycle() {
 
     let end_id = bridge.ask(
         &bridge_welcome,
-        AgentReport { facts: vec![Fact::TurnEnded(TurnEndedFact { how: Some(TurnEnd::Finished), message: None, result: None })], conversation: None, began: None, takes_news: None },
+        AgentReport {
+            facts: vec![Fact::TurnEnded(TurnEndedFact { how: Some(TurnEnd::Finished), message: None, result: None })],
+            conversation: None,
+            began: None,
+            delivery_digest: None,
+            takes_news: None,
+        },
     );
     assert!(matches!(bridge.wait_final(end_id), Final::Ok(_)));
 
@@ -643,7 +652,8 @@ fn pi_wire_reload_call_and_older_link_refused() {
 
     let mut bridge1 = WireClient::connect(&home);
     let b1_welcome = bridge1.hello(Kind::Integration(IntegrationHello { token: token.clone(), integration: pi_integration(vec![IntegrationAbility::Prompt, IntegrationAbility::Reload]) }));
-    let r1 = bridge1.ask(&b1_welcome, AgentReport { facts: vec![Fact::Now(NowFact { turn: false, running: vec![], dialogs: vec![] })], conversation: None, began: None, takes_news: None });
+    let r1 = bridge1
+        .ask(&b1_welcome, AgentReport { facts: vec![Fact::Now(NowFact { turn: false, running: vec![], dialogs: vec![] })], conversation: None, began: None, delivery_digest: None, takes_news: None });
     assert!(matches!(bridge1.wait_final(r1), Final::Ok(_)));
 
     // Window asks for `AgentReload` -> bridge1 receives `CallWhat::Reload` over the socket and answers Ok.
@@ -659,10 +669,11 @@ fn pi_wire_reload_call_and_older_link_refused() {
     // Newer bridge connects and sends `Fact::Now` -> older bridge1 reporting is refused with `not_now`.
     let mut bridge2 = WireClient::connect(&home);
     let b2_welcome = bridge2.hello(Kind::Integration(IntegrationHello { token, integration: pi_integration(vec![IntegrationAbility::Prompt, IntegrationAbility::Reload]) }));
-    let r2 = bridge2.ask(&b2_welcome, AgentReport { facts: vec![Fact::Now(NowFact { turn: false, running: vec![], dialogs: vec![] })], conversation: None, began: None, takes_news: None });
+    let r2 = bridge2
+        .ask(&b2_welcome, AgentReport { facts: vec![Fact::Now(NowFact { turn: false, running: vec![], dialogs: vec![] })], conversation: None, began: None, delivery_digest: None, takes_news: None });
     assert!(matches!(bridge2.wait_final(r2), Final::Ok(_)));
 
-    let stale = bridge1.ask(&b1_welcome, AgentReport { facts: vec![Fact::TurnBegan(TurnBeganFact { prompt: None })], conversation: None, began: None, takes_news: None });
+    let stale = bridge1.ask(&b1_welcome, AgentReport { facts: vec![Fact::TurnBegan(TurnBeganFact { prompt: None })], conversation: None, began: None, delivery_digest: None, takes_news: None });
     match bridge1.wait_final(stale) {
         Final::Refused(r) => assert_eq!(r.refusal.code(), ErrorCode::NotNow),
         other => panic!("expected NotNow for older link, got {other:?}"),

@@ -11,12 +11,12 @@ use deckhand_protocol::{
     command::{
         CommandName,
         agents::AgentStarted,
-        automation::{BlockedAction, JobAccess, RunStatus, StepKind},
+        automation::{BlockedAction, JobAccess, JobOwner, RunStatus, StepKind},
         desk::{Done, ProjectReply},
     },
     error::{ErrorCode, Refusal},
     id::RunId,
-    text::{Line, Text},
+    text::{HarnessId, Line, Text},
 };
 
 use super::{
@@ -33,8 +33,10 @@ use crate::{
         on, tokens,
     },
     launch::{self, MayRun, Owner},
+    library::{self, GiveRequest},
     model::{Model, place::Place},
     policy::{self, Origin, StartedBy},
+    sessions::{self, Prepared},
     terminal::{self, Terminals},
 };
 
@@ -189,67 +191,132 @@ pub fn begin_current_step(cx: &mut Cx<'_>, run_id: &RunId) {
     // Always revoke any previous step's agent token before starting the next step!
     revoke_step_agent(cx, run_id);
 
-    let Some(run) = cx.model[Jobs].runs.get(run_id).cloned() else { return };
+    if let Err(why) = start_step(cx, run_id, None) {
+        worker_failed(cx, run_id, &why);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct WithLibrary(RunId, usize, GiveRequest);
+impl Unasked for WithLibrary {
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        cx.model[Jobs].runs.get(&self.0).is_some_and(|r| r.runs() && r.step == self.1 && r.child.is_none() && r.owes.contains(&Owed::Files))
+    }
+}
+impl EngineStep for WithLibrary {
+    type Came = Option<Prepared>;
+    type Reply = Done;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Done> {
+        if !self.still(cx) {
+            return Ok(Done {}.into());
+        }
+        start_step(cx, &self.0, Some((self.2, came?)))
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
+        if self.still(cx) {
+            worker_failed(cx, &self.0, said);
+        }
+    }
+}
+
+// Repeat all admission and note checks after file work, before granting a job identity.
+fn start_step(cx: &mut Cx<'_>, run_id: &RunId, ready: Option<(GiveRequest, Option<Prepared>)>) -> Outcome<Done> {
+    let Some(run) = cx.model[Jobs].runs.get(run_id).cloned() else { return Ok(Done {}.into()) };
     if !run.runs() {
-        return;
+        return Ok(Done {}.into());
     }
     if let Some(stop_status) = run.stop {
         admit::ends(cx, run_id, stop_status, "");
-        return;
+        return Ok(Done {}.into());
     }
 
     // Gate check before every step: note-change beats pause!
     if let Err((status, why)) = admit::may_go_on(cx.model, run_id) {
         admit::ends(cx, run_id, status, why);
-        return;
+        return Ok(Done {}.into());
     }
     let Some((_, note_seen)) = seen(cx.model, &run.job).map(|(p, s)| (p.clone(), s.clone())) else {
         admit::ends(cx, run_id, RunStatus::Failed, "its note disappeared while it ran");
-        return;
+        return Ok(Done {}.into());
     };
     let Some(exec_folder) = note_seen.execution.clone() else {
         admit::ends(cx, run_id, RunStatus::FolderMissing, "the folder that it runs in isn't there");
-        return;
+        return Ok(Done {}.into());
     };
     let note = &note_seen.note;
     let Some(step) = note.steps.get(run.step).cloned() else {
         let final_status = if !run.needs_you.is_empty() { RunStatus::NeedsYou } else { RunStatus::Ok };
         admit::ends(cx, run_id, final_status, "");
-        return;
+        return Ok(Done {}.into());
     };
 
     // Handoff step: does not launch a child process directly; reads previous step's JSON output.
     if step.kind == StepKind::Handoff {
         let Some(prev) = run.steps.last() else {
-            return admit::ends(cx, run_id, RunStatus::Failed, "Missing handoff input");
+            admit::ends(cx, run_id, RunStatus::Failed, "Missing handoff input");
+            return Ok(Done {}.into());
         };
         let file = if prev.kind == StepKind::Script { prev.output_file.clone() } else { state::run_dir(cx.model, &run.job, run_id).inside("handoff.json") };
         let Some(file) = file else {
-            return admit::ends(cx, run_id, RunStatus::Failed, "Missing handoff input");
+            admit::ends(cx, run_id, RunStatus::Failed, "Missing handoff input");
+            return Ok(Done {}.into());
         };
         cx.model[Jobs].runs.change(run_id).unwrap().owes = [Owed::Handoff].into();
         if let Err(why) = cx.begin(on::work(ReadStepOutput { file }), ReadHandoffInput { run: run_id.clone(), prev_kind: prev.kind }) {
             worker_failed(cx, run_id, &why);
         }
-        return;
+        return Ok(Done {}.into());
     }
 
     let Some(rules) = state::rules(cx.model) else {
         admit::ends(cx, run_id, RunStatus::Failed, "job rules could not be read");
-        return;
+        return Ok(Done {}.into());
+    };
+
+    let owner = super::view::places(cx.model).by_folder(&exec_folder);
+    let project = match &owner {
+        Some(JobOwner::Project(p)) => Some(p.project),
+        _ => None,
+    };
+    let pi = HarnessId::new("pi").expect("Pi");
+    let prepared = if step.kind != StepKind::Script && (ready.is_some() || library::managed(cx.model, project, &pi)) {
+        let req = GiveRequest {
+            harness: pi,
+            project,
+            folder: exec_folder.clone(),
+            account: None,
+            // Unlike interactive Pi, For::Nobody inherits no PI_CODING_AGENT_DIR.
+            pi_home: cx.model.engine.home().and_then(|home| home.inside(".pi/agent")),
+            model: (!note.model.is_empty()).then(|| Line::cleaned(&note.model)),
+            is_chat: matches!(owner, Some(JobOwner::Chats(_))),
+            is_atlas: false,
+            shared_profile: false,
+            user_args: if note.access == JobAccess::Read { vec!["--no-mcp".into()] } else { vec![] },
+            codex_version: None,
+            mcp_problem: None,
+            claude_has_managed_mcp: false,
+            codex_mcp_server_ids: vec![],
+            copilot_mcp_server_ids: vec![],
+        };
+        let Some((expected, prepared)) = ready else {
+            cx.model[Jobs].runs.change(run_id).unwrap().owes = [Owed::Files].into();
+            return sessions::prepare_library(cx, req.clone(), WithLibrary(run_id.clone(), run.step, req));
+        };
+        if expected != req {
+            return Err(Refusal::new(ErrorCode::Stale, "The job's library scope changed."));
+        }
+        prepared
+    } else {
+        None
     };
 
     // Allocate a fresh per-step job agent identity for `access: full` so every step gets a fresh token!
     let step_agent = if note.access == JobAccess::Full {
         let agent_id = cx.new_id();
-        let project = super::view::places(cx.model).by_folder(&exec_folder).and_then(|o| match o {
-            deckhand_protocol::command::automation::JobOwner::Project(p) => Some(p.project),
-            _ => None,
-        });
         let origin = Origin::new(StartedBy::User { role: AgentRole::Job, asked: None }, project, Confinement::None, true);
         if let Err(why) = policy::begins(cx, agent_id, origin) {
             admit::ends(cx, run_id, RunStatus::Failed, why.message());
-            return;
+            return Ok(Done {}.into());
         }
         Some(agent_id)
     } else {
@@ -273,7 +340,7 @@ pub fn begin_current_step(cx: &mut Cx<'_>, run_id: &RunId) {
                         revoke_agent_id(cx, a);
                     }
                     admit::ends(cx, run_id, RunStatus::Timeout, "ran past its cumulative time limit");
-                    return;
+                    return Ok(Done {}.into());
                 }
                 let deadline = rem.map(|d| cx.now().mono.after(d));
                 (plan, Some(out), Some(conv), deadline)
@@ -283,21 +350,30 @@ pub fn begin_current_step(cx: &mut Cx<'_>, run_id: &RunId) {
                     revoke_agent_id(cx, a);
                 }
                 admit::ends(cx, run_id, RunStatus::Failed, why);
-                return;
+                return Ok(Done {}.into());
             }
         },
         StepKind::Handoff => unreachable!(),
     };
 
-    let child = match launch::start(cx, Owner::Run(run_id.clone()), plan) {
-        Ok(child) => child,
-        Err(why) => {
-            // Revoke fresh token & agent identity immediately on failed launch!
-            if let Some(a) = step_agent {
-                revoke_agent_id(cx, a);
+    let owner = Owner::Run(run_id.clone());
+    let child = if let Some(prepared) = prepared {
+        prepared.pin(cx, &owner, |cx, inputs| {
+            let mut plan = plan;
+            crate::pi::give_job(&mut plan.spec, inputs)?;
+            let child = launch::start(cx, owner.clone(), plan)?;
+            Ok((Some(child), child))
+        })?
+    } else {
+        match launch::start(cx, owner, plan) {
+            Ok(child) => child,
+            Err(why) => {
+                if let Some(a) = step_agent {
+                    revoke_agent_id(cx, a);
+                }
+                admit::ends(cx, run_id, RunStatus::Failed, why.message());
+                return Ok(Done {}.into());
             }
-            admit::ends(cx, run_id, RunStatus::Failed, why.message());
-            return;
         }
     };
 
@@ -312,6 +388,7 @@ pub fn begin_current_step(cx: &mut Cx<'_>, run_id: &RunId) {
 
     cx.lasts();
     if let Some(r) = cx.model[Jobs].runs.change(run_id) {
+        r.owes.remove(&Owed::Files);
         r.owes.remove(&Owed::Start);
         r.owes.remove(&Owed::NextStep);
         r.child = Some(child);
@@ -339,6 +416,7 @@ pub fn begin_current_step(cx: &mut Cx<'_>, run_id: &RunId) {
         r.steps.push(StepRecord { kind: step.kind, name: step.name, seconds: 0, status: None, output_file: out_file, output_text: None, conversation: conv_file });
     }
     cx.model[Jobs].live_steps.insert(run_id.clone(), live);
+    Ok(Done {}.into())
 }
 
 /// Revokes the active step's agent token and forgets its ephemeral job-agent origin.

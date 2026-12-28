@@ -74,7 +74,7 @@ domains! {
     comments: Comments [Activity Harnesses Sessions];
     web: Web [Settings Activity];
     atlas: Atlas [Settings Policy Terminals Launches Workspace Memory Ledger Harnesses Activity Sessions];
-    jobs: Jobs [Settings Policy Workspace Docs Terminals Launches Activity Ledger Harnesses Sessions Viewer Atlas];
+    jobs: Jobs [Settings Policy Workspace Docs Terminals Launches Activity Ledger Library Harnesses Pi Sessions Viewer Atlas];
     plugins: Plugins [Settings Policy Launches Ledger Services Activity Harnesses Sessions TabHost Jobs];
     updates: Updates [Settings Terminals Launches Docs Activity Services Sessions Jobs];
     machines: Machines [Workspace Policy Settings Terminals Activity Harnesses Sessions TabHost Services Plugins Updates];
@@ -305,8 +305,10 @@ const ABOVE_LEDGER: ledger::Above =
 /// Whoever stands above `activity`. What an agent is told at its start: first the instructions of a harness that reads them from no file
 /// (`library`, W4-C; `harness`, W3-C), then what is remembered (`memory`, W3-D). Who goes by where in its conversation it is: `mail`. Who
 /// keeps what it asked somebody else: `mail` (W4-E). Who has the tabs: `sessions`.
-const ABOVE_AGENTS: activity::AllAbove =
-    activity::AllAbove::new(&[], &[&mail::WhereItAsked], &[&mail::Questions], &[&sessions::Tabs]).with_hooks(&[&crate::claude::Hooks, &crate::agents::AuthAtStart]).with_asks(&[&crate::acp::Asks]);
+const ABOVE_AGENTS: activity::AllAbove = activity::AllAbove::new(&[], &[&mail::WhereItAsked], &[&mail::Questions], &[&sessions::Tabs])
+    .with_hooks(&[&crate::claude::Hooks, &crate::agents::AuthAtStart])
+    .with_asks(&[&crate::acp::Asks])
+    .with_library(crate::library::note_loaded);
 
 /// How each harness is asked how much of its plan is used: its adapter knows (`claude`, W4-A; `agents`, W4-B). They stand above `usage`,
 /// which says when.

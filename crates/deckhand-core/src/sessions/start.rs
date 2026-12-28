@@ -36,7 +36,9 @@ use super::{
     Change, Closes, Sessions, Side, Viewer,
     again::{self, Later},
     agents::{self, is_atlas, its, tab_of},
-    change, checkout, children, shown,
+    change, checkout, children,
+    delivery::{self, Agent, AgentLaunch, Queue},
+    shown,
 };
 use crate::{
     activity,
@@ -290,6 +292,10 @@ pub(super) fn drops(cx: &mut Cx<'_>, agent: AgentId, why: &Refusal) {
     cx.end_with(why, |step: &LaidOut<SessionReply>| step.0.agent == agent);
     cx.end_with(why, |step: &Theirs<AgentStarted>| step.0.agent == agent);
     cx.end_with(why, |step: &Theirs<SessionReply>| step.0.agent == agent);
+    cx.end_with(why, |step: &ByItself| step.0.agent == agent);
+    delivery::drops(cx, why, |step: &Theirs<AgentStarted>| step.0.agent == agent);
+    delivery::drops(cx, why, |step: &Theirs<SessionReply>| step.0.agent == agent);
+    delivery::drops(cx, why, |step: &ByItself| step.0.agent == agent);
     cx.end(&Err(why.clone()), |step: &Began<AgentStarted>| step.start.agent == agent);
     cx.end(&Err(why.clone()), |step: &Began<SessionReply>| step.start.agent == agent);
     cx.model[Sessions].going.remove(&agent);
@@ -341,7 +347,7 @@ fn shows(model: &Model, link: LinkId, tab: TabId) -> bool {
 fn the_pane_of(tab: TabId) -> String {
     format!("the pane of {tab}")
 }
-pub(super) trait StartedReply: Wire + Sized + Clone + PartialEq + fmt::Debug + Send + Sync + 'static {
+pub(super) trait StartedReply: Wire + Queue + Sized + Clone + PartialEq + fmt::Debug + Send + Sync + 'static {
     fn from_started(cx: &mut Cx<'_>, started: AgentStarted) -> Result<Self, Refusal>;
 }
 impl StartedReply for AgentStarted {
@@ -425,13 +431,34 @@ impl<R: StartedReply> Step for Theirs<R> {
     type Came = Saw;
     type Reply = R;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Saw, Refusal>) -> Outcome<R> {
-        let (Self(start, _), saw) = (self, came?);
+        let saw = came?;
+        self.0.is_on(cx.model)?;
+        let wish = self.0.agreed(cx)?;
+        self.prepare(cx, &wish, saw)
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
+        self.0.fails(cx, said);
+    }
+}
+impl<R: StartedReply> Unasked for Theirs<R> {
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        self.0.is_on(cx.model).is_ok()
+    }
+}
+impl<R: StartedReply> Agent for Theirs<R> {
+    fn lookup_failed(self, cx: &mut Cx<'_>, why: Refusal) -> Outcome<R> {
+        self.0.once_more(why)?.for_reply(cx)
+    }
+    fn launch(self, cx: &mut Cx<'_>, launch: AgentLaunch) -> Outcome<R> {
+        let Self(start, _) = self;
+        let prepared = launch.prepared();
         start.is_on(cx.model)?;
         let wish = start.agreed(cx)?;
-        let shares = checkout::shares(cx.model, &wish, &saw.works_in);
-        let begun = match start.may(cx, &wish, &saw).and_then(|()| harness::start(cx, &wish, &saw)) {
-            Ok(begun) => begun,
-            Err(why) => return start.once_more(why)?.for_reply(cx),
+        let shares = checkout::shares(cx.model, &wish, &launch.saw.works_in);
+        let begun = match start.may(cx, &wish, &launch.saw).and_then(|()| launch.start(cx, &wish, false)) {
+            Ok(begun) => begun.expect("not a restart"),
+            Err(why) if prepared => return Err(why),
+            Err(why) => return Self(start, std::marker::PhantomData).lookup_failed(cx, why),
         };
         start.began(cx, &wish, &begun);
         if start.new.is_some()
@@ -443,32 +470,63 @@ impl<R: StartedReply> Step for Theirs<R> {
         let warnings = begun.warnings.into_iter().chain(shares).collect();
         cx.wait(on::word(launch::WAIT), Began::<R> { start: Start { new: None, prompt: None, ..start }, child: begun.child, warnings, _reply: std::marker::PhantomData })
     }
-    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
-        self.0.fails(cx, said);
-    }
 }
 /// The same where nobody waits. **A row is asked here, in the very unit that ends or starts something:** whether its agent does nothing,
 /// so a turn that began meanwhile wins, and whether whoever wanted it still may.
 #[derive(Debug, Clone, PartialEq)]
 struct ByItself(Start);
+impl ByItself {
+    fn defers(&self, cx: &Cx<'_>) -> bool {
+        let agent = self.0.agent;
+        self.0.row(cx.model).is_some_and(|row| activity::is_ending(cx.model, agent) || !row.begun && !row.loses && !again::is_idle(cx.model, agent, cx.now().wall))
+    }
+    // Check both before library work and at handoff: a new turn wins at either boundary.
+    fn ready(&self, cx: &mut Cx<'_>) -> Result<bool, Refusal> {
+        let start = &self.0;
+        start.is_on(cx.model)?;
+        if self.defers(cx) {
+            cx.model[Sessions].going.remove(&start.agent);
+            return Ok(false);
+        }
+        if let Some(row) = start.row(cx.model) {
+            again::may(cx.model, start.agent, row)?;
+        }
+        Ok(true)
+    }
+}
 impl Step for ByItself {
     type Came = Saw;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Saw, Refusal>) -> Outcome<Done> {
-        let (Self(start), saw) = (self, came?);
-        start.is_on(cx.model)?;
-        let row = start.row(cx.model).cloned();
-        if let Some(row) = &row {
-            // (its last program can have ended by itself meanwhile, and what that gave is still being written: `again::due` goes on then)
-            if activity::is_ending(cx.model, start.agent) || !row.begun && !row.loses && !again::is_idle(cx.model, start.agent, cx.now().wall) {
-                cx.model[Sessions].going.remove(&start.agent);
-                return Ok(Done {}.into());
-            }
-            again::may(cx.model, start.agent, row)?;
+        if !self.ready(cx)? {
+            return Ok(Done {}.into());
         }
+        let wish = self.0.wish(cx)?;
+        self.prepare(cx, &wish, came?)
+    }
+    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
+        // A file worker can fail after the next turn has already begun.
+        if self.0.is_on(cx.model).is_ok() && self.defers(cx) {
+            cx.model[Sessions].going.remove(&self.0.agent);
+        } else {
+            self.0.fails(cx, said);
+        }
+    }
+}
+impl Agent for ByItself {
+    fn lookup_failed(self, cx: &mut Cx<'_>, why: Refusal) -> Outcome<Done> {
+        self.0.once_more(why)?.by_itself(cx)?;
+        Ok(Done {}.into())
+    }
+    fn launch(self, cx: &mut Cx<'_>, launch: AgentLaunch) -> Outcome<Done> {
+        if !self.ready(cx)? {
+            return Ok(Done {}.into());
+        }
+        let Self(start) = self;
+        let prepared = launch.prepared();
+        let restart = start.row(cx.model).is_some_and(|row| !row.begun);
         let wish = start.wish(cx)?;
-        let ends = start.may(cx, &wish, &saw).and_then(|()| if row.is_some_and(|row| !row.begun) { harness::restarts(cx, &wish, &saw) } else { Ok(None) });
-        let begun = ends.and_then(|ends| if ends.is_none() { harness::start(cx, &wish, &saw).map(Some) } else { Ok(None) });
+        let begun = start.may(cx, &wish, &launch.saw).and_then(|()| launch.start(cx, &wish, restart));
         match begun {
             Ok(Some(begun)) => start.began(cx, &wish, &begun),
             // Its last program ends first. From this unit on the row says so, and `again::due` goes on once that is gone, in whichever core.
@@ -476,17 +534,15 @@ impl Step for ByItself {
                 cx.model[Sessions].later.change(&start.agent).expect("only a row ends one").begun = true;
                 cx.model[Sessions].going.remove(&start.agent);
             }
-            Err(why) => start.once_more(why)?.by_itself(cx)?,
+            Err(why) if prepared => return Err(why),
+            Err(why) => return Self(start).lookup_failed(cx, why),
         }
         Ok(Done {}.into())
-    }
-    fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, said: &Refusal) {
-        self.0.fails(cx, said);
     }
 }
 impl Unasked for ByItself {
     fn still(&self, cx: &Cx<'_>) -> bool {
-        self.0.is_on(cx.model).is_ok()
+        self.0.is_on(cx.model).is_ok() && !self.defers(cx)
     }
 }
 

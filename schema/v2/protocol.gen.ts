@@ -960,8 +960,9 @@ export type AgentReply = { mail: MailId, text: SomeText, };
  * 4. Say `tasks` only when there is a list, even if empty. A background-only list (Claude's `Stop` or `SubagentStop`)
  *    says `background`. If any running entries could not be included, say `cut`: absence does not mean an end.
  * 5. `turn_ended` without `how` if all that is known is that no turn runs, as after Esc.
+ * `delivery_digest`: only after this child verified and loaded that exact managed library delivery.
  */
-export type AgentReport = { facts: Array<Fact>, conversation?: ConversationFact, began?: Serial, takes_news?: boolean, };
+export type AgentReport = { facts: Array<Fact>, conversation?: ConversationFact, began?: Serial, takes_news?: boolean, delivery_digest?: Sha256, };
 /**
  * An agent's command on its way to another machine: as the agent's, never as the user's. A message of
  * its own, so that nobody who overlooks a field takes it for the user's. `rights`: as the agent's own

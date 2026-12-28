@@ -60,7 +60,7 @@ pub fn gone(model: &Model) -> impl Iterator<Item = ChildKey> {
 /// It owns programs. A row `child.2` is the key of the one that tab 2 has, and `next.2` of one that takes its place once it runs,
 /// and only then. With a row `keeps` a tab stays when its program is over. Else both go, as with a service. `live["launched"]` is
 /// all that was heard, and `live["gone"]` of which there is no program any more. `is_anothers`: another domain has this owner's.
-pub fn launched(cx: &mut Cx<'_>, news: &News, is_anothers: fn(&Model, &Owner) -> bool) {
+pub fn launched(cx: &mut Cx<'_>, news: &News, is_anothers: impl FnOnce(&Model, &Owner) -> bool) {
     use News as L;
     let nobody_knows = || Refusal::new(ErrorCode::Interrupted, "Nobody can tell how it went.");
     let (child, whose, how, came) = match news {

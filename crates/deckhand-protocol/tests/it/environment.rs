@@ -5,7 +5,8 @@ use std::{collections::BTreeSet, fs, path::Path};
 use deckhand_protocol::environment::OURS;
 
 /// Each with the place that sets it, and how.
-const SET: [(&str, &str, &str); 20] = [
+const SET: [(&str, &str, &str); 21] = [
+    ("DECKHAND_CLI", "crates/deckhand-core/src/agents/antigravity/mod.rs", "(\"DECKHAND_CLI\".into(), "),
     ("DECKHAND_CLI", "crates/deckhand-core/src/agents/copilot/mod.rs", "(\"DECKHAND_CLI\".into(), "),
     ("DECKHAND_CLI", "crates/deckhand-core/src/jobs/script.rs", "\"DECKHAND_CLI\""),
     ("DECKHAND_COPILOT_SESSION", "crates/deckhand-core/src/agents/copilot/mod.rs", "(\"DECKHAND_COPILOT_SESSION\".into(), "),

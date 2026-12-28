@@ -229,7 +229,7 @@ for bin in "$@"; do
   LC_ALL=C awk '
     FILENAME == ARGV[1] { ok[$0] = 1; next }
     FILENAME == ARGV[2] { literal[$0] = 1; next }
-    function allowed(word, name, i, j, end, starts) {
+    function allowed(word, name, i, j, end, starts, part) {
       if (word in ok) return 1
       # Track possible boundaries. The entire run must be accounted for,
       # except prose after a complete name or another literal.
@@ -238,7 +238,11 @@ for bin in "$@"; do
       for (i = 1; i < end; i++) {
         if (!(i in starts)) continue
         if (starts[i] && substr(word, i) ~ /^[A-Z]?[a-z]/) return 1
-        for (j = i + 2; j <= end; j++) if (substr(word, i, j - i) in literal) starts[j] = 1
+        for (j = i + 2; j <= end; j++) {
+          part = substr(word, i, j - i)
+          if (!starts[i] && part ~ /^[A-Z0-9_]+$/) continue
+          if (part in literal) starts[j] = 1
+        }
       }
       return (end in starts)
     }

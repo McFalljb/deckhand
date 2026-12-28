@@ -14,6 +14,7 @@ use crate::core::Core;
 use crate::rig::{Rig, agent, service, shell};
 
 pub const TESTS: &[(&str, fn())] = &[
+    ("service_log_refused_duplicate_cannot_rotate_live_output", service_log_refused_duplicate_cannot_rotate_live_output),
     ("service_log_restart_preserves_oversized_output_and_refuses_busy_migration", service_log_restart_preserves_oversized_output_and_refuses_busy_migration),
     ("service_log_failure_is_retold_after_the_holder_log_recovers", service_log_failure_is_retold_after_the_holder_log_recovers),
     ("service_log_writer_exit_behind_a_tracked_child_is_not_stranded", service_log_writer_exit_behind_a_tracked_child_is_not_stranded),
@@ -280,6 +281,29 @@ fn service_log_writer_death_is_reported_while_the_service_lives() {
     rig.wait_until("writer death reported", |rig| rig.log().contains("buffered output may be lost"));
     assert_eq!(process::life(proof.pid, proof.born), Life::Runs);
     assert!(!rig.log().contains("open=["));
+}
+
+fn service_log_refused_duplicate_cannot_rotate_live_output() {
+    use std::os::unix::fs::MetadataExt;
+    let mut rig = isolated();
+    let mut core = Core::new(&mut rig);
+    let role = service(&rig, "a");
+    let current = rig.path("data/services/a/current.log");
+    // Stand in for a live direct-append service: keep both the lock and the original inode open.
+    let lock = std::fs::File::create(rig.path("data/services/a/run.lock")).unwrap();
+    flock(&lock, FlockOperation::NonBlockingLockExclusive).unwrap();
+    let live = std::fs::File::options().create(true).append(true).open(&current).unwrap();
+    let original = live.metadata().unwrap().ino();
+    for (key, size) in [(1, 10 << 20), (2, (10 << 20) - 1)] {
+        live.set_len(size).unwrap();
+        core.spawn(key, shell(role.clone(), "exit 9"));
+        core.until("lock refused", |core| core.kids[&key].process() != Process::Starting);
+        assert_eq!(core.kids[&key].process(), Process::Failed { step: Step::Lock, errno: libc::EWOULDBLOCK });
+        rig.wait_until("refusal drained", |rig| rig.children().is_empty());
+        let log = current.metadata().unwrap();
+        assert_eq!((log.ino(), log.len()), (original, size));
+        assert!(!current.with_extension("log.1").exists());
+    }
 }
 
 fn service_log_restart_preserves_oversized_output_and_refuses_busy_migration() {

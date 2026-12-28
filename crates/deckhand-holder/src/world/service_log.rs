@@ -65,14 +65,9 @@ pub(crate) fn write_log(key: ChildKey, run_dir: &str, data_dir: &str, log: &str)
     if ![input, reply].into_iter().all(|fd| fs::fstat(fd).is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::Fifo)) {
         return ExitCode::FAILURE;
     }
-    let writer = Writer { input, path: log.into(), data: data_dir.into(), key, reports: super::folder(run_dir) };
-    match writer.run(reply) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            writer.report("failed; buffered output may be lost and the pipe will close", error);
-            ExitCode::FAILURE
-        }
-    }
+    let mut writer = Writer { input, path: log.into(), data: data_dir.into(), key, reports: super::log::Log::for_writer(&super::folder(run_dir)) };
+    let result = writer.run(reply);
+    writer.finish(result)
 }
 
 struct Writer {
@@ -80,16 +75,30 @@ struct Writer {
     path: PathBuf,
     data: PathBuf,
     key: ChildKey,
-    reports: PathBuf,
+    reports: super::log::Log,
 }
 
 impl Writer {
-    fn report(&self, what: &str, error: Errno) {
-        // Reopen: the holder's own log may have turned over since the service began.
-        super::log::Log::new(&self.reports).say(format_args!("service log writer for child {} {what}: {error}", self.key.get()));
+    fn report(&mut self, progress: Result<()>) {
+        match progress {
+            Ok(()) => {
+                self.reports.flush();
+            }
+            Err(error) => self.reports.say(format_args!("service log writer for child {} waiting for space; service output may stall: {error}", self.key.get())),
+        }
     }
 
-    fn run(&self, reply: BorrowedFd<'_>) -> Result<()> {
+    fn finish(mut self, result: Result<()>) -> ExitCode {
+        if let Err(error) = result {
+            self.reports.say(format_args!("service log writer for child {} failed; buffered output may be lost and the pipe will close: {error}", self.key.get()));
+        } else if self.reports.flush() {
+            return ExitCode::SUCCESS;
+        }
+        // The holder can retain a diagnostic even if this process still can't write one.
+        ExitCode::FAILURE
+    }
+
+    fn run(&mut self, reply: BorrowedFd<'_>) -> Result<()> {
         let want = [poll::Want { name: (), fd: self.input, read: true, write: false }];
         let mut go = [0];
         if poll::wait(&want, Some(START)).map_err(|_| Errno::IO)?.is_empty() || rustix::io::read(self.input, &mut go)? == 0 {
@@ -108,7 +117,7 @@ impl Writer {
                 Err(Errno::INTR) => continue,
                 other => other?,
             };
-            send(&buffer[..n], STALL, |part| log.append(part), |why| self.report("waiting for space; service output may stall", why), Instant::now, std::thread::sleep)?;
+            send(&buffer[..n], STALL, |part| log.append(part), |progress| self.report(progress), Instant::now, std::thread::sleep)?;
         }
     }
 
@@ -139,7 +148,7 @@ impl Writer {
 }
 
 /// No more input until this whole chunk is written. Never wait for space with a file or the lock held.
-fn send(mut bytes: &[u8], grace: Duration, mut append: impl FnMut(&[u8]) -> Result<usize>, mut report: impl FnMut(Errno), now: impl Fn() -> Instant, wait: impl Fn(Duration)) -> Result<()> {
+fn send(mut bytes: &[u8], grace: Duration, mut append: impl FnMut(&[u8]) -> Result<usize>, mut report: impl FnMut(Result<()>), now: impl Fn() -> Instant, wait: impl Fn(Duration)) -> Result<()> {
     let mut stalled = None;
     let mut reported = false;
     while !bytes.is_empty() {
@@ -147,6 +156,7 @@ fn send(mut bytes: &[u8], grace: Duration, mut append: impl FnMut(&[u8]) -> Resu
             Ok(0) => return Err(Errno::IO),
             Ok(n) => {
                 bytes = &bytes[n..];
+                report(Ok(()));
                 stalled = None;
                 reported = false;
             }
@@ -154,7 +164,7 @@ fn send(mut bytes: &[u8], grace: Duration, mut append: impl FnMut(&[u8]) -> Resu
             Err(why @ (Errno::NOSPC | Errno::DQUOT | Errno::AGAIN)) => {
                 let since = stalled.get_or_insert_with(&now);
                 if !reported && why != Errno::AGAIN {
-                    report(why);
+                    report(Err(why));
                     reported = true;
                 }
                 if now().duration_since(*since) >= grace {
@@ -218,7 +228,7 @@ impl Log {
         }
         // The empty slot records the next step, even after a crash. With only .2 and a full
         // current, .1 was already moved: never evict that .2 a second time. No copy or truncation.
-        if full(current) && (!bytes.is_empty() || oldest.is_some() && previous.is_none()) {
+        if self.locked && full(current) && (!bytes.is_empty() || oldest.is_some() && previous.is_none()) {
             if previous.is_some() {
                 if oldest.is_some() {
                     fs::unlinkat(&dir, OLDEST, AtFlags::empty())?;
@@ -239,6 +249,11 @@ impl Log {
             return Ok(0);
         }
         let room = self.limit - stat.st_size as usize;
+        // A losing start sends only its one optional diagnostic. Consume it whole without
+        // writing a prefix or detaching the live service from the inode it still appends to.
+        if !self.locked && bytes.len() > room {
+            return Ok(bytes.len());
+        }
         write(&file, &bytes[..bytes.len().min(room)])
     }
 }
@@ -296,7 +311,7 @@ mod tests {
             let input = b"abc\ndefg\nhi\n1234567890\nend";
             let mut written = 0;
             for (n, bytes) in input.chunks(split).enumerate() {
-                send(bytes, Duration::ZERO, |part| logs[n % 2].append(part), |_| unreachable!(), Instant::now, |_| unreachable!()).unwrap();
+                send(bytes, Duration::ZERO, |part| logs[n % 2].append(part), |progress| progress.unwrap(), Instant::now, |_| unreachable!()).unwrap();
                 written += bytes.len();
                 let first = (written.div_ceil(4).saturating_sub(3)) * 4;
                 assert_eq!(saved(path), input[first..written]);
@@ -402,6 +417,10 @@ mod tests {
             if cut >= 4 {
                 fs::rename(&temp, &previous).unwrap();
             }
+            if cut == 4 {
+                // A descendant still has the old inode and appends after the seal was published.
+                std::os::unix::fs::FileExt::write_all_at(&fs::File::options().write(true).open(&source).unwrap(), b"late", 10).unwrap();
+            }
             if cut >= 5 {
                 fs::remove_file(&source).unwrap();
             }
@@ -410,14 +429,14 @@ mod tests {
                 assert_eq!(fs::read(&previous).unwrap(), b"TAIL");
                 assert!(!temp.exists() && !source.exists());
             }
-            assert_eq!(std::io::read_to_string(&mut original).unwrap(), "prefixTAIL");
+            assert_eq!(std::io::read_to_string(&mut original).unwrap(), if cut == 4 { "prefixTAILlate" } else { "prefixTAIL" });
             assert_eq!(open(path).append(b"new"), Ok(3));
             assert_eq!(saved(path), b"TAILnew");
         }
     }
 
     #[test]
-    fn migration_never_removes_an_alias_or_an_unverified_source() {
+    fn migration_never_removes_an_alias_or_a_source_with_an_incomplete_seal() {
         for name in [".oversized", ".tail"] {
             for hard in [true, false] {
                 let dir = folder();
@@ -437,7 +456,7 @@ mod tests {
         let dir = folder();
         let path = dir.path();
         fs::write(path.join(".oversized"), "prefixTAIL").unwrap();
-        fs::write(path.join("current.log.1"), "oops").unwrap();
+        fs::write(path.join("current.log.1"), "bad").unwrap();
         assert!(open(path).append(&[]).is_err());
         assert_eq!(fs::read(path.join(".oversized")).unwrap(), b"prefixTAIL");
     }
@@ -460,6 +479,43 @@ mod tests {
     }
 
     #[test]
+    fn transient_space_warning_survives_recovery_and_clean_exit() {
+        for recover_at_eof in [false, true] {
+            let dir = folder();
+            let reports = dir.path().join("unavailable");
+            let mut writer = Writer {
+                input: rustix::stdio::stdin(),
+                path: dir.path().join("current.log"),
+                data: dir.path().into(),
+                key: ChildKey::new(42).unwrap(),
+                reports: super::super::log::Log::for_writer(&reports),
+            };
+            let mut attempts = [Err(Errno::NOSPC), Ok(2), Ok(1)].into_iter();
+            let result = send(
+                b"abc",
+                STALL,
+                |_| attempts.next().unwrap(),
+                |progress| writer.report(progress),
+                Instant::now,
+                |_| {
+                    if !recover_at_eof {
+                        fs::create_dir(&reports).unwrap();
+                    }
+                },
+            );
+            let path = reports.join("holder.log");
+            if recover_at_eof {
+                fs::create_dir(&reports).unwrap();
+            } else {
+                assert!(path.exists(), "the warning must flush on progress before EOF");
+            }
+            assert_eq!(writer.finish(result), ExitCode::SUCCESS);
+            let log = fs::read_to_string(path).unwrap();
+            assert_eq!(log.matches("service log writer for child 42 waiting for space").count(), 1, "{log}");
+        }
+    }
+
+    #[test]
     fn short_write_then_space_wait_resumes_only_the_unwritten_tail() {
         let start = Instant::now();
         let clock = std::cell::Cell::new(start);
@@ -476,7 +532,11 @@ mod tests {
                 saved.extend_from_slice(&bytes[..n]);
                 Ok(n)
             },
-            |error| warned.push(error),
+            |progress| {
+                if let Err(error) = progress {
+                    warned.push(error);
+                }
+            },
             now,
             wait,
         )

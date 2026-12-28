@@ -19,13 +19,22 @@ impl Log {
         Self { file: log::Log::with_output(folder.join("holder.log"), 1 << 20, 1), pending: VecDeque::new() }
     }
 
-    pub fn say(&mut self, line: fmt::Arguments<'_>) {
-        let line = format!("{} deckhand-core[{}]: {}", Stamp::now(), std::process::id(), line.to_string().replace('\n', " "));
-        // stderr can be the very same full disk. Keep the most recent diagnostics until a write works.
+    /// The writer's stdout is its startup acknowledgement pipe, not a log destination.
+    pub(super) fn for_writer(folder: &Path) -> Self {
+        Self { file: log::Log::new(folder.join("holder.log"), 1 << 20, 1), pending: VecDeque::new() }
+    }
+
+    pub(super) fn flush(&mut self) -> bool {
         while self.pending.front().is_some_and(|old| self.file.add(old.as_bytes())) {
             self.pending.pop_front();
         }
-        if !self.pending.is_empty() || !self.file.add(line.as_bytes()) {
+        self.pending.is_empty()
+    }
+
+    pub fn say(&mut self, line: fmt::Arguments<'_>) {
+        let line = format!("{} deckhand-core[{}]: {}", Stamp::now(), std::process::id(), line.to_string().replace('\n', " "));
+        // stderr can be the very same full disk. Keep the most recent diagnostics until a write works.
+        if !self.flush() || !self.file.add(line.as_bytes()) {
             let _ = writeln!(std::io::stderr(), "{line}");
             if self.pending.len() == 16 {
                 self.pending.pop_front();
@@ -43,7 +52,7 @@ mod tests {
     fn missing_space_keeps_the_last_diagnostics_until_the_next_write() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("missing/holder.log");
-        let mut holder = Log { file: log::Log::new(path.clone(), 1 << 20, 1), pending: VecDeque::new() };
+        let mut holder = Log::for_writer(path.parent().unwrap());
         for n in 0..18 {
             holder.say(format_args!("writer failure {n}"));
         }

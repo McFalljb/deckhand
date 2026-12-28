@@ -139,7 +139,7 @@ export const TOOLS: Readonly<Record<string, AgentTool>> = {
       "type": "object",
       "properties": {
         "harness": {
-          "description": "`pi`, `claude`, `codex`, `antigravity` or `copilot`. Needed.",
+          "description": "`pi`, `claude`, `codex`, `antigravity`, `copilot`, or a name from your list in Settings. Needed.",
           "type": "string"
         },
         "prompt": {

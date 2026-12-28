@@ -290,7 +290,7 @@ impl Run {
         self.dies(how, 0, they_hear);
         self.desk.there.0.borrow_mut().is_dead = true;
     }
-    fn restart(&mut self) {
+    fn restart(&mut self, observe: impl FnOnce(&Run, &Rows)) {
         let Dies { how, they_hear } = self.dies.take().expect("it was to die");
         self.sees();
         if they_hear {
@@ -304,7 +304,7 @@ impl Run {
         if self.is_loud {
             println!("    the core ends ({how:?}, {}), and the next one begins", died_at.unwrap_or("between two turns"));
         }
-        self.has_ended(how);
+        self.has_ended(how, observe);
         // (the next one needs a moment to start)
         self.desk.there.0.borrow_mut().now += 1;
         self.starts += 1;
@@ -313,7 +313,7 @@ impl Run {
         self.trouble(ErrorCode::NoWindow);
     }
     /// The next core reads this store, and everybody has lost their link.
-    fn has_ended(&mut self, how: Ends) {
+    fn has_ended(&mut self, how: Ends, observe: impl FnOnce(&Run, &Rows)) {
         let rights = |store: &Rows| store.iter().filter(|((table, _), _)| ["policy", "agent_origins"].contains(&table.as_str())).map(|(_, row)| row.clone()).collect::<Vec<_>>();
         let (next, has_other_rights) = {
             let world = self.desk.there.0.borrow();
@@ -324,6 +324,9 @@ impl Run {
             };
             (next.clone(), rights(next) != rights(&world.store))
         };
+        if how != Ends::PutBack {
+            observe(self, &next);
+        }
         for person in &mut self.people {
             if has_other_rights {
                 person.level = None;
@@ -616,6 +619,9 @@ impl Run {
     // ---- what the judge is told
     /// After every step: what the core did, and what everybody was told.
     pub fn look(&mut self) {
+        self.look_with(|_, _| {});
+    }
+    pub fn look_with(&mut self, observe: impl FnOnce(&Run, &Rows)) {
         self.sees();
         if !self.is_dead() {
             let before = self.desk.shown_anew;
@@ -628,7 +634,7 @@ impl Run {
             self.rests();
         }
         if self.is_dead() {
-            self.restart();
+            self.restart(observe);
         }
         self.sees();
     }

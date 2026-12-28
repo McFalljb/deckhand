@@ -139,7 +139,7 @@ pub fn runs_with(run: impl FnOnce() -> Run, steps: &[Step], mut sees: impl FnMut
             if lane.step(&step.name, &mut run, &mut Dice(step.dice)).is_some() {
                 *reached.entry(format!("{}.{}", step.lane, step.name)).or_default() += 1;
             }
-            run.look();
+            run.look_with(|run, next| lanes.iter_mut().for_each(|(_, lane)| lane.before_restart(run, next)));
             are_claimed(&mut run, &mut lanes);
             lanes.iter_mut().for_each(|(_, lane)| lane.always(&mut run));
             sees(run.shape());

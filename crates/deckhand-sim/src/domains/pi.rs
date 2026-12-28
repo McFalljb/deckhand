@@ -34,7 +34,7 @@ use deckhand_protocol::{
 use serde_json::json;
 
 use crate::{
-    judge::Asked,
+    judge::{Asked, Rows},
     lane::{Dice, Did, Does, Lane, Step},
     run::{OTHER_AGENT, Run, WINDOW},
 };
@@ -92,6 +92,24 @@ impl Lane for Pi {
         matches!(left, Left::Call(CallWhat::Prompt(_)))
     }
 
+    fn before_restart(&mut self, run: &Run, next: &Rows) {
+        // A step can expire a prompt and then lose power. The outcome log dies with the core.
+        // A write after the simulated cut can *appear* to succeed, so require the recovery
+        // store to have issued the delivery and no longer owe it before counting settlement.
+        let seen = std::mem::take(&mut self.seen_outcome_seq);
+        let agent = pi_agent();
+        let key = json!(agent).to_string();
+        let Some(last) = next.get(&("pi_deliveries".into(), key.clone())) else { return };
+        let issued = serde_json::from_str::<u32>(last).expect("delivery counter");
+        let kept = next.get(&("pi_prompts".into(), key)).map(|row| serde_json::from_str::<BTreeMap<String, serde_json::Value>>(row).expect("prompt slots")).unwrap_or_default();
+        for (seq, delivery, outcome) in pi::prompt_state(run.desk.model(), agent).outcomes {
+            let id = delivery.get();
+            if seq > seen && id <= issued && !kept.values().any(|slot| slot["delivery"] == id) {
+                self.record_settlement(id, outcome);
+            }
+        }
+    }
+
     fn always(&mut self, run: &mut Run) {
         self.reconcile_rollback(run);
         self.drain_bridge_calls(run);
@@ -108,11 +126,6 @@ impl Lane for Pi {
 
         let st = pi::prompt_state(run.desk.model(), agent);
 
-        // Detect core restart: live `outcomes` reset (max seq < seen_outcome_seq) or a retrying slot appeared.
-        let latest_seq = st.outcomes.last().map_or(0, |(seq, _, _)| *seq);
-        if latest_seq < self.seen_outcome_seq {
-            self.seen_outcome_seq = 0;
-        }
         if let Some(retrying) = st.retrying {
             self.allow_retry.insert(retrying.get());
         }
@@ -129,9 +142,7 @@ impl Lane for Pi {
                 PromptOutcome::Refused(_) => run.reached("pi prompt refused"),
                 PromptOutcome::NeverBegan => run.reached("pi slash never began"),
             }
-            assert!(self.settled.insert(id, outcome.clone()).is_none(), "delivery {id} settled twice (second outcome: {outcome:?})");
-            self.outstanding.remove(&id);
-            self.allow_retry.remove(&id);
+            self.record_settlement(id, outcome.clone());
         }
 
         // Active slots snapshot.
@@ -207,6 +218,12 @@ fn seed_fake_integration(run: &Run) {
 }
 
 impl Pi {
+    fn record_settlement(&mut self, id: u32, outcome: PromptOutcome) {
+        assert!(self.settled.insert(id, outcome.clone()).is_none(), "delivery {id} settled twice (second outcome: {outcome:?})");
+        self.outstanding.remove(&id);
+        self.allow_retry.remove(&id);
+    }
+
     /// Scopes rollback tolerance ONLY to deliveries discarded by the older store snapshot,
     /// leaving all settlement, non-duplication, and non-disappearance checks active afterward.
     fn reconcile_rollback(&mut self, run: &Run) {

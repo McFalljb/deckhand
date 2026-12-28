@@ -9,7 +9,7 @@ use deckhand_core::engine::testing::What as Left;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::run::Run;
+use crate::{judge::Rows, run::Run};
 
 /// `None`: nothing was there to do it to. Then it doesn't count as reached.
 pub type Did = Option<()>;
@@ -29,6 +29,8 @@ pub trait Lane: Default + 'static {
     fn claims(&mut self, _: &Run, _: &Left) -> bool {
         false
     }
+    /// Last chance to observe live evidence, checked against the store the next core will read.
+    fn before_restart(&mut self, _: &Run, _: &Rows) {}
     /// What holds after every step, by a plain `assert!`. What people heard in it: `Run::heard`.
     fn always(&mut self, _: &mut Run) {}
     /// It takes back whatever it did that keeps others from going on.
@@ -153,6 +155,7 @@ pub trait AnyLane {
     fn with(&self) -> &'static [&'static str];
     fn step(&mut self, name: &str, run: &mut Run, dice: &mut Dice) -> Did;
     fn claims(&mut self, run: &Run, left: &Left) -> bool;
+    fn before_restart(&mut self, run: &Run, next: &Rows);
     fn always(&mut self, run: &mut Run);
     fn heals(&mut self, run: &mut Run);
     fn at_rest(&mut self, run: &mut Run);
@@ -175,6 +178,9 @@ impl<L: Lane> AnyLane for L {
     }
     fn claims(&mut self, run: &Run, left: &Left) -> bool {
         Lane::claims(self, run, left)
+    }
+    fn before_restart(&mut self, run: &Run, next: &Rows) {
+        Lane::before_restart(self, run, next);
     }
     fn always(&mut self, run: &mut Run) {
         Lane::always(self, run);

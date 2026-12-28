@@ -86,21 +86,21 @@ const EXPECTED_FIND_SUFFIX: &str = r#"); then b=there; else b=none; fi; printf '
 const LOGIN_MARK: &[u8] = b"\0__deckhand_asks_for_it__\0";
 /// Kernel-enforced 25 s lifetime preserved across `execv` into `deckhand-core hold`.
 const HOLDER_ALARM_WRAPPER: &str = "import os, signal, sys; os.environ.pop('__PYVENV_LAUNCHER__', None); signal.alarm(25); os.execv(sys.argv[1], sys.argv[1:])";
-/// Single-process self-limiting PTY stand-in: isolated mode (`-I`), hard 20 s kernel alarm,
-/// zero child processes, zero file writes, zero shell execution, closed line protocol.
-const STAND_IN: &str = r#"#!/usr/bin/python3 -I
-import os, signal, sys
+/// Single-process self-limiting PTY stand-in body (prepended with `#!<real_python> -I` so macOS
+/// never invokes Apple's forking `xcrun` `/usr/bin/python3` stub): isolated mode (`-I`), hard
+/// 20 s kernel alarm, zero child processes, zero file writes, zero shell execution, closed line protocol.
+const STAND_IN_BODY: &str = r#"import os, signal, sys
 
 signal.alarm(20)
 initial = os.get_terminal_size(0)
 assert sys.argv[1:] == ["-l"], f"expected ['-l'], got {sys.argv[1:]!r}"
 
-# Exact 13-key For::User + DECKHAND_{SOCKET,TOKEN} allowlist, plus __PYVENV_LAUNCHER__
-# which Apple's /usr/bin/python3 launcher stub adds itself on macOS.
+# Exact 13-key For::User + DECKHAND_{SOCKET,TOKEN} allowlist, plus macOS runtime keys added
+# by Apple's Python framework / libc after execve (pre-exec launch.env is checked strictly in assert_shell_spawn).
 ALLOWED = {
     "COLORTERM", "DECKHAND_SOCKET", "DECKHAND_TOKEN", "HOME", "LANG",
-    "LOGNAME", "PATH", "PI_HYPERLINKS", "SHELL", "TERM", "TERM_PROGRAM",
-    "TMPDIR", "USER", "__PYVENV_LAUNCHER__",
+    "LC_CTYPE", "LOGNAME", "PATH", "PI_HYPERLINKS", "SHELL", "TERM",
+    "TERM_PROGRAM", "TMPDIR", "USER", "__CF_USER_TEXT_ENCODING", "__PYVENV_LAUNCHER__",
 }
 
 while True:
@@ -143,6 +143,24 @@ while True:
 
 // ---- Block 1: Sandbox, stand-in executable, and bounded holder Reap
 
+fn real_python() -> &'static str {
+    static REAL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    REAL.get_or_init(|| {
+        assert_exec_file(Path::new(PYTHON3));
+        if cfg!(target_os = "macos") {
+            let probe =
+                "import ctypes, os; b = ctypes.create_string_buffer(4096); n = ctypes.CDLL('/usr/lib/libSystem.B.dylib').proc_pidpath(os.getpid(), b, 4096); assert n > 0; print(b.value.decode())";
+            let out = Command::new(PYTHON3).args(["-I", "-c", probe]).output().expect("resolve macOS real python3");
+            assert!(out.status.success(), "resolve macOS real python3 failed: {}", String::from_utf8_lossy(&out.stderr));
+            let path = String::from_utf8(out.stdout).expect("utf8 python path").trim().to_owned();
+            assert_exec_file(Path::new(&path));
+            path
+        } else {
+            PYTHON3.to_owned()
+        }
+    })
+}
+
 fn assert_exec_file(path: &Path) {
     assert!(path.is_file(), "executable must exist as a regular file: {}", path.display());
     assert!(access(path, Access::EXEC_OK).is_ok(), "executable must be runnable: {}", path.display());
@@ -179,7 +197,7 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(root: &Path) -> Arc<Self> {
-        assert_exec_file(Path::new(PYTHON3));
+        let python = real_python();
         let root = fs::canonicalize(root).expect("canonicalize sandbox root");
         places::prepare_run(&root.join("r")).expect("prepare_run");
         for sub in ["d", "h", "p", "b", "w"] {
@@ -188,7 +206,7 @@ impl Sandbox {
         // Keep holder `SIGTERM -> end_everything()` teardown crisp in debug builds.
         fs::write(root.join("d/holder-waits.json"), r#"{"end":200,"reap":200}"#).unwrap();
         let stand_in = root.join("b/stand-in");
-        fs::write(&stand_in, STAND_IN).unwrap();
+        fs::write(&stand_in, format!("#!{python} -I\n{STAND_IN_BODY}")).unwrap();
         fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o700)).unwrap();
         assert_exec_file(&stand_in);
 
@@ -315,7 +333,7 @@ impl Reap {
         let mut watcher = RecommendedWatcher::new(move |ev| _ = tx.send(ev), config).expect("watch run_v2");
         watcher.watch(&run_v2, RecursiveMode::NonRecursive).expect("watch run_v2 dir");
 
-        let mut cmd = Command::new(PYTHON3);
+        let mut cmd = Command::new(real_python());
         cmd.env_clear()
             .envs(&sandbox.env)
             .current_dir(sandbox.path("h"))

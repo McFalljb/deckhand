@@ -57,6 +57,38 @@ fn choices(model: &Model) -> Choices {
 pub fn folder(model: &Model, kind: FolderKind) -> Option<Place> {
     choices(model).effective(&model.engine.setup().home).remove(&kind)
 }
+/// Whether the first-run setup sheet has already been completed or dismissed.
+pub fn setup_seen(model: &Model) -> bool {
+    model[Harnesses].folders.get(&()).is_some_and(|it| it.seen)
+}
+/// Stages folder choices and setup completion offline without touching the filesystem or starting workers.
+pub fn brings_folders(cx: &mut Cx<'_>, mut chosen: BTreeMap<FolderKind, Place>, seen: bool) -> Result<(), Refusal> {
+    if cx.model[Harnesses].folders.has_unread() {
+        return Err(Refusal::new(ErrorCode::CoreOutdated, "Deckhand can't read the folder choices."));
+    }
+    if let Some(main) = chosen.get(&Main).cloned() {
+        for (kind, name) in SUBFOLDERS {
+            let default = main.inside(name).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "The main folder's path is too long."))?;
+            if chosen.get(&kind) == Some(&default) {
+                chosen.remove(&kind);
+            }
+        }
+    }
+    let next = Choices { seen, chosen };
+    let effective = next.effective(&cx.model.engine.setup().home);
+    let accounts: Vec<_> = workspace::account_roots(cx.model).cloned().collect();
+    for path in effective.values() {
+        if accounts.iter().any(|account| account.way_to(path).is_some() || path.way_to(account).is_some()) {
+            return Err(Refusal::new(ErrorCode::NoAccess, "Choose a folder outside the agent's account."));
+        }
+    }
+    cx.model[Harnesses].folders.insert((), next);
+    if seen {
+        cx.model[Harnesses].sheet.remove(&());
+    }
+    publish(cx);
+    Ok(())
+}
 pub(super) fn rows(see: &See<'_>) -> Vec<FolderRow> {
     let choices = choices(see.model);
     choices.effective(&see.model.engine.setup().home).into_iter().filter_map(|(folder, at)| Some(FolderRow { folder, path: see.file_of(&at)?, chosen: choices.chosen.contains_key(&folder) })).collect()

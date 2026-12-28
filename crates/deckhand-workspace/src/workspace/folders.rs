@@ -337,6 +337,33 @@ impl Step for Rescans {
 
 // ---- those that were opened by themselves
 
+/// Stages one recent standalone folder offline without starting folder scans.
+/// Call oldest-to-newest so the most recent folder receives the highest order counter.
+pub fn brings_recent(cx: &mut Cx<'_>, folder: Place) -> Result<(), Refusal> {
+    let it = &mut cx.model[Workspace];
+    if it.recent.has_unread() {
+        return Err(Refusal::new(ErrorCode::CoreOutdated, "Stored recent folders cannot be read."));
+    }
+    if it.is_where_chats_run(&folder) {
+        return Err(Refusal::new(ErrorCode::WrongKind, "Chats run in that folder."));
+    }
+    if it.own.iter().any(|((of, own), ())| *of == Held::Account && (own.way_to(&folder).is_some() || folder.way_to(own).is_some())) {
+        return Err(Refusal::new(ErrorCode::NoAccess, "That folder belongs to a harness account."));
+    }
+    if it.projects.iter().any(|(_, project)| !project.forgotten && project.folder.way_to(&folder).is_some()) {
+        return Err(Refusal::new(ErrorCode::AlreadyExists, "That folder is already inside a listed project."));
+    }
+    if it.recent.get(&folder).is_some() {
+        return Err(Refusal::new(ErrorCode::AlreadyExists, "That recent folder is already listed."));
+    }
+    if it.recent.len() >= RECENT_FOLDERS_MAX {
+        return Err(Refusal::new(ErrorCode::TooLarge, format!("At most {RECENT_FOLDERS_MAX} recent folders are kept.")));
+    }
+    let last = it.recent.iter().map(|(_, at)| at.get()).max().unwrap_or_default();
+    it.recent.insert(folder, Count::new(last + 1).unwrap_or(Count::MAX));
+    Ok(())
+}
+
 pub fn opened_alone(cx: &mut Cx<'_>, folder: &Place) {
     // (without room, the next look at everything finds it)
     let _ = look_at(cx, folder);

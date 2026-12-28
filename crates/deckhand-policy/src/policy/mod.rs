@@ -464,6 +464,12 @@ impl Handle<Policy> for StandingApprovalRevoke {
     }
 }
 
+/// Recomputes the effective policies directly from stored rows without mutating live state.
+pub fn stored_policies(model: &Model) -> Policies {
+    model[Policy].all_set()
+}
+
+/// What holds where no project says otherwise.
 pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
     let set = see.model[Policy].set();
     let names = |rules: &Rules| AgentRole::ALL.iter().map(|role| (*role, rules.name(*role))).collect();

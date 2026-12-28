@@ -63,8 +63,8 @@ pub use access::{Act, Chat, Owner, Row, Sees, SignIn, Those, What, Whose, gets_t
 use access::{At, Route, Who};
 pub use forget::{Forgotten, brings_forgotten, brings_forgotten_row, changed_note_id, forgotten, is_forgotten_by, may_be_saved};
 pub use index::{LINE_MAX, chats_are_in, finds, has_more, indexed, is_indexing, searched};
-pub use links::in_projects;
 use links::{Link, Pair};
+pub use links::{brings_links, in_projects, linked_pairs};
 pub use note::{Archived, Author, Brought, From, Note, Replaced, Source, brings_history, brings_note, brings_notes, history, is_within_the_day, notes, takes_at_start, told as owner_told};
 pub use scan::{a_text, is_harmless};
 pub use timeline::{Block, Cover, Entry, Span, Timeline, block, brings, cover, entries, key as timeline_key, timelines};

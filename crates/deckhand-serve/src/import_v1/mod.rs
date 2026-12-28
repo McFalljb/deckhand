@@ -11,7 +11,7 @@ pub mod publish;
 pub mod read;
 pub mod stop;
 pub mod switch;
-pub use switch::{may_start_core, may_start_core_with_holder};
+pub use switch::{VerifiedStage, may_start_core, may_start_core_with_holder};
 pub mod rights;
 #[cfg(test)]
 mod rights_tests;

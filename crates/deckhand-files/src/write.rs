@@ -218,7 +218,7 @@ pub enum Sync {
 }
 
 /// Gives the disk what is in a file or a folder. It fails too on a disk that can't do it ([`promised`]).
-pub(crate) fn sync(file: &File, how: Sync) -> io::Result<()> {
+pub fn sync(file: &File, how: Sync) -> io::Result<()> {
     #[cfg(test)]
     {
         log::note(log::Did::Sync(how));

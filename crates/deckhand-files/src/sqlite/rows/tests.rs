@@ -700,3 +700,65 @@ fn it_is_open_once() {
     assert!(open(&path, "1").is_ok());
     assert!(!beside(&path, "-shm").exists());
 }
+
+#[test]
+fn in_memory_draft_seals_verifies_and_preserves_copied_store_detection() {
+    use std::io::Write;
+
+    let folder = tempfile::tempdir().unwrap();
+    let dir = folder.path().canonicalize().unwrap();
+    let (mut draft, initial) = Rows::in_memory("boot-1", 1 << 20).unwrap();
+    assert!(initial.is_empty());
+    let rev1 = draft.commit([("projects", "\"p1\"", Some("{\"name\":\"Alpha\"}")), ("far/entries", "\"e1\"", Some("\"body\""))], Lasts::PowerCut).unwrap();
+    assert_eq!(rev1, 1);
+
+    // Bind store.file to an exclusively created temp file's metadata and serialize.
+    let temp_path = dir.join(".core.db.tmp-1");
+    let mut temp = File::options().read(true).write(true).create_new(true).mode(0o600).open(&temp_path).unwrap();
+    let temp_meta = temp.metadata().unwrap();
+    let (image, expected_file) = draft.seal_into(&temp_meta, 512 << 10).unwrap();
+    assert!(image.is_sqlite_owned(), "in-memory seal_into must retain SQLite-owned buffer without an extra Vec copy");
+    let image_copy = image.to_vec();
+
+    // Reload a disposable writable copy without mutating `image`.
+    let (mut reloaded, rows) = Rows::from_bytes(&image, "boot-1", &expected_file, 512 << 10).unwrap();
+    assert!(!reloaded.may_lack());
+    assert_eq!(rows, vec![["projects".to_owned(), "\"p1\"".to_owned(), "{\"name\":\"Alpha\"}".to_owned()]]);
+    assert_eq!(reloaded.row("far/entries", "\"e1\"").unwrap().as_deref(), Some("\"body\""));
+    // Writing to the disposable copy leaves the original image byte-for-byte immutable.
+    reloaded.commit([("projects", "\"p2\"", Some("{\"name\":\"Beta\"}"))], Lasts::Crash).unwrap();
+    assert_eq!(&*image, image_copy.as_slice());
+    drop(reloaded);
+
+    // Wrong expected file identity triggers copied-store detection (`may_lack == true`).
+    let (wrong_file, _) = Rows::from_bytes(&image, "boot-1", "999999 0", 512 << 10).unwrap();
+    assert!(wrong_file.may_lack());
+
+    // Install image via same-directory rename and verify ordinary `Rows::open` accepts it with `may_lack == false`.
+    temp.write_all(&image).unwrap();
+    temp.sync_all().unwrap();
+    drop(temp);
+    let final_path = dir.join("core.db");
+    fs::rename(&temp_path, &final_path).unwrap();
+
+    let (opened, loaded) = Rows::open(&final_path, "boot-1").unwrap();
+    assert!(!opened.may_lack(), "renamed temp inode must match sealed store.file");
+    assert_eq!(loaded, vec![["projects".to_owned(), "\"p1\"".to_owned(), "{\"name\":\"Alpha\"}".to_owned()]]);
+    assert_eq!(opened.row("far/entries", "\"e1\"").unwrap().as_deref(), Some("\"body\""));
+    drop(opened);
+
+    // Copying core.db to another inode MUST still trigger `may_lack == true`.
+    let copied_path = dir.join("copied.db");
+    fs::copy(&final_path, &copied_path).unwrap();
+    let (copied, _) = Rows::open(&copied_path, "boot-1").unwrap();
+    assert!(copied.may_lack(), "copied store must still be detected by Rows::open");
+
+    // Hard memory/page bound enforced on oversized commit and pre-serialize budget check.
+    let (mut tiny, _) = Rows::in_memory("boot-1", 16 * 1024).unwrap();
+    let big = format!("\"{}\"", "x".repeat(64 * 1024));
+    assert!(tiny.commit([("projects", "\"big\"", Some(big.as_str()))], Lasts::PowerCut).is_err());
+
+    let (over_budget, _) = Rows::in_memory("boot-1", 64 * 1024).unwrap();
+    let err = over_budget.seal_into(&temp_meta, 4096).expect_err("store larger than max_bytes must refuse before serialize");
+    assert!(err.to_string().contains("exceeds serialization budget"), "unexpected error: {err}");
+}

@@ -55,7 +55,7 @@ pub use choices::{Applied, account_for, asks_for, is_another_account};
 pub use composer::{Give, HeldId, How, What, drop_all, give, in_tab, line_is_free, may as may_give, send_first, take_back, until_taken, words as words_for};
 pub use find::{Installed, installed};
 pub use flags::{ANTIGRAVITY as ANTIGRAVITYS_FLAGS, CLAUDE as CLAUDES_FLAGS, CODEX as CODEXS_FLAGS, COPILOT as COPILOTS_FLAGS, Flag, Flags, Means, PI as PIS_FLAGS, Value};
-pub use folders::folder;
+pub use folders::{brings_folders, folder, setup_seen};
 pub use install::{InstallTabs, installer, installer_closed};
 pub use manifest::Installs;
 pub use node::{Folder, Keeps};

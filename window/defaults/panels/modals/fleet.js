@@ -49,7 +49,7 @@ export class Fleet {
       sessionRow(
         s,
         {
-          about: words(places.get(s.project)?.name ?? "Chats", harness(s)[1], linked.size > 0 && (linked.get(s.machine)?.name ?? (host || "this Mac")), ago(s.shown_at)),
+          about: words(s.unseen && s.done && "Unread", places.get(s.project)?.name ?? "Chats", harness(s)[1], linked.size > 0 && (linked.get(s.machine)?.name ?? (host || "this Mac")), ago(s.shown_at)),
           verb: "Go to", online: online(s), selected: s.id === current, go: () => this.go(focusOn(s.id)),
         },
         ...(s.unseen ? [IconButton.new(`fleet-read-${sessionKey(s)}`, "check", `Mark ${titleOf(s)} as read`).size("sm").on_click(inner(() => markUnread(s, false)))] : []),
@@ -61,8 +61,8 @@ export class Fleet {
       .child(
         page(
           cx,
-          header(
-            { id: "fleet", icon: "layout-dashboard", title: "Fleet", about: needing === 0 ? "Nothing needs you." : "Every open session, on this Mac and your other machines.", count: sessions.length, close: () => this.host.end("fleet") },
+          header(cx,
+            { id: "fleet", icon: "layout-dashboard", title: "Fleet", about: needing === 0 ? "Nothing needs you." : "All machines", count: sessions.length, close: () => this.host.end("fleet") },
             Button.new("fleet-read-all").label("Mark all read").variant("ghost").disabled(!sessions.some((s) => s.unseen)).on_click(() => void send({ type: "mark_all_read" })),
             Button.new("fleet-next").label("Next needing you").icon("arrow-right").variant("primary").disabled(needing === 0).on_click(next),
           ),
@@ -74,7 +74,7 @@ export class Fleet {
             ),
           body("fleet-list", [
             groups.map(({ title, rows }) => group(title, rows.length, rows.map(row))),
-            groups.length === 0 && empty("layout-dashboard", "No open sessions", "What you start is listed here, on every machine."),
+            groups.length === 0 && empty("layout-dashboard", "No open sessions", "Start a session on this Mac or a connected machine to track it here."),
           ]),
         ),
       );

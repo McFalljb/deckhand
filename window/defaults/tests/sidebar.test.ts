@@ -6,7 +6,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
+import { Background, all, load } from "./load";
 
 const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 const { applyViewDelta, applyViewFull, createDeckhandStore, store } = lib;
@@ -106,6 +106,7 @@ let toasts: string[] = [];
 let answers: Record<string, any> = {};
 let tasks: Promise<unknown>[] = [];
 const cx: any = {
+  theme: () => ({ colors: { primary: "primary", surface: "surface" } }),
   notify() {},
   stop_propagation() {},
   sleep: async () => {},
@@ -164,7 +165,7 @@ const DECKHAND = {
 };
 
 const [{ default: Sidebar }, { default: DryDocks, ...form }, { default: StatusBar, CORE }, { default: UpdateBar }, model, { newSession, starts }, { startIn }] = await load(
-  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
+  { "gpui-kit": { Background, View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
   "panels/sidebar/main.js", "panels/dry_dock/main.js", "panels/status_bar/main.js", "panels/update_bar/main.js", "panels/sidebar/model.js", "panels/sidebar/menus.js", "panels/sidebar/act.js",
 );
 
@@ -419,7 +420,7 @@ const REOPEN = (id: number) => ({ type: "focus_session", session: id, reopen: tr
 /** What can be pressed in the list of sessions, without the places under it. */
 const listed = () => all({ drawn: named("ScrollArea", "sessions")[0] }).filter((one) => one.component === "Row" && last(one, "on_click")).map((row) => last(row, "label"));
 const headings = () => listed().filter((label) => /, \d+$/.test(label));
-const NAV = ["Dry Docks", "Projects", "Chats", "Machines", "Open in IDE", "All jobs", "Mods", "Services", "Usage", "Settings"];
+const NAV = ["Dry Docks", "Projects", "Chats", "Machines", "Open in IDE", "All jobs", "Mods", "Services", "Usage", "Global settings"];
 const titles = () => rows().filter((label) => /, (pi|Claude Code|Codex|Copilot|Antigravity), /.test(label)).map((label) => label.split(", ")[0]);
 const PROJECTS = ["Checkout", "deckhand", "website"];
 const projects = () => rows().filter((label) => [...PROJECTS, "secret"].includes(label));
@@ -515,14 +516,15 @@ describe("the rail, while the column is shut", () => {
   });
 
   test("is there only then", () => {
-    expect([tips().length, button("new")]).toEqual([8, undefined]);
+    const rail = tips();
+    expect([rail.length, button("new")]).toEqual([8, undefined]);
     change((v) => (v.desk.left_open = true));
-    expect([tips().length, button("new") !== undefined]).toEqual([0, true]);
+    expect([tips().some((tip) => rail.includes(tip)), button("new") !== undefined]).toEqual([false, true]);
   });
 
   test("has a tip on each icon, with what waits there, and a tint", () => {
     const [atlas, fleet, bell] = ["Atlas, 3 for you", "Fleet, 1 needs you", "Notifications, 4 unread"];
-    expect(tips()).toEqual(["Show Bridge, ⌘B", "New…", atlas, "Search sessions, projects and chats", "Projects", fleet, bell, "Settings, ⌘,"]);
+    expect(tips()).toEqual(["Show Bridge, ⌘B", "New…", atlas, "Search sessions, projects and chats", "Projects", fleet, bell, "Global settings, ⌘,"]);
     expect(rows()).toEqual(tips());
     expect([ink(atlas), ink(fleet), ink(bell)]).toEqual(["accent", "warning", "accent"]);
     change((v) => Object.assign(v, { attention: {}, notifications: {} }));
@@ -1327,7 +1329,7 @@ describe("the pages at the bottom", () => {
   });
 
   test("are named, each with its number", () => {
-    expect(nav()).toEqual(["Dry Docks, 2", "Projects, 3", "Chats, 1", "Machines", "Open in IDE", "All jobs, 3", "Mods, 2", "Services, 2", "Usage", "Settings"]);
+    expect(nav()).toEqual(["Dry Docks, 2", "Projects, 3", "Chats, 1", "Machines", "Open in IDE", "All jobs, 3", "Mods, 2", "Services, 2", "Usage", "Global settings"]);
     expect(texts()).toEqual(expect.arrayContaining([...NAV, "⌘,"]));
   });
 
@@ -1342,7 +1344,7 @@ describe("the pages at the bottom", () => {
   test("go to their pages, and the page on screen is marked", () => {
     click("Dry Docks, 2");
     expect(store.getState().ui.dry_dock_open).toBe(true);
-    for (const label of ["All jobs, 3", "Mods, 2", "Services, 2", "Usage", "Settings"]) click(label);
+    for (const label of ["All jobs, 3", "Mods, 2", "Services, 2", "Usage", "Global settings"]) click(label);
     expect(sent).toEqual(["all_jobs", "mods", "services"].map((tab) => ({ type: "set_left_tab", tab, keep_layout: true })));
     expect(ran).toEqual(["usage_page", "settings"]);
     expect([store.getState().ui.jobs_open, store.getState().ui.mods_open]).toEqual([false, false]);
@@ -1660,6 +1662,7 @@ describe("the Dry Docks", () => {
     click("Checkout, 2 folders");
     const first = add("first");
     click("Idle, 1 folder"); // before the core answered
+    discard();
     press("add-idle");
     const second = panel.adding;
     second.alias.set_value("second");
@@ -1724,6 +1727,7 @@ describe("the Dry Docks", () => {
     await settled();
 
     use();
+    discard();
     expect(created()).toHaveProperty("recipe_id", "full");
     await settled();
     change((v) => (v.workspaces.dock_recipes = [])); // by the CLI
@@ -1805,7 +1809,7 @@ describe("the status bar", () => {
       ["disconnected", "danger", "Disconnected"],
       ["viewed_elsewhere", "info", "Viewed elsewhere"],
       ["snapshot", "neutral", "Snapshot"],
-      ["new_one", "neutral", "New_one"],
+      ["new_one", "neutral", "New one"],
     ]) {
       setUi({ core: { state, detail: "why" } });
       expect(named("Panel").length).toBe(1);

@@ -2,12 +2,13 @@
 // name, what is done in it and the way out, a strip under that to search or sift, and cards of rows. With a
 // list on its left, the bar is that of what is chosen in it. None but "Message" has a footer: there is nothing to submit.
 
+import { Background } from "gpui-kit";
 import { Badge, Button, Divider, EmptyState, FormModal, HeaderBar, Icon, IconButton, ListDetailShell, Row, ScrollArea, SettingsGroup, Stack, Text } from "deckhand-ui";
 
 /** How wide each kind is: Settings, one with a list on its left, one with numbers in it, one list, and one thing to write. */
 export const WIDTHS = { settings: 1120, split: 960, report: 860, feed: 760, note: 560 };
 /** The list on the left: how wide it is, and how far it can be dragged. */
-export const RAIL = /** @type {const} */ ([264, 240, 340]);
+export const RAIL = /** @type {const} */ ([224, 192, 340]);
 /** As wide as a card of settings gets (`SettingsGroup`). */
 const COLUMN = 820;
 
@@ -18,22 +19,27 @@ const present = (all) => all.flat(Infinity).filter(Boolean);
 
 /**
  * The bar at the top: what it is about, what is done with that, and the way out.
+ * @param {import("gpui-kit").Context} cx
  * @param {{ id: string, icon: string, title: string, about?: string, count?: number, close: (cx: any) => void }} what `count` is of what is in it
  */
-export const header = ({ id, icon, title, about = "", count = 0, close }, ...actions) =>
-  HeaderBar.new().child(
-    Row.new()
-      .flex_1()
-      .min_w_0()
-      .inset("lg", "md")
-      .spacing("sm")
-      .child(Icon.new(icon).ink("accent"))
-      .child(Text.new(title).size("lg").weight("semibold").min_w_0())
-      .when(count > 0, (row) => row.child(Badge.new(String(count))))
-      .child(Text.new(about).size("sm").ink("muted").flex_1().min_w_0())
-      .children(present(actions))
-      .child(IconButton.new(`${id}-close`, "close", "Close (Esc)").on_click((_, cx) => void close(cx))),
+export function header(cx, { id, icon, title, about = "", count = 0, close }, ...actions) {
+  const { primary, surface } = cx.theme().colors;
+  // Actions can wrap, but the close button must stay reachable beside the heading.
+  const heading = Row.new()
+    .flex_1().flex_basis(180).min_w_0().spacing("sm")
+    .child(Icon.new(icon).ink("accent"))
+    .child(
+      Stack.new().flex_1().min_w_0().spacing("xxs")
+        .child(Row.new().spacing("sm").child(Text.new(title).size("lg").weight("semibold").min_w_0()).when(count > 0, (row) => row.child(Badge.new(String(count)))))
+        .when(!!about, (stack) => stack.child(Text.new(about).size("sm").ink("muted").wrap())),
+    );
+  return HeaderBar.new().child(
+    Row.new().flex_1().min_w_0().inset("lg", "md").spacing("sm")
+      .when(id !== "docks", (bar) => bar.bg(Background.linear_gradient(105, primary, surface).opacity(0.1)))
+      .child(Row.new().flex_1().min_w_0().spacing("sm").flex_wrap().child(heading).children(present(actions)))
+      .child(IconButton.new(`${id}-close`, "close", "Close (Esc)").flex_none().on_click((_, cx) => void close(cx))),
   );
+}
 
 /** The strip under it, for a search, for what the list is cut down to, or for what is done less often. */
 export const toolbar = (...children) => Stack.new().flex_none().child(Row.new().inset("lg", "sm").spacing("sm").flex_wrap().children(present(children))).child(Divider.new());
@@ -71,7 +77,7 @@ export const railRow = ({ icon, name, about = "", label = name, selected = false
       Stack.new()
         .flex_1()
         .min_w_0()
-        .child(Text.new(name).weight(selected ? "medium" : "normal"))
+        .child(Text.new(name).weight(selected ? "semibold" : "normal").ink(selected ? "accent" : "primary").wrap(!about))
         .children(about ? [Text.new(about).size("xs").ink(alert ? "warning" : "muted")] : []),
     )
     .children(present(marks));
@@ -90,14 +96,14 @@ export const buttons = (...children) => Row.new().flex_wrap().spacing("sm").chil
 export const row = ({ icon, name, about = "", label = name, strong = false, quiet = false, mono = false, selected = false, disabled = false, go }, ...marks) =>
   Row.new()
     .spacing("sm")
-    .inset("lg", "sm")
+    .inset("md", "sm")
     .when(!!go, (row) => row.label(label).selected(selected).disabled(disabled).on_click((_, cx) => void go?.(cx)))
     .children(present([icon]))
     .child(
       Stack.new()
         .flex_1()
         .min_w_0()
-        .child(Text.new(name).weight(strong ? "medium" : "normal").ink(quiet ? "secondary" : "primary").mono(mono))
+        .child(Text.new(name).weight(strong || selected ? "semibold" : "normal").ink(selected ? "accent" : quiet ? "secondary" : "primary").mono(mono).wrap())
         .children(about ? [Text.new(about).size("xs").ink("muted")] : []),
     )
     .children(present(marks));
@@ -106,4 +112,4 @@ export const row = ({ icon, name, about = "", label = name, strong = false, quie
 export const more = (id, left, show) => left > 0 && Button.new(id).label(`Show more (${left})`).size("sm").variant("ghost").on_click((_, cx) => (show(), cx.notify()));
 
 /** What there is instead of a list with nothing in it. @param {any} [action] the button that gets the user on */
-export const empty = (icon, title, text, action) => Stack.new().h(320).flex_none().child(EmptyState.new(title).icon(icon).description(text).when(!!action, (it) => it.action(action)));
+export const empty = (icon, title, text, action) => Stack.new().h(240).flex_none().child(EmptyState.new(title).icon(icon).description(text).when(!!action, (it) => it.action(action)));

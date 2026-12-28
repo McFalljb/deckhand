@@ -762,7 +762,7 @@ describe("answers that come late", () => {
     waiting.atlas_overview({ ok: true, data: { paths: { mods_dir: FOLDER } } });
     await settle(); // and nothing here draws it, nor does the store change
     expect(has("mods-folder")).toBe(true);
-    expect(shown.some((one) => one.args[1] === "Could not read the mods: it is busy")).toBe(true);
+    expect(shown.some((one) => one.args[0] === "Could not read the mods: it is busy")).toBe(true);
   });
 
   /** `mod_list` is answered by hand, in any order. */

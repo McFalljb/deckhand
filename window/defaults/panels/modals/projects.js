@@ -16,7 +16,7 @@ export const SCOPES = [["All", () => true], ["Pinned", (project) => !!project.pi
 /** How many projects are drawn at first and with each "Show more"; and how many are asked for their branch when this opens. */
 const PAGE = 40;
 const ASKED = 20;
-/** How many saved sessions of a project are offered. */
+/** Saved sessions per page within one project. */
 const FEW = 8;
 
 /** @param {import("../../lib/store.js").DeckhandState} s */
@@ -32,6 +32,7 @@ export class Projects {
     this.modal = OverlayState.new("modal");
     this.prompt = new Prompt();
     this.scope = 0;
+    this.savedLimit = FEW;
     this.limit = PAGE;
     this.chosen = 0; // the project whose detail is shown; 0: the core's selected one
     this.git = new Map(); // the checkouts of those that were asked for, by project
@@ -46,6 +47,7 @@ export class Projects {
   }
 
   opened() {
+    this.savedLimit = FEW;
     this.search.focus();
     this.turn++;
     this.stale = true;
@@ -100,6 +102,7 @@ export class Projects {
 
   /** The core lists the saved sessions of the project that is selected. */
   choose(cx, project) {
+    if (this.chosen !== project.id) this.savedLimit = FEW;
     this.chosen = project.id;
     void send({ type: "select_project", project_id: project.id });
     cx.spawn((cx) => this.look(cx, project));
@@ -142,7 +145,7 @@ export class Projects {
     const agents = starts(project);
     const tool = (id, icon, label, act) => Button.new(`projects-${id}`).label(label).icon(icon).size("sm").on_click((_, cx) => act(cx));
     return detail(
-      header(
+      header(this.cx,
         { id: "projects", icon: dock ? "dry-dock" : "folder", title: name, about: project.cwd ?? project.label ?? "", close: this.close },
         !!machine && StatusPill.new(reachable ? "success" : "neutral", machine.name),
         Button.new("projects-new").label(project.machine ? "New pi session" : "New session…").icon("plus").variant("primary").disabled(!this.reachable(project)).on_click(() => this.start(project)),
@@ -163,7 +166,8 @@ export class Projects {
           group(
             "Saved sessions",
             saved.length,
-            saved.slice(0, FEW).map((s) => sessionRow(s, { about: words(harness(s)[1], ago(s.updated_ts)), verb: "Resume", saved: true, go: () => this.go({ type: "open_session", project_id: s.project_id, pi_session_id: savedId(s) }) })),
+            saved.slice(0, this.savedLimit).map((s) => sessionRow(s, { about: words(harness(s)[1], ago(s.updated_ts)), verb: "Resume", saved: true, go: () => this.go({ type: "open_session", project_id: s.project_id, pi_session_id: savedId(s) }) })),
+            more("projects-more-saved", saved.length - this.savedLimit, () => (this.savedLimit += FEW)),
           ),
       ]),
     );
@@ -213,7 +217,7 @@ export class Projects {
     list.detail(
       shown
         ? this.detail(shown)
-        : detail(header({ id: "projects", icon: "folder", title: "Projects", about: "Folders your agents work in.", close: this.close }), empty("folder", some ? "No matching projects" : "No projects yet", some ? "Try another word or scope." : "Add a folder to start agents in it.")),
+        : detail(header(this.cx, { id: "projects", icon: "folder", title: "Projects", about: "Folders your agents work in.", close: this.close }), empty("folder", some ? "No matching projects" : "No projects yet", some ? "Change the search or scope to see more projects." : "Add a folder to start your first project.")),
     );
     // Enter in the search starts in the one that is shown
     return frame(this.modal, "Projects", "split")

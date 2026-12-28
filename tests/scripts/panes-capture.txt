@@ -41,8 +41,8 @@ assert_state open_sessions.0.ide.panes.1.active_tab $strip3
 clicknode strip-tab-$strip3
 wait 300
 assert_state open_sessions.0.ide.active_tab $strip3
-# Drag from line 5 in A to line 10's height in B (21pt per line).
-drag 673 250 1008 355 held
+# Drag from inside line 5 in A to line 10's height in B, away from the line edges (21pt per line).
+drag 673 260 1008 365 held
 eventually
 assert_state open_sessions.0.ide.active_tab $strip2
 command {"type":"editor_state","tab_id":$strip2}

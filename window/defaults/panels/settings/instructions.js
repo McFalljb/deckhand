@@ -2,11 +2,11 @@
 // its place, and the project's own files; what a harness reads of these, in its order; and its own files that
 // Deckhand could keep instead.
 
-import { Badge, Card, Icon, Row, Stack, Text } from "deckhand-ui";
+import { Badge, Card, Row, Stack, Text } from "deckhand-ui";
 import { toast } from "deckhand";
 import { openFile } from "./files.js";
 import { HARNESSES, facts, harnessName, plural, titled } from "./model.js";
-import { beside, button, dim, group, line, note, pill, row, said, slim, spot, wide } from "./parts.js";
+import { beside, button, columns, dim, group, line, note, pill, row, said, slim, spot, wide } from "./parts.js";
 
 const HOW = [["inherit", "Only the shared ones"], ["append", "The shared ones, then its own"], ["replace", "Only its own"]];
 /** How a harness's own layer goes with the shared one, in a word. @type {Record<string, ["neutral" | "info" | "warning", string]>} */
@@ -133,19 +133,18 @@ function pipeline(v) {
   const own = Object.keys(HARNESSES).filter((harness) => modeOf(v, harness) !== "inherit").length;
   const files = v.planTarget.id > 0 ? (v.files.value ?? []).filter(({ present }) => present) : [];
   const steps = [
-    ["Shared", "Every agent reads it"],
-    ["Harness", own > 0 ? `${plural(own, "agent")} ${own === 1 ? "has" : "have"} more` : "None has its own"],
+    ["Shared", "Used unless replaced"],
+    ["Harness", own > 0 ? `${plural(own, "agent")} ${own === 1 ? "has its" : "have their"} own` : "None has its own"],
     ["Project", files.length > 0 ? files.map(({ name }) => name).join(", ") : v.planTarget.id > 0 ? "No files yet" : "No project on screen"],
   ];
   return Card.new().child(
-    Row.new()
-      .spacing("md")
-      .children(
-        steps.flatMap(([name, about], i) => [
-          ...(i > 0 ? [Icon.new("arrow-right").ink("muted")] : []),
-          Row.new().flex_1().min_w_0().spacing("sm").child(Badge.new(String(i + 1)).tone("accent")).child(Stack.new().flex_1().min_w_0().child(Text.new(name).weight("medium")).child(dim(about))),
-        ]),
-      ),
+    columns(192, steps.map(([name, about], i) =>
+      Row.new().spacing("sm")
+        .child(Badge.new(String(i + 1)).tone("accent"))
+        .child(Stack.new().flex_1().min_w_0().when(v.compact, (it) => it.flex_row().spacing("sm"))
+          .child(Text.new(name).weight("medium").when(v.compact, (it) => it.w(68).flex_none()))
+          .child(dim(about).wrap().min_w_0())),
+    )),
   );
 }
 

@@ -2,6 +2,7 @@
 // asked for without one, or for a session with several, the agent is chosen first. What is typed is kept for
 // that agent until the core has taken it.
 
+import { div } from "gpui-kit";
 import { Button, Divider, Icon, IconButton, Input, InputState, Kbd, OverlayState, Row, Stack, StatusPill, Text, TextArea, TextAreaState } from "deckhand-ui";
 import { command, run, store, toast, watch } from "deckhand";
 import { matches } from "../sidebar/model.js";
@@ -43,6 +44,7 @@ export class Message {
       this.limit = PAGE;
       cx.notify();
     });
+    this.fieldHeight = 160;
     this.field = TextAreaState.new("Write a message");
     this.field.on("change", (_, cx) => {
       if (this.to) this.drafts.set(this.to, this.field.value());
@@ -107,7 +109,7 @@ export class Message {
 
   close = () => this.host.end("message");
 
-  choosing(all) {
+  choosing(cx, all) {
     const found = all.filter((one) => matches(this.search.value().trim(), one.name, one.about));
     const go = (who, cx) => (this.write(who), cx.notify());
     const none = all.length === 0;
@@ -115,21 +117,21 @@ export class Message {
       title: "Message an agent",
       submit: found.length > 0 ? (cx) => go(found[0], cx) : null,
       parts: [
-        header({ id: "message", icon: "message-circle", title: "Message an agent", close: this.close }),
+        header(cx, { id: "message", icon: "message-circle", title: "Message an agent", close: this.close }),
         !none && toolbar(Input.new(this.search).label("Search agents").prefix(Icon.new("search").size("sm").ink("muted")).flex_1()),
         body("message-agents", [
           found.length > 0 &&
             group("", 0, found.slice(0, this.limit).map((one) => row({ icon: Icon.new(one.icon).ink("secondary"), name: one.name, about: one.about, label: `Message ${one.name}, ${one.about}`, go: (cx) => go(one, cx) }, pillIn(one.pill)))),
           more("message-more", found.length - this.limit, () => (this.limit += PAGE)),
           none
-            ? empty("message-circle", "No agent to write to", "An agent that runs in a session is listed here.", Button.new("message-new").label("New session…").on_click(() => this.host.leave("message", () => run("new_session"))))
-            : found.length === 0 && empty("search", "No agent found", "No session, project or agent has these words."),
+            ? empty("message-circle", "No agent to write to", "Start a session to send a message to its agent.", Button.new("message-new").label("New session…").on_click(() => this.host.leave("message", () => run("new_session"))))
+            : found.length === 0 && empty("search", "No agent found", "Try a different session, project or agent name."),
         ]),
       ],
     };
   }
 
-  writing(who, others) {
+  writing(cx, who, others) {
     const { name, icon, about, pill, stop = "", note = "", tab, session } = who;
     const sending = this.sending.has(tab);
     const ready = !stop && !sending && this.field.value().trim() !== "";
@@ -138,13 +140,22 @@ export class Message {
       title: `Message ${name}`,
       submit: ready ? (cx) => this.send(cx, who) : null,
       parts: [
-        header(
+        header(cx,
           { id: "message", icon, title: name, about, close: this.close },
           pillIn(pill),
           others && IconButton.new("message-other", "users", "Choose another agent").on_click((_, cx) => (this.choose(), cx.notify())),
           stop !== GONE && IconButton.new("message-tab", "arrow-right", "Show its tab").on_click(() => this.host.leave("message", () => showTab(session, tab))),
         ),
-        Stack.new().flex_1().min_h_0().inset("lg", "md").child(TextArea.new(this.field).label(`Message to ${name}`).height(230).disabled(sending)),
+        Stack.new().flex_1().min_h_0().inset("lg", "md").child(
+          div().id("message-space").size_full().on_size_change(({ height }, cx) => {
+            // The recipient, delivery note and any refusal can all wrap. Use only the space between them.
+            const room = Math.max(1, Math.floor(height));
+            if (room !== this.fieldHeight) {
+              this.fieldHeight = room;
+              cx.notify();
+            }
+          }).child(TextArea.new(this.field).label(`Message to ${name}`).height(this.fieldHeight).disabled(sending)),
+        ),
         Divider.new(),
         Row.new()
           .flex_none()
@@ -160,7 +171,7 @@ export class Message {
   draw(cx) {
     const all = this.among(this.agents.value ?? []);
     const who = this.to ? (all.find((one) => one.tab === this.to) ?? { ...this.last, pill: null, stop: GONE }) : null;
-    const { title, submit, parts } = who ? this.writing(who, all.some((one) => one !== who)) : this.choosing(all);
+    const { title, submit, parts } = who ? this.writing(cx, who, all.some((one) => one !== who)) : this.choosing(cx, all);
     return frame(this.modal, title, "note")
       .height(HEIGHT)
       .submit_disabled(!submit)

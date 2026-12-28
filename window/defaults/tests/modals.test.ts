@@ -6,7 +6,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
+import { Background, all, load } from "./load";
 
 const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 const { applyViewDelta, applyViewFull, createDeckhandStore, store } = lib;
@@ -101,7 +101,7 @@ let answers: Record<string, any> = {};
 let tasks: Promise<unknown>[] = [];
 let timers: (() => void)[] = [];
 const cx: any = {
-  theme: () => ({ colors: { background: "the theme's" } }),
+  theme: () => ({ colors: { background: "the theme's", primary: "primary", surface: "surface" } }),
   notify() {},
   stop_propagation() {},
   sleep: async () => {},
@@ -163,7 +163,7 @@ const DECKHAND = {
 };
 
 const [{ messageTo, refusalOf, sessionRefusal, takersOf }, { default: Modals, FOCUS }, { WIDTHS }, { groupOf }, { spanOf, until }] = await load(
-  { "gpui-kit": { View: class {} }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
+  { "gpui-kit": { Background, View: class {}, div: () => ({ id: (id: string) => element("div", [id]) }) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
   "panels/modals/agents.js", "panels/modals/main.js", "panels/modals/chrome.js", "panels/modals/fleet.js", "panels/modals/usage.js",
 );
 
@@ -730,7 +730,12 @@ describe("the machines", () => {
   };
 
   test("an answer that comes after its form was left, or the window closed, does nothing to what is typed since", async () => {
-    for (const leave of [() => press("machines-cancel"), () => (escape(), setUi({ machines_open: true }))]) for (const said of [{ ok: true }, { ok: false, error: "no such host" }]) {
+    const cancel = () => {
+      press("machines-cancel");
+      const ask = named("ConfirmModal").find((one) => one.args[0].is_open())!;
+      act(() => ask.args[0].commit() && last(ask, "on_confirm")(cx));
+    };
+    for (const leave of [cancel, () => (escape(), setUi({ machines_open: true }))]) for (const said of [{ ok: true }, { ok: false, error: "no such host" }]) {
       await opened("machines");
       const answer = late("machine_add");
       press("machines-add");
@@ -843,7 +848,7 @@ describe("the usage", () => {
     expect(texts()).toEqual(expect.arrayContaining(["$1.00", "1.2k tokens · 3 turns", "$10.00", "$40.00", "4.0M tokens · 3 turns", "Claude Code · .claude-work", "Read 5m ago", "5h window", "Resets in 2h", "opus · Weekly"]));
     expect(named("Badge").map((one) => [one.args[0], last(one, "tone")])).toEqual([["Max", undefined], ["96% used", "danger"], ["Unknown", "neutral"]]);
     expect(named("StatusPill").map((one) => one.args)).toEqual([["danger", "Limit reached"]]);
-    expect(facts()).toEqual([["Used", "1.2k tokens · $1.00"], ["Credits", "$4 left"], ["Extra spend", "extra usage $2"], ["opus", "1.0k tokens · $0.90"], ["Status", "Signed out"], ["Used", "0 tokens · $0.00"]]);
+    expect(facts()).toEqual([["Used", "1.2k tokens · $1.00"], ["Credits", "$4 left"], ["Extra spend", "extra usage $2"], ["opus", "1.0k tokens · $0.90"], ["Status", "Signed out"], ["Used", "Not reported"]]);
     pick("usage-models", 2);
     expect(facts().slice(3, 5)).toEqual([["opus", "3.0M tokens · $35.00"], ["haiku", "1.0k tokens · $1.00"]]);
   });

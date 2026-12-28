@@ -52,16 +52,19 @@ export function memoryLinks(v, id) {
   );
 }
 
-const memory = (v) => [
-  group(
-    "Memory",
-    "",
-    setting(v, "atlas_learns"),
-    setting(v, "prompt_recall_enabled"),
-    row("memory_fts_retention_days", "Keep what can be searched", "Of past sessions.", Select.new(v.selects.retention).label("Keep what can be searched").w(140).on_change((days, cx) => void v.do(cx, { type: "set_memory_fts_retention", days: Number(days) }))),
-  ),
-  memoryLinks(v, "memory-links"),
-];
+const memory = (v) => {
+  const learns = v.s.safety?.atlas_learns ?? v.item("atlas_learns").value;
+  return [
+    group(
+      "Memory",
+      "",
+      setting(v, "atlas_learns"),
+      setting(v, "prompt_recall_enabled", { disabled: !learns, source: learns ? "" : "Turn on Agent memory to use prompt recall." }),
+      row("memory_fts_retention_days", "Keep what can be searched", "Of past sessions.", Select.new(v.selects.retention).label("Keep what can be searched").w(140).on_change((days, cx) => void v.do(cx, { type: "set_memory_fts_retention", days: Number(days) }))),
+    ),
+    memoryLinks(v, "memory-links"),
+  ];
+};
 
 const who = (v) => [
   group(

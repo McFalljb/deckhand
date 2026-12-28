@@ -2,7 +2,7 @@
 // in the theme that is on. `setUi({ kit_gallery: true })` shows it over the window. All of it is a
 // preview: nothing here sends the core a command.
 
-import { View } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import {
   Area, Badge, BrandMark, Button, Card, Checkbox, CodeEditor, CodeEditorState, CommandPalette, ConfirmModal, ContextMenu, DataTable, Divider, DropArea, EmptyState, FormModal, FormSheet, HeaderBar, HeaderTabs, HeldList, HighlightedText, Icon, IconButton, InlineEditRow, InlineEditState, Input,
   InputState, InspectorPanel, Kbd, KeyValueRow, ListDetailShell, MenuState, OverlayState, PaletteState, Panel, Row, RowList, RowListState, ScrollArea, SearchInput, Section, SegmentedControl, Select, SelectState, SettingRow,
@@ -128,11 +128,12 @@ export const duration = (seconds) => (seconds < 60 ? `${seconds}s` : `${Math.flo
 /** Tokens as a table shows them. */
 export const tokens = (count) => `${(count / 1000).toFixed(1)}k`;
 
-/** @type {{ id: string; title: string; schedule: string; tone: "success" | "warning" | "neutral"; state: string; runs: string; cost: string }[]} */
+const PROMPT = "Check every lockfile for advisories.\nOpen one pull request per fix, and say what changed.";
+/** @type {{ id: string; title: string; schedule: string; prompt: string; tone: "success" | "warning" | "neutral"; state: string; runs: string; cost: string }[]} */
 const JOBS = [
-  { id: "nightly", title: "Nightly audit", schedule: "Every day at 02:00", tone: "success", state: "Healthy", runs: "42", cost: "$1.18" },
-  { id: "triage", title: "Issue triage", schedule: "Weekdays at 09:00", tone: "warning", state: "Needs you", runs: "17", cost: "$0.64" },
-  { id: "digest", title: "Weekly digest", schedule: "Mondays at 08:30", tone: "neutral", state: "Paused", runs: "6", cost: "$0.22" },
+  { id: "nightly", title: "Nightly audit", schedule: "daily", prompt: PROMPT, tone: "success", state: "Healthy", runs: "42", cost: "$1.18" },
+  { id: "triage", title: "Issue triage", schedule: "weekdays", prompt: "Label new issues and flag duplicates.", tone: "warning", state: "Needs you", runs: "17", cost: "$0.64" },
+  { id: "digest", title: "Weekly digest", schedule: "weekly", prompt: "Summarize last week’s merged changes.", tone: "neutral", state: "Paused", runs: "6", cost: "$0.22" },
 ];
 
 const COMMANDS = [
@@ -149,7 +150,7 @@ const HARNESSES = [["pi", "claude", "codex", "copilot"], ["pi", "Claude Code", "
 /** @type {[string[], string[]]} */
 const THEMES = [["deckhand", "standard", "ghostty", "warm"], ["Deckhand", "Standard", "Ghostty", "Warm"]];
 /** @type {[string[], string[]]} */
-const SCHEDULES = [["hourly", "daily", "weekly"], ["Every hour", "Every day at 02:00", "Mondays at 08:30"]];
+const SCHEDULES = [["hourly", "daily", "weekdays", "weekly"], ["Every hour", "Every day at 02:00", "Weekdays at 09:00", "Mondays at 08:30"]];
 /** @type {["neutral" | "accent" | "info" | "success" | "warning" | "danger", string][]} */
 const TONES = [["neutral", "Idle"], ["accent", "Active"], ["info", "Queued"], ["success", "Running"], ["warning", "Blocked"], ["danger", "Failed"]];
 /** @type {["xl" | "lg" | "md" | "sm", "semibold" | "medium" | "normal", "primary" | "secondary" | "muted", string][]} */
@@ -175,8 +176,6 @@ const AREAS = [["none", "folder", "No area"], ["atlas", "bot", "Atlas"], ["dock"
 
 const SETTINGS_PAGES = [["appearance", "Appearance", "palette", "theme dark light"], ["sessions", "Sessions", "terminal", "restore shell"], ["keyboard", "Keyboard", "case-sensitive", "shortcuts"]];
 
-const PROMPT = "Check every lockfile for advisories.\nOpen one pull request per fix, and say what changed.";
-const JOB = { name: "Nightly audit", schedule: "daily", prompt: PROMPT };
 const DEFAULTS = { title: "Untitled session", harness: "claude", restore: true };
 
 // ---- small compositions ----
@@ -207,6 +206,8 @@ export default class KitGallery extends View {
     this.theme = watch((s) => s.settings.theme);
     this.appearance = watch((s) => s.settings.appearance);
 
+    this.compact = false;
+    this.shortCrumbs = false;
     this.family = FAMILIES[0];
     this.search = InputState.new("Search components");
     this.search.on("change", (_, cx) => cx.notify());
@@ -263,9 +264,10 @@ export default class KitGallery extends View {
     this.modal = OverlayState.new("modal");
     this.working = OverlayState.new("modal");
     this.works = false; // what holds that one
-    this.jobName = InputState.new("Name the job", JOB.name);
-    this.jobSchedule = SelectState.new(...SCHEDULES, JOB.schedule);
-    this.jobPrompt = TextAreaState.new("What should it do?", JOB.prompt);
+    this.editing = null;
+    this.jobName = InputState.new("Name the job", JOBS[0].title);
+    this.jobSchedule = SelectState.new(...SCHEDULES, JOBS[0].schedule);
+    this.jobPrompt = TextAreaState.new("What should it do?", JOBS[0].prompt);
     for (const state of [this.jobName, this.jobPrompt]) state.on("change", (_, cx) => this.jobChanged(cx));
 
     this.sheet = OverlayState.new("sheet");
@@ -306,8 +308,18 @@ export default class KitGallery extends View {
     cx.notify();
   }
 
+  resetJob(job) {
+    this.editing = job;
+    const draft = job ?? JOBS[0];
+    this.jobName.set_value(draft.title);
+    this.jobSchedule.set_value(draft.schedule);
+    this.jobPrompt.set_value(draft.prompt);
+    this.modal.set_dirty(false);
+  }
+
   jobChanged(cx) {
-    this.modal.set_dirty(this.jobName.value() !== JOB.name || this.jobPrompt.value() !== JOB.prompt || this.jobSchedule.value() !== JOB.schedule);
+    const draft = this.editing ?? JOBS[0];
+    this.modal.set_dirty(this.jobName.value() !== draft.title || this.jobPrompt.value() !== draft.prompt || this.jobSchedule.value() !== draft.schedule);
     cx.notify();
   }
 
@@ -669,11 +681,15 @@ export default class KitGallery extends View {
           .child(
             Row.new()
               .spacing("sm")
-              .child(Text.new(job.title).size("xl").weight("semibold").flex_1())
-              .child(Button.new("job-edit").label("Edit").on_click((_, cx) => this.open(cx, this.modal)))
+              .flex_wrap()
+              .child(Text.new(job.title).size("xl").weight("semibold").wrap())
+              .child(Button.new("job-edit").label("Edit").on_click((_, cx) => {
+                this.resetJob(job);
+                this.open(cx, this.modal);
+              }))
               .child(Button.new("job-run").label("Run now").icon("play").variant("primary").on_click(() => toast("Would run the job", "info"))),
           )
-          .child(Card.new().spacing("none").child(KeyValueRow.new("Schedule", job.schedule)).child(KeyValueRow.new("Runs", job.runs)).child(KeyValueRow.new("Cost this month", job.cost)).child(KeyValueRow.new("File", `jobs/${job.id}.md`).mono())),
+          .child(Card.new().spacing("none").child(KeyValueRow.new("Schedule", SCHEDULES[1][SCHEDULES[0].indexOf(job.schedule)])).child(KeyValueRow.new("Runs", job.runs)).child(KeyValueRow.new("Cost this month", job.cost)).child(KeyValueRow.new("File", `jobs/${job.id}.md`).mono())),
       );
     }
     return framed(shell);
@@ -704,19 +720,18 @@ export default class KitGallery extends View {
   overlays() {
     const nameless = this.jobName.value().trim() === "";
     return [
-      FormModal.new(this.modal, "Create job")
+      FormModal.new(this.modal, this.editing ? "Edit job" : "Create job")
         .description("Change a field, then press Escape: it asks before it drops a draft.")
-        .submit_label("Create job")
+        .submit_label(this.editing ? "Save changes" : "Create job")
         .submit_disabled(nameless)
         .on_submit((cx) => {
+          const message = this.editing ? "Changes saved (preview only)" : "Job created (preview only)";
           this.modal.commit();
-          toast("Job created (preview only)", "success");
+          toast(message, "success");
           cx.notify();
         })
         .on_close((_, cx) => {
-          this.jobName.set_value(JOB.name);
-          this.jobSchedule.set_value(JOB.schedule);
-          this.jobPrompt.set_value(JOB.prompt);
+          this.resetJob(null);
           cx.notify();
         })
         .child(field("Name", Input.new(this.jobName).label("Name").size("lg").invalid(nameless), "What the job is called in the sidebar.", nameless ? "A job needs a name." : ""))
@@ -759,7 +774,7 @@ export default class KitGallery extends View {
             ).description("Opens the tabs you had."),
           ),
         ),
-      ConfirmModal.new(this.confirm, "Delete “Nightly audit”?", "Its schedule and its 42 past runs are removed. The files it changed stay as they are.")
+      ConfirmModal.new(this.confirm, "Delete “Nightly audit”?", "The job’s note moves to the Trash. Its past runs stay in the data folder.")
         .confirm_label("Delete job")
         .cancel_label("Keep job")
         .danger()
@@ -785,12 +800,12 @@ export default class KitGallery extends View {
         Stack.new()
           .flex_1()
           .min_w_0()
-          .child(Text.new("Deckhand Kit Gallery").size("xl").weight("semibold"))
-          .child(Text.new("Every component a panel can use, in the theme that is on.").size("sm").ink("muted")),
+          .child(Text.new(this.compact ? "Kit Gallery" : "Deckhand Kit Gallery").size("xl").weight("semibold"))
+          .when(!this.compact, (el) => el.child(Text.new("Every component a panel can use, in the theme that is on.").size("sm").ink("muted"))),
       )
       .child(StatusPill.new("accent", titled(this.theme.value, "Deckhand")))
       .child(StatusPill.new("neutral", titled(this.appearance.value, "System")))
-      .child(SearchInput.new(this.search).size("lg").w(280))
+      .child(SearchInput.new(this.search).size("lg").w(this.compact ? 248 : 280))
       .child(IconButton.new("gallery-close", "close", "Close the gallery").size("lg").on_click(() => setUi({ kit_gallery: false })));
   }
 
@@ -800,6 +815,7 @@ export default class KitGallery extends View {
   }
 
   sections(shown) {
+    if (this.compact) return shown.map((section) => Row.new().child(this.section(section)));
     const row = (...ids) => shown.filter((section) => ids.includes(section.id));
     return [row("foundations", "controls", "inputs"), row("data", "shells")]
       .filter((sections) => sections.length > 0)
@@ -811,14 +827,22 @@ export default class KitGallery extends View {
     const shown = visibleSections(query, this.family);
     const everything = this.family === FAMILIES[0];
     const count = shown.reduce((sum, section) => sum + section.specimens.length, 0);
-    const page = WorkspacePage.new("kit-gallery", everything ? ["All components"] : ["All components", this.family])
+    const page = WorkspacePage.new("kit-gallery", everything ? ["All components"] : this.shortCrumbs ? [this.family] : ["All components", this.family])
       .on_crumb((_, cx) => this.set(cx, { family: FAMILIES[0] }))
-      .status(Badge.new(count === 1 ? "1 specimen" : `${count} specimens`))
-      .modes(SegmentedControl.new("families", FAMILIES).index(chosenIndex(FAMILIES, this.family)).on_select((index, cx) => this.set(cx, { family: FAMILIES[index] })))
-      .action(Button.new("open-modal").label("Form modal").icon("file-text").variant("ghost").on_click((_, cx) => this.open(cx, this.modal)))
-      .action(Button.new("open-sheet").label("Form sheet").icon("panel-right").variant("ghost").on_click((_, cx) => this.open(cx, this.sheet)))
-      .action(Button.new("open-confirm").label("Confirm").icon("triangle-alert").variant("ghost").on_click((_, cx) => this.open(cx, this.confirm)))
-      .action(Button.new("open-palette").label("Command palette").icon("square-terminal").variant("primary").on_click(() => this.palette.open()));
+      .status(Badge.new(count === 1 ? "1 specimen" : `${count} specimens`));
+    const families = SegmentedControl.new("families", FAMILIES).index(chosenIndex(FAMILIES, this.family)).on_select((index, cx) => this.set(cx, { family: FAMILIES[index] }));
+    const actions = [
+      Button.new("open-modal").label("Form modal").icon("file-text").variant("ghost").on_click((_, cx) => this.open(cx, this.modal)),
+      Button.new("open-sheet").label("Form sheet").icon("panel-right").variant("ghost").on_click((_, cx) => this.open(cx, this.sheet)),
+      Button.new("open-confirm").label("Confirm").icon("triangle-alert").variant("ghost").on_click((_, cx) => this.open(cx, this.confirm)),
+      Button.new("open-palette").label("Command palette").icon("square-terminal").variant("primary").on_click(() => this.palette.open()),
+    ];
+    if (this.compact) {
+      page.action(families).child(Row.new().flex_none().spacing("xs").inset("lg", "xs").flex_wrap().children(actions));
+    } else {
+      page.modes(families);
+      for (const action of actions) page.action(action);
+    }
     const body =
       shown.length > 0
         ? ScrollArea.new("gallery").child(Stack.new().spacing("lg").inset("lg").children(this.sections(shown)))
@@ -829,10 +853,17 @@ export default class KitGallery extends View {
               this.search.set_value("");
               this.set(cx, { family: FAMILIES[0] });
             }));
-    return Panel.new()
-      .child(this.header())
-      .child(Divider.new())
-      .child(page.flex_1().min_h_0().child(body))
-      .children(this.overlays());
+    return div().size_full()
+      .id("kit-gallery-area")
+      .on_size_change(({ width }, cx) => {
+        const compact = width < 1100;
+        const shortCrumbs = width < 1200;
+        if (this.compact !== compact || this.shortCrumbs !== shortCrumbs) this.set(cx, { compact, shortCrumbs });
+      })
+      .child(Panel.new()
+        .child(this.header())
+        .child(Divider.new())
+        .child(page.flex_1().min_h_0().child(body))
+        .children(this.overlays()));
   }
 }

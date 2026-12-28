@@ -38,18 +38,23 @@ function askAccount(v, cx, harness) {
   }
   v.ask(cx, {
     title: "Add an Antigravity account",
-    description: "Use a profile folder you have, or name a new one. You sign in from a pi tab, with /antigravity login.",
+    description: "Choose a folder or name a new profile. For Google, run /antigravity login <name> in a pi tab after adding the account.",
     submit: "Add account",
     fields: [
-      { key: "dir", label: "Profile folder", hint: "One that is there. Leave it empty to make a new profile.", optional: true, folder: true },
+      { key: "dir", label: "Profile folder", hint: "Leave blank to create a new profile.", optional: true, folder: true },
+      { key: "method", label: "Sign in with", kind: "choice", value: METHODS[0][0], options: METHODS },
       { key: "name", label: "New profile", hint: "Lower-case letters, digits and -.", optional: true },
       { key: "label", label: "Name", hint: "As it is shown in lists.", optional: true },
-      { key: "method", label: "Sign in with", kind: "choice", value: METHODS[0][0], options: METHODS },
       { key: "gcp_project", label: "Google Cloud project", hint: "For Google Workspace.", optional: true },
       { key: "gcp_location", label: "Google Cloud location", hint: "For Google Workspace.", optional: true },
     ],
-    check: ({ dir, name, method, gcp_project, gcp_location }) =>
-      Boolean(dir) === Boolean(name) ? "Give a folder or a new profile, one of the two." : method === "oauth-business" && !(gcp_project && gcp_location) ? "Google Workspace needs a project and a location." : "",
+    check: ({ dir, name, method, gcp_project, gcp_location }) => {
+      if (Boolean(dir) === Boolean(name)) return "Choose a folder or name a new profile, not both.";
+      if (method !== "oauth-business") return "";
+      if (!gcp_project && !gcp_location) return "Enter the Google Cloud project and location.";
+      if (!gcp_project) return "Enter the Google Cloud project.";
+      return gcp_location ? "" : "Enter the Google Cloud location.";
+    },
     run: (values) => ({ type: "add_antigravity_account", ...Object.fromEntries(Object.entries(values).filter(([, value]) => value)) }),
   });
 }
@@ -215,12 +220,13 @@ function askProject(v, cx, h, project) {
     return `Use default (${(field === "thinking" ? titled(now ?? "") : now) || none})`;
   };
   const all = accountsOf(v, harness);
-  const account = all.find((one) => one.name === own("account") || one.id === own("account"))?.id ?? own("account");
+  const saved = all.find((one) => one.name === own("account") || one.id === own("account"));
+  const account = saved?.id ?? own("account");
   const before = { account, model: own("model"), thinking: own("thinking"), flags: own("flags") };
-  const gone = account !== "" && !all.some(({ id }) => id === account);
+  const gone = account !== "" && !saved;
   v.ask(cx, {
     title: `${harnessName(harness)} in ${project.name}`,
-    description: "What a project sets goes before the choices for every project. For new tabs.",
+    description: "New tabs use these choices instead of the global defaults. Leave a field empty to inherit its default.",
     submit: "Save",
     fields: [
       ...(HARNESSES[harness].accounts
@@ -229,6 +235,7 @@ function askProject(v, cx, h, project) {
       ...modelFields(v, harness, before.model, before.thinking, { model: follow("model", "its own"), thinking: follow("thinking", "its own") }),
       { key: "flags", label: "Launch options", hint: "One line, as in a shell. Empty follows the default.", value: before.flags, optional: true },
     ],
+    warn: ({ account }) => account === before.account && (gone || saved?.missing) ? "The saved account is unavailable. Choose another account or use the default." : "",
     check: ({ account }) => (account && account !== before.account && all.find(({ id }) => id === account)?.missing ? "That account's folder is gone: choose another." : ""),
     run: (values) =>
       fieldsOf(harness)
@@ -255,8 +262,8 @@ export function projectChoices(v, h, project, id, label) {
     wide(
       fieldsOf(h.id).map(([field, name, none]) =>
         line(
-          dim(name).w(120).flex_none(),
-          Text.new(valueOf(project, field, none)).size("sm").flex_1().min_w_0(),
+          dim(name).w(104).flex_none(),
+          Text.new(valueOf(project, field, none)).size("sm").wrap().flex_1().flex_basis(104).min_w_0(),
           pill([isOwn(project, field) ? "info" : "neutral", SOURCE[project[`${field}_source`]] ?? "Not set"]),
           isOwn(project, field) && button(`${id}-${field}-default`, "Use default", (cx) => v.do(cx, choose(project.project_id, h.id, field)), quiet),
         ),

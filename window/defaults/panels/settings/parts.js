@@ -57,7 +57,7 @@ export const block = (title, description, ...children) =>
   );
 
 /** Beside each other and as wide as each other; under each other where one would be less than `least` wide. */
-export const columns = (least, ...all) => Row.new().align("stretch").spacing("sm").flex_wrap().children(present(all).map((one) => Stack.new().flex_1().min_w(least).child(one)));
+export const columns = (least, ...all) => Row.new().align("stretch").spacing("sm").flex_wrap().children(present(all).map((one) => Stack.new().flex_1().flex_basis(least).min_w_0().child(one)));
 
 /** One of a few things to choose from, as a card that says what it is. */
 export const option = (label, selected, choose, ...children) =>
@@ -81,39 +81,43 @@ export const hero = (id, { icon, title, about = "", mono = false, state = null }
   spot(
     id,
     Row.new()
-      .spacing("md")
+      .spacing("sm")
       .inset("lg", "md")
-      .child(icon === "deckhand" ? BrandMark.new().size("md") : Icon.new(icon).size("lg").ink("accent"))
+      .flex_wrap()
       .child(
-        Stack.new()
-          .flex_1()
-          .min_w_0()
-          .spacing("xxs")
-          .child(Row.new().spacing("sm").child(Text.new(title).size("lg").weight("semibold")).children(present([state && pill(state)])))
-          .children(about ? [Text.new(about).size("sm").ink("muted").mono(mono)] : []),
+        Row.new().spacing("md").flex_1().flex_basis(200).min_w_0()
+          .child(icon === "deckhand" ? BrandMark.new().size("md") : Icon.new(icon).size("lg").ink("accent"))
+          .child(
+            Stack.new().flex_1().min_w_0().spacing("xxs")
+              .child(line(Text.new(title).size("lg").weight("semibold").wrap(), state && pill(state)))
+              .children(about ? [dim(about, mono).wrap()] : []),
+          ),
       )
       .children(present(controls)),
   );
 
-/** A setting on one line: its name, what it is now when there is something to say of that, and its controls. */
+/** A short setting. Keep its value under its name so neither is squeezed out by the controls. */
 export const slim = (id, name, value, ...controls) =>
   spot(
     id,
     Row.new()
       .spacing("sm")
       .inset("lg", "xs")
-      .child(value ? Text.new(name).w(120).flex_none() : Text.new(name).flex_1().min_w_0())
-      .children(value ? [value.flex_1().min_w_0()] : [])
-      .children(present(controls)),
+      .when(Boolean(value), (it) => it.flex_wrap())
+      .child(value ? Stack.new().flex_1().flex_basis(144).min_w_0().child(Text.new(name).wrap()).child(value.wrap()) : Text.new(name).flex_1().min_w_0())
+      .children(value ? [line(controls)] : present(controls)),
   );
 
 // A callback of the kit gives nothing back: what a page's own handler returns ends here, so none can hand the
 // runtime a promise.
 
 /** The parts of a page: `labels`, the one that is shown, and what shows another. */
-export function parts(id, labels, index, change) {
-  return lead(Tabs.new(id, labels).index(index).on_select((index, cx) => void change(index, cx)));
+export function tabs(id, labels, index, change, compact) {
+  if (!compact) return Tabs.new(id, labels).index(index).on_select((index, cx) => void change(index, cx));
+  return line(labels.map((label, i) => button(`${id}-${i}`, label, (cx) => change(i, cx), { variant: "ghost" }).size("sm").selected(i === index)));
 }
+
+export const parts = (id, labels, index, change, compact = false) => lead(tabs(id, labels, index, change, compact));
 
 /** One setting: its name, what it does, and its control. */
 export const row = (id, label, hint, control, error = "") =>

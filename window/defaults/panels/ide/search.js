@@ -171,6 +171,7 @@ export class Search {
   }
 
   open(id, aside) {
+    if (this.stale) return; // as for Enter: the visible rows still belong to the previous search
     const [, past] = /^past:(\d+)$/.exec(id) ?? [];
     const hit = this.hits.get(id);
     if (hit) {
@@ -212,6 +213,7 @@ export class Search {
 
   /** A button of a row, or its key: `id` is a place's or a file's. */
   act(id, button) {
+    if (this.stale) return;
     if (button === "replace") return this.replace(id);
     const off = button === "leave";
     const rel = id.startsWith("/") ? id.slice(1) : id.replace(/:\d+:\d+$/, "");
@@ -320,10 +322,10 @@ export class Search {
   replaceBar() {
     const { running } = this;
     const { places, files } = this.todo();
-    const label = running ? `Replacing in ${grouped(running.done)} of ${filesOf(running.of)}` : places > 0 ? `Replace ${grouped(places)} in ${filesOf(files)}` : "Replace";
+    const label = running ? `Replacing ${grouped(running.done)}/${filesOf(running.of)}` : places > 0 ? `Replace ${grouped(places)} in ${filesOf(files)}` : "Replace";
     const all = Button.new("search-replace-all").label(label).size("sm").variant("primary").loading(running !== null).disabled(!this.ready()).on_click(() => this.replace());
     return Row.new()
-      .spacing("xs")
+      .spacing("xs").flex_wrap()
       .child(all)
       .when(running !== null, (row) => row.child(Button.new("search-stop").label("Stop").size("sm").on_click(() => void replace({ stop: true }))))
       .child(Row.new().flex_1())
@@ -351,18 +353,18 @@ export class Search {
         .when(on.replace, (stack) => stack.child(Input.new(this.with).label("Replace with").clearable()))
         .child(
           Row.new()
-            .spacing("xxs")
+            .spacing("xxs").flex_wrap()
             .child(toggle("case", "case-sensitive", "Match case"))
             .child(toggle("word", "whole-word", "Whole words"))
             .child(toggle("regex", "asterisk", "Regular expression"))
             .child(toggle("files", "ellipsis", "Which files").selected(on.files || narrowed))
             .child(toggle("replace", "replace", "Replace, ⇧⌘H"))
-            .child(Text.new(this.summary()).size("xs").ink("muted").flex_1().min_w_0().text_right())
-            .when(hits.size > 0, (row) =>
-              row
+            .when(hits.size > 0, (row) => row.child(
+              Row.new().spacing("xxs").flex_1().flex_basis(136).min_w_0()
+                .child(Text.new(this.summary()).size("xs").ink("muted").flex_1().min_w_0().wrap().text_right())
                 .child(button("fold", this.folded ? "chevron-right" : "chevron-down", this.folded ? "Unfold all files" : "Fold all files").on_click(() => this.fold(!this.folded)))
                 .child(button("again", "refresh-cw", "Search again").loading(this.looking !== null).on_click(() => this.start())),
-            ),
+            )),
         )
         .when(on.files, (stack) =>
           stack
@@ -377,7 +379,7 @@ export class Search {
       hits.size > 0 || (empty && this.past.length > 0)
         ? Stack.new().flex_1().min_h_0().inset("xs", "none").child(RowList.new(this.list).flex_1().min_h_0().on_open((id, aside) => this.open(id, aside)).on_act((id, button) => this.act(id, button)))
         : empty
-          ? EmptyState.new("Search this project").icon("search")
+          ? EmptyState.new("Search this project").icon("search").description("Enter text above. Use the file filters to narrow your search.")
           : this.stale || this.looking
             ? EmptyState.new("Searching…").icon("search")
             : EmptyState.new(error ? "Nothing was searched" : "No matches").icon("search").description(!error && narrowed ? "Only some files were looked in." : ""),

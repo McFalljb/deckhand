@@ -85,6 +85,18 @@ export function entriesOf(panel) {
 
 export const isDone = (row) => row.tone === "success" || (row.badge ?? "").toLowerCase() === "done";
 
+/** pi and Claude write the totals in the heading. One ticked line may stand for many earlier tasks. */
+export function todosOf(panel) {
+  const entries = entriesOf(panel);
+  const open = entries.filter(({ row }) => !isDone(row) && !row.text?.startsWith("✓ "));
+  const heading = panel.rows?.find((row) => row.head)?.text ?? "";
+  const counts = /^Todos (\d+)\/(\d+)$/.exec(heading);
+  if (counts && Number.isSafeInteger(+counts[2]) && +counts[1] <= +counts[2]) {
+    return { entries, open, done: +counts[1], total: +counts[2] };
+  }
+  return { entries, open, done: entries.length - open.length, total: entries.length };
+}
+
 /** @type {Record<string, Tone>} */
 const ROW_TONES = { accent: "info", warning: "warning", success: "success", error: "danger" };
 /** @returns {Tone} */
@@ -271,7 +283,8 @@ export function shellsOf(panel) {
     } else if (row.id && row.id === last?.row.id) {
       last.lines.push((row.text ?? "").trim());
     } else {
-      last = { key: `${panel.id}:${i}:${row.id ?? ""}`, row, notes: [], lines: [] };
+      // Background shells can move when another one starts. Their replies belong to the shell, not its position.
+      last = { key: row.id ? `${panel.id}:shell:${row.id}` : `${panel.id}:${i}:`, row, notes: [], lines: [] };
       if (row.id || MARK.test(row.text ?? "")) shells.push(last);
       else {
         rest.push(last);

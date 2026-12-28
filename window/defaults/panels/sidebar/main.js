@@ -3,11 +3,13 @@
 // the menus offer in menus.js, and the dialogs are in dialogs.js.
 
 import { View, div } from "gpui-kit";
+import { sidebarGround } from "./ground.js";
 import { Area, Badge, BrandMark, Button, CommandPalette, Divider, DropArea, EmptyState, FormModal, Icon, IconButton, InputState, OverlayState, PaletteState, Panel, Row, ScrollArea, SearchInput, SegmentedControl, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
 import { run, setUi, store, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { browse, count, follow, inner, lookAt, send, short, startIn } from "./act.js";
 import { Info, Prompt } from "./dialogs.js";
+import { bellTip } from "./title.js";
 import { approvalsOf } from "../modals/agents.js";
 import { folderMenu, kindFilter, machineMenu, newFolder, newMenu, newProject, projectMenu, projectsFilter, savedMenu, sessionMenu, sessionsFilter } from "./menus.js";
 import {
@@ -54,8 +56,6 @@ const SEARCH_SCOPES = ["All", "Open", "Projects", "Saved", "Chats"];
 const quiet = (text) => Text.new(text).size("xs").ink("muted");
 /** The Dry Docks' own green, wherever they are named. */
 const dockIcon = () => Area.new("dock").flex_none().child(Icon.new("dry-dock").ink("accent"));
-/** What the bell says: what is unread, and what agents wrote to each other that waits for the user's word. */
-const bellTip = ({ unread, approvals }) => ["Notifications", unread > 0 && `${unread} unread`, approvals > 0 && `${approvals} to approve`].filter(Boolean).join(", ");
 const needYou = (n) => (n === 1 ? "1 needs you" : `${n} need you`);
 /** What is under a heading of the tree, along a line that starts at its chevron. */
 const nest = (...children) =>
@@ -71,6 +71,7 @@ export default class Sidebar extends View {
     this.sessions = watch((s) => pick(s.sessions, SESSIONS), shallow);
     this.workspaces = watch((s) => pick(s.workspaces, WORKSPACES), shallow);
     this.open = watch((s) => s.desk.left_open === true); // as the layout has it: until the core says so there is room for the rail only
+    this.lights = watch((s) => Number(s.ui.traffic_lights) || 0);
     this.leftTab = watch((s) => s.desk.left_tab);
     this.homeOpen = watch((s) => s.desk.home_open === true);
     this.noPi = watch((s) => (s.settings.harnesses ?? []).some((one) => one.id === "pi" && !one.installed)); // Atlas is a pi
@@ -91,6 +92,12 @@ export default class Sidebar extends View {
     this.search.on("submit", () => this.openFirst());
     follow((s) => s.sessions.filter ?? "", (text) => this.filtered(text));
     follow((s) => s.navigation?.focus_widget === "sidebar_filter", (asked) => asked && this.filterAsked());
+    follow((s) => s.ui.bridge_search, (asked) => {
+      if (asked) Promise.resolve().then(() => {
+        setUi({ bridge_search: null });
+        this.openSearch();
+      });
+    });
     if (store.getState().navigation?.focus_widget === "sidebar_filter") this.filterAsked(); // it opened the left column
 
     this.menu = PaletteState.new();
@@ -104,7 +111,7 @@ export default class Sidebar extends View {
     this.filters = {};
     this.expanded = new Set(); // projects, by id
     this.git = new Map(); // the checkouts of a project that was looked at, by its id
-    this.limit = PAGE;
+    this.limits = {};
     this.grouped = false; // by project
     this.dense = false;
     /** What Enter in the search does. @type {((cx?: any) => void) | null} */
@@ -121,7 +128,7 @@ export default class Sidebar extends View {
 
   searched(cx) {
     const text = this.search.value();
-    this.set(cx, { limit: PAGE });
+    this.set(cx, { limits: {} });
     if (text === this.text) return;
     this.text = text;
     this.echoes.push(text);
@@ -151,6 +158,7 @@ export default class Sidebar extends View {
     this.forgetSearch();
     this.searchOnly = NO_FILTER;
     this.searchScope = 0;
+    this.limits = {};
     cx?.notify();
   }
 
@@ -337,9 +345,13 @@ export default class Sidebar extends View {
   }
 
   /** @returns {any[]} */
-  showMore(key, total) {
-    if (total <= this.limit) return [];
-    return [Button.new(`show-more-${key}`).label(`Show more (${total - this.limit})`).size("sm").variant("ghost").on_click((_, cx) => this.set(cx, { limit: this.limit + PAGE }))];
+  paged(key, rows, draw) {
+    // Expanding a group must not insert results above it and push it out of view.
+    const limit = this.limits[key] ?? PAGE;
+    const page = rows.slice(0, limit).map(draw);
+    if (rows.length > limit) page.push(Button.new(`show-more-${key}`).label(`Show more (${rows.length - limit})`).size("sm").variant("ghost")
+      .on_click((_, cx) => this.set(cx, { limits: { ...this.limits, [key]: limit + PAGE } })));
+    return page;
   }
 
   empty(title, icon, text, action) {
@@ -371,12 +383,13 @@ export default class Sidebar extends View {
     const first = Row.new()
       .spacing("xs")
       .when(isAsking(s, online), (line) => line.child(Icon.new("circle-alert").size("sm").ink("warning")))
-      .child(Text.new(title).weight(current || s.unseen ? "medium" : "normal").flex_1())
-      .when(!!mark, (line) => line.child(StatusPill.new(...mark)))
+      .child(Tooltip.new(title).flex_1().min_w_0().child(Text.new(title).weight(current ? "semibold" : s.unseen ? "medium" : "normal").ink(current ? "accent" : "primary")))
+      .when(this.dense && !!mark, (line) => line.child(StatusPill.new(...mark)))
       .children(this.dense ? buttons : []);
     const second = Row.new()
-      .spacing("xxs")
-      .child(quiet([state, ...about, s.hidden && "Hidden"].filter(Boolean).join(" · ") || runs).flex_1())
+      .spacing("xs")
+      .when(!!mark, (line) => line.child(StatusPill.new(...mark)))
+      .child(quiet([state, ...about, s.hidden && "Hidden"].filter(Boolean).join(" · ") || runs).flex_1().min_w_0())
       .when(s.comments > 0, (line) => line.child(Badge.new(count(s.comments, "comment")).tone("accent")))
       .when(!!s.pinned, (line) => line.child(Icon.new("star-fill").size("sm").ink("muted")))
       .children(buttons);
@@ -533,7 +546,8 @@ export default class Sidebar extends View {
     if (at.sessions.open === undefined) return this.empty("Waiting for Deckhand", "circle-alert", this.core.value || "The sessions come with its background core.", null);
     if (isNarrowed(at)) return this.empty("No matching sessions", "search", "No open session fits this filter.", clear);
     if (some && !at.hidden) return this.empty("Every session is hidden", "eye-off", "They run on. Show them to get back to them.", show);
-    return this.empty("No open sessions", "terminal", "Start an agent in one of your projects.", start);
+    // The Deck beside this list already explains how to start. Leave room for the Bridge destinations.
+    return Stack.new().h(80).flex_none().child(EmptyState.new("No open sessions").action(start.size("sm")));
   }
 
   // ---- machines ----
@@ -684,8 +698,7 @@ export default class Sidebar extends View {
     const list = Stack.new().spacing("xxs").inset("xs");
     if (rows.length === 0) list.child(this.empty("No projects", "folder", items ? "Add a folder to start agents in it." : this.core.value || "They come with Deckhand's background core.", items && add("empty-add").variant("primary")));
     list
-      .children(rows.slice(0, this.limit).map((row) => this.projectRow(at, row)))
-      .children(this.showMore("projects", rows.length))
+      .children(this.paged("projects", rows, (row) => this.projectRow(at, row)))
       .children(this.folders(at));
     return Stack.new()
       .flex_1()
@@ -738,7 +751,7 @@ export default class Sidebar extends View {
         : resumable ? () => this.resume(resumable) : null;
 
     const chip = ([id, label]) =>
-      Button.new(`search-filter-${id}`).label(label).size("sm").variant(at[id] ? "secondary" : "ghost").selected(at[id]).on_click((_, cx) => this.set(cx, { searchOnly: { ...this.searchOnly, [id]: !at[id] }, limit: PAGE }));
+      Button.new(`search-filter-${id}`).label(label).size("sm").variant(at[id] ? "secondary" : "ghost").selected(at[id]).on_click((_, cx) => this.set(cx, { searchOnly: { ...this.searchOnly, [id]: !at[id] }, limits: {} }));
     const goAndClose = (fn) => () => {
       this.closeSearch();
       fn();
@@ -750,7 +763,7 @@ export default class Sidebar extends View {
         Stack.new()
           .spacing("xxs")
           .child(Row.new().spacing("xs").inset("sm", "xs").child(Text.new("Open sessions").size("xs").weight("semibold").ink("muted")).child(quiet(String(open.length))))
-          .children(open.slice(0, this.limit).map((s) => this.searchOpenRow(at, s, goAndClose))),
+          .children(this.paged("search-open", open, (s) => this.searchOpenRow(at, s, goAndClose))),
       );
     }
     if (projects.length > 0) {
@@ -758,7 +771,7 @@ export default class Sidebar extends View {
         Stack.new()
           .spacing("xxs")
           .child(Row.new().spacing("xs").inset("sm", "xs").child(Text.new("Projects").size("xs").weight("semibold").ink("muted")).child(quiet(String(projects.length))))
-          .children(projects.slice(0, this.limit).map((row) => this.searchProjectRow(at, row, goAndClose))),
+          .children(this.paged("search-projects", projects, (row) => this.searchProjectRow(at, row, goAndClose))),
       );
     }
     for (const { key, title, rows } of saved) {
@@ -766,7 +779,7 @@ export default class Sidebar extends View {
         Stack.new()
           .spacing("xxs")
           .child(Row.new().spacing("xs").inset("sm", "xs").child(Text.new(title).size("xs").weight("semibold").ink("muted")).child(quiet(String(rows.length))))
-          .children(rows.slice(0, this.limit).map((s) => this.searchSavedRow(at, key, s, goAndClose))),
+          .children(this.paged(`search-${key}`, rows, (s) => this.searchSavedRow(at, key, s, goAndClose))),
       );
     }
     if (open.length + projects.length + saved.length === 0) {
@@ -805,7 +818,7 @@ export default class Sidebar extends View {
                 Row.new()
                   .spacing("sm")
                   .flex_wrap()
-                  .child(SegmentedControl.new("search-scope", SEARCH_SCOPES).index(scope).on_select((index, cx) => this.set(cx, { searchScope: index, limit: PAGE })))
+                  .child(SegmentedControl.new("search-scope", SEARCH_SCOPES).index(scope).on_select((index, cx) => this.set(cx, { searchScope: index, limits: {} })))
                   .children([...FILTERS.map(chip), chip(["hidden", "Hidden"])])
                   .when(active, (row) => row.child(Button.new("search-clear").label("Clear").size("sm").variant("ghost").on_click((_, cx) => this.clearSearch(cx)))),
               ),
@@ -817,7 +830,7 @@ export default class Sidebar extends View {
 
   clearSearch(cx) {
     this.forgetSearch();
-    this.set(cx, { searchScope: 0, searchOnly: NO_FILTER });
+    this.set(cx, { searchScope: 0, searchOnly: NO_FILTER, limits: {} });
   }
 
   searchOpenRow(at, s, goAndClose) {
@@ -869,20 +882,20 @@ export default class Sidebar extends View {
   header(at) {
     const { inbox, unread, approvals } = this.numbers.value;
     const agent = at.sessions.agent_name || "Atlas";
+    const lights = this.lights.value;
+    const title = lights ? Stack.new().h(28).flex_none() : Row.new().spacing("xs").flex_wrap()
+      .child(BrandMark.new().size("md"))
+      .child(Text.new("Deckhand").weight("semibold").flex_none())
+      .child(IconButton.new("search-open", "search", "Search sessions, projects and chats").size("sm").on_click((_, cx) => this.openSearch(cx)))
+      .child(Row.new().spacing("xs").flex_none().ml_auto()
+        .child(IconButton.new("bell", "bell", bellTip(this.numbers.value)).on_click(() => run("notifications")))
+        .when(unread + approvals > 0, (el) => el.child(Badge.new(short(unread + approvals)).tone(approvals > 0 ? "warning" : "accent")))
+        .child(IconButton.new("hide-bridge", "panel-left", "Hide Bridge").on_click(() => run("toggle_left"))));
     return Stack.new()
       .flex_none()
       .spacing("sm")
       .inset("sm")
-      .child(
-        Row.new()
-          .spacing("xs")
-          .child(BrandMark.new().size("md"))
-          .child(Text.new("Deckhand").weight("semibold").flex_1())
-          .child(IconButton.new("search-open", "search", "Search sessions, projects and chats").on_click((_, cx) => this.openSearch(cx)))
-          .child(IconButton.new("bell", "bell", bellTip(this.numbers.value)).on_click(() => run("notifications")))
-          .when(unread + approvals > 0, (row) => row.child(Badge.new(short(unread + approvals)).tone(approvals > 0 ? "warning" : "accent")))
-          .child(IconButton.new("hide-bridge", "panel-left", "Hide Bridge").on_click(() => run("toggle_left"))),
-      )
+      .child(title)
       .child(
         Row.new()
           .spacing("xs")
@@ -928,9 +941,9 @@ export default class Sidebar extends View {
         .selected(on)
         .on_click((_, cx) => go(cx))
         .child(Icon.new(icon).ink(ink))
-        .child(Text.new(label).size("sm").flex_1())
+        .child(Text.new(label).size("sm").weight(on ? "semibold" : "normal").min_w_0().when(!end.length, (text) => text.flex_1()))
         .when(!!mark, (row) => row.child(Icon.new("circle-alert").size("sm").ink(/** @type {any} */ (mark)[0])))
-        .when(n > 0, (row) => row.child(fresh ? Badge.new(short(n)).tone("accent") : quiet(short(n))))
+        .when(n > 0, (row) => row.child(fresh ? Badge.new(short(n)).tone("accent") : quiet(short(n)).mono()))
         .children(end);
     return Stack.new()
       .flex_none()
@@ -938,14 +951,14 @@ export default class Sidebar extends View {
       .child(Area.new("dock").child(item("dry-dock", "accent", "Dry Docks", docks, () => setUi({ dry_dock_open: true }))))
       .child(item("folder", "accent", "Projects", projects, () => run("show_projects")))
       .child(item("inbox", "link", "Chats", chats, () => run("show_chats")))
-      .child(item("server", "secondary", "Machines", machines, () => setUi({ machines_open: true })))
-      .child(item("folder-open", "secondary", "Open in IDE", 0, (cx) => this.openFolder(cx)))
+      .child(item("server", "info", "Machines", machines, () => setUi({ machines_open: true })))
+      .child(item("folder-open", "link", "Open in IDE", 0, (cx) => this.openFolder(cx)))
       .child(item("calendar", "warning", "All jobs", jobs, page("all_jobs"), { on: left === "all_jobs", fresh: jobsUnread > 0 }))
       .child(item("palette", "info", "Mods", mods, page("mods"), { on: left === "mods", mark: modsNeed > 0 && ["warning", modsNeed === 1 ? "1 needs you" : `${modsNeed} need you`] }))
       .child(item("network", "success", "Services", running, page("services"), { on: left === "services", mark: failed > 0 && ["danger", `${failed} failed`] }))
       .child(item("chart-pie", "accent", "Usage", 0, () => run("usage_page")))
       .child(Divider.new())
-      .child(item("settings", "muted", "Settings", 0, () => run("settings"), { end: [quiet("⌘,")] }));
+      .child(item("settings", "muted", "Global settings", 0, () => run("settings"), { end: [quiet("⌘,")] }));
   }
 
   /** The column while it is shut. */
@@ -955,19 +968,22 @@ export default class Sidebar extends View {
     /** @type {(icon: string, label: string, go: (cx: any) => void, ink?: any, on?: boolean) => any} */
     const item = (icon, label, go, ink = "secondary", on = false) =>
       Tooltip.new(label).child(Row.new().justify("center").inset("sm").label(label).selected(on).on_click((_, cx) => go(cx)).child(Icon.new(icon).ink(ink)));
-    return Stack.new()
+    const icons = Stack.new()
       .flex_1()
       .spacing("xs")
       .inset("xs", "sm")
-      .child(item("panel-left", "Show Bridge, ⌘B", () => run("toggle_left")))
+      .when(!this.lights.value, (rail) => rail.child(item("panel-left", "Show Bridge, ⌘B", () => run("toggle_left"))).child(Divider.new()))
       .child(item("plus", "New…", (cx) => this.openMenu(cx, newMenu(this, at)), "accent"))
       .when(!this.noPi.value, (el) => el.child(Area.new("atlas").child(item("bot", inbox > 0 ? `${agent}, ${inbox} for you` : agent, () => run("toggle_agent"), "accent", this.homeOpen.value))))
-      .child(item("search", "Search sessions, projects and chats", (cx) => this.openSearch(cx)))
-      .child(item("folder", "Projects", () => run("show_projects")))
+      .when(!this.lights.value, (rail) => rail.child(item("search", "Search sessions, projects and chats", (cx) => this.openSearch(cx))))
+      .child(item("folder", "Projects", () => run("show_projects"), "accent"))
       .child(item("layout-dashboard", needing > 0 ? `Fleet, ${needYou(needing)}` : "Fleet", () => setUi({ fleet_open: true }), needing > 0 ? "warning" : "secondary"))
       .child(Stack.new().flex_1())
-      .child(item("bell", bellTip(this.numbers.value), () => run("notifications"), approvals > 0 ? "warning" : unread > 0 ? "accent" : "secondary"))
-      .child(item("settings", "Settings, ⌘,", () => run("settings")));
+      .when(!this.lights.value, (rail) => rail.child(item("bell", bellTip(this.numbers.value), () => run("notifications"), approvals > 0 ? "warning" : unread > 0 ? "accent" : "secondary")))
+      .child(item("settings", "Global settings, ⌘,", () => run("settings")))
+      .child(Stack.new().flex_none().inset("sm")); // keep the last action above the host's override label
+    // Continue the workspace border across the full rail, outside the icons' padding.
+    return this.lights.value ? [Stack.new().h(44).flex_none(), Divider.new(), icons] : [icons];
   }
 
   bridge(at) {
@@ -981,7 +997,7 @@ export default class Sidebar extends View {
     if (folders.length === 0) for (const path of files) await send({ type: "open_workspace", path });
   }
 
-  render() {
+  render(cx) {
     const found = this.read();
     const at = { ...found, query: "" }; // what is typed is for the search alone
     this.first = null;
@@ -991,7 +1007,7 @@ export default class Sidebar extends View {
       .child(
         DropArea.new("sidebar-drop")
           .on_outside((folders, files) => void this.dropped(folders, files))
-          .child(Stack.new().size_full().spacing("none").children(this.open.value ? this.bridge(at) : [this.rail(at)])),
+          .child(sidebarGround(cx.theme().colors).children(this.open.value ? this.bridge(at) : this.rail(at))),
       )
       .child(this.searchDialog(found))
       .child(CommandPalette.new(this.menu).on_run((id, cx) => this.choose(id, cx)))

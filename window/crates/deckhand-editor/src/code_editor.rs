@@ -12,10 +12,10 @@ use deckhand_find::symbols::{self, Symbol};
 use deckhand_kit::code::edits::{Change, Edit};
 use deckhand_kit::code::settings::indent_of;
 use deckhand_kit::code::{CODE_CONTEXT, CodeCommand, CodeTools, FILE_CONTEXT, RunCode, TEXT_CONTEXT};
-use deckhand_kit::{Button as KitButton, ControlSize, KitThemeExt as _};
+use deckhand_kit::{Button as KitButton, ControlSize, Input, KitThemeExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
-    Editor, EditorState, Escape, GutterDecorationCollection, GutterStyle, Input, InputEditsEvent, InputEvent, InputState, OverviewRulerDecorationCollection, Position, RangeDecoration,
+    Editor, EditorState, Escape, GutterDecorationCollection, GutterStyle, InputEditsEvent, InputEvent, InputState, OverviewRulerDecorationCollection, Position, RangeDecoration,
     RangeDecorationCollection, RangeDecorationStyle, Redo, Rope, RopeExt as _, TabSize, Undo,
 };
 use gpui_kit::component::tooltip::Tooltip;
@@ -96,7 +96,7 @@ pub struct CodeEditorView {
     shown: Rope,
     /// A place to go once the text is here and laid out.
     pending_goto: Option<(usize, usize)>,
-    goto_bar: Option<(Entity<InputState>, Subscription)>,
+    goto_bar: Option<(Entity<InputState>, Subscription, bool)>, // field, events, invalid entry
     finding: Option<Finding>,
     /// The recoverable text beside the file, in the text's place.
     comparison: Option<(Comparison, Entity<DiffView>)>,
@@ -742,14 +742,25 @@ impl CodeEditorView {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("line or line:column"));
         input.update(cx, |i, cx| i.focus(window, cx));
         let entered = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                if let Some((line, column)) = parse_place(&input.read(cx).value()) {
+            let Some((_, _, invalid)) = &mut this.goto_bar else { return };
+            match event {
+                InputEvent::PressEnter { .. } => {
+                    let Some((line, column)) = parse_place(&input.read(cx).value()) else {
+                        *invalid = true;
+                        cx.notify();
+                        return;
+                    };
                     this.go_to(line, column, cx);
+                    this.close_goto_bar(window, cx);
                 }
-                this.close_goto_bar(window, cx);
+                InputEvent::Change if *invalid => {
+                    *invalid = false;
+                    cx.notify();
+                }
+                _ => {}
             }
         });
-        self.goto_bar = Some((input, entered));
+        self.goto_bar = Some((input, entered, false));
         cx.notify();
     }
 
@@ -977,7 +988,14 @@ impl Render for CodeEditorView {
             Some((_, diff)) => root.child(div().flex_1().min_h_0().w_full().child(diff.clone())),
             None => root
                 .children(self.finding.as_ref().map(|f| f.bar.clone()))
-                .when_some(self.goto_bar.as_ref(), |root, (input, _)| root.child(bar(cx).child(div().w(px(280.)).child(Input::new(input).small()))))
+                .when_some(self.goto_bar.as_ref(), |root, (input, _, invalid)| {
+                    let field = Input::new(input).size(ControlSize::Sm).accessibility_label("Go to line or line:column").invalid(*invalid);
+                    root.child(
+                        bar(cx)
+                            .child(div().min_w_0().w(px(280.)).child(field))
+                            .when(*invalid, |row| row.child(div().text_color(cx.kit().palette().status.danger.hsla()).child("Enter a line like 12 or 12:5"))),
+                    )
+                })
                 .child(
                     div()
                         .flex_1()
@@ -1077,7 +1095,12 @@ fn eol_fixes(ops: &[Op], eol: &str) -> Vec<Op> {
 /// "12" or "12:5".
 fn parse_place(text: &str) -> Option<(usize, usize)> {
     let (line, column) = text.trim().split_once(':').unwrap_or((text.trim(), "1"));
-    Some((line.trim().parse().ok()?, column.trim().parse().unwrap_or(1)))
+    let line = line.trim().parse().ok()?;
+    let column = match column.trim() {
+        "" => 1,
+        n => n.parse().ok()?,
+    };
+    (line > 0 && column > 0).then_some((line, column))
 }
 
 #[cfg(test)]

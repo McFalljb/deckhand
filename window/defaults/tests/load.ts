@@ -9,6 +9,11 @@ import { resolve } from "node:path";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 
+/** Native backgrounds are values, not elements in the panel tree. */
+export const Background = {
+  linear_gradient: (angle: number, from: string, to: string) => ({ opacity: (alpha: number) => ({ angle, from, to, alpha }) }),
+};
+
 /**
  * The exports of each of `files` (paths from window/defaults), which share what they import as they do in
  * the window. `modules` are given for the imports of that name, as it is written: "deckhand",

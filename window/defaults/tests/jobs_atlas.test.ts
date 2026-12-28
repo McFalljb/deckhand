@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
+import { Background, all, load } from "./load";
 
 const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -114,6 +114,7 @@ async function command(request: Command) {
 }
 
 const cx: any = {
+  theme: () => ({ colors: { primary: "primary", surface: "surface", background: "background" } }),
   notify() {},
   stop_propagation() {},
   spawn: (body: (cx: any) => any) => void running.push(Promise.resolve(body(cx))),
@@ -152,7 +153,7 @@ const setUi = (partial: any) => {
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 const [{ default: Jobs }, { default: Atlas }, { IDS, TABS }, Note, { addable }, { default: Services, offers }] = await load(
   {
-    "gpui-kit": { View: class {}, div: () => element("div", []) },
+    "gpui-kit": { Background, View: class {}, div: () => element("div", []) },
     "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) },
     deckhand: { store: { getState: () => store.getState() }, setUi, command, pickFolder: async () => null, toast: (text: string) => void toasts.push(text), run() {}, watch },
   },
@@ -225,9 +226,10 @@ async function submit() {
 /** What the steps of a note say, one after the other. */
 const steps = (text: string) => Note.readNote(text).form.steps.map((step: any) => step.text).join(" / ");
 /** What the settings that are shown say is wrong with them. */
-const faults = () => draw().map((one) => last(one, "error")).filter(Boolean);
+const faults = () => named("ScrollArea", "job-form-all").flatMap((drawn) => all({ drawn }))
+  .filter((one) => one.component === "Text" && last(one, "ink") === "danger").map((one) => one.args[0]);
 /** The ways out of a job that is edited, besides Cancel. */
-const crumb = async () => (last(named("WorkspacePage")[0], "on_crumb")(0, cx), settle());
+const switchJob = () => row("Digest, Failed");
 async function newFromCore() {
   slice("navigation", { focus_widget: "", focus_target: "" });
   slice("navigation", { focus_widget: "jobs", focus_target: "new" });
@@ -686,9 +688,9 @@ describe("Jobs", () => {
   test("a job is edited in the place of its details, as code", async () => {
     const { disk, path, form } = await editable();
     await press("job-edit");
-    expect(draw().filter((one) => ["FormModal", "ListDetailShell"].includes(one.component))).toEqual([]);
+    expect(draw().filter((one) => ["FormModal", "ListDetailShell"].includes(one.component)).map((one) => one.component)).toEqual(["ListDetailShell"]);
     expect([named("CodeEditor", form.steps[0].text).length, form.steps[0].text.args[0]]).toEqual([1, "markdown"]);
-    expect(["job-run", "job-delete", "job-tabs", "jobs-new", "job-form-note", "job-form-cancel", "job-form-save", "job-form-add"].map((id) => !!control(id))).toEqual([false, false, false, false, true, true, true, true]);
+    expect(["job-run", "job-delete", "job-tabs", "jobs-new", "job-form-note", "job-form-cancel", "job-form-save", "job-form-add"].map((id) => !!control(id))).toEqual([false, false, true, true, true, true, true, true]);
     await row("Settings");
     const labels = draw().map((one) => last(one, "label"));
     for (const label of ["Name", "Belongs to", "Runs in", "Schedule", "Max turns", "Timeout", "Access", "Notify", "Model"]) expect(labels).toContain(label);
@@ -785,7 +787,7 @@ describe("Jobs", () => {
     form.steps[1].text.set_value("");
     expect(rows()).toContain("Step 2: Prompt"); // it is still being written
     await submit();
-    expect([form.chosen(), rows().filter((label) => label.endsWith("not right yet")), texts().includes("Write what it says, or remove the step.")]).toEqual([1, ["Step 2: Prompt, not right yet"], true]);
+    expect([form.chosen(), rows().filter((label) => label.endsWith("not right yet")), texts().includes("Enter instructions or remove this step.")]).toEqual([1, ["Step 2: Prompt, not right yet"], true]);
     form.steps[1].text.set_value("Read {list}.");
     form.typed.model.set_value("opus");
     await submit();
@@ -839,7 +841,7 @@ describe("Jobs", () => {
     expect([panel.discard.shown, form.is_open(), !!control("job-edit")]).toEqual([false, false, true]);
 
     const ways: [string, () => Promise<void>, () => boolean][] = [
-      ["the way back", crumb, () => !!control("job-edit")],
+      ["another job", switchJob, () => panel.chosen === "0:a3"],
       ["cancel", () => press("job-form-cancel"), () => !!control("job-edit")],
       ["a new job", newFromCore, () => form.overlay.shown],
       ["the page's end", () => press("jobs-close"), isClosed],
@@ -885,7 +887,7 @@ describe("Jobs", () => {
 
   test("a change that is undone while it is saved is not lost: leaving asks, and the undo is a change of what was saved", async () => {
     const ways: [string, () => Promise<void>][] = [
-      ["the way back", crumb],
+      ["another job", switchJob],
       ["cancel", () => press("job-form-cancel")],
       ["a new job", newFromCore],
       ["the page's end", () => press("jobs-close")],
@@ -932,7 +934,7 @@ describe("Jobs", () => {
       const answer = hold("job_save");
       await submit();
       form.steps[0].text.set_value("A");
-      await crumb();
+      await switchJob();
       await discard(true);
       await answer(0, said);
       await settle();
@@ -941,7 +943,7 @@ describe("Jobs", () => {
   });
 
   test("a save that goes through takes the question about its draft with it, one that does not leaves it", async () => {
-    for (const leave of [() => press("job-form-cancel"), crumb, newFromCore, () => press("jobs-close")]) {
+    for (const leave of [() => press("job-form-cancel"), switchJob, newFromCore, () => press("jobs-close")]) {
       const { path, form } = await editable();
       await press("job-edit");
       form.steps[0].text.set_value("Two");
@@ -985,7 +987,7 @@ describe("Jobs", () => {
     const { form } = panel;
     expect([form.overlay.shown, form.overlay.dirty, form.owner.value()]).toEqual([true, false, "~/work/deckhand"]);
     await modal("FormModal", "on_submit");
-    expect(texts()).toEqual(expect.arrayContaining(["A job needs a name.", "Write what it says, or remove the step."]));
+    expect(texts()).toEqual(expect.arrayContaining(["A job needs a name.", "Enter instructions or remove this step."]));
 
     form.name.set_value("Tidy: up");
     expect(form.overlay.dirty).toBe(true);
@@ -1094,7 +1096,7 @@ describe("Jobs", () => {
     expect([form.steps[0].text.value(), form.typed.touches.value(), form.dirty()]).toEqual(["Read the secret list.", "src", false]);
     form.typed.schedule.set_value("61 7 * * *");
     await submit();
-    expect(faults()).toEqual(["Its minute is not right."]);
+    expect(faults()).toEqual(["Check the minute field. Use values from 0 to 59."]);
     form.typed.schedule.set_value("0 8 * * *");
     await submit();
     const saved = text.replace('"0 7 * * *"', '"0 8 * * *"');
@@ -2115,6 +2117,7 @@ describe("Inbox", () => {
     await press("draft-use-notes");
     await press("draft-archive-notes");
     await press("mod-off-tidy");
+    await modal("ConfirmModal", "on_confirm");
     await press("rule-use-o1");
     await press("rule-remove-o1");
     expect(take()).toEqual([
@@ -2123,7 +2126,7 @@ describe("Inbox", () => {
     ]);
     slice("atlas", { inbox: { items: [] }, mods: {}, undo: {} });
     slice("settings", { skills: [], harness_overlays: [] });
-    expect(texts()).toContain("Nothing waits for you");
+    expect(texts()).toContain("No pending reviews");
   });
 
   test("a, d and x answer the proposal that is read, and only that one", async () => {

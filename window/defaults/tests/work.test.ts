@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
+import { Background, all, load } from "./load";
 
 const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 const { createDeckhandStore } = lib;
@@ -95,7 +95,7 @@ let toasted: any[][];
 let answers: Record<string, any>;
 let pending: Promise<unknown>[];
 
-const cx: any = { notify() {}, theme: () => ({ colors: { primary: "primary", border: "border" } }), spawn: (task: (cx: any) => Promise<unknown>) => void pending.push(task(cx)) };
+const cx: any = { notify() {}, theme: () => ({ colors: { primary: "primary", border: "border", surface: "surface" } }), spawn: (task: (cx: any) => Promise<unknown>) => void pending.push(task(cx)) };
 const setUi = (partial: any) => store.setState((s: any) => ({ ui: { ...s.ui, ...partial } }));
 
 /** As src/js/deckhand.js of the shell has it: asks each selector, then its equality, and refreshes. */
@@ -124,7 +124,7 @@ const DECKHAND = {
 };
 
 const [{ default: Work }, { iconOf, inIde, panesOf, statusOf, surfaceKindOf }, { targetsOf }] = await load(
-  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
+  { "gpui-kit": { Background, View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
   "panels/work/main.js", "panels/work/model.js", "panels/work/handoff.js",
 );
 
@@ -1460,7 +1460,7 @@ describe("nothing on screen", () => {
     expect(named("BrandMark").map((one) => last(one, "size"))).toEqual(["lg"]);
     // three buttons do not fit side by side in a narrow window
     const actions = last(named("EmptyState")[0], "action").drawn;
-    expect([actions.component, actions.calls.some((call: Call) => call.name === "flex_wrap"), all({ drawn: actions }).filter((one) => one.component === "Button").length]).toEqual(["Row", true, 3]);
+    expect([actions.component, all({ drawn: actions }).filter((one) => one.component === "Button").length]).toEqual(["Stack", 3]);
     await press("home-chat");
     await press("home-palette");
     expect((store.getState() as any).ui).toEqual({ new_menu_open: true, palette_open: true });

@@ -22,10 +22,11 @@ function find(view) {
 export function detail(view, cx) {
   const found = view.details.is_open() ? find(view) : undefined;
   const title = !found ? "No longer listed" : found.kind === "crew" ? nameOf(found.entry.row) : "Background shell";
-  const writing = Boolean(found) && view.writing?.key.startsWith(writingKey(view));
+  const writing = found && view.mayAct.value && view.writing && actionsOf(found.entry.row).some((action) => action.prompt && view.writing.key === `${writingKey(view)}${action.id}`);
   const modal = FormModal.new(view.details, title)
     .width(found ? 560 : 400)
     .submit_label(writing ? "Send" : "Done")
+    .submit_disabled(Boolean(writing) && (view.sending || !view.field.value().trim()))
     // Enter in the field of a reply is the form's
     .on_submit((cx) => void (writing ? view.submit(cx) : view.details.commit()))
     .on_close((_, cx) => {
@@ -72,14 +73,16 @@ function worker(view, cx, { agent, panel, entry }) {
 /** A step of the run: a click goes on to its own details. */
 function stepRow(view, agent, { key, row }) {
   const [tone, status] = crewState(row);
+  const { model } = crewFacts(row);
   return Row.new()
     .label(`Details for ${nameOf(row)}`)
     .spacing("sm")
     .inset("xs")
     .on_click((_, cx) => view.inspect(cx, `${agent.tab}:${key}`))
-    .child(Text.new(nameOf(row)).size("sm").weight("medium").min_w_0())
+    .child(Stack.new().spacing("xxs").flex_1().min_w_0()
+      .child(Text.new(nameOf(row)).size("sm").weight("medium").wrap())
+      .when(Boolean(model), (el) => el.child(Text.new(model).size("xs").ink("muted").wrap())))
     .when(status !== "", (el) => el.child(StatusPill.new(tone, status)))
-    .child(Text.new(crewFacts(row).model ?? "").size("sm").ink("muted").flex_1().min_w_0())
     .child(Text.new(elapsedOf(row)).size("xs").ink("muted").mono());
 }
 

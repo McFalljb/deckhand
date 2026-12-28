@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use deckhand_kit::{DeckhandTheme, KitThemeExt as _, Overlays, TextSize, ThemeAppearance, ThemeRegistry, apply_theme};
+use deckhand_kit::{DeckhandTheme, KitThemeExt as _, Overlays, TRAFFIC_LIGHTS_WIDTH as LIGHTS_WIDTH, TextSize, ThemeAppearance, ThemeRegistry, apply_theme};
 use deckhand_wire::ViewStore;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, DragMoveEvent, Empty, Entity, EntityId, EventEmitter, ExternalPaths, InteractiveElement as _, IntoElement, MouseButton,
@@ -36,6 +36,16 @@ use crate::{
 const GROW_MIN: f32 = 360.;
 /// How wide the place is that takes hold of a column's edge. The line between two columns is in it.
 const GRIP: f32 = 5.;
+
+const LIGHTS_HEIGHT: Pixels = px(44.); // kit-lint-allow: no-raw-size (AppKit titlebar height including vertical margins)
+const TITLE_WIDTH: Pixels = px(260.); // kit-lint-allow: no-raw-size (macOS controls, wordmark, Search, bell and Bridge toggle)
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Titlebar {
+    System,
+    Bridge,
+    Inset,
+}
 
 /// The field the shipped layout shows the inspector by. No script sets it: [`Shell::inspector_shown`].
 const INSPECTOR_SHOWN: &str = "ui.inspector_shown";
@@ -81,6 +91,8 @@ pub enum ShellEvent {
 struct Panel {
     manifest: Manifest,
     origin: Origin,
+    /// Match the mounted entry and slot, not the files on disk after a rejected edit.
+    shipped_entry: bool,
     /// Or why there is nothing to draw.
     view: Result<Entity<ScriptView>, String>,
     /// `view`, as it is drawn.
@@ -121,6 +133,7 @@ pub struct Shell {
     options: ShellOptions,
     api: Rc<dyn HostApi>,
     dragged: Option<Dragged>,
+    titlebar: Titlebar,
     link: Rc<Link>,
     overlays: Entity<Overlays>,
     views: ViewStore,
@@ -185,6 +198,7 @@ impl Shell {
                 options,
                 api: host,
                 dragged: None,
+                titlebar: Titlebar::System,
                 link,
                 overlays,
                 views: ViewStore::new(),
@@ -212,7 +226,6 @@ impl Shell {
             };
             let shipped: BTreeSet<String> = layout::panels(&this.defaults).into_keys().map(String::from).collect();
             this.load_panels(&shipped, window, cx);
-            this.watch(window, cx);
             this.reload(window, cx);
             this
         }))
@@ -453,14 +466,17 @@ impl Shell {
             Ok(watcher)
         });
         match started {
-            Ok(watcher) => self._watcher = Some(watcher),
-            Err(error) => return drop(self.problems.insert("watch".into(), format!("Changes to your files show after a restart: {error}"))),
+            Ok(watcher) => {
+                self._watcher = Some(watcher);
+                self.problems.remove("watch");
+            }
+            Err(error) => return drop(self.problems.insert("watch".into(), format!("Could not watch UI files. Try Help → Reload UI Files: {error}"))),
         }
         cx.spawn_in(window, async move |this, cx| {
             while receiver.recv().await.is_ok() {
                 cx.background_executor().timer(SETTLE).await;
                 receiver.try_recv().ok();
-                if this.update_in(cx, Self::reload).is_err() {
+                if this.update_in(cx, Self::read_changes).is_err() {
                     return;
                 }
             }
@@ -468,9 +484,15 @@ impl Shell {
         .detach();
     }
 
-    /// Takes over what changed in the files. A file that does not load leaves what it replaces on
-    /// screen, and says why in `<name>.error` beside it.
+    /// At startup and on explicit reload, renew the watch before scanning so the next save is
+    /// covered even if the previous watch went silent. Ordinary edits reuse the same watcher.
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.watch(window, cx);
+        self.read_changes(window, cx);
+    }
+
+    /// A file that does not load leaves what it replaces on screen and says why in `<name>.error`.
+    fn read_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut touched = BTreeSet::new();
         if self.options.watch == Watch::Everything {
             match files::read(&self.options.defaults_dir) {
@@ -495,6 +517,7 @@ impl Shell {
             }
         }
         self.load_panels(&touched, window, cx);
+        self.set_traffic_lights(self.titlebar != Titlebar::System, cx);
         self.count_generation();
         self.show_problems(cx);
         cx.notify();
@@ -672,7 +695,12 @@ impl Shell {
                     let (link, runtime) = (self.link.clone(), provider.runtime().clone());
                     cx.new(|_| TimedPanel { link, name: name.to_string().into(), runtime, view: view.clone(), alone: Cell::default() })
                 });
-                self.panels.insert(name.into(), Panel { manifest, origin, view, timed })
+                let shipped_entry = origin == Origin::Bundled
+                    || ["main.js", "panel.json"].iter().all(|file| {
+                        let path = format!("panels/{name}/{file}");
+                        self.user.get(&path).is_none_or(|source| Some(source) == self.defaults.get(&path))
+                    });
+                self.panels.insert(name.into(), Panel { manifest, origin, shipped_entry, view, timed })
             }
             None => self.panels.remove(name),
         };
@@ -706,6 +734,7 @@ impl Shell {
     /// that shows nothing and keys that do nothing (`ctrl-alt-shift-escape`).
     pub fn reset_to_shipped(&mut self, cx: &mut Context<Self>) {
         (self.layout, self.keys) = self.shipped.clone();
+        self.set_traffic_lights(self.titlebar != Titlebar::System, cx);
         cx.emit(ShellEvent::KeysChanged);
         cx.notify();
     }
@@ -943,7 +972,7 @@ impl Shell {
     /// there yet too: the inspector, or the rail in its place, comes with it.
     pub fn room_of_one(&self) -> Option<Size<Pixels>> {
         // (HEADER and STRIP in window/defaults/panels/work/main.js, WIDTH in its rail.js, and a line beside each)
-        const OVER: f32 = 44.0 + 36.0;
+        const OVER: f32 = 45.0 + 36.0;
         const RAIL: f32 = 48.0 + 1.0;
         let beside = match self.is_on("desk.right_open") {
             false => RAIL,
@@ -961,6 +990,41 @@ impl Shell {
         json!({ "layout": self.layout.name, "panels": Map::from_iter(panels), "mods": Map::from_iter(mods), "problems": self.problems, "ui": &*self.link.ui.borrow() })
     }
 
+    /// Only the interactive macOS window draws behind its titlebar. In fullscreen AppKit
+    /// restores the system bar and takes the buttons out of the content again.
+    pub fn integrate_titlebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_traffic_lights(!window.is_fullscreen(), cx);
+        cx.observe_window_bounds(window, |this, window, cx| {
+            let visible = !window.is_fullscreen();
+            if visible != (this.titlebar != Titlebar::System) {
+                this.set_traffic_lights(visible, cx);
+            }
+        })
+        .detach();
+    }
+
+    fn set_traffic_lights(&mut self, visible: bool, cx: &mut Context<Self>) {
+        // An older override might put anything in the corner. Never change its origin or
+        // rely on a panel-provided flag to decide where the host reserves space.
+        let next = if !visible {
+            Titlebar::System
+        } else if self.layout == self.shipped.0
+            && matches!(self.panels_in("sidebar").as_slice(), [(name, panel)] if *name == "sidebar" && panel.view.is_ok() && panel.shipped_entry)
+            && ["work", "ide", "overlays"].iter().all(|name| self.panels.get(*name).is_some_and(|panel| panel.manifest.slot == *name && panel.view.is_ok() && panel.shipped_entry))
+            && self.panels.values().filter(|panel| matches!(panel.manifest.slot.as_str(), "work" | "ide" | "overlays")).all(|panel| panel.shipped_entry)
+        {
+            Titlebar::Bridge
+        } else {
+            Titlebar::Inset
+        };
+        if next != self.titlebar {
+            self.titlebar = next;
+            let inset = if next == Titlebar::Bridge { json!(f32::from(LIGHTS_WIDTH)) } else { Value::Null };
+            self.set_ui(Map::from_iter([("traffic_lights".into(), inset)]), cx);
+            cx.notify();
+        }
+    }
+
     // ---- drawing ----
 
     /// `row`: the side of it that is dragged when it is in one, the side of the column that grows.
@@ -976,7 +1040,20 @@ impl Shell {
         let content = self.content(node, fixed, cx)?;
         // (what does not fit in a column is not drawn over the one beside it)
         let content = if fixed && row.is_some() { div().size_full().overflow_hidden().child(content).into_any_element() } else { content };
-        let this = div().relative().min_w_0().min_h_0().child(content);
+        // Paint the drag surface first: controls, resize grips and overlays get first refusal
+        // on the press. A held pointer crossing the bar must never start a window move.
+        let this = div().relative().min_w_0().min_h_0();
+        let this = if self.titlebar == Titlebar::Bridge {
+            let drag = titlebar_drag().absolute().top_0().left_0().w_full();
+            match node.kind() {
+                Kind::Slot("update_bar") => this.child(drag.h_full()),
+                Kind::Row(_) => this.child(drag.h(LIGHTS_HEIGHT).bg(cx.kit().palette().title_gradient())),
+                _ => this,
+            }
+        } else {
+            this
+        };
+        let this = this.child(content);
         let this = match (node.grow, row) {
             (true, Some(_)) => this.flex_1().min_w(px(GROW_MIN)),
             (true, None) => this.flex_1(),
@@ -990,6 +1067,14 @@ impl Shell {
             (None, true) => this.h_full(),
             (None, false) => this.w_full(),
         };
+        let this = match node.kind() {
+            // Only the drawers' own controls constrain them. The window title spans columns.
+            Kind::Slot("sidebar") if self.titlebar == Titlebar::Bridge && node.shown(&look) => this.min_w(px(144.)), // kit-lint-allow: no-raw-size (New and Atlas)
+            Kind::Slot("ide" | "inspector") if self.titlebar == Titlebar::Bridge => this.min_w(px(56.)),             // kit-lint-allow: no-raw-size (keep drawer controls reachable)
+            // The banner takes zero height when empty, so leave its height intrinsic.
+            Kind::Slot("update_bar") if self.titlebar == Titlebar::Bridge => this.pl(TITLE_WIDTH).bg(cx.kit().palette().bg.panel.hsla()),
+            _ => this,
+        };
         let Some((side, bound)) = resized else { return Some(this.into_any_element()) };
         Some(self.resizable(this, side, bound, cx).into_any_element())
     }
@@ -1002,6 +1087,7 @@ impl Shell {
             .id(SharedString::from(format!("resize:{from}")))
             .absolute()
             .top_0()
+            .when(self.titlebar == Titlebar::Bridge, |grip| grip.top(LIGHTS_HEIGHT))
             .bottom_0()
             .w(px(GRIP))
             .map(|this| if side == Side::Right { this.right(px(-1.)) } else { this.left(px(-1.)) })
@@ -1055,7 +1141,7 @@ impl Shell {
             Kind::Slot(slot) if node.is_stacked() => div().relative().size_full().children(self.stacked(slot, cx)?).into_any_element(),
             Kind::Slot(slot) => self.slot(slot, fixed, cx)?,
             Kind::Row(nodes) => {
-                let line = || div().flex_none().w(px(1.)).h_full().bg(cx.kit().palette().border.subtle.hsla()).into_any_element();
+                let line = || div().flex_none().w(px(1.)).when(self.titlebar == Titlebar::Bridge, |line| line.mt(LIGHTS_HEIGHT)).bg(cx.kit().palette().border.subtle.hsla()).into_any_element();
                 let grows = nodes.iter().position(|node| node.grow).unwrap_or(nodes.len());
                 let columns = nodes.iter().enumerate().filter_map(|(i, node)| self.draw(node, Some(if i < grows { Side::Right } else { Side::Left }), cx));
                 let lined = columns.enumerate().flat_map(|(i, column)| (i > 0).then(line).into_iter().chain([column]));
@@ -1114,15 +1200,23 @@ impl Shell {
         recorder.note(panels.chain(panes), tabs);
     }
 
-    /// `work`, whose size the core has to know: it splits no pane that has no room for two.
-    fn measured(&self, work: AnyElement) -> AnyElement {
+    /// The core needs the work size for splits. Headers need the actual column edge, not its
+    /// requested width: the layout may have squeezed a drawer to keep the work usable.
+    fn measured(&self, panel: AnyElement, work: bool) -> AnyElement {
         let link = self.link.clone();
+        let integrated = self.titlebar == Titlebar::Bridge;
         let size = move |bounds: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
-            if link.work.replace(Some(bounds.size)) != Some(bounds.size) {
+            if work && link.work.replace(Some(bounds.size)) != Some(bounds.size) {
                 link.tell_in(cx, |_, cx| cx.emit(ShellEvent::WorkResized));
             }
+            let overlap = if integrated && bounds.top() < LIGHTS_HEIGHT { (TITLE_WIDTH - bounds.left()).max(px(0.)) } else { px(0.) };
+            let key = if work { "title_inset" } else { "title_over_ide" };
+            let width = f32::from(overlap).ceil() as u64;
+            if link.ui.borrow().get(key).and_then(Value::as_u64).unwrap_or(0) != width {
+                link.tell_in(cx, move |shell, cx| shell.set_ui(Map::from_iter([(key.into(), width.into())]), cx));
+            }
         };
-        div().relative().size_full().child(work).child(canvas(size, |_, _, _, _| {}).absolute().inset_0().size_full()).into_any_element()
+        div().relative().size_full().child(panel).child(canvas(size, |_, _, _, _| {}).absolute().inset_0().size_full()).into_any_element()
     }
 
     /// `fixed`: its size is not its own to say, so it is drawn again only when it or its size changed.
@@ -1138,12 +1232,35 @@ impl Shell {
             }
             (None, view) => components::problem(format!("The panel {name} could not start"), view.as_ref().err().cloned().unwrap_or_default()),
         };
-        let drawn = if name == "work" { self.measured(drawn) } else { drawn };
+        let drawn = if matches!(name, "work" | "ide") { self.measured(drawn, name == "work") } else { drawn };
         match &panel.origin {
             Origin::Bundled => drawn,
             origin => Marked { link: self.link.clone(), key: SharedString::from(format!("panel:{name}")), origin: origin.clone(), child: drawn }.into_any_element(),
         }
     }
+}
+
+/// Kit buttons and focusable controls claim their mouse-down before the header sees it.
+fn press_titlebar(event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
+    if window.default_prevented() || window.is_fullscreen() {
+        return;
+    }
+    cx.stop_propagation();
+    if event.click_count == 2 {
+        window.titlebar_double_click();
+    } else {
+        window.start_window_move();
+    }
+}
+
+fn titlebar_drag() -> Div {
+    div().on_mouse_down(MouseButton::Left, press_titlebar)
+}
+
+/// A page stacked over Work stops mouse events at its edge. Handle its header first.
+/// Use the page's own bounds so a banner above it never shifts the hit target.
+pub(crate) fn workspace_frame() -> Div {
+    div().relative().size_full().when(cfg!(target_os = "macos"), |frame| frame.child(titlebar_drag().absolute().top_0().left_0().w_full().h(LIGHTS_HEIGHT)))
 }
 
 impl Render for Shell {
@@ -1157,6 +1274,13 @@ impl Render for Shell {
             _ => self.content(node, true, cx).map(|content| div().absolute().inset_0().child(content).into_any_element()),
         });
         let root = div().relative().size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)).children(self.content(&self.layout.root, true, cx)).children(layers);
+        let inset = self.titlebar == Titlebar::Inset || self.titlebar == Titlebar::Bridge && self.slot_covers("kit_gallery");
+        let root = if inset {
+            let drag = titlebar_drag().flex_none().w_full().h(LIGHTS_HEIGHT);
+            div().size_full().flex().flex_col().bg(p.bg.panel.hsla()).child(drag).child(root.flex_1().min_h_0())
+        } else {
+            root
+        };
         // (what is in it hears of a drop first, and what is over it, as a dialog, lets none through)
         let root = root.on_drop(cx.listener(|_, dropped: &ExternalPaths, _, cx| cx.emit(ShellEvent::Dropped(dropped.paths().to_vec()))));
         let root = root.into_any_element();

@@ -51,7 +51,8 @@ impl TermPalette {
             ansi: t.ansi.map(on_ground),
             selection: on_ground(t.selection),
             find_match: Tint { color: rgb(0xefbf7c), alpha: 36.0 / 255.0 },
-            find_current: Tint { color: on_ground(look.accent.primary), alpha: 0.48 },
+            // Leave enough contrast for the terminal foreground over bright accents such as brass.
+            find_current: Tint { color: on_ground(look.accent.primary), alpha: 0.46 },
         };
         if this.is_light() {
             this.find_match = Tint { color: rgb(0xdda018), alpha: 41.0 / 255.0 };

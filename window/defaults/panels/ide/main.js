@@ -4,8 +4,9 @@
 // `ui.ide_open` shows it (layouts/main.json), `ui.ide_tab` is its tab.
 
 import { View, div } from "gpui-kit";
+import { sidebarGround } from "../sidebar/ground.js";
 import {
-  Badge, Button, Divider, EmptyState, IconButton, Panel, Row, ScrollArea, Section, Stack, Tabs, Text, TextArea, TextAreaState,
+  Badge, Button, Divider, EmptyState, Icon, IconButton, Panel, Row, ScrollArea, Section, Stack, Tabs, Text, TextArea, TextAreaState, Tooltip,
 } from "deckhand-ui";
 import { command, setUi, toast, watch } from "deckhand";
 import { shallow, store } from "../../lib/store.js";
@@ -52,8 +53,10 @@ const note = (text) => muted(text).wrap();
 
 export default class Ide extends View {
   init(_, cx) {
+    this.titleHere = watch((s) => !!s.ui.title_over_ide);
     this.cx = cx; // good across an `await`, which a handler's is not
     this.at = watch(checkout, shallow);
+    this.compact = Number(store.getState().ui.ide_width ?? 300) < 300; // until the first layout
     this.tab = watch((s) => Math.max(0, TABS.indexOf(String(s.ui.ide_tab))));
     this.files = watch((s) => s.files);
     this.branch = new Git(cx, { send, root: () => this.at.value.root, moved: () => this.moved() });
@@ -448,6 +451,7 @@ export default class Ide extends View {
           void this.git(`${what} ${key}`, { ...request, path, status });
         });
     const [name, ...folders] = path.replace(/\/$/, "").split("/").reverse();
+    const folder = folders.reverse().join("/");
     return Row.new()
       .id(`change:${key}`)
       .min_h(CHANGE_ROW)
@@ -458,16 +462,15 @@ export default class Ide extends View {
       .on_click(() => void this.select(row))
       .child(Stack.new().w(LETTER).flex_none().align("center").child(Badge.new(letter).tone(tone)))
       .child(
-        Row.new()
-          .flex_1()
-          .min_w_0()
-          .spacing("xs")
-          .child(Text.new(name).size("sm").min_w_0())
-          // the folder gives way before the name does
-          .child(muted(folders.reverse().join("/")).flex_1().flex_basis(0).min_w_0()),
+        Tooltip.new(path).flex_1().min_w_0().child(
+          (this.compact ? Stack.new().spacing("none") : Row.new().spacing("xs")).min_w_0()
+            .child(Text.new(name).size("sm").weight(selected ? "semibold" : "medium").min_w_0().truncate())
+            .child(Row.new().spacing("xs").when(!this.compact, (line) => line.flex_1().flex_basis(0))
+              .when(!!folder, (line) => line.child(Text.new(folder).size("xs").ink("muted").flex_1().min_w_0().truncate()))
+              .when(file.added > 0 && !file.binary, (line) => line.child(Text.new(`+${file.added}`).size("xs").ink("success").mono()))
+              .when(file.removed > 0 && !file.binary, (line) => line.child(Text.new(`-${file.removed}`).size("xs").ink("danger").mono()))),
+        ),
       )
-      .when(file.added > 0 && !file.binary, (row) => row.child(Text.new(`+${file.added}`).size("xs").ink("success").mono()))
-      .when(file.removed > 0 && !file.binary, (row) => row.child(Text.new(`-${file.removed}`).size("xs").ink("danger").mono()))
       .when(group === "staged", (row) => row.child(act("unstage", "minus", "Unstage", "unstage", { type: "changes_unstage" })))
       .when(group === "unstaged" || group === "untracked", (row) =>
         row.child(act("revert", "undo-2", "Revert", "revert", { type: "changes_discard" })).child(act("stage", "plus", "Stage", "stage", { type: "changes_stage" })),
@@ -543,7 +546,7 @@ export default class Ide extends View {
             Row.new()
               .flex_none()
               .inset("md", "xs")
-              .child(muted(at ? `${at.index + 1} of ${rows.length}` : "").flex_1())
+              .child(muted(at ? `${at.index + 1} of ${rows.length}` : `${rows.length} ${rows.length === 1 ? "change" : "changes"}`).flex_1())
               .child(go("change-previous", "chevron-up", "Previous file (K)", -1))
               .child(go("change-next", "chevron-down", "Next file (J)", 1)),
           ]
@@ -559,7 +562,7 @@ export default class Ide extends View {
           .child(TextArea.new(this.message).label("Commit message").height(64).disabled(committing))
           .child(
             Row.new()
-              .justify("between")
+              .justify("between").flex_wrap().spacing("xs")
               .child(muted(staged > 0 ? `${staged} staged` : "Nothing staged"))
               .child(Button.new("commit").label("Commit").icon("check").tooltip("Commit what is staged (⌘↩)").variant("primary").loading(committing).disabled(!this.ready()).on_click(() => void this.commit())),
           ),
@@ -631,24 +634,47 @@ export default class Ide extends View {
     if (hash) await this.commits.show(hash, was || path);
   }
 
-  render() {
+  navigation(tab, count) {
+    const labels = ["Explorer", count > 0 ? `Changes ${count}` : "Changes", "History", "Search"];
+    const select = (index) => setUi({ ide_tab: TABS[index] });
+    if (!this.compact) return Stack.new().flex_none().inset("sm", "none").child(Tabs.new("ide-tabs", labels).index(tab).on_select(select));
+    // A scrolling text strip hid Search and most of History at the drawer's minimum width.
+    const icons = ["files", "file-diff", "git-commit-horizontal", "search"];
+    return Row.new().flex_none().inset("xs").justify("between").flex_wrap()
+      .children(labels.map((label, index) =>
+        IconButton.new(`ide-view-${TABS[index]}`, icons[index], label)
+          .variant(tab === index ? "primary" : "ghost")
+          .selected(tab === index)
+          .on_click(() => select(index)),
+      ));
+  }
+
+  render(cx) {
     const { root, name } = this.at.value;
     // (git itself is asked more often than the core tells of another branch)
     const branch = this.branch.state && this.branch.of === root ? headOf(this.branch.state) : this.at.value.branch;
     const tab = this.tab.value;
     const count = this.changes().files.length;
+    const branchChars = Array.from(branch);
+    const actions = this.branch.bar();
+    const limit = actions.length ? (this.compact ? 14 : 20) : this.compact ? 19 : 35;
+    const branchLabel = branchChars.length > limit ? `…${branchChars.slice(1 - limit).join("")}` : branch;
     this.follow();
     const none = EmptyState.new("No project is open")
       .icon("folder")
-      .description("Its files, changes and search are here.")
+      .description("Open a project to browse files, search code and review changes.")
       .action(Button.new("ide-add").label("Open a project").variant("primary").on_click(() => setUi({ new_menu_open: true })));
-    return Panel.new()
+    const panel = sidebarGround(cx.theme().colors)
+      .when(this.titleHere.value, (el) => el.child(Stack.new().h(44).flex_none()))
       .child(
         Row.new()
           .flex_none()
-          .spacing("sm")
-          .inset("md", "sm")
-          .child(Text.new(name || "IDE").weight("semibold").flex_1().min_w_0().truncate())
+          .spacing("xs")
+          .inset("sm")
+          .child(Tooltip.new(root || "IDE").flex_1().min_w_0().overflow_hidden().child(
+            Row.new().spacing("xs").child(Icon.new("folder-open").ink("accent").size("sm"))
+              .child(Text.new(name || "IDE").flex_1().min_w_0().weight("semibold").truncate()),
+          ))
           .child(IconButton.new("ide-close", "close", "Close the IDE").size("sm").on_click(() => setUi({ ide_open: false }))),
       )
       .when(branch !== "", (panel) =>
@@ -657,23 +683,27 @@ export default class Ide extends View {
           Row.new()
             .flex_none()
             .spacing("xs")
-            .inset("sm", "none")
+            .inset("sm", "xs").flex_wrap()
             .child(
-              Row.new()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .child(Button.new("ide-checkout").label(branch).icon("worktree").tooltip("Branches, other checkouts, and what to do in this one").size("sm").variant("ghost").on_click(() => void this.checkouts.open(root, name))),
+              Row.new().flex_1().flex_basis(128).min_w_0().overflow_hidden()
+                .child(Button.new("ide-checkout").label(branchLabel).icon("worktree").tooltip(`${branch} · Branches and checkouts`).size("sm").variant("ghost").on_click(() => void this.checkouts.open(root, name))),
             )
-            .children(this.branch.bar()),
+            .when(actions.length > 0, (row) => row.child(Row.new().spacing("xs").flex_wrap().children(actions))),
         ),
       )
-      .child(Stack.new().flex_none().inset("md", "none").child(Tabs.new("ide-tabs", ["Explorer", count > 0 ? `Changes ${count}` : "Changes", "History", "Search"]).index(tab).on_select((index) => setUi({ ide_tab: TABS[index] }))))
+      .child(this.navigation(tab, count))
       .child(Divider.new())
       .children(root ? this.branch.notice() : [])
       .children(root ? [() => [...this.explorer.render(), ...this.outline.render(this.folded.value)], () => this.changed(), () => this.committedThere(), () => this.search.render()][tab]() : [none])
       .children(this.checkouts.render())
       .children(this.explorer.layers())
       .children(this.branch.layers());
+    // The work area keeps its minimum even when that squeezes the drawer below its saved width.
+    return div().id("ide-area").size_full().on_size_change(({ width }, cx) => {
+      const compact = width < 300;
+      if (compact === this.compact) return;
+      this.compact = compact;
+      cx.notify();
+    }).child(Panel.new().child(panel));
   }
 }

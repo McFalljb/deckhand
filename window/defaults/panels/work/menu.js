@@ -7,17 +7,29 @@ import { CommandPalette, PaletteState } from "deckhand-ui";
 
 export class Menus {
   /** In the view's `init`. */
-  constructor() {
-    this.palette = PaletteState.new();
+  constructor(cx) {
+    this.cx = cx;
+    // The placeholder belongs to the palette state, not its list of items.
+    this.palettes = {
+      session: PaletteState.new("Search session actions"),
+      pane: PaletteState.new("Search pane and tab actions"),
+      tab: PaletteState.new("Search tab actions"),
+      newTab: PaletteState.new("Choose what to open in a new tab"),
+      project: PaletteState.new("Find a session or open a project"),
+      notices: PaletteState.new("Search this session’s notifications"),
+    };
+    this.palette = this.palettes.session;
     /** What the open menu offers, asked anew when one of it is chosen: the menu may have been open for a while. @type {() => Item[]} */
     this.items = () => [];
   }
 
-  /** @param {() => Item[]} items */
-  show(items) {
+  /** @param {keyof Menus["palettes"]} kind @param {() => Item[]} items */
+  show(kind, items) {
+    this.palette = this.palettes[kind];
     this.items = items;
     this.offer();
     this.palette.open();
+    this.cx.notify();
   }
 
   /** Has the menu say what is so by now. */

@@ -1,6 +1,6 @@
 // The setup checklist, on the first run and by "Set up Deckhand…": which agents are here, what each still
 // needs, and the main folder. Nothing in it runs an agent. Install and Update run the command the core has
-// for this Mac, in a terminal below the agent; Google's agy has a way of its own, which the core asks about.
+// for this Mac, in a terminal above the checklist; Google's agy has a way of its own, which the core asks about.
 
 import { Button, Icon, IconButton, Input, Row, Section, Stack, StatusPill, Text } from "deckhand-ui";
 import { div } from "gpui-kit";
@@ -15,17 +15,19 @@ const small = (text) => Text.new(text).size("sm").ink("muted").wrap();
 const TERMINAL = 220;
 
 /** The terminal of the install, or of the last one until it is closed. */
-function running(view, { term_id, status, code }) {
-  const said = { running: "Running. Setup stays open until it ends: answer it here, or press Control-C to stop it.", done: "Finished." }[status] ?? `It failed${code ? ` with exit code ${code}` : ""}. The output says why.`;
+export function running(view) {
+  const { term_id, status, code, item } = view.run.value;
+  const name = view.settings.value.harnesses?.find((one) => one.id === item)?.name || item;
+  const said = { running: "Running. Answer any prompts below.", done: "Finished." }[status] ?? `Failed${code ? ` with exit code ${code}` : ""}. See the output below.`;
   return Stack.new()
     .spacing("xs")
-    .child(div().h(TERMINAL).w_full().child(Surface.new(`install-${term_id}`, { kind: "terminal", tab: term_id })))
     .child(
       Row.new()
         .spacing("sm")
-        .child(Text.new(said).size("sm").ink(status === "failed" ? "danger" : "secondary").wrap().flex_1().min_w_0())
+        .child(Text.new(`${name} · ${said}`).size("sm").ink(status === "failed" ? "danger" : "secondary").wrap().flex_1().min_w_0())
         .child(Button.new("setup-run-close").label("Close output").size("sm").variant("ghost").disabled(status === "running").on_click(() => void view.install({ item: "", dismiss: true }))),
-    );
+    )
+    .child(div().h(TERMINAL).w_full().child(Surface.new(`install-${term_id}`, { kind: "terminal", tab: term_id })));
 }
 
 function agent(view, one) {
@@ -39,7 +41,7 @@ function agent(view, one) {
   const update = one.installed === true;
   const runs = Boolean(need?.command && plan?.runnable);
   const copy = () => (view.cx.write_to_clipboard(words), toast("Copied: run it in a terminal, then Check again"));
-  const row = Row.new()
+  return Row.new()
     .align("start")
     .spacing("sm")
     .child(Icon.new(iconOf(id)))
@@ -49,7 +51,7 @@ function agent(view, one) {
         .min_w_0()
         .child(Text.new(one.name || id))
         .when(Boolean(need?.text) && !(runs && !update), (it) => it.child(small(need?.text ?? "")))
-        .when(Boolean(need?.command), (it) => it.child(Text.new(words).size("sm").ink("muted").mono().truncate())),
+        .when(Boolean(need?.command), (it) => it.child(Text.new(words).size("sm").ink("muted").mono().wrap())),
     )
     .child(StatusPill.new(...installed(one)))
     .when(Boolean(need?.installs), (it) => it.child(Button.new(`setup-install-${id}`).label("Install agy…").size("sm").on_click(() => void view.send({ type: "install_agy" }))))
@@ -66,7 +68,6 @@ function agent(view, one) {
         ),
     )
     .when(Boolean(need?.command) && !runs, (it) => it.child(Button.new(`setup-copy-${id}`).label(update ? "Copy update command" : "Copy install command").size("sm").on_click(copy)));
-  return mine && run.term_id ? Stack.new().spacing("xs").child(row).child(running(view, run)) : row;
 }
 
 export function agents(view) {

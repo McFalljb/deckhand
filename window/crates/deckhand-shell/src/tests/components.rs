@@ -627,12 +627,24 @@ fn a_code_editor_keeps_its_text_language_and_wrap() {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_job_is_edited_in_the_place_of_its_details() {
-    let shipped =
-        ["jobs/panel.json", "jobs/main.js", "jobs/form.js", "jobs/editor.js", "jobs/steps.js", "jobs/note.js", "jobs/words.js", "jobs/ask.js", "modals/folder.js", "modals/chrome.js"].map(|name| {
-            let path = format!("panels/{name}");
-            let text = fs::read_to_string(format!("{DEFAULTS}/{path}")).unwrap();
-            (path, text)
-        });
+    let shipped = [
+        "jobs/panel.json",
+        "jobs/main.js",
+        "jobs/form.js",
+        "jobs/editor.js",
+        "jobs/steps.js",
+        "jobs/note.js",
+        "jobs/words.js",
+        "jobs/ask.js",
+        "modals/folder.js",
+        "modals/chrome.js",
+        "sidebar/title.js",
+    ]
+    .map(|name| {
+        let path = format!("panels/{name}");
+        let text = fs::read_to_string(format!("{DEFAULTS}/{path}")).unwrap();
+        (path, text)
+    });
     let cx = HeadlessAppContext::with_platform(Arc::new(gpui_platform_apple::AppleTextSystem::new()), Arc::new(DeckhandAssets), gpui_kit::platform::current_headless_renderer);
     let mut rig = Rig::on(cx, &shipped, &[], Watch::Nothing);
     let job = |id: &str, name: &str| json!({ "id": id, "name": name, "schedule": "manual", "enabled": true, "harness": "pi", "owner_kind": "none", "owner": "", "steps": 1, "prompt": "One", "last_status": "" });
@@ -675,14 +687,18 @@ fn a_job_is_edited_in_the_place_of_its_details() {
     assert_eq!(layers(&mut rig), 0);
     // the keys are the form's with the keyboard in the code: to the settings and back, and save
     rig.key("ctrl-alt-up");
-    assert!(rig.tree("jobs").contains("SettingRow") && !rig.tree("jobs").contains("CodeEditor"));
     rig.picture("jobs-settings");
+    // The detail lives in a registered slot, outside the outer script tree. Exercise it directly.
+    rig.press(480., 280.); // Schedule
+    assert!(rig.update(|shell, _, cx| shell.select_open(cx)));
+    rig.key("escape");
     rig.key("ctrl-alt-down");
-    assert!(rig.tree("jobs").contains("CodeEditor"));
+    rig.key("cmd-up");
+    rig.key("y");
     rig.key("cmd-enter");
     let sent = rig.sent();
     assert_eq!((sent.len(), &sent[4]["type"], &sent[4]["path"]), (5, &json!("job_save"), &json!("/n/a1.md")));
-    assert_eq!(sent[4]["text"], json!(note.replace("Read the", "xRead the")));
+    assert_eq!(sent[4]["text"], json!(note.replace("Read the", "yxRead the")));
 
     // Cancel while it is saved asks; the save that goes through ends the edit, and the question with it
     rig.press(1097., 66.);

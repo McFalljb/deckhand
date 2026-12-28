@@ -169,7 +169,7 @@ export class Notices {
     const { count = 0, message, who } = tab.held_texts ?? {};
     if (count === 0) return [];
     const words = message || `${plural(count, "message")} from ${who || "Atlas"} waiting`;
-    return [line(words).child(act("held-send", "Send now", { type: "claude_held", tab_id: tab.id, op: "send" })).child(act("held-drop", "Drop", { type: "claude_held", tab_id: tab.id, op: "drop" }).variant("ghost"))];
+    return [line(words).child(act("held-send", "Send now", { type: "claude_held", tab_id: tab.id, op: "send" })).child(act("held-drop", count > 1 ? `Drop all ${count}` : "Drop", { type: "claude_held", tab_id: tab.id, op: "drop" }).variant("ghost"))];
   }
 
   /** Messages of other agents to the one in front: who asks and how much. The core never shows what they say. */

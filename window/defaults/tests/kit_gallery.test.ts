@@ -66,7 +66,7 @@ const settings: Record<string, string> = {};
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 const [{ default: KitGallery, FAMILIES, ICONS, SECTIONS, SESSIONS, duration, titled, tokens, visibleSections }] = await load(
   {
-    "gpui-kit": { View: class {} },
+    "gpui-kit": { View: class {}, div: () => element("div", []) },
     "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) },
     deckhand: { setUi: tell("setUi"), toast: tell("toast"), command: tell("command"), run: tell("run"), watch: (select: any) => ({ get value() { return select({ settings }); } }) },
   },
@@ -274,7 +274,7 @@ test("it only previews: whatever is pressed sends no command and runs no action"
     for (const one of draw()) {
       for (const { name, args } of one.calls) {
         if (!/^on_/.test(name)) continue;
-        const given = { on_click: [{}, cx], on_submit: [cx], on_confirm: [cx], on_close: one.component === "InspectorPanel" ? [cx] : [false, cx], on_change: [true, cx], on_select: [0, cx], on_crumb: [0, cx], on_save: ["x", cx], on_open: ["x", cx], on_run: ["settings", cx], on_key: ["down", "", cx], on_menu: [10, 10, cx], on_drop: [["/a"], false, cx] }[name];
+        const given = { on_size_change: [{ width: 640 }, cx], on_click: [{}, cx], on_submit: [cx], on_confirm: [cx], on_close: one.component === "InspectorPanel" ? [cx] : [false, cx], on_change: [true, cx], on_select: [0, cx], on_crumb: [0, cx], on_save: ["x", cx], on_open: ["x", cx], on_run: ["settings", cx], on_key: ["down", "", cx], on_menu: [10, 10, cx], on_drop: [["/a"], false, cx] }[name];
         // a page of the settings is chosen by its id
         args[0](...(one.component === "SettingsShell" ? ["sessions", cx] : given!));
       }

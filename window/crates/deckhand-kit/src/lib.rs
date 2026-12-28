@@ -36,7 +36,7 @@ pub mod tree;
 
 pub use actions::{ACTIONS, ActionCategory, ActionSpec, RunAction, action};
 pub use area::{AreaScope, header_bar};
-pub use brand::{BrandMark, BrandMarkSize};
+pub use brand::{BrandMark, BrandMarkSize, pi_mark};
 pub use code::{CodeCommand, CodeTools, RunCode};
 pub use fuzzy::{FuzzyMatch, fuzzy_match};
 pub use keys::hear_keys_first;

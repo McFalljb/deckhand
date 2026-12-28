@@ -3,6 +3,7 @@
 // written in at a time. While it is shut, the work has a slim rail in its place (panels/work/rail.js).
 
 import { View, div } from "gpui-kit";
+import { sidebarGround } from "../sidebar/ground.js";
 import { Button, Divider, IconButton, Input, InputState, OverlayState, Panel, Row, ScrollArea, Section, Stack, Text } from "deckhand-ui";
 import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
@@ -31,6 +32,9 @@ export default class Inspector extends View {
     this.chosen = new Map();
     this.field = InputState.new("Write, then press Enter");
     this.field.on("submit", (_, cx) => this.submit(cx));
+    this.field.on("change", (_, cx) => {
+      if (this.details.is_open()) cx.notify();
+    });
     /**
      * What the field is for: its key, the command of what is written, the text it began with, and
      * whether it is sent without any.
@@ -85,7 +89,7 @@ export default class Inspector extends View {
     const chevron = IconButton.new(`fold-${key}`, closed ? "chevron-right" : "chevron-down", closed ? `Show ${title}` : `Hide ${title}`);
     const section = Section.new(title);
     if (typeof count === "number") section.count(count);
-    else if (count) section.action(Text.new(count).size("sm").ink("muted"));
+    else if (count) section.action(Text.new(count).size("xs").ink("secondary").wrap());
     section.action(chevron.variant("ghost").size("sm").on_click((_, cx) => this.toggle(cx, `closed:${key}`)));
     return closed ? section : section.children(children);
   }
@@ -102,7 +106,7 @@ export default class Inspector extends View {
       .w_full()
       .spacing("xs")
       .child(Input.new(this.field).label(label).disabled(this.sending).flex_1().min_w_0())
-      .child(Button.new(`send-${key}`).label("Send").variant("primary").loading(this.sending).on_click((_, cx) => this.submit(cx)))
+      .when(!key.startsWith("detail-"), (row) => row.child(Button.new(`send-${key}`).label("Send").variant("primary").loading(this.sending).on_click((_, cx) => this.submit(cx))))
       .child(IconButton.new(`cancel-${key}`, "close", "Close").disabled(this.sending).on_click((_, cx) => this.write(cx)));
   }
 
@@ -120,6 +124,7 @@ export default class Inspector extends View {
   submit(cx) {
     const text = this.field.value().trim();
     const writing = this.writing;
+    if (writing?.key.startsWith("detail-") && !this.mayAct.value) return;
     if (writing && (text !== "" || writing.blank())) this.deliver(cx, writing.key, writing.make(text));
   }
 
@@ -151,18 +156,21 @@ export default class Inspector extends View {
   header() {
     return Stack.new()
       .flex_none()
-      .child(Row.new().h(44).inset("sm", "none").child(IconButton.new("inspector-close", "panel-right", "Hide the agent sidebar, ⌥⌘B").variant("ghost").on_click(() => run("toggle_right"))))
+      .child(
+        Row.new().h(44).inset("sm", "none")
+          .child(IconButton.new("inspector-close", "panel-right", "Hide the agent sidebar, ⌥⌘B").variant("ghost").on_click(() => run("toggle_right"))),
+      )
       .child(Divider.new());
   }
 
   render(cx) {
     if (this.wanted.value) Promise.resolve().then(() => this.wanted.value && this.answerFirst());
-    const panel = Panel.new()
+    const panel = sidebarGround(cx.theme().colors, true)
       .child(this.header())
       .child(ScrollArea.new("inspector-session").child(sessionTab(this, cx)))
       .child(detail(this, cx))
       .child(this.answer.render());
     // a file that is dropped here is for nothing in it, and the window does not open it either
-    return div().size_full().on_drop(() => {}).child(panel);
+    return div().size_full().on_drop(() => {}).child(Panel.new().child(panel));
   }
 }

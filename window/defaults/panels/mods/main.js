@@ -3,9 +3,10 @@
 // does: the window asks for that itself, in a prompt no script can answer.
 
 import { View, div } from "gpui-kit";
-import { Badge, Button, ConfirmModal, EmptyState, Icon, IconButton, InputState, ListDetailShell, OverlayState, Row, Select, SelectState, Stack, StatusPill, Text, WorkspacePage } from "deckhand-ui";
+import { Badge, Button, ConfirmModal, Divider, EmptyState, Icon, IconButton, InputState, ListDetailShell, OverlayState, Row, ScrollArea, SearchInput, Select, SelectState, Stack, StatusPill, Text } from "deckhand-ui";
 import { command, setUi, store, toast, watch } from "deckhand";
 import { follow, send } from "../sidebar/act.js";
+import { pageWithTitle, watchTitle } from "../sidebar/title.js";
 import { detail } from "./detail.js";
 import { FILTERS, STRIKES, capability, commandLine, countsOf, elsewhere, isOpen, modsOf, nameOf, placeOf, shortHash, shownMods, statusOf, versionOf } from "./model.js";
 
@@ -14,6 +15,7 @@ const COUNTED = [["running", "success"], ["pending", "warning"], ["disabled", "n
 
 export default class Mods extends View {
   init(_, cx) {
+    this.titleHere = watchTitle();
     this.cx = cx; // good across an `await`, which a handler's is not
 
     // This is always on screen: while the page is closed each of these is one and the same value,
@@ -31,7 +33,7 @@ export default class Mods extends View {
     this.question = OverlayState.new("modal");
     this.asked = null; // what the question is about
 
-    this.chosen = "";
+    this.areaWidth = Infinity;
     /** The order of the list since one of it was used: none moves under the pointer. @type {string[] | null} */
     this.order = null;
     this.busy = new Set(); // what was sent and is not answered
@@ -45,8 +47,14 @@ export default class Mods extends View {
     this.cancelling = false; // dismissed while an optimistic set_left_tab("mods") is still in flight
 
     // the core's own word for which mod is shown: a mod's card sets it
-    const named = follow(shown((s) => (s.navigation.page_detail?.page === "mods" ? s.navigation.page_detail.id : "")), (id) => void (this.chosen = id || this.chosen));
+    const named = follow(shown((s) => (s.navigation.page_detail?.page === "mods" ? s.navigation.page_detail.id : "")), (id) => {
+      if (id) {
+        this.chosen = id;
+        this.showDetail = true;
+      }
+    });
     this.chosen = named.value || "";
+    this.showDetail = !!this.chosen;
     const versions = follow(shown((s) => modsOf(s.atlas.mods?.items, s.mods.items).map(versionOf).join("\n")), (now) => (now === null ? this.left() : void (this.stale = true)));
     this.stale = versions.value !== null;
 
@@ -101,7 +109,7 @@ export default class Mods extends View {
       this.read();
       if (!this.entering) return;
       this.entering = false;
-      (this.mods().length > 0 ? this.search : this.keys).focus();
+      (this.mods().length > 0 && !(this.compact && this.showDetail) ? this.search : this.keys).focus();
     });
   }
 
@@ -234,10 +242,20 @@ export default class Mods extends View {
 
   // ---- drawing ----
 
+  get compact() {
+    return this.areaWidth < 680;
+  }
+
   /** What is under the page hears nothing of the mouse, nor of the keys once it has the keyboard. Escape in a question is the question's. */
   page(content) {
     const keep = (_, cx) => cx.stop_propagation();
     return div()
+      .id("mods-area")
+      .on_size_change(({ width }, cx) => {
+        if (this.areaWidth === width) return;
+        this.areaWidth = width;
+        cx.notify();
+      })
       .size_full()
       .on_mouse_down("left", keep)
       .on_mouse_down("right", keep)
@@ -256,18 +274,21 @@ export default class Mods extends View {
     this.arrive();
     const mods = this.mods();
     const counts = countsOf(mods);
+    const { enabled, paused } = this.power();
+    const summary = Row.new().spacing("xs").flex_wrap().children(COUNTED
+      .filter(([group]) => counts[group] && (group !== "running" || (enabled && !paused)))
+      .map(([group, tone]) => Badge.new(`${counts[group]} ${group}`).tone(tone)));
     return this.page(
       Stack.new()
         .size_full()
         .spacing("none")
         .child(
-          WorkspacePage.new("mods-page", ["Mods"])
-            .status(Row.new().spacing("xs").children(COUNTED.filter(([group]) => counts[group]).map(([group, tone]) => Badge.new(`${counts[group]} ${group}`).tone(tone))))
+          pageWithTitle("mods-page", "Mods", this.titleHere.value, this.compact ? null : summary)
             .action(IconButton.new("mods-refresh", "refresh-cw", "Refresh: look for mods that changed on disk").variant("ghost").loading(this.busy.has("check")).on_click(() => this.act("check", { type: "mod_check" }, () => this.read())))
             .action(IconButton.new("mods-reload", "rotate-cw", "Reload every mod from its folder").variant("ghost").loading(this.busy.has("reload")).on_click(() => this.act("reload", { type: "mod_reload" }, () => this.read())))
             .when(this.folder !== "", (el) => el.action(IconButton.new("mods-folder", "folder-open", "Open the mods folder").variant("ghost").loading(this.busy.has("folder")).on_click(() => this.openFolder())))
             .action(IconButton.new("mods-close", "close", "Close Mods").variant("ghost").on_click(() => this.close()))
-            .child(Stack.new().size_full().spacing("none").children(this.notices()).child(Stack.new().flex_1().min_h_0().child(mods.length === 0 ? this.none() : this.list(mods)))),
+            .child(Stack.new().size_full().spacing("none").children(this.notices()).child(Stack.new().flex_1().min_h_0().child(mods.length === 0 ? this.none() : this.list(mods, summary)))),
         )
         .child(this.confirm()),
     );
@@ -276,12 +297,12 @@ export default class Mods extends View {
   /** What is so for all of them. */
   notices() {
     const { enabled, paused } = this.power();
-    const notice = (text, tone, action) => Row.new().spacing("md").inset("lg", "sm").child(StatusPill.new(tone, text)).when(action, (el) => el.child(action));
+    const notice = (text, tone, action) => Row.new().spacing("md").inset("lg", "sm").child(Text.new(text).ink(tone).wrap().flex_1().min_w_0()).when(action, (el) => el.child(action));
     const on = (key, label, request) => Button.new(`mods-${key}`).label(label).size("sm").loading(this.busy.has(key)).on_click(() => this.act(key, request));
     const problem = this.listed.value?.error || this.problem;
     return [
-      ...(enabled ? [] : [notice("Mods are off: none of them runs.", "neutral", on("enable", "Turn mods on", { type: "set_mods_enabled", on: true }))]),
-      ...(enabled && paused ? [notice("Mods are paused: none of them runs until you resume them.", "warning", on("resume", "Resume", { type: "set_mods_paused", paused: false }))] : []),
+      ...(enabled ? [] : [notice("Mods are off.", "secondary", on("enable", "Turn mods on", { type: "set_mods_enabled", on: true }))]),
+      ...(enabled && paused ? [notice("Mods are paused. No mods are running.", "warning", on("resume", "Resume", { type: "set_mods_paused", paused: false }))] : []),
       ...(problem ? [notice(`Could not read the mods: ${problem}`, "danger")] : []),
     ];
   }
@@ -290,27 +311,48 @@ export default class Mods extends View {
     if (this.listed.value === null) return EmptyState.new("Reading the mods…").icon("layout-dashboard");
     return EmptyState.new("No mods installed")
       .icon("layout-dashboard")
-      .description(`A mod adds actions, panes and events to Deckhand. Each is a folder with a mod.toml in ${this.folder || "the mods folder of Deckhand's data folder"}. Deckhand's repository has some to start from, in examples/mods.`)
+      .description(`Add a mod folder containing mod.toml to ${this.folder || "the mods folder in Deckhand’s data folder"}. See examples/mods in the Deckhand repository for examples.`)
       .action(Button.new("mods-first").label("Look again").icon("refresh-cw").loading(this.busy.has("reload")).on_click(() => this.act("reload", { type: "mod_reload" }, () => this.read())));
   }
 
-  list(mods) {
+  list(mods, summary) {
     const shown = this.shownMods();
     // the chosen one while the filters leave it, else the first
     const current = shown.find((one) => one.id === this.chosen) ?? shown[0];
-    const filter = this.filter.value() ?? "all";
-    const filtered = this.search.value().trim() !== "" || filter !== "all";
-    return shown.reduce(
-      (shell, mod) => shell.row(this.row(mod, mod === current)),
-      ListDetailShell.new("mods-list", "All mods", this.search)
-        .count(shown.length)
-        .list_width(340, 280, 520)
-        .filter(Select.new(this.filter).label("Status").size("sm").on_change((_, cx) => cx.notify()))
-        .when(filtered, (el) => el.filter(Button.new("mods-clear").label("Clear filters").size("sm").variant("ghost").on_click((_, cx) => this.clear(cx))))
-        .empty_list("No mods match", `Clear the filters to see all ${mods.length}.`)
-        .empty_detail("No mod selected", "Choose one to see what it may do and what it adds.")
-        .when(current, (el) => el.detail(detail(this, current))),
-    );
+    if (this.compact && this.showDetail && current?.id === this.chosen) {
+      return Stack.new().size_full().spacing("none")
+        .child(Row.new().flex_none().inset("md", "xs").child(Button.new("mods-back").icon("arrow-left").label("Back to mods").variant("ghost").on_click((_, cx) => {
+          this.showDetail = false;
+          cx.notify();
+        })))
+        .child(Divider.new())
+        .child(Stack.new().flex_1().min_h_0().child(detail(this, current)));
+    }
+    const filtered = this.search.value().trim() !== "" || (this.filter.value() ?? "all") !== "all";
+    const filters = [
+      Select.new(this.filter).label("Status").size("sm").on_change((_, cx) => cx.notify()),
+      ...(filtered ? [Button.new("mods-clear").label("Clear filters").size("sm").variant("ghost").on_click((_, cx) => this.clear(cx))] : []),
+    ];
+    const rows = shown.map((mod) => this.row(mod, mod === current));
+    const empty = `Clear the filters to see all ${mods.length}.`;
+    if (this.compact) {
+      return Stack.new().size_full().spacing("none")
+        .child(Stack.new().flex_none().inset("md").spacing("sm")
+          .child(summary)
+          .child(SearchInput.new(this.search).label("Search mods").clearable())
+          .child(Row.new().spacing("xs").flex_wrap().children(filters)))
+        .child(Divider.new())
+        .child(rows.length ? ScrollArea.new("mods-list").child(Stack.new().inset("xs").spacing("xxs").children(rows)) : EmptyState.new("No mods match").description(empty));
+    }
+    const shell = ListDetailShell.new("mods-list", "All mods", this.search)
+      .count(shown.length)
+      .list_width(340, 280, Math.min(520, this.areaWidth - 336))
+      .empty_list("No mods match", empty)
+      .empty_detail("No mod selected", "Select a mod to review its permissions and features.")
+      .when(current, (el) => el.detail(detail(this, current)));
+    for (const filter of filters) shell.filter(filter);
+    for (const row of rows) shell.row(row);
+    return shell;
   }
 
   row(mod, selected) {
@@ -324,6 +366,7 @@ export default class Mods extends View {
       .selected(selected)
       .on_click((_, cx) => {
         this.hold(mod.id);
+        this.showDetail = true;
         cx.notify();
       })
       .child(Icon.new("layout-dashboard").ink("secondary"))

@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
+import { Background, all, load } from "./load";
 
 const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 const { applyViewDelta, applyViewFull, store } = lib;
@@ -212,6 +212,7 @@ let notified = 0;
 let copied = "";
 let keyboard: any = null;
 const cx = {
+  theme: () => ({ colors: { primary: "primary", surface: "surface" } }),
   notify: () => void notified++,
   write_to_clipboard: (text: string) => void (copied = text),
   stop_propagation() {},
@@ -319,7 +320,7 @@ const WINDOW = {
 };
 
 const [{ default: Ide }, { default: Overlays }, { changeGroups, folderOf, repoRoot, uncommitted }, { Ops }, { pathsToType }, model, { machineRows }, { EDITOR_KEYS }] = await load(
-  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: WINDOW, "../../lib/store.js": lib },
+  { "gpui-kit": { Background, View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: WINDOW, "../../lib/store.js": lib },
   "panels/ide/main.js", "panels/overlays/main.js", "panels/ide/model.js", "panels/ide/ops.js", "lib/paths.js", "panels/overlays/model.js", "panels/overlays/machines.js", "panels/settings/shortcuts.js",
 );
 
@@ -3070,8 +3071,8 @@ describe("the overlays", () => {
     await open();
     expect(opened()).toEqual([]);
     const [root] = draw();
-    expect(root.calls.map((call) => call.name)).toEqual(["absolute", "child", "child", "child", "child", "child", "child"]);
-    expect(root.calls.slice(1).map((call) => call.args[0].drawn.component)).toEqual(["FormModal", "FormModal", "CommandPalette", "CommandPalette", "CommandPalette", "FormModal"]);
+    expect(root.calls.map((call) => call.name)).toEqual(["absolute", "top_0", "left_0", "when", "child", "child", "child", "child", "child", "child"]);
+    expect(root.calls.filter((call) => call.name === "child").map((call) => call.args[0].drawn.component)).toEqual(["FormModal", "FormModal", "CommandPalette", "CommandPalette", "CommandPalette", "FormModal"]);
     expect(sent).toEqual([]);
     mountedOnce();
   });
@@ -3599,8 +3600,8 @@ describe("the overlays", () => {
 
     test("offers what is installed, and starts with the last one used", async () => {
       await open({ new_menu_open: true });
-      const form = all(view.newSession()).filter((one) => one.component === "StatusPill");
-      expect(form.map((one) => one.args)).toEqual([["success", "Installed 1.2.0"], ["warning", "Update needed"], ["danger", "Missing"], ["success", "Installed 1.5.25"], ["info", "Checking"], ["success", "Built in"], ["success", "Built in"]]);
+      const form = all(view.newSession()).filter((one) => one.component === "StatusPill" || (one.component === "Text" && /^(Installed |Checking|Built in)/.test(one.args[0])));
+      expect(form.map((one) => one.args)).toEqual([["Installed 1.2.0"], ["warning", "Update needed"], ["danger", "Missing"], ["Installed 1.5.25"], ["Checking"], ["Built in"], ["Built in"]]);
       expect(["pi", "Claude Code", "Codex"].map((name) => last(row(name), "selected"))).toEqual([false, true, false]);
       expect(last(row("Codex"), "disabled")).toBe(true);
       expect(model.defaultHarness({ last_harness: "codex", harnesses: HARNESSES })).toBe("pi");
@@ -3644,9 +3645,9 @@ describe("the overlays", () => {
       press("new-browse");
       await settle();
       expect(sent).toEqual([]);
+      press("new-path");
       view.folder.set_value(" /work/site ");
-      press("new-add");
-      await settle();
+      await submit();
       expect(sent).toEqual([{ type: "add_project", cwd: "/work/site" }]);
       expect([view.project.value(), view.folder.value()]).toEqual(["5", ""]);
       await submit();

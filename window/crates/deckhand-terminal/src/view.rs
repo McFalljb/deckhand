@@ -1371,14 +1371,27 @@ impl Render for TerminalView {
             .track_focus(&self.focus)
             .size_full()
             .relative()
-            .on_key_down(cx.listener(|v, e, _, cx| v.key_down(e, cx)))
-            .on_key_up(cx.listener(|v, e, _, cx| v.key_up(e, cx)))
+            .on_key_down(cx.listener(|v, e, window, cx| {
+                if v.focus.is_focused(window) {
+                    v.key_down(e, cx);
+                }
+            }))
+            .on_key_up(cx.listener(|v, e, window, cx| {
+                if v.focus.is_focused(window) {
+                    v.key_up(e, cx);
+                }
+            }))
             .on_modifiers_changed(cx.listener(|v, e: &ModifiersChangedEvent, _, cx| v.modifiers_changed(e.modifiers, cx)))
             .child(TerminalElement { view: cx.entity() })
             .when(away, |d| {
                 d.child(
                     div()
                         .id("to-bottom")
+                        .role(gpui_kit::Role::Button)
+                        .aria_label("Jump to bottom")
+                        .tab_index(0)
+                        .focus_visible(move |style| style.border_1().border_color(text))
+                        .cursor_pointer()
                         .occlude()
                         .absolute()
                         .bottom(px(12.0))
@@ -1391,7 +1404,11 @@ impl Render for TerminalView {
                         .bg(raised)
                         .text_color(text)
                         .child("↓")
-                        .on_click(cx.listener(|v, _, _, cx| v.scroll_to_bottom(cx))),
+                        .on_click(cx.listener(|v, _, window, cx| {
+                            cx.stop_propagation();
+                            v.scroll_to_bottom(cx);
+                            window.focus(&v.focus, cx);
+                        })),
                 )
             })
             .when_some(tip, |d, tip| {

@@ -31,7 +31,7 @@ function start(v, { id, name, workspace }) {
     spot(
       "project-start",
       here.length === 0
-        ? said("No agent is installed here yet: Harnesses has the way.")
+        ? said("Install an agent in Settings → Harnesses to start a session.")
         : wide(line(here.map((h, i) => button(`project-start-${h.id}-go`, `Start ${harnessName(h.id)}`, (cx) => v.do(cx, session(h.id, id), () => v.leave()), { icon: HARNESSES[h.id].icon, variant: i === 0 ? "primary" : "secondary" })))),
     ),
   );
@@ -42,8 +42,8 @@ function harnesses(v, { id }) {
   const known = all.filter(([, project]) => project);
   return group(
     "Harness overrides",
-    "What each agent starts with here, and what decided that.",
-    known.length === 0 && spot("project-harness-pi", said("Nothing is known of the agents here yet.")),
+    "This project inherits global defaults unless you override them here.",
+    known.length === 0 && spot("project-harness-pi", said("No agent settings reported for this project yet.")),
     known.map(([h, project]) => projectChoices(v, h, project, `project-harness-${h.id}`, harnessName(h.id))),
   );
 }
@@ -51,7 +51,7 @@ function harnesses(v, { id }) {
 const files = (v, { workspace }) =>
   group(
     "Config files",
-    "Each opens in an editor tab. One that is not there is made if you say so.",
+    "Open a file in the editor. Deckhand asks before creating a missing file.",
     spot(
       "project_files",
       workspace ? wide(line(FILES.map(([id, icon, hint, file]) => button(`${id}-open`, file, (cx) => openFile(v, cx, `${workspace}/${file}`, true), { icon, tip: hint })))) : said("Its files can be opened only at the Mac that Deckhand runs on."),
@@ -65,8 +65,8 @@ const tools = (v) =>
     "",
     row(
       "project-tools",
-      counted(v).said || (v.catalog?.error ?? "Reading them…"),
-      "Skills, subagents, prompts and extensions that agents have here.",
+      counted(v).said || (v.catalog?.error ?? "Loading project tools…"),
+      "Skills, subagents, prompts and extensions available in this project.",
       button("project-tools-open", "Tools…", (cx) => v.show("project_tools", cx), { icon: "wrench" }),
     ),
   );

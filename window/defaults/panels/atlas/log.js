@@ -1,9 +1,9 @@
 // Activity & Audit: every change Atlas and the agents made to what Deckhand keeps, newest first, with its undo.
 
-import { Badge, Card, ConfirmModal, InputState, ListDetailShell, OverlayState, Row, ScrollArea, SegmentedControl, Stack, StatusPill, Text } from "deckhand-ui";
+import { Badge, Card, ConfirmModal, InputState, OverlayState, Row, ScrollArea, SegmentedControl, Stack, StatusPill, Text } from "deckhand-ui";
 import { toast, watch } from "deckhand";
 import { ask } from "./ask.js";
-import { entry, facts, line, matches, moment, note, plural, press, sentence } from "./words.js";
+import { entry, facts, line, listDetail, matches, moment, note, plural, press, sentence } from "./words.js";
 
 export const KINDS = ["all", "mod", "skill", "memory", "prompt"];
 
@@ -28,9 +28,10 @@ export class Log {
     this.kind = 0;
     this.dismissed = false;
     this.chosen = "";
+    this.showDetail = false;
     this.checked = null; // what ledger_check found
     this.confirm = OverlayState.new("modal");
-    this.since = null; // the change everything after goes with
+    this.since = null; // the starting point for a bulk undo
   }
 
   shown() {}
@@ -44,26 +45,20 @@ export class Log {
     const error = [atlas.log?.error, atlas.log?.adoptions_error].filter(Boolean).join(" · ");
     const list = entries(atlas, { dismissed: this.dismissed, kind: KINDS[this.kind], query: this.search.value() });
     const chosen = list.find((one) => one.key === this.chosen) ?? list[0];
-    const shell = ListDetailShell.new("atlas-log", this.dismissed ? "Dismissed" : "Changes", this.search)
-      .count(list.length)
-      .list_width(380, 300, 560)
-      .action(
-        press("log-check", "Check files", (cx) => ask(cx, { type: "ledger_check" }, (said) => void (this.checked = said)))
-          .size("sm")
-          .variant("ghost")
-          .tooltip("Whether every file is as this log says"),
-      )
-      .action(press("log-tools", "Compare tools", () => this.atlas.leave({ type: "set_left_tab", tab: "inventory", keep_layout: true })).size("sm").variant("ghost").tooltip("Which tools each project has"))
-      .when(!this.dismissed, (el) => el.filter(SegmentedControl.new("log-kind", KINDS.map(sentence)).index(this.kind).on_select((kind, cx) => ((this.kind = kind), cx.notify()))))
-      .filter(
-        press("log-dismissed", `Dismissed · ${(atlas.dismissed_log ?? []).length}`, (cx) => ((this.dismissed = !this.dismissed), cx.notify()))
-          .size("sm")
-          .selected(this.dismissed),
-      )
-      .empty_list(this.dismissed ? "Nothing was dismissed" : this.kind || this.search.value() ? "No change matches" : "No changes yet")
-      .empty_detail("No change selected");
-    for (const one of list) shell.row(this.row(one, one === chosen));
-    if (chosen) shell.detail(this.detail(chosen));
+    const actions = [
+      press("log-check", "Check files", (cx) => ask(cx, { type: "ledger_check" }, (said) => void (this.checked = said)))
+        .size("sm").variant("ghost").tooltip("Whether every file is as this log says"),
+      press("log-tools", "Compare tools", () => this.atlas.leave({ type: "set_focus", widget: "settings_tools" })).size("sm").variant("ghost").tooltip("Compare projects in Settings → Tool Library"),
+    ];
+    const filters = [];
+    if (!this.dismissed) filters.push(SegmentedControl.new("log-kind", KINDS.map(sentence)).index(this.kind).on_select((kind, cx) => ((this.kind = kind), cx.notify())));
+    filters.push(press("log-dismissed", `Dismissed · ${(atlas.dismissed_log ?? []).length}`, (cx) => ((this.dismissed = !this.dismissed), cx.notify())).size("sm").selected(this.dismissed));
+    const shell = listDetail(this, {
+      id: "log", title: this.dismissed ? "Dismissed" : "Changes", count: list.length, width: 380, min: 320, max: 560, actions, filters,
+      rows: list.map((one) => this.row(one, one === chosen)), back: "Back to activity",
+      empty: this.dismissed ? "Nothing was dismissed" : this.kind || this.search.value() ? "No change matches" : "No changes yet",
+      selected: chosen?.key, detail: chosen ? () => this.detail(chosen) : null,
+    });
     return Stack.new()
       .size_full()
       .spacing("none")
@@ -76,6 +71,7 @@ export class Log {
     return Row.new()
       .inset("lg", "sm")
       .justify("between")
+      .flex_wrap()
       .child(odd.length === 0 ? line(`${plural(checked, "file")} checked: all are as the log says.`, "success") : line(`Changed outside Deckhand: ${odd.map((one) => `${one.id}${one.missing ? " (missing)" : ""}`).join(", ")}`, "warning"))
       .child(press("log-verdict", "OK", (cx) => ((this.checked = null), cx.notify())).size("sm"));
   }
@@ -89,7 +85,7 @@ export class Log {
   }
 
   row(one, selected) {
-    return entry(one.title || "No summary", selected, (cx) => ((this.chosen = one.key), cx.notify()), this.badges(one), ...(one.ts ? [note(moment(one.ts))] : []));
+    return entry(one.title || "No summary", selected, (cx) => ((this.chosen = one.key), (this.showDetail = true), cx.notify()), this.badges(one), ...(one.ts ? [note(moment(one.ts))] : []));
   }
 
   detail(entry) {
@@ -118,10 +114,11 @@ export class Log {
           el.child(
             Row.new()
               .spacing("sm")
+              .flex_wrap()
               .when(one.undoable, (el) => el.child(press("log-undo", "Undo", (cx) => ask(cx, { type: "ledger_undo", change_id: one.change_id })).icon("undo-2")))
               .when(ts, (el) =>
                 el.child(
-                  press("log-since", "Undo everything since…", (cx) => {
+                  press("log-since", "Undo since then…", (cx) => {
                     this.since = one;
                     this.confirm.open();
                     cx.notify();
@@ -142,8 +139,8 @@ export class Log {
   overlays() {
     const { ts = 0 } = this.since ?? {};
     return [
-      ConfirmModal.new(this.confirm, "Undo everything since then?", `Every change since ${moment(ts)} is undone. This cannot be redone.`)
-        .confirm_label("Undo them all")
+      ConfirmModal.new(this.confirm, "Undo eligible changes?", `Undo changes across all projects since ${moment(ts)}, even those hidden by filters. Changes that can’t be undone are skipped. This cannot be redone.`)
+        .confirm_label("Undo changes")
         .danger()
         .on_confirm((cx) => ask(cx, { type: "ledger_undo", since_ts: ts }, ({ undone = 0, skipped = [] }) => toast(`${plural(undone, "change")} undone${skipped.length > 0 ? `, ${skipped.length} left as they are` : ""}.`)))
         .on_close((_, cx) => this.atlas.settled(cx)),

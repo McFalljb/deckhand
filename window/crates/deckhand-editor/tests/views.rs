@@ -290,7 +290,14 @@ fn many_carets_find_and_go_to_line() {
     desk.keys(window, |w, cx| w.press("escape", cx));
     // go to line
     desk.keys(window, |w, cx| w.press("cmd-l", cx));
+    let before = selections(&mut desk, &view);
     desk.on(window, |w, cx| {
+        w.input("2:x", cx);
+        w.press("enter", cx);
+    });
+    assert_eq!(selections(&mut desk, &view), before, "an invalid column leaves the caret alone");
+    desk.on(window, |w, cx| {
+        w.press("cmd-a", cx); // correct the entry without reopening the field
         w.input("3:5", cx);
         w.press("enter", cx);
     });

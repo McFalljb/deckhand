@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
+import { Background, all, load } from "./load";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const REPO = `${ROOT}../../`;
@@ -69,11 +69,11 @@ let watchers: { select: any; equal: any; value: any }[] = [];
 let listeners: { select: any; hear: any; value: any }[] = [];
 let spawned: Promise<void>[] = [];
 const tell = (what: string, result?: () => any) => (...args: any[]) => (told.push({ what, args }), result?.());
-const cx: any = { notify() {}, spawn: (work: any) => void spawned.push(work(cx)), theme: () => ({ colors: { border: "border" } }) };
+const cx: any = { notify() {}, spawn: (work: any) => void spawned.push(work(cx)), theme: () => ({ colors: { border: "border", primary: "primary", surface: "surface" } }) };
 
 const make = (names: string[], of: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => of(name, args) }]));
 const MODULES: Record<string, any> = {
-  "gpui-kit": { View: class {}, div: () => element("div", []) },
+  "gpui-kit": { Background, View: class {}, div: () => element("div", []) },
   "deckhand-ui": { ...make(COMPONENTS, element), ...make(["InputState", "TextAreaState"], input), ...make(["OverlayState"], overlay) },
   deckhand: {
     ...make(["ModSlot"], element),
@@ -127,8 +127,9 @@ const last = (one: Drawn, method: string) => one?.calls.findLast((call) => call.
 const named = (component: string) => draw().filter((one) => one.component === component);
 /** Everything that is said: texts, titles, labels, pills. */
 const said = () => draw().flatMap((one) => [...one.args, ...one.calls.flatMap((call) => call.args)]).filter((value) => typeof value === "string");
-const control = (id: string) => draw().find((one) => ["Button", "IconButton", "Switch", "Checkbox"].includes(one.component) && one.args[0] === id)!;
-const ids = () => draw().filter((one) => ["Button", "IconButton", "Switch", "Checkbox", "Tabs", "ScrollArea", "ModSlot"].includes(one.component)).map((one) => one.args[0]);
+const controlId = (one: Drawn) => one.component === "Row" ? last(one, "id") : ["Button", "IconButton", "Switch", "Checkbox", "Tabs", "ScrollArea", "ModSlot"].includes(one.component) ? one.args[0] : undefined;
+const control = (id: string) => draw().find((one) => controlId(one) === id)!;
+const ids = () => draw().map(controlId).filter(Boolean);
 const settle = async () => void (await Promise.all(spawned.splice(0)));
 
 /** Presses a control that can be pressed, and gives what that did. */
@@ -528,7 +529,7 @@ describe("the rail, while the agent sidebar is shut", () => {
 
   test("the bell opens its menu; everything else opens the sidebar", () => {
     let bells = 0;
-    const drawn = all(Rail.rail(Rail.railOf(views), () => void bells++));
+    const drawn = all(Rail.rail(Rail.railOf(views), cx.theme().colors, () => void bells++));
     const presses = drawn.map((one) => last(one, "on_click")).filter(Boolean);
     const did = presses.map((go) => {
       [told, bells] = [[], 0];
@@ -678,7 +679,7 @@ describe("the status bar", () => {
   });
 
   test("says what is wrong with the link, and why, until it is well again", () => {
-    for (const [state, tone, word] of [["connecting", "accent", "Connecting"], ["reconnecting", "warning", "Reconnecting"], ["offline", "danger", "Disconnected"], ["viewed_elsewhere", "info", "Viewed elsewhere"], ["new_one", "neutral", "New_one"]]) {
+    for (const [state, tone, word] of [["connecting", "accent", "Connecting"], ["reconnecting", "warning", "Reconnecting"], ["offline", "danger", "Disconnected"], ["viewed_elsewhere", "info", "Viewed elsewhere"], ["new_one", "neutral", "New one"]]) {
       open(StatusBar, { ui: { core: { state, detail: "why" } }, desk: { holder_lost: false } });
       expect(pills()).toEqual([[tone, word]]);
       expect(said()).toContain("why");

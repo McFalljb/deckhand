@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
+import { Background, all, load } from "./load";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const PANEL = `${ROOT}panels/settings`;
@@ -144,6 +144,7 @@ function hold(type: string) {
   return async (data?: any) => (answer(data), settle());
 }
 const cx: any = {
+  theme: () => ({ colors: { primary: "primary", surface: "surface" } }),
   notify: () => void notified++,
   spawn: (work: (cx: any) => Promise<void>) => void work(cx).catch((error) => failed.push(error)),
   sleep: () => new Promise((done) => setImmediate(done)),
@@ -197,7 +198,7 @@ async function command(request: any) {
 
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 const WINDOW: Record<string, any> = {
-  "gpui-kit": { View: class {}, div: () => element("div", []) },
+  "gpui-kit": { Background, View: class {}, div: () => element("div", []) },
   "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) },
   deckhand: {
     command, setUi,
@@ -421,7 +422,7 @@ const SCENES: [string, () => void][] = PAGES.flatMap(([page]: string[]) =>
 /** Goes to a page, and its tab by name. */
 const at = (page: string, tab?: string) => () => view.set(cx, { page, ...(page === "harnesses" ? { harness: tab ?? "" } : { tab: tab ? TABS[page].indexOf(tab) : 0 }) });
 /** What can be unfolded or shown on top of a page. */
-const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), ...["claude", "codex", "agy"].map((id) => ({ unfolded: `${id}-account-1` })), { unfolded: "pi-projects" }, { unfolded: "removed" }, { unfolded: "about" }, { unfolded: "tool-0" }, { unfolded: "grant-0", granting: { harness: "pi", actions: ["skill"] }, pairing: { code: "ABC-123", address: "http://mac:7433", ends: Date.now() + 1e9, known: ["d1"] }, planned: { harness: "claude", id: 1, name: "One", plan: REPLIES.instruction_plan.plans[0] } }];
+const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), ...["claude", "codex", "agy"].map((id) => ({ unfolded: `${id}-account-1` })), { unfolded: "pi-projects" }, { unfolded: "removed" }, { unfolded: "about" }, { unfolded: "tool-0" }, { unfolded: "grant-0", granting: { actions: ["skill"] }, pairing: { code: "ABC-123", address: "http://mac:7433", ends: Date.now() + 1e9, known: ["d1"] }, planned: { harness: "claude", id: 1, name: "One", plan: REPLIES.instruction_plan.plans[0] } }];
 
 async function start(core: any = CORE) {
   [sent, ran, toasts, copied, failed, watches, layers, timers] = [[], [], [], [], [], [], [], []];
@@ -1184,7 +1185,7 @@ describe("what is changed", () => {
     focus("settings:project_files");
     await settle();
     expect([view.page, sent.filter(({ type }) => type === "catalog_list")]).toEqual(["project", [{ type: "catalog_list", project_id: 1 }]]);
-    expect(named("Text", "Only in One.")).toHaveLength(1);
+    expect(named("Text", "Project · One only")).toHaveLength(1);
     expect(named("Row").filter((one) => last(one, "label") === "The setting you looked for")).toEqual([]); // nobody looked for its files
     sent = [];
     await press("project-claude-settings-open");
@@ -1215,7 +1216,7 @@ describe("what is changed", () => {
     expect([list()[0], chosen()].map((one: any) => (Array.isArray(one) ? one : last(one, "label")))).toEqual(["All settings", ["One"]]);
     sent = [];
     await choose("Two");
-    expect([chosen(), named("Text", "Only in Two.").length, sent]).toEqual([["Two"], 1, [{ type: "catalog_list", project_id: 2 }]]);
+    expect([chosen(), named("Text", "Project · Two only").length, sent]).toEqual([["Two"], 1, [{ type: "catalog_list", project_id: 2 }]]);
     await does("project", async () => (await choose("Two"), await press("project-start-pi-go")), { type: "new_chat", project_id: 2 });
     await open("project");
     await choose("Two");
@@ -2796,8 +2797,12 @@ describe("a library with much in it", () => {
     const cost = async (place: string, size: number) => {
       await start();
       load(size);
-      await open(place);
-      await scopeTo(place);
+      // Pick a project before entering a global tool page: those pages have no project picker.
+      if (place.startsWith("tools")) {
+        await open("tools");
+        await scope("1");
+        if (place.includes("/")) await card(place.split("/")[1]);
+      } else await open(place);
       let asked = 0;
       for (const one of [view.finder, view.projectSearch, view.scope, view.filters.state, view.filters.harness]) {
         const { value } = one;
@@ -2808,7 +2813,6 @@ describe("a library with much in it", () => {
       const took = Array.from({ length: 5 }, () => { const from = Bun.nanoseconds(); view.render(cx); return (Bun.nanoseconds() - from) / 1e6; });
       return { reads, ms: Math.min(...took) };
     };
-    const scopeTo = async (place: string) => { if (place.startsWith("tools")) await scope("1"); };
     for (const place of PLACES) {
       const [one, ten] = [await cost(place, 1), await cost(place, 10)];
       expect([place, ten.reads]).toEqual([place, one.reads]);

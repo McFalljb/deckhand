@@ -46,7 +46,7 @@ export class Handoff {
   constructor() {
     this.sheet = OverlayState.new("sheet");
     this.target = SelectState.new([]);
-    this.note = CodeEditorState.new("markdown", "What is done, what is left, and what to look out for");
+    this.note = CodeEditorState.new("markdown", "Add a handoff note");
     this.note.on("change", () => this.sheet.set_dirty(this.note.value().trim() !== ""));
     this.session = null;
     this.targets = [];
@@ -111,7 +111,7 @@ export class Handoff {
           .spacing("md")
           .child(SettingRow.new("handoff-target", "To", Select.new(this.target).label("Hand off to").placeholder("Nobody can take it").disabled(none).on_change((_, cx) => cx.notify())))
           .child(
-            Text.new(copies ? "A copy of the conversation goes to that machine and goes on there." : "It starts in this session's folder without this conversation, so say in the note what it has to know.")
+            Text.new(copies ? "A copy of the conversation goes to that machine and goes on there." : "The next agent starts in this folder without the conversation. Include what’s done, what’s left and anything to watch for.")
               .size("sm")
               .ink("muted")
               .wrap(),

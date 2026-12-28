@@ -11,7 +11,7 @@ export const PAGES = [
   ["layout", "Inspector & Layout", "panel-right", "sidebar columns width reset edit ui kit gallery panels problems", "Workspace"],
   ["sessions", "Sessions & Files", "folder", "folders chats config repair setup", "Workspace"],
   ["editor", "Editor", "pencil", "code file save autosave wrap indent tabs spaces editorconfig", "Workspace"],
-  ["alerts", "Notifications, Keys & Updates", "bell", "bell sound macos dock keyboard version download", "Workspace"],
+  ["alerts", "Notifications, Keys & Updates", "bell", "alerts bell sound macos dock keyboard version download", "Workspace"],
   ["harnesses", "Harnesses", "terminal", "agents pi claude code codex antigravity copilot accounts", "Agents"],
   ["instructions", "Instructions", "book-open", "agents.md claude.md rules prompt", "Agents"],
   ["library", "Tool Library", "wrench", "tools skills prompts subagents crew mcp servers plugins extensions assign projects chats on off default compare", "Agents"],
@@ -316,10 +316,10 @@ export const nameOf = (project) => project?.label || project?.display || project
 
 /** Four themes there are, with what `themes/*.json` says of each; what was saved under a name from before is one of them (`window/crates/deckhand-kit/src/theme.rs`). */
 export const LOOKS = [
-  ["deckhand", "Deckhand Signature", "Slate ink with warm brass and crisp teal, layered like a chart table."],
-  ["standard", "Standard", "Neutral graphite and slate with a sharp blue accent."],
-  ["ghostty", "Ghostty", "Terminal-native obsidian and paper with vivid ANSI accents."],
-  ["warm", "Warm", "Espresso and paper stone with terracotta and amber, tuned for low glare."],
+  ["deckhand", "Deckhand Signature", "Slate, warm brass and teal."],
+  ["standard", "Standard", "Graphite with blue accents."],
+  ["ghostty", "Ghostty", "Obsidian and paper with vivid terminal colors."],
+  ["warm", "Warm", "Low-glare browns with terracotta and amber."],
 ];
 const FORMER = { graphite: "standard", study06: "deckhand" };
 export const lookNow = (theme = "") => FORMER[theme] ?? theme;

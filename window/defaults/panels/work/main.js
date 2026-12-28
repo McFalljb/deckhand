@@ -1,18 +1,19 @@
 // The work area: the session on screen, with its name and actions, a strip of tabs over each of its
 // panes, and in the panes the terminals, editors and pages, which the window draws itself.
 
-import { View, div } from "gpui-kit";
+import { Background, View, div } from "gpui-kit";
 import { Area, Badge, Button, Divider, DropArea, EmptyState, FormModal, HeaderBar, Icon, IconButton, Input, InputState, OverlayState, Row, Stack, Text, Tooltip } from "deckhand-ui";
 import { ModSlot, Surface, command, run, setUi, store, toast, watch } from "deckhand";
 import { pathsToType } from "../../lib/paths.js";
 import { shallow } from "../../lib/store.js";
 import { bar, waitsOf } from "../atlas/bar.js";
+import { titleSpace, watchTitle } from "../sidebar/title.js";
 import { refusalOf } from "../modals/agents.js";
 import { deck, deckOf } from "./deck.js";
 import { Handoff } from "./handoff.js";
 import { Menus } from "./menu.js";
 import {
-  canArrange, describe, dragOf, droppedOf, harnessOf, iconOf, inIde, isAgent, isAway, isLoose, machineOf, markOf, modPanesOf, modesOf, panesOf, placeOf, placesOf, renameOf, restartOf, sessionOf,
+  canArrange, describe, dragOf, droppedOf, harnessOf, iconOf, ideHostOf, inIde, isAgent, isAway, isLoose, machineOf, markOf, modPanesOf, modesOf, panesOf, placeOf, placesOf, renameOf, restartOf, sessionOf,
   splitOf, surfaceKindOf, tabActionsOf, tabsOf, tipOf, titleOf, treeOf,
 } from "./model.js";
 import { NewTab } from "./new_tab.js";
@@ -20,7 +21,7 @@ import { Notices } from "./notices.js";
 import { rail, railNotices, railOf } from "./rail.js";
 import { follow, reopen, send } from "./send.js";
 
-const HEADER = 44;
+const HEADER = 45; // HeaderBar includes its bottom border; the sidebar has a 44pt row plus a divider.
 const STRIP = 36;
 const UNDERLINE = 2; // as high as the accent's own (`Divider`)
 const TITLE_MIN = 120;
@@ -34,6 +35,7 @@ const sameRows = (a, b) => a.length === b.length && a.every((one, i) => shallow(
 export default class Work extends View {
   init(_, cx) {
     this.cx = cx; // good across an `await`, which a handler's is not
+    this.titleHere = watchTitle();
     this.session = watch(sessionOf, shallow);
     this.place = watch(placeOf, shallow);
     this.tabs = watch(tabsOf, shallow);
@@ -43,10 +45,23 @@ export default class Work extends View {
     this.mainTab = watch((s) => s.tabs?.main_tab ?? 0);
     this.backSession = watch((s) => s.desk.back_session ?? 0);
     this.rail = watch(railOf, shallow); // the agent sidebar, while it is shut
-    this.ideOpen = watch((s) => s.ui.ide_open === true);
+    // Close only on leaving, never on opening a drawer beside a session (or before Files arrives).
+    // Wait until the store has finished notifying watchers; a reopen cancels the pending close.
+    let move = 0;
+    watch(ideHostOf, (was, now) => {
+      if (was === now) return true;
+      const here = ++move;
+      if (was !== null && now !== null && now !== "ide") {
+        void Promise.resolve().then(() => {
+          if (move === here) setUi({ ide_open: false });
+        });
+      }
+      return false;
+    });
     this.modes = watch(modesOf, shallow);
     this.machine = watch(machineOf, shallow);
     this.sessions = watch(deckOf, sameRows); // while none of them is on screen
+    this.atlasWidth = Infinity;
     this.atlas = watch((s) => (s.desk.home_open ? { name: s.atlas.name, waits: waitsOf(s) } : null), shallow); // while it is on screen
     this.ideCommit = watch((s) => /** @type {any} */ (s.ui.ide_commit) ?? null); // what a commit did to a file (ide/history.js)
     this.ideNote = watch((s) => /** @type {any} */ (s.ui.ide_note) ?? null); // why the IDE cannot show a change here
@@ -61,6 +76,7 @@ export default class Work extends View {
     this.named = null;
     /** Which opening of the form this is: an answer to what an earlier one sent is not for it. */
     this.renameGen = 0;
+    this.savingName = false;
 
     this.notices = new Notices(cx);
     this.handoff = new Handoff();
@@ -70,7 +86,7 @@ export default class Work extends View {
     const asked = follow((s) => s.tabs?.items?.find((tab) => tab.comments_ask)?.id, (tab_id) => (tab_id ? this.askComments({ tab_id }) : this.closing?.tab_id && this.unsent.dismiss()));
     if (asked.value) this.askComments({ tab_id: asked.value }); // since before the panel was there
 
-    this.menus = new Menus();
+    this.menus = new Menus(cx);
     follow(changesOf, () => this.menus.palette.is_open() && this.menus.offer()); // counted since the + was pressed
     this.adding = new NewTab();
     /**
@@ -94,6 +110,7 @@ export default class Work extends View {
     const work = Stack.new().spacing("none").flex_1().min_w_0().h_full();
     const notices = this.notices.render(session, session && this.focusedTab());
     if (session && !session.home) work.child(this.header(session));
+    if (!session && this.titleHere.value) work.child(HeaderBar.new().h(HEADER).child(titleSpace(this.titleHere.value)));
     if (notices) work.child(notices).child(Divider.new());
     const [note, commit] = [this.ideNote.value, this.ideCommit.value];
     if (commit) work.child(this.commitDiff(commit));
@@ -108,7 +125,7 @@ export default class Work extends View {
       .flex()
       .flex_row()
       .child(work)
-      .children(shut ? [div().flex_none().w(1).h_full().bg(this.colors.border), rail(shut, () => this.menus.show(() => railNotices(store.getState())))] : []);
+      .children(shut ? [div().flex_none().w(1).h_full().bg(this.colors.border), rail(shut, this.colors, () => this.menus.show("notices", () => railNotices(store.getState())))] : []);
     return Area.new(session?.home ? "atlas" : this.place.value.dock ? "dock" : "none")
       .size_full()
       .when(session?.home === true, (it) => it.child(this.atlasBar(session)))
@@ -123,6 +140,7 @@ export default class Work extends View {
     const chat = this.mainTab.value;
     const pane = this.focusedPane();
     return bar(
+      this,
       {
         name,
         waits,
@@ -130,8 +148,8 @@ export default class Work extends View {
         go: (id) => (id === "chat" ? this.bringForward(chat) : setUi({ atlas_open: true, atlas_tab: id })),
         back: () => void send({ type: "set_home", open: false }),
       },
-      IconButton.new("atlas-new-tab", "plus", "New tab").variant("ghost").on_click(() => this.menus.show(() => this.newTabs(session, pane, true))),
-      IconButton.new("session-menu", "ellipsis", "Session actions").variant("ghost").on_click(() => this.menus.show(() => this.sessionActions(this.session.value))),
+      IconButton.new("atlas-new-tab", "plus", "New tab").variant("ghost").on_click(() => this.menus.show("newTab", () => this.newTabs(session, pane, true))),
+      IconButton.new("session-menu", "ellipsis", "Session actions").variant("ghost").on_click(() => this.menus.show("session", () => this.sessionActions(this.session.value))),
       IconButton.new("inspect-ui", "inspector", "Inspect UI").variant("ghost").on_click(() => run("inspect_ui")),
     );
   }
@@ -151,9 +169,11 @@ export default class Work extends View {
     const title = session.title || (session.agent === "files" ? "Files" : "Untitled session");
     const where = `${dock ? "Dry Dock · " : ""}${branch ? `${worktree ? "Worktree" : "Branch"} ${branch}` : project}`;
     return HeaderBar.new()
-      .h(HEADER)
+      .min_h(HEADER)
+      .flex_wrap()
       .inset("sm", "none")
       .spacing("sm")
+      .when(!!this.titleHere.value, (row) => row.child(titleSpace(this.titleHere.value, 8)))
       .child(
         Row.new()
           .flex_1()
@@ -164,13 +184,13 @@ export default class Work extends View {
           .child(Icon.new(iconOf({ kind: session.agent, harness: harnessOf(session) })).flex_none())
           .when(dock, (row) => row.child(Icon.new("dry-dock").ink("accent").flex_none()))
           .when(project !== "", (row) =>
-            row.child(Button.new("project").label(project).tooltip(where).variant("ghost").size("sm").on_click(() => this.menus.show(() => this.places()))).child(Text.new("/").ink("muted").flex_none().mr(4)),
+            row.child(Button.new("project").label(project).tooltip(where).variant("ghost").size("sm").on_click(() => this.menus.show("project", () => this.places()))).child(Text.new("/").ink("muted").flex_none().mr(4)),
           )
-          .child(Text.new(title).weight("semibold").min_w_0())
+          .child(Tooltip.new(title).min_w_0().child(Text.new(title).weight("semibold").min_w_0()))
           .when(renameOf(session, title) != null, (row) => row.child(IconButton.new("rename", "pencil", "Rename session").variant("ghost").size("sm").on_click(() => this.startRename(session))))
           .when(at !== "", (row) => row.child(Text.new(at).size("sm").ink("muted").flex_none())),
       )
-      .child(this.actions(session));
+      .child(this.actions(session).ml_auto());
   }
 
   /** Switches between the session's panes and the dedicated IDE view. */
@@ -197,6 +217,7 @@ export default class Work extends View {
 
   startRename(session) {
     this.renameGen++;
+    this.savingName = false;
     this.named = session;
     this.renaming.open();
     this.name.set_value(session.title ?? "");
@@ -209,15 +230,23 @@ export default class Work extends View {
     return FormModal.new(this.renaming, "Rename session")
       .submit_label("Rename")
       .submit_disabled(name === "")
+      .submitting(this.savingName)
       .on_submit(() => void this.rename(name))
       .on_close(() => void this.renameGen++)
-      .child(Input.new(this.name).label("Name"));
+      .child(Input.new(this.name).label("Name").disabled(this.savingName));
   }
 
   async rename(name) {
+    if (this.savingName || !name) return;
     const gen = this.renameGen;
     const wanted = () => gen === this.renameGen;
-    if ((await send(renameOf(this.named, name), wanted)).ok && wanted()) this.renaming.commit();
+    this.savingName = true;
+    this.cx.notify();
+    const { ok } = await send(renameOf(this.named, name), wanted);
+    if (!wanted()) return;
+    this.savingName = false;
+    if (ok) this.renaming.commit();
+    this.cx.notify();
   }
 
   actions(session) {
@@ -245,7 +274,7 @@ export default class Work extends View {
             .on_click(() => void send({ type: "set_pinned", pi_session_id: session.pi_session_id, pinned: !session.pinned })),
         ),
       )
-      .child(IconButton.new("session-menu", "ellipsis", "Session actions").variant("ghost").on_click(() => this.menus.show(() => this.sessionActions(this.session.value))));
+      .child(IconButton.new("session-menu", "ellipsis", "Session actions").variant("ghost").on_click(() => this.menus.show("session", () => this.sessionActions(this.session.value))));
   }
 
   /** The `⋯` of the header: what is done with the pane that has the focus, and with the session. @returns {import("./menu.js").Item[]} */
@@ -511,9 +540,9 @@ export default class Work extends View {
       )
       .when(!session.home, (row) => row.child(small("new-tab", "plus", "New tab").on_click(() => {
         if (!session.machine) void command({ type: "changes_list" }); // counts them anew; its number comes in the store
-        this.menus.show(() => this.newTabs(session, pane, focused));
+        this.menus.show("newTab", () => this.newTabs(session, pane, focused));
       })))
-      .child(small("tab-menu", "ellipsis", "Tab actions").on_click(() => this.menus.show(() => this.paneActions(pane.id))));
+      .child(small("tab-menu", "ellipsis", "Tab actions").on_click(() => this.menus.show("pane", () => this.paneActions(pane.id))));
     return [strip, Divider.new()];
   }
 
@@ -534,7 +563,7 @@ export default class Work extends View {
     const front = active && focused;
     /** @type {"primary" | "secondary" | "muted"} */
     const ink = front && !tab.preview ? "primary" : active ? "secondary" : "muted";
-    const title = Text.new(titleOf(tab)).size("sm").ink(ink).weight(front ? "medium" : "normal").min_w_0();
+    const title = Text.new(titleOf(tab)).size("sm").ink(ink).weight(front ? "semibold" : "normal").min_w_0().truncate();
     const label = Row.new()
       .id(`tab-${tab.id}`)
       .label(describe(tab) + (active ? ", in front" : ""))
@@ -546,7 +575,7 @@ export default class Work extends View {
         cx.notify();
         void send(tab.preview && click_count > 1 ? { type: "keep_tab", tab_id: tab.id } : { type: "focus_tab", tab_id: tab.id });
       })
-      .child(Icon.new(iconOf(tab)).size("sm").ink(ink))
+      .child(Icon.new(iconOf(tab)).size("sm").ink(front ? "accent" : ink))
       .child(tab.preview ? title.italic() : title)
       .when(tab.id === this.mainTab.value && isAgent(tab), (row) => row.child(Badge.new("Primary")))
       .when(tab.peer_muted === true, (row) => row.child(Badge.new("Muted")))
@@ -558,9 +587,10 @@ export default class Work extends View {
     const place = (one) => one.id !== tab.id && { type: "move_tab", tab_id: one.id, pane: pane.id, index };
     return this.underlined(active, focused)
       .id(`strip-tab-${tab.id}`)
-      .on_mouse_down("right", () => this.menus.show(() => this.tabItems(tab.id)))
+      .on_mouse_down("right", () => this.menus.show("tab", () => this.tabItems(tab.id)))
       .when(Boolean(pane.id) && canArrange(session), (box) => box.drag_paths(dragOf(tab)).on_drop(({ paths }) => this.dropped(paths, place)))
-      .child(Tooltip.new(tipOf(tab)).id(`tab-tip-${tab.id}`).child(label))
+      // Let the title give up space before the close button or the next tab.
+      .child(Tooltip.new(tipOf(tab)).id(`tab-tip-${tab.id}`).min_w_0().flex_shrink(1).overflow_hidden().child(label))
       // closing a tab does not focus it first
       .when(isLoose(tab, this.mainTab.value), (row) => row.child(IconButton.new(`close-${tab.id}`, "close", `Close ${titleOf(tab)}`).variant("ghost").size("sm").on_click(() => void this.close({ tab_id: tab.id }))));
   }
@@ -574,6 +604,8 @@ export default class Work extends View {
       .flex_none()
       .h_full()
       .max_w(260)
+      .overflow_hidden()
+      .when(active && focused, (box) => box.bg(Background.linear_gradient(0, this.colors.primary, this.colors.surface).opacity(0.16)))
       .when(active, (box) => box.child(div().absolute().bottom_0().left_0().right_0().h(UNDERLINE).child(focused ? Divider.new().accent() : div().size_full().bg(this.colors.border))));
   }
 
@@ -592,7 +624,7 @@ export default class Work extends View {
           cx.notify();
         })
         .child(Icon.new(iconOf({ kind: "mod" })).size("sm").ink(ink))
-        .child(Text.new(one.title).size("sm").ink(ink).min_w_0()),
+        .child(Text.new(one.title).size("sm").ink(ink).min_w_0().truncate()),
     );
   }
 

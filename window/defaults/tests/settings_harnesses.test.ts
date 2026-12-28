@@ -81,8 +81,11 @@ describe("what is changed", () => {
     await open("harnesses/agy");
     await press("agy-account-add");
     expect(view.missing()).toBe("Give a folder, or the name of a new profile.");
-    for (const [key, value] of Object.entries({ label: "new", method: "oauth-business", gcp_project: "p" })) field(key).set_value(value);
-    expect(view.missing()).toBe("Google Workspace needs a project and a location.");
+    field("label").set_value("new");
+    field("method").set_value("oauth-business");
+    expect(view.missing()).toBe("Enter the Google Cloud project and location.");
+    field("gcp_project").set_value("p");
+    expect(view.missing()).toBe("Enter the Google Cloud location.");
     await fill({ gcp_location: "eu" });
     expect(changes()[0]).toEqual({ type: "agent.account.add", harness: "antigravity", label: "new", sign_in: { method: "oauth-business", cloud_project: "p", cloud_location: "eu" } });
   });
@@ -233,6 +236,16 @@ describe("what is changed", () => {
     expect(view.missing()).toContain("folder is gone");
   });
 
+  test("an unavailable saved account warns without hiding a permissions warning", async () => {
+    choosing({ harness: "claude", project: "prj_1", account: "Lost", skips_permissions: true });
+    await open("project");
+    await press("project-harness-claude-set");
+    expect(texts().some((text) => text.includes("saved account is unavailable"))).toBe(true);
+    expect(texts().some((text) => text.includes("without asking you first"))).toBe(true);
+    field("account").set_value("");
+    expect(texts().some((text) => text.includes("saved account is unavailable"))).toBe(false);
+  });
+
   test("an agent lists the projects that differ, each with the way to its settings", async () => {
     choosing({ harness: "claude", project: "prj_1", account: "Work", flag_count: 2 }, { harness: "claude", project: "prj_2", last_account: "Work" }, { harness: "claude", project: "prj_99", model: "m" });
     await open("harnesses/claude");
@@ -320,8 +333,8 @@ describe("what is changed", () => {
     show({ desk: { project: "prj_2" } });
     focus("settings:project_files");
     await settle();
-    expect([view.page, sent.filter(({ type }) => type === "library.tools"), hint("project-tools")]).toEqual(["project", [{ type: "library.tools", place: { project: "prj_1" } }], "Skills, subagents, prompts and extensions that agents have here."]);
-    expect([named("Text", "Only in One.").length, named("SettingRow", "project-tools")[0].args[1], marked()]).toEqual([1, "2 on · 1 set here", []]); // nobody looked for its files
+    expect([view.page, sent.filter(({ type }) => type === "library.tools"), hint("project-tools")]).toEqual(["project", [{ type: "library.tools", place: { project: "prj_1" } }], "Skills, subagents, prompts and extensions available in this project."]);
+    expect([named("Text", "Project · One only").length, named("SettingRow", "project-tools")[0].args[1], marked()]).toEqual([1, "2 on · 1 set here", []]); // nobody looked for its files
     await does("project", () => press("project-claude-settings-open"), { type: "file.open", path: "/code/one/.claude/settings.json" });
     expect(view.shell.is_open()).toBe(false);
     const begun = (harness: string) => ({ type: "agent.start", harness, place: { kind: "session", project: "prj_1" } });
@@ -349,7 +362,7 @@ describe("what is changed", () => {
     await open("project");
     expect([last(list()[0], "label"), chosen()]).toEqual(["All settings", ["One"]]);
     await choose("Two");
-    expect([chosen(), named("Text", "Only in Two.").length, asked()]).toEqual([["Two"], 1, [{ type: "library.tools", place: { project: "prj_2" } }]]);
+    expect([chosen(), named("Text", "Project · Two only").length, asked()]).toEqual([["Two"], 1, [{ type: "library.tools", place: { project: "prj_2" } }]]);
     await press("project-start-pi-go");
     expect(changes().at(-1)).toEqual({ type: "agent.start", harness: "pi", place: { kind: "session", project: "prj_2" } });
     await open("project");

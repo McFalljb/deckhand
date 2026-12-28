@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs";
 import type { Views } from "../../../schema/v2/protocol.gen.js";
 import { standIn } from "./core";
-import { all, COMPONENTS, type Drawn, last, load, made, STATES } from "./load";
+import { all, Background, COMPONENTS, type Drawn, last, load, made, STATES } from "./load";
 import { cx, element, failed, fresh, state } from "./settings_ui";
 export { LATER, refuse } from "./core";
 export * from "./settings_ui";
@@ -91,7 +91,7 @@ const deckhand = {
   Surface: { new: (...args: any[]) => element("Surface", args) },
 };
 export const [{ default: Settings }, model, { SWITCHES, control, setting }, { SHORTCUTS, EDITOR_KEYS }, { WIDTHS }, { openFile }, { presetOf }] = await load(
-  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand },
+  { "gpui-kit": { Background, View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand },
   "panels/settings/main.js", "panels/settings/model.js", "panels/settings/switches.js", "panels/settings/shortcuts.js", "panels/modals/chrome.js", "panels/settings/files.js", "panels/settings/safety.js",
 );
 

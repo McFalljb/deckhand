@@ -1,6 +1,6 @@
 // Appearance: the look, the text, and what moves. Inspector & Layout: the columns, and the window's own files.
 
-import { Badge, Card, Icon, Kbd, Select, Stack, Text } from "deckhand-ui";
+import { Card, Icon, Kbd, Select, Stack, Text } from "deckhand-ui";
 import { command, perfSnapshot, setUi, toast } from "deckhand";
 import { editorOf } from "./editor.js";
 import { LOOKS, facts, lacking, stepText, titled, valueOf } from "./model.js";
@@ -40,14 +40,14 @@ const change = (v, cx, setting) => v.do(cx, { type: "setting.set", setting });
 function themes(v, now) {
   const all = !now || LOOKS.some(([name]) => name === now) ? LOOKS : [...LOOKS, [now, titled(now), "Your own, from your UI folder."]];
   return columns(
-    300,
+    264,
     all.map(([name, label, about]) =>
       option(
         `${label} theme`,
         name === now,
         (cx) => change(v, cx, { name: "theme", value: name }),
-        Stack.new().flex_1().min_w_0().spacing("xxs").child(Text.new(label).weight("medium")).child(note(about)),
-        name === now && [Badge.new("Active").tone("accent"), Icon.new("check").ink("accent")],
+        Stack.new().flex_1().min_w_0().spacing("xs").child(Text.new(label).weight(name === now ? "semibold" : "medium").wrap()).child(note(about)),
+        name === now && Icon.new("check").ink("accent"),
       ),
     ),
   );
@@ -63,7 +63,7 @@ export function appearance(v) {
   const pt = text.now ?? 0;
   const resize = (/** @type {number} */ by) => (/** @type {Context} */ cx) => change(v, cx, { name: "terminal_text_size", value: by === 0 ? 0 : stepText(pt, by) });
   return [
-    block("Theme", theme.lacks || "The shipped palette for terminals and the window unless you choose another window theme.", spot("look", themes(v, theme.now))),
+    block("Theme", theme.lacks || "Applies to terminals and the editor, and to the window unless you choose a plugin theme.", spot("look", themes(v, theme.now))),
     group("Appearance & UI", "", row("window-look", "Theme, layout and status bar", chosen.length ? `Selected: ${chosen.join(" · ")}` : "Choose an approved local version or reset to the shipped UI. Approval alone changes nothing.", button("choose-ui", "Choose…", () => {
       const ask = /** @type {(request: { type: "choose_ui" }) => Promise<import("../../lib/store.js").Ended>} */ (/** @type {unknown} */ (command));
       void ask({ type: "choose_ui" });
@@ -79,7 +79,7 @@ export function appearance(v) {
         "9 to 28 points.",
         beside(
           button("term-text-less", "−", resize(-1), { disabled: pt === 0 }),
-          Text.new(text.lacks || (pt ? `${pt} pt` : "The theme's")).mono(),
+          Text.new(text.lacks || (pt ? `${pt} pt` : "Default")).mono(),
           button("term-text-more", "+", resize(1), { disabled: text.lacks !== "" || pt >= 28 }),
           button("term-text-reset", "Reset", resize(0), { variant: "ghost", disabled: pt === 0 }),
         ),

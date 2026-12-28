@@ -40,26 +40,26 @@ import { web } from "./web.js";
 /** @typedef {Record<string, string>} Values */
 /** `refused` of a form: what it did about that, in words, or "" for the core's own. */
 /** A field of a form. `folder`: its text is a folder of this Mac, which can be chosen too. Of `many`, several of `options` can be ticked: its value is theirs, a line to each. @typedef {{ key: string, label: string, hint?: string, value?: string, kind?: "text" | "choice" | "area" | "many", options?: string[][], optional?: boolean, folder?: boolean, when?: (values: Values) => boolean }} Field */
-/** @typedef {{ title: string, description?: string, submit: string, fields: Field[], run: (values: Values) => Command | Command[], saved?: (values: Values, reply: object) => void, check?: (values: Values) => string, warn?: (values: Values) => string, then?: Then, refused?: (ended: Ended, cx: Context) => string }} Form */
-/** @typedef {{ title: string, readonly message: string, label: string, command: Command | Command[], then?: Then }} Question */
+/** @typedef {{ title: string, description?: string, submit: string, fields: Field[], run: (values: Values) => Command | Command[], saved?: (values: Values, reply: object) => void, check?: (values: Values) => string, warn?: (values: Values) => string, summary?: (values: Values) => string, then?: Then, refused?: (ended: Ended, cx: Context) => string }} Form */
+/** @typedef {{ title: string, readonly message: string, label: string, command: Command | Command[], check?: () => string, then?: Then }} Question */
 
 /** @type {Record<string, (v: Settings) => unknown[]>} */
 const DRAW = { appearance, layout, sessions, editor, alerts, harnesses, instructions, tools, project, atlas, safety, web };
 /** The pages with a bar of their own, over a list that is about one thing. @type {Record<string, (v: Settings) => Element>} */
 const WHOLE = { library, project_tools: projectTools };
 const SCOPE = {
-  appearance: "On this Mac, for every project.",
-  layout: "On this Mac, for every project.",
-  sessions: "On this Mac, for every project.",
-  editor: "On this Mac, in every editor.",
-  alerts: "On this Mac.",
-  harnesses: "For every project. A project can have its own choices.",
-  instructions: "What agents read before anything else.",
+  appearance: "Global · All projects on this Mac",
+  layout: "Global · All projects on this Mac",
+  sessions: "Global · All projects on this Mac",
+  editor: "Global · All editors on this Mac",
+  alerts: "Global · This Mac",
+  harnesses: "Global defaults · Projects can override them",
+  instructions: "Global instructions and project files",
   tools: "",
   project: "",
-  atlas: "On this Mac, for every project.",
-  safety: "On this Mac. Only you can change these, never an agent.",
-  web: "Who can reach this Mac, and what it can reach.",
+  atlas: "Global · All projects on this Mac",
+  safety: "Global · Only you can change these settings, never an agent.",
+  web: "Global · Connections to and from this Mac",
 };
 
 /** What there are notifications of, and when macOS shows one. */
@@ -187,6 +187,7 @@ export default class Settings extends View {
     this.editor = shown((s) => s.ui?.editor);
     this.origin = shown(origin);
 
+    this.compact = false;
     this.page = PAGES[0][0];
     this.search = InputState.new("Search settings");
     this.search.on("change", (_, cx) => cx.notify());
@@ -302,6 +303,11 @@ export default class Settings extends View {
 
   set tab(tab) {
     this.tabs = { ...this.tabs, [this.page]: tab };
+  }
+
+  /** MCP servers, extensions and plugins, and mods are the same in every project. */
+  get globalTools() {
+    return this.page === "tools" && [1, 2, 4].includes(this.tab);
   }
 
   /** The project the tools are shown for, listed, made, copied and checked in; 0 is the library. */
@@ -938,6 +944,10 @@ export default class Settings extends View {
     const missing = form ? this.missing() : "";
     const denied = Boolean(form && missing === "" && ![form.run(this.values())].flat().every(({ type }) => able(this, type)));
     const warning = form?.warn?.(this.values()) ?? "";
+    // The footer stays in view when the user scrolls a long form. Keep long core errors scrollable.
+    const longError = this.problem.length > 100;
+    const feedback = longError ? "See the error above the fields." : this.problem || (missing && this.changed() ? missing : "");
+    const summary = feedback ? "" : form?.summary?.(this.values());
     return [
       form &&
         FormModal.new(this.dialog, form.title)
@@ -948,15 +958,20 @@ export default class Settings extends View {
           .submitting(this.busy)
           .on_submit((cx) => void this.submit(cx))
           .on_close((_, cx) => void this.set(cx, { form: null, problem: "", busy: false, formGen: this.formGen + 1 }))
-          .children(this.asked().map((field) => this.field(field)))
-          .when(missing !== "" && this.changed(), (it) => it.child(Text.new(missing).size("sm").ink("muted").wrap()))
           .when(warning !== "", (it) => it.child(Text.new(warning).size("sm").ink("warning").wrap()))
-          .when(this.problem !== "", (it) => it.child(Text.new(this.problem).ink("danger").wrap())),
+          .when(longError, (it) => it.child(Text.new(this.problem).ink("danger").wrap()))
+          .children(this.asked().map((field) => this.field(field)))
+          .when(Boolean(feedback || summary), (it) => it.footer_action(Text.new(feedback || summary).size("sm").ink(feedback ? "danger" : "muted").wrap().flex_1().min_w_0())),
       question &&
         ConfirmModal.new(this.sure, question.title, question.message)
           .confirm_label(question.label)
           .danger()
-          .on_confirm((cx) => void ([question.command].flat().every(({ type }) => able(this, type)) && this.do(cx, question.command, question.then))),
+          .on_confirm((cx) => {
+            if (this.question !== question || ![question.command].flat().every(({ type }) => able(this, type))) return;
+            const problem = question.check?.();
+            if (problem) toast(problem, "warning");
+            else this.do(cx, question.command, question.then);
+          }),
     ].filter(Boolean);
   }
 
@@ -1005,8 +1020,7 @@ export default class Settings extends View {
   /** @param {string[]} page */
   entry([page, label, icon]) {
     const waits = this.waiting(page);
-    // (as long as the list is wide: the page has all of its name)
-    return railRow({ icon, name: label.replace(/^Notifications, /, "Alerts, "), label, selected: page === this.page, go: (cx) => this.show(page, cx) }, waits > 0 && Badge.new(String(waits)).tone("warning"));
+    return railRow({ icon, name: label, selected: page === this.page, go: (cx) => this.show(page, cx) }, waits > 0 && Badge.new(String(waits)).tone("warning"));
   }
 
   /** How many things on a page wait for the user. */
@@ -1040,7 +1054,10 @@ export default class Settings extends View {
 
   /** What the page applies to. */
   scopeOf(page) {
-    return page === "project" ? (this.planTarget.id ? `Only in ${this.planTarget.name}.` : "") : SCOPE[page];
+    if (this.globalTools) return "Global · All projects on this Mac";
+    if (page !== "project") return SCOPE[page];
+    const project = this.projectOf(this.planTarget.id);
+    return project ? `Project · ${project.name || project.id} only` : "Select a project to edit its settings";
   }
 
   /** A page under its name: what it applies to, the way back from the last change, and the way out. */
@@ -1052,7 +1069,7 @@ export default class Settings extends View {
     const [, title, icon] = PAGES.find(([id]) => id === page);
     const drawn = sighted(this.sought, (cx) => this.set(cx, { sought: "" }), () => DRAW[page](this));
     return detail(
-      header(
+      header(this.cx,
         { id: "settings", icon, title, about: this.scopeOf(page), close: () => this.shell.close() },
         undo && button("undo", "Undo last change", (cx) => this.undo(cx), { variant: "subtle", icon: "undo-2", disabled: !this.may("ledger.undo") }),
         Boolean(back) && button("settings-return", `Return to ${back}`, () => this.shell.close(), { variant: "ghost", icon: "arrow-left" }),
@@ -1064,11 +1081,16 @@ export default class Settings extends View {
 
   render() {
     if (!this.shell.is_open()) return div().hidden();
+    // The rail can be resized independently of the window.
+    const pane = div().id("settings-detail").size_full().on_size_change(({ width }, cx) => {
+      const compact = width < 660;
+      if (this.compact !== compact) this.set(cx, { compact });
+    }).child(this.detail());
     return Stack.new()
       .child(
         frame(this.shell, "Settings", "settings")
           .on_close(() => void this.closed())
-          .child(this.list().detail(this.detail())),
+          .child(this.list().detail(pane)),
       )
       .children(this.overlays());
   }

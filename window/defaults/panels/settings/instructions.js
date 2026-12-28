@@ -2,12 +2,12 @@
 // its place, and the project's own files; what a harness reads of these, in its order; and its own files that
 // Deckhand could keep instead.
 
-import { Badge, Card, Icon, Row, Stack, Text } from "deckhand-ui";
+import { Badge, Card, Row, Stack, Text } from "deckhand-ui";
 import { toast } from "deckhand";
 import { openFile } from "./files.js";
 import { pageId } from "./harnesses.js";
 import { HARNESSES, barred, coreId, facts, harnessName, held, plural, titled, when, whyNot } from "./model.js";
-import { beside, button, dim, group, line, note, pill, row, said, slim, spot, wide } from "./parts.js";
+import { beside, button, columns, dim, group, line, note, pill, row, said, slim, spot, wide } from "./parts.js";
 
 /** @typedef {import("./main.js").default} Settings */
 /** @typedef {import("gpui-kit").Context} Context */
@@ -224,19 +224,18 @@ function pipeline(v) {
   const own = files?.filter(({ target, mode }) => target.kind === "harness" && mode !== "inherit").length;
   const there = filesOf(v)?.filter((file) => file.there).map(({ name }) => name);
   const steps = [
-    ["Shared", "Every agent reads it"],
-    ["Harness", !files ? unread(v) : own > 0 ? `${plural(own, "agent")} ${own === 1 ? "has" : "have"} more` : "None has its own"],
+    ["Shared", "Used unless replaced"],
+    ["Harness", !files ? unread(v) : own > 0 ? `${plural(own, "agent")} ${own === 1 ? "has its" : "have their"} own` : "None has its own"],
     ["Project", !projectOf(v) ? "No project on screen" : !there ? "Not read yet" : there.join(", ") || "No files yet"],
   ];
   return Card.new().child(
-    Row.new()
-      .spacing("md")
-      .children(
-        steps.flatMap(([name, about], i) => [
-          ...(i > 0 ? [Icon.new("arrow-right").ink("muted")] : []),
-          Row.new().flex_1().min_w_0().spacing("sm").child(Badge.new(String(i + 1)).tone("accent")).child(Stack.new().flex_1().min_w_0().child(Text.new(name).weight("medium")).child(dim(about))),
-        ]),
-      ),
+    columns(192, steps.map(([name, about], i) =>
+      Row.new().spacing("sm")
+        .child(Badge.new(String(i + 1)).tone("accent"))
+        .child(Stack.new().flex_1().min_w_0().when(v.compact, (it) => it.flex_row().spacing("sm"))
+          .child(Text.new(name).weight("medium").when(v.compact, (it) => it.w(68).flex_none()))
+          .child(dim(about).wrap().min_w_0())),
+    )),
   );
 }
 

@@ -483,6 +483,8 @@ describe("MCP servers, extensions and mods", () => {
     expect([about("mod:m"), about("mod:n")]).toEqual([["1 · May use: exec · Deckhand asks you itself before this version runs.", "Needs your approval"], ["1 · May use: display", "On"]]);
     expect(ids().filter((id) => id.endsWith("-page"))).toEqual(["mod:m-page", "mod:o-page", "mod:p-page"]);
     await press("mod:n-off");
+    expect([changes(), named("ConfirmModal")[0]?.args[1]]).toEqual([[], "Disable N?"]);
+    await sure();
     await press("mod:m-revert");
     await sure();
     await press("mods-pause");
@@ -493,6 +495,27 @@ describe("MCP servers, extensions and mods", () => {
     await press("mod:m-page");
     expect([ran, view.shell.is_open()]).toEqual([["show_mods"], false]);
   });
+});
+
+test("a mod decision belongs to the displayed candidate, approval and permission", async () => {
+  await open("tools/Mods");
+  await press("mod:m-off");
+  expect([changes(), named("ConfirmModal")[0]?.args[1]]).toEqual([[], "Reject M?"]);
+  show({ plugins: mod("m", "waiting_for_review", { ...PLUGINS.m.about, package: H("2") }) });
+  await settle();
+  await sure();
+  expect([changes(), toasts]).toEqual([[], [["M changed meanwhile. Look at it again.", "warning"]]]);
+  await press("mod:m-revert");
+  show({ plugins: mod("m", "waiting_for_review", { ...PLUGINS.m.about, package: H("2"), approved: H("3") }) });
+  await settle();
+  await sure();
+  expect(changes()).toEqual([]);
+  await press("mod:m-off");
+  expect(named("ConfirmModal")[0].args[1]).toBe("Disable M?");
+  show({ actions: { can: LOOKS } });
+  await settle();
+  await sure();
+  expect(changes()).toEqual([]);
 });
 
 describe("what is not known, and who may", () => {
@@ -673,8 +696,9 @@ describe("the lists", () => {
     const cost = async (place: string, size: number) => {
       await begin();
       await load(size);
+      await open("tools/Skills & prompts");
+      await scope("prj_1"); // Global tools have no project picker.
       await open(place);
-      await scope("prj_1");
       let reads = 0;
       for (const one of [view.finder, view.projectSearch, view.scope, view.filters.state, view.filters.harness]) {
         const { value } = one;
@@ -853,7 +877,7 @@ describe("the whole page", () => {
     };
     const mine = ({ unfolded = "" }: { unfolded?: string }) => !unfolded || (part === "Subagents" ? unfolded.startsWith("profile") : part.startsWith("Skills") && !unfolded.startsWith("profile"));
     for (const detail of DETAILS.filter(mine)) {
-      const reset = async () => (await begin(), await open(`tools/${part}`), part !== "Mods" && (await scope("prj_1")), view.set(cx, { ...detail, verified }), cleared());
+      const reset = async () => (await begin(), await open(`tools/${part}`), ["Skills & prompts", "Subagents"].includes(part) && (await scope("prj_1")), view.set(cx, { ...detail, verified }), cleared());
       await reset();
       const fresh = handlers().map(({ key }, i) => [key, i] as const).filter(([key]) => !seen.has(key) && seen.add(key));
       for (const [key, i] of fresh) {

@@ -5,7 +5,7 @@ import { Card, Icon, Row, Stack, Text } from "deckhand-ui";
 import { run, toast } from "deckhand";
 import { pageId } from "./harnesses.js";
 import { HARNESSES, TABS, facts, harnessName, lacking, plural, titled, when } from "./model.js";
-import { act, beside, block, button, columns, dim, group, line, note, option, paged, parts, pick, pill, row, said, slim, spot, wide } from "./parts.js";
+import { act, beside, block, button, columns, dim, group, line, note, option, paged, parts, pick, pill, row, said, spot, wide } from "./parts.js";
 
 /** @typedef {import("./main.js").default} Settings */
 /** @typedef {import("gpui-kit").Context} Context */
@@ -367,7 +367,7 @@ function approvals(v) {
       closing.length === 0 && spot("confirm_close", said(lacking(v.views.settings, undefined))),
       closing.map(({ kind, rule, harness }, i) => {
         const id = facts("close", kind, harness).replaceAll(" · ", "-");
-        const one = slim(id, facts(titled(kind), harness && harnessName(pageId(harness))), null, choose(v, `${id}-rule`, RULES, rule, (rule) => /** @type {Command} */ ({ type: "setting.set", setting: { name: "close_confirm", value: { kind, rule, ...(harness && { harness }) } } })));
+        const one = row(id, facts(titled(kind), harness && harnessName(pageId(harness))), "", choose(v, `${id}-rule`, RULES, rule, (rule) => /** @type {Command} */ ({ type: "setting.set", setting: { name: "close_confirm", value: { kind, rule, ...(harness && { harness }) } } })));
         return i === 0 ? spot("confirm_close", one) : one;
       }),
     ),
@@ -439,6 +439,7 @@ const askGrant = (v, cx) =>
       { key: "targets", label: "Named things", hint: "Comma-separated kind:name targets (for example: skill:tidy, theme:midnight). A grant never covers everything." },
       { key: "lasts", label: "How long", kind: "choice", value: "until_revoked", options: Object.entries(LASTS) },
     ],
+    summary: ({ harness, project }) => project && facts(harnessName(pageId(harness)), projectName(v, project), project),
     check: ({ project, targets }) => gone(v, project) || badTargets(targets),
     run: ({ harness, project, actions, targets, lasts }) => /** @type {Command} */ ({ type: "grant.create", harness, profile: "default", actions: /** @type {[GrantAction]} */ (actions.split("\n")), targets: /** @type {[string]} */ ([`project:${project}`, ...parseTargets(targets)]), lasts }),
   });
@@ -512,4 +513,4 @@ function history(v) {
 }
 
 /** @param {Settings} v */
-export const safety = (v) => [parts("safety-kinds", TABS.safety, v.tab, (tab, cx) => v.turn(cx, { tab })), [permissions, approvals, access, history][v.tab](v)];
+export const safety = (v) => [parts("safety-kinds", TABS.safety, v.tab, (tab, cx) => v.turn(cx, { tab }), v.compact), [permissions, approvals, access, history][v.tab](v)];

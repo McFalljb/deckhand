@@ -7,7 +7,7 @@ import { run, toast } from "deckhand";
 import { openFile } from "./files.js";
 import { pageId } from "./harnesses.js";
 import { HARNESSES, TABS, barred, coreId, described, facts, harnessName, held, plural, titled, valueOf, whyNot } from "./model.js";
-import { beside, button, dim, group, line, note, paged, pill, row, said, spot, wide } from "./parts.js";
+import { beside, button, dim, group, lead, line, note, paged, pill, row, said, spot, wide } from "./parts.js";
 import { setups } from "./setups.js";
 import { isThere, projectFields, projectsIn } from "./sharing.js";
 import { setting } from "./switches.js";
@@ -415,7 +415,7 @@ function verified(v, scoped, id, skill) {
     problems.map((problem) => note(problem, "danger")),
     checks.length > 0 && note(`Its checks: ${checks.map((words) => words.join(" ")).join("; ")}`),
     last?.results.map(({ command, state, output }) => [note(facts(command, titled(state)), state === "failed" ? "danger" : "muted"), state === "failed" && output && Text.new(output).size("sm").mono().wrap()]),
-    checks.length > 0 && !scoped && note("Choose a project above to run them in a copy of it."),
+    checks.length > 0 && !scoped && note(v.page === "library" ? "To run these checks, open Add and edit tools → Skills & prompts. Choose a project and check this skill again." : "Choose a project above to run them in a copy of it."),
     checks.length > 0 && scoped && [note(`They run as you, in a copy of ${scoped.cwd}, and can reach your files and the network.`, "warning"), line(button(`${id}-run`, "Run the checks", (cx) => verify(v, cx, skill, project, digest), { disabled: !v.may("skill.verify") || state === "running" }))],
   ];
 }
@@ -578,7 +578,7 @@ function mcp(v, now) {
           `mcp-${harness}-how`,
           "Add or remove one",
           "In a terminal. Fill in the name and the command.",
-          beside(MCP[harness].map((command, i) => button(`mcp-${harness}-${i ? "remove" : "add"}`, i ? "Copy remove command" : "Copy add command", (cx) => cx.write_to_clipboard(command), quiet))),
+          line(MCP[harness].map((command, i) => button(`mcp-${harness}-${i ? "remove" : "add"}`, i ? "Copy remove command" : "Copy add command", (cx) => cx.write_to_clipboard(command), quiet))),
         )),
     );
   });
@@ -891,21 +891,47 @@ const MOD_STATE = {
 const approval = ({ state, asks_for }) =>
   state === "waiting_for_review" || asks_for ? "Deckhand asks you itself before this version runs." : state === "disabled" || state === "quarantined" ? "It runs again after you approve it in Deckhand's own prompt." : "";
 
+/** The answer applies only to the candidate and approved version shown, as on the Mods page.
+ * @param {Settings} v @param {Context} cx @param {PluginRow} mod @param {"disable" | "reject" | "revert"} action */
+function askMod(v, cx, mod, action) {
+  const { plugin, version } = mod;
+  const name = mod.name || plugin;
+  const label = titled(action);
+  const revert = action === "revert";
+  const effect = revert
+    ? "The previous version replaces its files and the mod turns off. Its data stays as it is. Running it again requires your approval in Deckhand's own prompt."
+    : action === "reject" ? "The mod won't run. Deckhand won't ask about it again. Its files stay where they are."
+    : "The mod stops immediately, including its panes, actions and commands. Turning it back on requires your approval in Deckhand's own prompt.";
+  v.confirm(cx, {
+    title: `${label} ${name}?`,
+    message: `${facts(`Mod: ${plugin}`, version && `Version ${version}`)}\n${effect}`,
+    label,
+    command: revert ? { type: "plugin.revert", plugin } : { type: "plugin.disable", which: { plugin } },
+    check: () => {
+      const now = v.views.plugins?.[plugin]?.about;
+      const same = now && ["plugin", "package", "approved", "generation", "name", "version", "state", "can_revert", "archived"].every((key) => now[key] === mod[key])
+        && JSON.stringify(now.asks_for) === JSON.stringify(mod.asks_for);
+      return same ? "" : `${name} changed meanwhile. Look at it again.`;
+    },
+    then: revert ? undefined : (/** @type {Partial<import("../../lib/protocol.gen.js").PluginDisableReply>} */ { warnings = [] }) => warnings.forEach((one) => toast(one, "warning")),
+  });
+}
+
 /** @param {Settings} v @param {PluginRow} mod */
 function modRow(v, mod) {
   const { plugin, state, version } = mod;
   const [id, name, waits] = [`mod:${plugin}`, mod.name || plugin, approval(mod)];
   const uses = mod.asks_for ?? mod.capabilities;
-  const back = (/** @type {Context} */ cx) => v.confirm(cx, { title: `Go back to the version of ${name} before this one?`, message: `Its files are put back as they were before ${version || "this version"}.`, label: "Go back", command: { type: "plugin.revert", plugin } });
+  const reject = (state === "waiting_for_review" || mod.asks_for !== undefined) && !mod.approved;
   return row(
     id,
     name,
     facts(version, mod.description, uses.length > 0 && `May use: ${joined(uses)}`, waits, mod.last_error),
-    beside(
+    line(
       pill(MOD_STATE[state] ?? ["neutral", titled(state)]),
       waits && button(`${id}-page`, "Show in Mods", () => (v.leave(), run("show_mods"))),
-      !["disabled", "quarantined"].includes(state) && button(`${id}-off`, "Turn off", (cx) => v.do(cx, { type: "plugin.disable", which: { plugin } }, (/** @type {Partial<import("../../lib/protocol.gen.js").PluginDisableReply>} */ { warnings = [] }) => warnings.forEach((one) => toast(one, "warning"))), { disabled: !v.may("plugin.disable") }),
-      mod.can_revert && button(`${id}-revert`, "Go back a version…", back, { ...quiet, disabled: !v.may("plugin.revert") }),
+      !["disabled", "quarantined"].includes(state) && button(`${id}-off`, reject ? "Reject…" : "Turn off…", (cx) => askMod(v, cx, mod, reject ? "reject" : "disable"), { disabled: !v.may("plugin.disable") }),
+      mod.can_revert && button(`${id}-revert`, "Go back a version…", (cx) => askMod(v, cx, mod, "revert"), { ...quiet, disabled: !v.may("plugin.revert") }),
     ),
   );
 }
@@ -928,7 +954,7 @@ function mods(v) {
         "mods-care",
         "Reload and check",
         "A check finds mods that changed outside Deckhand.",
-        beside(
+        line(
           button("mods-reload", "Reload all", (cx) => v.do(cx, { type: "plugin.reload", which: { all: true } }), { disabled: !v.may("plugin.reload") }),
           button("mods-check", "Check", (cx) => v.do(cx, { type: "plugin.check" }, checked), { disabled: !v.may("plugin.check") }),
         ),
@@ -950,8 +976,10 @@ function bar(v, now) {
     "",
     wide(
       line(
-        Text.new("For").size("sm").ink("muted"),
-        Select.new(v.scope).label("The project to make, copy and check them for").w(200).on_change((_, cx) => void v.turn(cx, {})),
+        !v.globalTools && [
+          Text.new(lists ? "Create, copy and check for" : "Project").size("sm").ink("muted"),
+          Select.new(v.scope).label(lists ? "The project to make, copy and check them for" : "Project for this setup").w(200).on_change((_, cx) => void v.turn(cx, {})),
+        ],
         lists && filters(v),
         lists && now.filtered && button("tools-clear", "Clear filters", (cx) => clear(v, cx), quiet),
       ),
@@ -965,7 +993,7 @@ export function tools(v) {
   const type = CHANGES[v.tab];
   const why = type && barred(v, type);
   return [
-    v.tab !== TABS.tools.indexOf("Mods") && bar(v, now), // mods are not a project's
+    v.tab !== TABS.tools.indexOf("Mods") && lead(bar(v, now)),
     why && note(why),
     [skills, mcp, plugins, subagents, mods, setups][v.tab](v, now),
   ];

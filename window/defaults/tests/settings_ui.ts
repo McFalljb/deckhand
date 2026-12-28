@@ -105,6 +105,7 @@ export let notified = 0;
 export let failed: any[] = [];
 export let copied: string[] = [];
 export const cx: any = {
+  theme: () => ({ colors: { primary: "primary", surface: "surface", background: "background" } }),
   notify: () => void notified++,
   spawn: (work: (cx: any) => Promise<void>) => void work(cx).catch((error) => failed.push(error)),
   sleep: () => new Promise((done) => setImmediate(done)),

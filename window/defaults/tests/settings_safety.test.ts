@@ -269,8 +269,8 @@ describe("what is changed", () => {
 
   test("whether closing a tab asks, for each kind of tab and for one harness", async () => {
     await open("safety/Approvals");
-    expect(ids().filter((id) => /^close-/.test(id))).toEqual(["close-shell-rule", "close-agent-antigravity-rule"]);
-    expect([now("close-shell-rule"), now("close-agent-antigravity-rule"), texts().includes("Agent · Antigravity")]).toEqual(["When it runs", "Always", true]);
+    expect(ids().filter((id) => /^close-/.test(id))).toEqual(["close-shell", "close-shell-rule", "close-agent-antigravity", "close-agent-antigravity-rule"]);
+    expect([now("close-shell-rule"), now("close-agent-antigravity-rule"), label("close-agent-antigravity")]).toEqual(["When it runs", "Always", "Agent · Antigravity"]);
     await choose("close-shell-rule", "Always");
     await choose("close-agent-antigravity-rule", "Never");
     const rule = (value: object) => ({ type: "setting.set", setting: { name: "close_confirm", value } });
@@ -299,6 +299,9 @@ describe("agent access", () => {
     field("targets").set_value("tidy");
     expect(view.missing()).toBe("Each target is kind:name, such as skill:tidy.");
     field("targets").set_value("skill:tidy, memory:notes");
+    field("harness").set_value("copilot");
+    expect(last(named("FormModal", view.dialog)[0], "footer_action").drawn.args[0]).toBe("Copilot · Same · prj_2");
+    field("harness").set_value("pi");
     show({ projects: { prj_2: undefined } });
     await settle();
     await fill({});

@@ -4,12 +4,12 @@
 //
 // MCP servers and plugins are their agent's own, the same in every place, and are only shown.
 
-import { Button, EmptyState, Icon, IconButton, Row, SearchInput, SegmentedControl, Stack, StatusPill, Tabs, Text } from "deckhand-ui";
+import { Button, EmptyState, Icon, IconButton, Row, SearchInput, SegmentedControl, Stack, StatusPill, Text } from "deckhand-ui";
 import { body, detail, header, railRow, split, toolbar } from "../modals/chrome.js";
 import { openFile } from "./files.js";
 import { pageId } from "./harnesses.js";
 import { TABS, barred, described, facts, harnessName, titled } from "./model.js";
-import { beside, button, group, line, note, paged, pill, present, row, said, sighted, spot, toggle, wide } from "./parts.js";
+import { beside, button, group, line, note, paged, pill, present, row, said, sighted, spot, tabs, toggle, wide } from "./parts.js";
 import { MCP } from "./tools.js";
 
 /** @typedef {import("./main.js").default} Settings */
@@ -270,7 +270,7 @@ export function libraryRail(v) {
 
 /** The bar at the top, with the way back from the last change. @param {Settings} v @param {{ icon: string, title: string, about?: string }} what */
 const bar = (v, what, ...actions) =>
-  header(
+  header(v.cx,
     { id: "settings", ...what, close: () => v.shell.close() },
     v.undoable && IconButton.new("undo", "undo-2", "Undo last change").disabled(!v.may("ledger.undo")).on_click((_, cx) => void v.undo(cx)),
     actions,
@@ -296,8 +296,8 @@ function entryRow({ icon = "", name, about = "", label = name, go = null, open =
       Stack.new()
         .flex_1()
         .min_w_0()
-        .child(Text.new(name).weight(open ? "medium" : "normal"))
-        .children(about ? [Text.new(about).size("xs").ink("muted")] : []),
+        .child(Text.new(name).weight(open ? "medium" : "normal").wrap())
+        .children(about ? [Text.new(about).size("xs").ink("muted").wrap()] : []),
     );
   return Row.new().spacing("sm").inset("md", "xxs").child(words).children(present(controls));
 }
@@ -418,10 +418,8 @@ function toolPage(v, kind, entry) {
   return detail(
     bar(v, { icon: KINDS[kind][2], title: entry.name, about: entry.about }, IconButton.new("tool-more", "ellipsis", "Edit, and why it is on or off").selected(v.unfolded === "about").on_click((_, cx) => void v.unfold("about", cx))),
     toolbar(
-      Text.new(count(({ source }) => source === "reading") > 0 || !v.views.projects ? READING : facts(`On in ${count(({ on }) => on)} of ${places.length}`, unread > 0 && `${unread} could not be read`)).weight("medium").flex_1(),
-      own > 0 && bulk("inherit", `Back to default (${own})`),
-      bulk("on", "On everywhere"),
-      bulk("off", "Off everywhere"),
+      Text.new(count(({ source }) => source === "reading") > 0 || !v.views.projects ? READING : facts(`On in ${count(({ on }) => on)} of ${places.length}`, unread > 0 && `${unread} could not be read`)).weight("medium").wrap().flex_1().flex_basis(140).min_w_0(),
+      line(own > 0 && bulk("inherit", `Back to default (${own})`), bulk("on", "On everywhere"), bulk("off", "Off everywhere")),
     ),
     body(
       `library-${v.visits}`,
@@ -448,7 +446,7 @@ function outsidePage(v, kind, { id, name, about, native: { harness, path, on } }
         "",
         "",
         kind === MCP_KIND
-          ? row(id, `${agent}'s own`, `${agent} has it in every project, and only it changes that.`, beside(path && button(`${id}-open`, "Open its file", (cx) => openFile(v, cx, path), { disabled: !v.may("file.open") }), remove && button(`${id}-remove`, "Copy remove command", (cx) => cx.write_to_clipboard(remove.replace("<name>", name)), { variant: "ghost" })))
+          ? row(id, `${agent}'s own`, `${agent} has it in every project, and only it changes that.`, line(path && button(`${id}-open`, "Open its file", (cx) => openFile(v, cx, path), { disabled: !v.may("file.open") }), remove && button(`${id}-remove`, "Copy remove command", (cx) => cx.write_to_clipboard(remove.replace("<name>", name)), { variant: "ghost" })))
           : row(id, `${stateOf(on)} in ${agent}`, harness === "claude" ? "The same in every project. Change it with /plugin in a Claude Code tab." : `The same in every project. Change it in ${agent}'s own settings.`, beside()),
       ),
     ]),
@@ -530,7 +528,7 @@ function placePage(v, place, title, kind, turn, ...actions) {
   return detail(
     bar(v, { icon: place.icon, title, about: place.id === 0 ? "What every project starts with." : counted(v) }, actions),
     toolbar(
-      Tabs.new("place-kinds", KINDS.map(([, name], one) => `${name} ${count(one)}`)).index(kind).on_select((index, cx) => void turn(index, cx)),
+      tabs("place-kinds", KINDS.map(([, name], one) => `${name} ${count(one)}`), kind, turn, v.compact),
       SearchInput.new(v.finder).label("Find a tool").flex_1().min_w(180),
     ),
     body(

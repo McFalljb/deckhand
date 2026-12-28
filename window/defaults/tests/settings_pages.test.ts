@@ -57,7 +57,7 @@ describe("what is changed", () => {
     // the user's own is there as well
     show(having({ theme: "my_own", terminal_text_size: 0 }));
     await settle();
-    expect([chosen(), cards().length, texts().includes("The theme's")]).toEqual([["My own theme"], 5, true]);
+    expect([chosen(), cards().length, texts().includes("Default")]).toEqual([["My own theme"], 5, true]);
   });
 
   test("the editor: the window's own, asked for before the press is over", async () => {

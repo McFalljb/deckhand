@@ -36,7 +36,7 @@ function start(v, { id: project, name, workspace }) {
     spot(
       "project-start",
       here.length === 0
-        ? said(start ? "No agent is installed here yet: Harnesses has the way." : "Not read yet")
+        ? said(start ? "Check agent setup in Settings → Harnesses to start a session." : "Not read yet")
         : wide(
             line(
               here.map((h, i) =>
@@ -52,7 +52,7 @@ function start(v, { id: project, name, workspace }) {
 const harnesses = (v, here) =>
   group(
     "Harness overrides",
-    "What each agent starts with here, and what decided that.",
+    "This project inherits global defaults unless you override them here.",
     Object.keys(HARNESSES).map((id) => projectChoices(v, shownOf(v, id), here, `project-harness-${id}`)),
   );
 
@@ -60,7 +60,7 @@ const harnesses = (v, here) =>
 const files = (v, { workspace }) =>
   group(
     "Config files",
-    "Each opens in an editor tab. One that is not there is made if you say so.",
+    "Open a file in the editor. Deckhand asks before creating a missing file.",
     spot(
       "project_files",
       workspace
@@ -78,8 +78,8 @@ function tools(v, { id }) {
     "",
     row(
       "project-tools",
-      tools ? facts(`${tools.filter(({ on }) => on).length} on`, own > 0 && `${own} set here`) : (error ?? "Reading them…"),
-      "Skills, subagents, prompts and extensions that agents have here.",
+      tools ? facts(`${tools.filter(({ on }) => on).length} on`, own > 0 && `${own} set here`) : (error ?? "Loading project tools…"),
+      "Skills, subagents, prompts and extensions available in this project.",
       button("project-tools-open", "Tools…", (cx) => v.show("project_tools", cx), { icon: "wrench" }),
     ),
   );

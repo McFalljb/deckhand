@@ -14,7 +14,7 @@ require of process or node:process; Objective-C's NSProcessInfo environment by a
 literal key (the word anywhere in code); C's environ, _NSGetEnviron and secure_getenv; Odin's
 os.environ() (under any import name) and replace_environment_placeholders(). posix.environ and the holder's _NSGetEnviron() hand the environment on to execve
 and posix_spawn as it is; they are not looked at.
-The window's Rust (window/src, window/crates; not its tests, build scripts or vendored crates) is held
+Rust (crates/*/src, window/src, window/crates; not tests, build scripts or vendored crates) is held
 to the same list: std::env::var, var_os, vars and option_env!, and Env::get, which wraps them. Its
 reads that aren't by a literal are listed here (RUST_OK), not marked. The bundled panels
 (window/defaults) read no environment at all. Rust and JavaScript are read a whole file at a time
@@ -23,6 +23,7 @@ scripts/check-release-build.sh runs this (so release.sh does); ./build.sh test t
 test (tests/check-env-reads-test.sh).
 
 Usage: scripts/check-env-reads.py [--root DIR]   (exit 1 and one line per bad read; DIR: tests)
+       scripts/check-env-reads.py --rust-words   (also list Rust literals for check-release-build.sh)
 """
 import pathlib
 import re
@@ -58,15 +59,23 @@ KNOWN = {
 # Test and development knobs read outside hook_env, each compiled out of release builds where it
 # is read (the check on the release binary forbids the name too).
 HOOK_ONLY = {
+    "DECKHAND_TEST_HURRY": "crates/deckhand-cli/src/edge.rs",  # cfg!(debug_assertions)
     "DECKHAND_CEF_SPARE": "src/native/cef_macos.m",  # #ifndef DH_RELEASE
     "DECKHAND_CEF_NETLOG": "src/native/cef_macos.m",  # #ifndef DH_RELEASE
     "DECKHAND_HOLDER_HOOKS": "src/holder/keeper.odin",  # when TEST_HOOKS (holder)
     "DECKHAND_SCRIPT_FAIL_FAST": "window/src/autotest.rs",  # mod autotest: feature test-hooks
     "DECKHAND_SCRIPT_STEP": "window/src/autotest.rs",  # mod autotest: feature test-hooks
 }
-# The window's reads that name no literal, each reviewed: (file, what is read) -> why. One that is no
+# Rust reads that name no literal, each reviewed: (file, what is read) -> why. One that is no
 # longer there fails too.
 RUST_OK = {
+    ("crates/deckhand-client/src/place.rs", "SOCKET"): "deckhand_protocol::environment::SOCKET (DECKHAND_SOCKET)",
+    ("crates/deckhand-client/src/place.rs", "TOKEN"): "deckhand_protocol::environment::TOKEN (DECKHAND_TOKEN)",
+    ("crates/deckhand-cli/src/edge.rs", "deckhand_client::SOCKET"): "DECKHAND_SOCKET, re-exported from deckhand_protocol",
+    ("crates/deckhand-cli/src/edge.rs", "deckhand_client::TOKEN"): "DECKHAND_TOKEN, re-exported from deckhand_protocol",
+    ("crates/deckhand-cli/src/statusline.rs", "DEPTH"): "DECKHAND_STATUSLINE_DEPTH, its recursion guard",
+    ("crates/deckhand-serve/src/serve.rs", "vars_os"): "began_with: initial environment for child programs",
+    ("crates/deckhand-holder/src/world/responsible.rs", "_NSGetEnviron"): "passed on to posix_spawn whole when re-executing",
     ("window/crates/deckhand-core-client/src/env.rs", "key"): "Env::get itself: its callers are checked here",
     ("window/crates/deckhand-core-client/src/env.rs", "vars_os"): "Env::all: handed on to a child whole",
     ("window/crates/deckhand-core-client/src/login_env.rs", "vars_os"): "of_this_process: all that a start from the Dock is compared with",
@@ -163,6 +172,9 @@ def sources():
 
 
 def rust_sources():
+    for p in sorted((ROOT / "crates").glob("*/src/**/*.rs")):
+        if not {"tests", "proofs", "tests.rs", "proofs.rs"}.intersection(p.relative_to(ROOT).parts):
+            yield p
     for base in ("window/src", "window/crates"):
         for p in sorted((ROOT / base).rglob("*.rs")):
             parts = p.relative_to(ROOT / base).parts
@@ -496,6 +508,7 @@ def main():
             if name not in TS_KNOWN:
                 bad.append(f"{rel}:{n}: env read {name}: not a known variable (a test knob in shipped code?)")
     rust_ok = set()
+    words = set()
     for p in rust_sources():
         rel = str(p.relative_to(ROOT))
         read = rust_code(p.read_text())
@@ -503,7 +516,12 @@ def main():
             bad.append(f"{rel}:1: this check cannot follow its strings or comments to the end")
             continue
         code, bc = without_tests(*read)
+        if sys.argv[1:] == ["--rust-words"] and rel.startswith("crates/"):
+            words.update(re.findall(r'"([A-Za-z][A-Za-z0-9_]+)"', code))
         for m in RUST_OTHER.finditer(bc):
+            if (rel, m.group(0)) in RUST_OK:
+                rust_ok.add((rel, m.group(0)))
+                continue
             bad.append(f"{rel}:{line_of(bc, m)}: {' '.join(m.group(0).split())}: read it as std::env::var(\"NAME\"), which this check follows")
         for m in RUST_READ.finditer(bc):
             n = line_of(bc, m)
@@ -517,6 +535,8 @@ def main():
             arg = raw_arg.strip().removesuffix(",").rstrip()
             lit = LIT.match(arg)
             if lit:
+                if fn == "option_env!" and lit.group(1) == "DECKHAND_VERSION":
+                    continue  # baked into the core and CLI at build time, never read at runtime
                 if lit.group(1) not in KNOWN and HOOK_ONLY.get(lit.group(1)) != rel:
                     bad.append(f"{rel}:{n}: {fn}(\"{lit.group(1)}\"): not a known variable (a test knob? read it with Env::hook)")
             elif (rel, arg or fn) in RUST_OK:
@@ -539,7 +559,10 @@ def main():
         print("check-env-reads:", b, file=sys.stderr)
     if bad:
         return 1
-    print("check-env-reads: every environment read names a known variable")
+    if sys.argv[1:] == ["--rust-words"]:
+        print(*sorted(words), sep="\n")
+    else:
+        print("check-env-reads: every environment read names a known variable")
     return 0
 
 

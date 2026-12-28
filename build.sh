@@ -234,7 +234,7 @@ build_core() {
       *) profile=$CARGO_OUT id=core ;;
     esac
     rm -f "build/.$program.new"
-    cp "target/$profile/$program" "build/.$program.new"
+    cp "${CARGO_TARGET_DIR:-target}/$profile/$program" "build/.$program.new"
     sign_code -i "dev.deckhand.$id" "build/.$program.new"
   done
 }
@@ -464,7 +464,7 @@ build_window() {
   rm -f build/.deckhand-app.new
   # shellcheck disable=SC2086 # a list of flags
   python3 scripts/window_cargo.py --keep build build $CARGO_ARGS
-  /bin/cp -c "window/target/$CARGO_OUT/deckhand" build/.deckhand-app.new 2>/dev/null || cp "window/target/$CARGO_OUT/deckhand" build/.deckhand-app.new
+  /bin/cp -c "${CARGO_TARGET_DIR:-window/target}/$CARGO_OUT/deckhand" build/.deckhand-app.new 2>/dev/null || cp "${CARGO_TARGET_DIR:-window/target}/$CARGO_OUT/deckhand" build/.deckhand-app.new
   # deckhand-browser/build.rs only warns when it builds a stub instead of the browser
   if [ $WITH_CEF = 1 ] && ! python3 -c 'import mmap, sys; f = open(sys.argv[1], "rb"); sys.exit(mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ).find(b"Chromium Embedded Framework.framework") < 0)' build/.deckhand-app.new; then
     echo "build.sh: the window was built without CEF (deckhand-browser's warning above says why)"

@@ -23,7 +23,7 @@
 #                  warning) instead of requiring CI's
 #   --key FILE     the update key (default: $DECKHAND_UPDATE_KEY_FILE, else
 #                  ~/.config/deckhand/update.key); a 600 file of yours in a private folder,
-#                  read only by target/release/update-sign
+#                  read only by update-sign
 #   --repo         the GitHub repository (default: $DECKHAND_RELEASE_REPO, else REPOSITORY in
 #                  crates/deckhand-core/src/updates/release.rs, the repository the app's updater reads)
 #   --allow-other-repo
@@ -73,6 +73,7 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
+UPDATE_SIGN=${CARGO_TARGET_DIR:-target}/release/update-sign
 
 VERSION="" UPLOAD=1 PACKAGE=1 ROTATING_FROM="" ALLOW_OTHER_REPO=0 SKIP_PREV=0 PREV_TAG="" PREPARE=0 RUN_TESTS=0
 KEY=${DECKHAND_UPDATE_KEY_FILE:-$HOME/.config/deckhand/update.key}
@@ -144,7 +145,7 @@ case "$APP_PUB" in
 esac
 mkdir -p build
 python3 scripts/window_cargo.py --manifest Cargo.toml build --release --locked -p deckhand-release --bin update-sign
-KEY_PUB=$(target/release/update-sign pubkey "$KEY") || { echo "release: the update key file is not usable: $KEY" >&2; exit 1; }
+KEY_PUB=$("$UPDATE_SIGN" pubkey "$KEY") || { echo "release: the update key file is not usable: $KEY" >&2; exit 1; }
 # SIGN_PUB: the public key the .sig must verify under (the one installed copies trust)
 if [ -z "$ROTATING_FROM" ]; then
   [ "$KEY_PUB" = "$APP_PUB" ] ||
@@ -572,10 +573,10 @@ hooks_join
 # v3 (deckhand update v3) since the bundle id flip: Deckhand 0.1.6 and older cannot take it.
 # Signed into $TMP and moved into $DIST only after the updater test passes, so a failed updater
 # run can never leave signed assets for --upload-only.
-target/release/update-sign sign --v3 "$KEY" "$VERSION" "$DIST/$NAME.zip" "$CDHASH" "$TMP/$NAME.zip.sig"
+"$UPDATE_SIGN" sign --v3 "$KEY" "$VERSION" "$DIST/$NAME.zip" "$CDHASH" "$TMP/$NAME.zip.sig"
 [ "$(head -1 "$TMP/$NAME.zip.sig")" = "deckhand-update-sig v3" ] ||
   { echo "release: $TMP/$NAME.zip.sig is not v3 ($(head -1 "$TMP/$NAME.zip.sig"))" >&2; exit 1; }
-target/release/update-sign verify "$SIGN_PUB" "$VERSION" "$DIST/$NAME.zip" "$TMP/$NAME.zip.sig"
+"$UPDATE_SIGN" verify "$SIGN_PUB" "$VERSION" "$DIST/$NAME.zip" "$TMP/$NAME.zip.sig"
 
 # A separate, signed core update. The receiver expects one named top-level folder,
 # then Deckhand Core.app. Ustar needs no extended headers at all.
@@ -599,8 +600,8 @@ scripts/check-linked-libs.sh "$ARCHIVED"
 BIN="$ARCHIVED/Contents/MacOS"
 scripts/check-release-build.sh --core "$VERSION" "$MAC_TARGET" "$BIN/deckhand-core-serve" "$BIN/deckhand-core" "$BIN/deckhand" "$BIN/deckhand-plugin-host"
 (cd "$TMP" && shasum -a 256 "$MAC_TAR" > "$MAC_TAR.sha256")
-target/release/update-sign sign --v3 "$KEY" "$VERSION" "$TMP/$MAC_TAR" none "$TMP/$MAC_TAR.sig"
-target/release/update-sign verify "$SIGN_PUB" "$VERSION" "$TMP/$MAC_TAR" "$TMP/$MAC_TAR.sig"
+"$UPDATE_SIGN" sign --v3 "$KEY" "$VERSION" "$TMP/$MAC_TAR" none "$TMP/$MAC_TAR.sig"
+"$UPDATE_SIGN" verify "$SIGN_PUB" "$VERSION" "$TMP/$MAC_TAR" "$TMP/$MAC_TAR.sig"
 
 # the current release's updater installed the new zip (above)
 if [ $SKIP_PREV = 0 ]; then
@@ -639,7 +640,7 @@ done
 for asset in "$NAME.zip" "$MAC_TAR" "$LINUX_TAR"; do
   (cd "$DIST" && shasum -a 256 -c "$asset.sha256") >/dev/null ||
     { echo "release: $DIST/$asset does not match its .sha256" >&2; exit 1; }
-  target/release/update-sign verify "$SIGN_PUB" "$VERSION" "$DIST/$asset" "$DIST/$asset.sig" >/dev/null ||
+  "$UPDATE_SIGN" verify "$SIGN_PUB" "$VERSION" "$DIST/$asset" "$DIST/$asset.sig" >/dev/null ||
     { echo "release: $DIST/$asset.sig does not verify" >&2; exit 1; }
 done
 command -v gh >/dev/null || { echo "release: gh (GitHub CLI) is needed to upload" >&2; exit 1; }
@@ -665,6 +666,6 @@ mkdir -p "$TMP/rt"
 for asset in "$NAME.zip" "$MAC_TAR" "$LINUX_TAR"; do
   gh release download "$TAG" --repo "$REPO" -p "$asset.sig" -D "$TMP/rt"
   cmp -s "$DIST/$asset.sig" "$TMP/rt/$asset.sig" || { echo "release: the uploaded $asset.sig differs from the one signed" >&2; exit 1; }
-  target/release/update-sign verify "$SIGN_PUB" "$VERSION" "$DIST/$asset" "$TMP/rt/$asset.sig"
+  "$UPDATE_SIGN" verify "$SIGN_PUB" "$VERSION" "$DIST/$asset" "$TMP/rt/$asset.sig"
 done
 echo "release: draft $TAG on $REPO has the zip and both core tarballs, each with its .sha256 and .sig; check it and publish it on GitHub"

@@ -67,10 +67,10 @@ fn by_itself(own: catalogue::Own, rest: &[String]) -> u8 {
 
         // Never look on PATH: the host inherits the caller's authority. The window's
         // copy of the CLI shares the host in its nested core bundle.
-        let error = match std::env::current_exe() {
+        let error = match std::env::current_exe().and_then(std::fs::canonicalize) {
             Ok(cli) => {
                 let mut host = cli.with_file_name("deckhand-plugin-host");
-                if cfg!(target_os = "macos") && cli.ends_with("Contents/MacOS/deckhand-cli") && !host.exists() {
+                if cli.ends_with("Contents/MacOS/deckhand-cli") && !host.exists() {
                     host = cli.with_file_name("../Helpers/Deckhand Core.app/Contents/MacOS/deckhand-plugin-host");
                 }
                 Command::new(host).arg(own.word()).args(rest).exec()

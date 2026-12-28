@@ -42,11 +42,14 @@ n=$(printf '%s\n' "$NAMES" | grep -c DECKHAND_ || true)
 TEST_PUB=$(sed -n 's/^.*UPDATE_TEST_PUBLIC_KEY :: "\(.*\)"$/\1/p' "$ROOT/src/core/update_key.odin")
 # the source side: every environment read names a known variable, a literal (no "DECKHAND_%s"
 # built at run time could pass the allowlist below unseen); test knobs go through hook_env
-python3 -I "$ROOT/scripts/check-env-reads.py" >/dev/null || { echo "check-release-build: scripts/check-env-reads.py failed (above)" >&2; exit 1; }
+T=$(mktemp -d "${TMPDIR:-/tmp}/check-release-build.XXXXXX")
+trap 'rm -rf "$T"' EXIT
+python3 -I "$ROOT/scripts/check-env-reads.py" --rust-words > "$T/words" || { echo "check-release-build: scripts/check-env-reads.py failed (above)" >&2; exit 1; }
 # the holder's own test hooks (src/holder/keeper.odin, DECKHAND_TEST_HOOKS): never in a release holder
 NAMES="$NAMES
 DECKHAND_HOLDER_HOOKS
-DECKHAND_TEST_HURRY"
+DECKHAND_TEST_HURRY
+DECKHAND_TEST_"
 
 # The only DECKHAND_ and PI_DESK_ names a release binary may hold. None is read to steer what
 # Deckhand trusts, where its data lives or what it runs; each is one of (under both names: the
@@ -173,8 +176,6 @@ imm64() { # OFFSET MATCH BINARY
 # characters only, so wherever it lies in the binary it lies inside one of those names (a name
 # found runs on over every name character): it is in the binary exactly when it is a substring of
 # one of them.
-T=$(mktemp -d "${TMPDIR:-/tmp}/check-release-build.XXXXXX")
-trap 'rm -rf "$T"' EXIT
 printf '%s\n' "$NAMES" > "$T/hooks"
 printf '%s\n' "$ALLOWED" > "$T/allowed"
 fail=0
@@ -217,25 +218,29 @@ for bin in "$@"; do
   fi
   LC_ALL=C sort -u "$T/raw" > "$T/found"
   LC_ALL=C awk 'NR == FNR { h[$0] = 1; next } { name = substr($0, index($0, ":") + 1); for (n in h) if (index(name, n)) hit[n] = 1 } END { for (n in hit) print n }' "$T/hooks" "$T/found" > "$T/hit"
-  for s in $NAMES --print-token $TEST_PUB; do
+  for s in $NAMES hook_env --print-token $TEST_PUB; do
     case "$s" in DECKHAND_*) grep -qxF -- "$s" "$T/hit" ;; *) LC_ALL=C grep -aqF -- "$s" "$bin" ;; esac || continue
     echo "check-release-build: $bin holds \"$s\": a test hook in a release build (build it with DECKHAND_RELEASE=1 ./build.sh)" >&2
     fail=1
   done
-  # Rust packs string literals back to back. Check *each* prefix in a run,
-  # even after prose. A word of prose can follow an allowed name, not an
-  # uppercase suffix like _OVERRIDE. The bare prefix beside wait_ms is the
-  # CLI's environment scrub next to catalogue text. Hooks above always win.
+  # Rust stores literals without terminators, in no fixed order. Check every
+  # prefix, and let another source literal follow an allowed name (even the
+  # bare scrub prefix). Never consume an unknown suffix such as _OVERRIDE.
   LC_ALL=C awk '
-    NR == FNR { ok[$0] = 1; next }
-    function allowed(word, name, tail) {
-      if (word in ok || word == "DECKHAND_wait_mstab_idtabtabIdcmdcommandcontent") return 1
-      for (name in ok) {
-        if (name == "DECKHAND_" || name == "PI_DESK_" || index(word, name) != 1) continue
-        tail = substr(word, length(name) + 1)
-        if (tail ~ /^([A-Z]?[a-z]|PI_KIT_READONLY)/) return 1
+    FILENAME == ARGV[1] { ok[$0] = 1; next }
+    FILENAME == ARGV[2] { literal[$0] = 1; next }
+    function allowed(word, name, i, j, end, starts) {
+      if (word in ok) return 1
+      # Track possible boundaries. The entire run must be accounted for,
+      # except prose after a complete name or another literal.
+      for (name in ok) if (index(word, name) == 1) starts[length(name) + 1] = (name !~ /_$/)
+      end = length(word) + 1
+      for (i = 1; i < end; i++) {
+        if (!(i in starts)) continue
+        if (starts[i] && substr(word, i) ~ /^[A-Z]?[a-z]/) return 1
+        for (j = i + 2; j <= end; j++) if (substr(word, i, j - i) in literal) starts[j] = 1
       }
-      return 0
+      return (end in starts)
     }
     {
       word = substr($0, index($0, ":") + 1)
@@ -244,7 +249,7 @@ for bin in "$@"; do
         word = substr(word, RSTART + 1)
       }
       if (!allowed(word)) print
-    }' "$T/allowed" "$T/found" > "$T/unknown"
+    }' "$T/allowed" "$T/words" "$T/found" > "$T/unknown"
   # shellcheck disable=SC2013 # OFFSET:NAME, never a space in it
   for m in $(cat "$T/unknown"); do
     off=${m%%:*} s=${m#*:}

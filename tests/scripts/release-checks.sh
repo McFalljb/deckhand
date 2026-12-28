@@ -28,7 +28,7 @@ mkdir -p "$W"
 if [ $# = 0 ]; then
   python3 scripts/window_cargo.py --manifest Cargo.toml build --release --locked -p deckhand-release --bin update-sign
 fi
-SIGN=${1:-target/release/update-sign}
+SIGN=${1:-${CARGO_TARGET_DIR:-target}/release/update-sign}
 fail=0
 ok() { echo "ok: $*"; }
 bad() { echo "FAIL: $*"; fail=1; }
@@ -55,14 +55,16 @@ chmod 700 "$K/shared"
 
 # ---- release.sh's refusals, before any build -----------------------------------------------
 R="$W/repo"
-mkdir -p "$R/scripts" "$R/crates/deckhand-core/src/updates" "$R/crates/deckhand-release/src" "$R/target/release" "$W/bin"
+# All fixture release calls, including release-linux.sh, use our copy of the signer.
+export CARGO_TARGET_DIR="$W/custom target"
+mkdir -p "$R/scripts" "$R/crates/deckhand-core/src/updates" "$R/crates/deckhand-release/src" "$CARGO_TARGET_DIR/release" "$W/bin"
 cp scripts/release.sh scripts/release-linux.sh scripts/sign.sh "$R/scripts/"
 cp crates/deckhand-core/src/updates/release.rs crates/deckhand-core/src/updates/bundle.rs "$R/crates/deckhand-core/src/updates/"
 cp rust-toolchain.toml "$R/"
-cp "$SIGN" "$R/target/release/update-sign"
+cp "$SIGN" "$CARGO_TARGET_DIR/release/update-sign"
 # Only the signer is built before the release guardrails; use the supplied one.
 : > "$R/scripts/window_cargo.py"
-printf 'build/\ndist/\ntarget/\n' > "$R/.gitignore"
+printf 'build/\ndist/\n' > "$R/.gitignore"
 printf '#!/bin/sh\necho "FAKE_BUILD:${DECKHAND_RELEASE:-0}:$*" >&2\nexit 1\n' > "$R/build.sh"
 chmod +x "$R/build.sh"
 printf '#!/bin/sh\necho "fake gh: must not be called" >&2\nexit 1\n' > "$W/bin/gh"
@@ -296,7 +298,7 @@ refused "no APP in bundle.rs" "expected APP" --version 0.6.0 --no-upload
 H="$W/hooks"
 mkdir -p "$H"
 scripts/check-release-build.sh "$SIGN" >"$H/out.txt" 2>&1 && ok "the Rust signer passes the check" || bad "Rust signer: $(cat "$H/out.txt")"
-for s in DECKHAND_TEST_HURRY DECKHAND_SCRIPT DECKHAND_DATA_DIR DECKHAND_RUNTIME_DIR DECKHAND_UPDATE_URL --print-token; do
+for s in DECKHAND_TEST_HURRY DECKHAND_TEST_NEW hook_env DECKHAND_SCRIPT DECKHAND_DATA_DIR DECKHAND_RUNTIME_DIR DECKHAND_UPDATE_URL --print-token; do
   cp /usr/bin/true "$H/planted"
   printf 'x%sx' "$s" >> "$H/planted"
   scripts/check-release-build.sh "$H/planted" >"$H/out.txt" 2>&1 && bad "a binary holding $s passed" || ok "a binary holding $s refused"
@@ -313,13 +315,13 @@ for s in 'ASSERT FAILED step' '\000DECKHAND_CEF_SPARE\000' '\000DECKHAND_CEF_NET
 done
 # the catch-all: any other DECKHAND_ name fails too (a knob outside HOOK_ENV); the allowed ones pass
 # (the old PI_DESK_ names too: an old hook name, a knob under the old prefix)
-for s in DECKHAND_SOCKETDECKHAND_NEW_KNOB DECKHAND_SOCKET_OVERRIDE DECKHAND_NEW_KNOB DECKHAND_AUTHORITY_PROBE DECKHAND_CEF_NETLOG DECKHAND_CEF_SPARE DECKHAND_x PI_DESK_SCRIPT PI_DESK_DATA_DIR PI_DESK_NEW_KNOB PI_DESK_x; do
+for s in DECKHAND_SOCKETDECKHAND_NEW_KNOB DECKHAND_TOKENUNREVIEWED DECKHAND_SOCKET_OVERRIDE DECKHAND_NEW_KNOB DECKHAND_AUTHORITY_PROBE DECKHAND_CEF_NETLOG DECKHAND_CEF_SPARE DECKHAND_x PI_DESK_SCRIPT PI_DESK_DATA_DIR PI_DESK_NEW_KNOB PI_DESK_x; do
   cp /usr/bin/true "$H/planted"
   printf '\001%s\001' "$s" >> "$H/planted"
   scripts/check-release-build.sh "$H/planted" >"$H/out.txt" 2>&1 && bad "a binary holding $s passed" || ok "a binary holding $s refused"
 done
 cp /usr/bin/true "$H/planted"
-printf '\001DECKHAND_SOCKETDECKHAND_TOKENDeckhand\001DECKHAND_GUI_LAUNCH\001DECKHAND_*\001' >> "$H/planted"
+printf '\001DECKHAND_SOCKETDECKHAND_TOKENDeckhand\001DECKHAND_GUI_LAUNCH\001DECKHAND_*\001DECKHAND_SOCKETHOMEDECKHAND_TOKENPATHDECKHAND_commandcontent\001' >> "$H/planted"
 scripts/check-release-build.sh "$H/planted" >"$H/out.txt" 2>&1 && ok "the allowed DECKHAND_ names pass" || bad "an allowed name refused: $(cat "$H/out.txt")"
 cp /usr/bin/true "$H/planted"
 printf '\001PI_DESK_SOCKET\001PI_DESK_CLAUDE_TOKEN\001PI_DESK_CLI\001PI_DESK_GUI_LAUNCH\001PI_DESK_\001' >> "$H/planted"

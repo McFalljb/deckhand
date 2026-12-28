@@ -13,6 +13,7 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
+UPDATE_SIGN=${CARGO_TARGET_DIR:-target}/release/update-sign
 WORKFLOW=release-linux.yml
 PREFLIGHT=0 VERSION="" COMMIT="" REPO="" KEY="" PUB="" OUT=""
 while [ $# -gt 0 ]; do
@@ -111,6 +112,6 @@ rm -f "$OUT/$NAME" "$OUT/$NAME.sha256" "$OUT/$NAME.sig"
 cp "$TMP/dl/$NAME" "$OUT/$NAME"
 printf '%s  %s\n' "$LOG_SUM" "$NAME" > "$OUT/$NAME.sha256"
 (cd "$OUT" && shasum -a 256 -c "$NAME.sha256") >/dev/null || fail "$OUT/$NAME changed after it was checked"
-target/release/update-sign sign --v3 "$KEY" "$VERSION" "$OUT/$NAME" none "$OUT/$NAME.sig"
-target/release/update-sign verify "$PUB" "$VERSION" "$OUT/$NAME" "$OUT/$NAME.sig"
+"$UPDATE_SIGN" sign --v3 "$KEY" "$VERSION" "$OUT/$NAME" none "$OUT/$NAME.sig"
+"$UPDATE_SIGN" verify "$PUB" "$VERSION" "$OUT/$NAME" "$OUT/$NAME.sig"
 echo "release-linux: $OUT/$NAME ($(du -h "$OUT/$NAME" | cut -f1)) from run $RUN, sha256 $SUM, signed"

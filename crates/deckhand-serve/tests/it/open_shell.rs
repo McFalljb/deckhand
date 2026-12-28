@@ -21,7 +21,7 @@ use deckhand_core::{
         Core, HOLDER_NEEDS, Setup,
         ends::Ending,
         io::{
-            BeganWith, Chance, Clock, Event, Found, Guarded, Holder, Job, Lasts, LinkId, Lives, Log, Look, Looked, Mark, Marked, MessageBus, Now, OnChannel, Outside, Peer, PluginHost, PortBusy,
+            BeganWith, Chance, Clock, Event, Found, Guarded, Holder, Job, Lasts, LinkId, Lives, Log, Look, Looked, Mark, Marked, MessageBus, Now, OnChannel, Outside, Peer, PluginHost, Pool, PortBusy,
             Process, ProcessId, Run, Sent, ServiceControl, ServiceProcess, ServiceReceipt, Signed, Slot, Storage, Stored, UsersGit, Watch,
             files::{self, Files},
             git::{Git, Ran},
@@ -407,6 +407,7 @@ struct MemState {
     links: BTreeMap<LinkId, Outbox>,
     jobs: BTreeMap<Slot, Box<dyn Job>>,
     cancelled: BTreeSet<Slot>,
+    refused_startup_index: bool,
     notes: Vec<String>,
     window_pid: ProcessId,
 }
@@ -427,6 +428,7 @@ impl MemState {
             links: BTreeMap::new(),
             jobs: BTreeMap::new(),
             cancelled: BTreeSet::new(),
+            refused_startup_index: false,
             notes: Vec::new(),
             window_pid: ProcessId { pid: 99_001, started: 1 },
         }))
@@ -672,6 +674,7 @@ fn start_core(sandbox: &Arc<Sandbox>, state: Rc<RefCell<MemState>>, run_id: u64)
         st.links.clear();
         st.jobs.clear();
         st.cancelled.clear();
+        st.refused_startup_index = false;
     }
     let io = HybridIo { state: Rc::clone(&state), holder: holder_link.clone(), sandbox: Arc::clone(sandbox) };
     let socket = places::run_v2(&sandbox.path("r")).join(places::CORE_SOCKET);
@@ -903,7 +906,16 @@ impl RealDesk {
             let disk = self.state.borrow().disk.clone();
             let files = Box::new(disk.files());
             let mut outside = SyntheticOutside { disk, files, sandbox: Arc::clone(&self.sandbox), cancelled };
-            let made = job.run(&mut outside);
+            let made = if slot.pool == Pool::Index {
+                // The first memory index build starts with the core. As with an unreadable index in
+                // the engine tests, refuse that job before it can open any database.
+                assert!(format!("{job:?}").starts_with("Build { does: Begins { owed: Owed {"), "unexpected index job");
+                assert!(!self.state.borrow().refused_startup_index, "unexpected second index job");
+                self.state.borrow_mut().refused_startup_index = true;
+                Err(Refusal::new(ErrorCode::NotReadable, "The synthetic desk has no memory index."))
+            } else {
+                job.run(&mut outside)
+            };
             self.live_mut().core.turn(Event::Done { slot, made }).expect("Done turn");
         }
         loop {

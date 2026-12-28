@@ -144,20 +144,22 @@ fn session_close_refuses_atlas_and_own_session_for_non_user() {
 
 #[test]
 fn reservations_survive_last_tab_until_real_file_placement() {
-    for close in [false, true] {
+    for (close, inferred) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut desk = Desk::new();
         let mut window = looks(&mut desk);
         desk.there.0.borrow().files.put("/w/next", b"ok");
         let session = desk
             .tries(|cx| {
                 cx.model[Workspace].allow(Place::new("/w").unwrap(), true, false);
-                let session = files_session(cx, OpenIn { folder: Place::new("/w").unwrap(), project: None, alone: true });
+                let of = workspace::project_for(cx.model, cx.caller, &Place::new("/w/next").unwrap()).unwrap();
+                let session = files_session(cx, of);
                 opens_one(cx, session, 80, a_tab(session, Kind::Doc, false), Front::Keys);
                 Ok(session)
             })
             .unwrap();
         for name in ["/w/missing", "/w/next"] {
-            desk.asks(&mut window, FileOpen { path: FileArg::new(name).unwrap(), session: Some(session), line: None, column: None, preview: None, background: None, unsaved: None });
+            let target = (!inferred).then_some(session);
+            desk.asks(&mut window, FileOpen { path: FileArg::new(name).unwrap(), session: target, line: None, column: None, preview: None, background: None, unsaved: None });
             assert_eq!(desk.answer(&mut window), Pending);
         }
         desk.asks(&mut window, TabClose { tab: tab(80), comments: None, unsaved: None });

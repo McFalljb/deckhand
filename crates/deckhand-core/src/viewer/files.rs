@@ -102,6 +102,12 @@ impl Where {
             Self::Files(_) => None,
         }
     }
+    fn existing(&self, cx: &Cx<'_>) -> Option<SessionId> {
+        match self {
+            Self::Session(id) => Some(*id),
+            Self::Files(of) => sessions::existing_files(cx.model, of),
+        }
+    }
     fn ensure(self, cx: &mut Cx<'_>) -> Result<SessionId, Refusal> {
         match self {
             Self::Session(id) => cx.model[Sessions].session(id).map(|_| id),
@@ -173,17 +179,13 @@ impl Opening {
         let view = if as_page { DocView::Page } else { DocView::Editor };
         let behind = !(cx.caller.is_user() || matches!(cx.caller, Caller::Script {}));
         let in_ide = cx.caller.is_user() && sessions::desk(&cx.see()).is_some_and(|desk| desk.left_tab == LeftTab::Files);
-        let was = to.session().and_then(|id| {
+        let was = to.existing(cx).and_then(|id| {
             cx.model[Viewer].pages.iter().find_map(|(tab, page)| (page.file == named && page.view == view && cx.model[Sessions].tab(*tab).is_ok_and(|row| row.session == id)).then_some(*tab))
         });
         Self { ticket: None, to, root, named, was, view, position: Position::default(), preview: None, behind, in_ide }
     }
     fn reserve(&mut self, cx: &mut Cx<'_>) -> Result<(), Refusal> {
-        let existing = match &self.to {
-            Where::Session(id) => Some(*id),
-            Where::Files(of) => sessions::existing_files(cx.model, of),
-        };
-        if let Some(id) = existing {
+        if let Some(id) = self.to.existing(cx) {
             self.ticket = Some((id, sessions::begin_open(cx, id)?));
         }
         Ok(())
@@ -200,9 +202,7 @@ impl Opening {
     fn ready(&self, cx: &mut Cx<'_>, real: Place) -> Result<(SessionId, Side, Page), Refusal> {
         if let Some((id, ticket)) = self.ticket {
             sessions::check_open(cx, id, ticket)?;
-            if let Where::Files(of) = &self.to
-                && sessions::existing_files(cx.model, of) != Some(id)
-            {
+            if self.to.existing(cx) != Some(id) {
                 return Err(stale());
             }
         }
@@ -255,7 +255,12 @@ impl Step for Opening {
                     UnsavedFate::Discard => docs::discard(cx, doc),
                 };
                 if waits {
-                    return cx.wait(on::word(docs::SAVE_WAIT), Saved { opening: self, doc, then });
+                    // Another open may have created a Files session and preview during our first lookup.
+                    let mut opening = self;
+                    if opening.ticket.is_none() {
+                        opening.reserve(cx)?;
+                    }
+                    return cx.wait(on::word(docs::SAVE_WAIT), Saved { opening, doc, then });
                 }
             }
             replace = Some(if keep { Change::Keep(tab) } else { Change::Close(closes) });
@@ -286,6 +291,9 @@ impl Step for Saved {
         let result = came?;
         if self.then == UnsavedFate::Save {
             result?;
+        }
+        if let Some((id, ticket)) = self.opening.ticket {
+            sessions::check_open(cx, id, ticket)?;
         }
         cx.wait(on::work(Look::at(cx, &self.opening.named, false)?), self.opening)
     }

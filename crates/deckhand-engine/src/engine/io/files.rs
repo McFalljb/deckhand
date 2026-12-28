@@ -76,6 +76,10 @@ pub trait Files {
     /// Opens a chat, to read it in parts. Its harness keeps it where [`read`](Files::read) sees nothing. `root` is the real folder of that
     /// harness's chats: nothing outside it is read, nothing through a link at its end, and no sign-in.
     fn chat<'a>(&'a mut self, chat: &Place, root: &Place) -> Result<Box<dyn Chat + 'a>, Refusal>;
+    /// The same open-file reads for a service log, refusing links in every component, including its folders.
+    fn service_log(&mut self, _at: &Place) -> Result<Box<dyn Chat + '_>, Refusal> {
+        Err(Refusal::new(ErrorCode::Unsupported, "This worker cannot read service logs."))
+    }
     /// `deckhand_files::save`, of what is there now, if that is what is to be replaced. The one way to change a file, and to make
     /// a new one with the permissions that the user gives new files.
     fn save(&mut self, save: &Save) -> Saved;
@@ -270,6 +274,12 @@ impl<D: Drive, G: Gate> Files for Acts<D, G> {
     fn chat<'a>(&'a mut self, chat: &Place, root: &Place) -> Result<Box<dyn Chat + 'a>, Refusal> {
         let file = self.drive.chat(chat.path(), root.path()).map_err(|why| unread(chat, &why))?;
         Ok(Box::new(OpenChat { drive: &mut self.drive, gate: &self.gate, file, at: chat.clone() }))
+    }
+    fn service_log(&mut self, at: &Place) -> Result<Box<dyn Chat + '_>, Refusal> {
+        let path = at.path();
+        let parent = self.drive.open(path.parent().expect("a log has a folder")).map_err(|why| refusal(at, why))?;
+        let file = self.drive.file(&parent, path.file_name().expect("a log has a name")).map_err(|why| refusal(at, why))?;
+        Ok(Box::new(OpenChat { drive: &mut self.drive, gate: &self.gate, file, at: at.clone() }))
     }
     fn save(&mut self, save: &Save) -> Saved {
         saved(self, None, save, SavePolicy::Keep)

@@ -649,7 +649,7 @@ fn a_job_is_edited_in_the_place_of_its_details() {
     rig.press(1030., 84.); // Edit
     assert_eq!(rig.sent(), [json!({ "type": "job.list", "job": "a1" })]);
     let read = rig.host.sent.borrow()[0].0;
-    let hash = format!("{:x}", Sha256::digest(note));
+    let hash = Sha256::digest(note).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let data = json!({ "jobs": rows, "broken": [], "paused": false, "unread": 0, "note": { "text": note, "hash": hash } });
     rig.update(|shell, _, _| shell.ended(read, End::Ok(data)));
     rig.picture("jobs-edit");

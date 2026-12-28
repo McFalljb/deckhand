@@ -888,9 +888,10 @@ If the machine went offline or restarted, or the project moved, after the menu w
 nothing starts and a toast says so. Nothing of this Mac's goes with it: not the conversation, not
 your uncommitted changes, not a path, account or git state. Push or sync your work first.
 
-**Continue this conversation on another machine.** **Continue elsewhere…** isn't available
-in v2 yet. Deckhand can't send or receive a copy of a conversation (`conversation.resume_copy`
-or `conversation.receive_copy`). Start a new session on the other machine instead.
+**Continue this conversation on another machine.** **Continue elsewhere…** sends a private,
+bounded copy of a pi conversation (`conversation.resume_copy` and `conversation.receive_copy`)
+to a paired machine with a project folder of the same name. Both ends scan for secrets and
+retries reuse the receiving dormant session; uncommitted files and git state still stay local.
 
 **Working in its sessions.** While one of its sessions is on screen, the top bar shows a quiet
 **on <machine>** before its tabs, and the window's title and the tabs' tooltips start with the
@@ -901,8 +902,9 @@ machine; a confirmation it asks for shows here as *On <machine>: …*. Its other
 reconnect with their screen when it comes back; while it is offline its rows are greyed and show
 what it had when last seen. Nothing of another machine is saved on this Mac.
 
-**Its web pages.** **Open web page…** (palette: **Open a machine's web page…**) isn't available
-in v2 yet. A machine link doesn't forward a dev server's port (`machine.open_page`).
+**Its web pages.** **Open web page…** (palette: **Open a machine's web page…**) forwards an
+online machine's loopback `http://127.0.0.1:<port>/…` page (`machine.open_page`) through a
+local `127.0.0.1` listener that closes when the tab, window or link ends.
 
 **What crosses over.** This Mac's [Atlas](#what-atlas-can-do) sees the machine's sessions and jobs
 and can work in its sessions; this Mac's other agents can't act on it. That machine's agents use
@@ -3465,17 +3467,19 @@ that project's row and ⌘T, as above).
   to connect**, so the install turns it on there: you asked for it from this Mac. Another Mac's
   stays as it is: turn it on there. **Cancel** stops it and removes what it copied. If it
   fails, its row says why (*Install failed: its disk is full*) and offers **Retry**.
-- **Update.** Updating another machine from this window (`machine.update`) isn't available in
-  v2 yet. Update Deckhand on that machine instead.
+- **Update.** Updating another machine from this window (`machine.update`) sends a newer signed
+  core archive over its pinned update-only door; the target checks the signature, target and
+  version before switching, and refuses installation unless a trusted update handoff is configured.
 - **Linger (Linux).** If lingering is off there, the machine's jobs stop when you log out of it,
   and its row offers **Keep running…**: a click asks that machine's login manager to turn it on
   for you (no password, no `sudo`). If it refuses, run `loginctl enable-linger` there yourself.
 
 #### Panels of other machines' plugins
 
-You can't approve or revoke another machine's plugin panels here yet. **Review…** and
-**Take back…** for remote panels (`plugin.approve_remote_panel` and
-`plugin.revoke_remote_panel`) aren't available in v2.
+Deckhand Core supports approving (`plugin.approve_remote_panel`, pinning the offered package
+hash) and revoking (`plugin.revoke_remote_panel`) another machine's offered plugin panels.
+In Settings, **Take back…** revokes an approved remote panel; the Mac window's native
+**Review…** prompt (`review_remote_panel`) isn't wired up yet and returns `unsupported`.
 
 #### Removing Deckhand's core from a machine
 
@@ -4594,8 +4598,8 @@ changes while the palette is open, reopen Quick switch to choose the action agai
 does not ignore, never credential files, and shows the best 50 matches: type more to narrow them.
 
 On the Mac, type a machine name to connect, log in or remove it. **Add folder** takes a path on
-an online machine when supported. **Open web page** on another machine (`machine.open_page`)
-isn't available in v2 yet. The **Default flags…** actions include the harness name in the
+an online machine when supported, and **Open web page** (`machine.open_page`) forwards a
+loopback page from an online machine. The **Default flags…** actions include the harness name in the
 palette (for example, **Default Codex flags…**) and open **Launch options** on that page.
 **Add a machine…** and **Machines settings…** open the [Machines window](#work-on-another-machine). ⌘/ lists menu shortcuts plus Terminal, Editor, Deck and Files keys.
 See [All palette actions](#all-palette-actions).
@@ -4635,13 +4639,13 @@ opens it too) and in the palette.
 
 ## Deckhand in a browser
 
-**You can't connect a browser or phone to a v2 core yet.** The browser client and web settings
-are present, but the core doesn't serve the page over HTTP or accept its WebSocket connection.
-A pairing code alone won't connect a browser. Use the native window or a [paired Mac](#machines)
-to reach your sessions. This doesn't affect [browser tabs](#browser-tabs) inside the window.
-
-The browser and phone controls described here and elsewhere in this guide are a reference for
-the client, not steps you can complete against this version of the core.
+Turn on **Settings › Web & Machines › Web access** to start Deckhand Core's guarded HTTP and
+WebSocket server for paired browsers and phones. Pairing uses a one-time code to bind a
+browser cookie and device key; turning Web access off stops the listener while keeping paired
+devices on record. While the v2 core's HTTP/WS listener and `/api/*` + `/ws` endpoints are
+live, the bundled browser entrypoint (`web/src/main.ts`) has not cut over to the v2 client
+yet, so browsers opening the served page cannot complete a `/ws` session until that cutover
+lands. This doesn't affect [browser tabs](#browser-tabs) inside the window.
 
 **What a paired browser can do.** You can use the Bridge, command palette and project picker
 and type into shells and agents on this machine and every machine it is linked to. Commands
@@ -4653,14 +4657,17 @@ stay at the Mac. Pair only browsers on devices you trust as yourself.
 
 **Settings › Web & Machines › Web access** is off by default. Its controls are **Listen address…**,
 **Pair a browser…** and **Paired browsers › Revoke**. These use `web.set_access`, `web.set_listen`,
-`web.pair`, `web.devices` and `web.revoke` in the local window. They don't start a working web
-server in this version. Don't open a firewall port or publish the address to try to fix this.
+`web.pair`, `web.devices` and `web.revoke` in the local window and drive the core's HTTP and
+WebSocket listener (`/api/pair`, `/api/unpair`, `/api/whoami`, `/api/image`, `/api/push/*`, `/ws`).
+Only bind an interface you trust, and never expose an unencrypted listen address directly to the
+public internet.
 
 ### Push notifications
 
 The browser client includes **Push notifications** under **This browser**. They need a paired
-browser, a secure connection and your permission. You can't set up a new subscription through
-this version of the server. Revoking a browser removes its subscriptions.
+browser, a secure connection and your permission. `/api/push/*` registers, queues and removes
+subscriptions on the core's web listener (and revoking a browser removes its subscriptions),
+while outbound HTTPS delivery to push services isn't wired in the v2 server yet.
 
 ### Viewing sessions together
 
@@ -5018,8 +5025,9 @@ Its standard subfolders:
 - Don't share the control token you copy from Settings or a terminal that has it set.
 - Deckhand contacts GitHub for [updates](#updates) and release downloads. [Machines](#machines)
   uses SSH for setup and direct QUIC or TCP connections on port `7434` for paired machines.
-  With Web Push enabled and a subscription in place, Deckhand sends encrypted notifications
-  to the browser's push service. [Browser pairing isn't available in v2 yet](#deckhand-in-a-browser).
+  With Web Push enabled and outbound delivery wired, Deckhand sends encrypted notifications
+  to the browser's push service (v2 currently registers and queues subscriptions in core
+  without an outbound push sender yet; see [Deckhand in a browser](#deckhand-in-a-browser)).
 - Your agents, extensions, browser tabs and services can make their own network requests.
 
 ### Backups
@@ -5091,8 +5099,10 @@ it is stopped once. No sessions are lost.
 
 ### Diagnose a slow window
 
-`deckhand diagnostics` isn't available in v2 yet. Note what you were doing and when the
-window slowed down. Check the logs below for errors or repeated reconnects at that time.
+Run `deckhand diagnostics` (or `deckhand diagnostics --json`) to inspect core and session-holder
+reachability, `v2/core.db` storage health, and recent errors from `v2/commands.log`,
+`run/v2/core.log`, and `run/v2/holder.log` with home paths and tokens redacted. Note what you
+were doing and when the window slowed down.
 
 ### Find logs and recover the window
 
@@ -5360,7 +5370,7 @@ Everything ⌘K can run, and after these your open sessions by name. One that do
 | Add a machine… |  | the form in the [Machines window](#work-on-another-machine) (machines off: the button there that turns them on) |
 | Machines settings… |  | the [Machines window](#work-on-another-machine) |
 | Connect to, Log in to, Remove machine |  | a row for each machine, by its name, with what it needs now; logging in and removal ask first |
-| Open web page on, Add folder on |  | add a folder on an online machine; opening a remote web page isn’t available in v2 yet |
+| Open web page on, Add folder on |  | forward a loopback page (`machine.open_page`) or add a folder on an online machine |
 | Inspect app boxes |  | the app tab's **Inspect**: its boxes and their labels over it |
 | Close tab | ⌘W | close the current (non-pi) tab |
 | Restart session |  | stop and respawn the session's agent process fresh on the same conversation (asks if busy or unsaved) |

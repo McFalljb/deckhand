@@ -228,10 +228,14 @@ impl Monitor {
         self.last.changed().await.ok()?;
         Some(self.last.borrow_and_update().1)
     }
+    /// FIN closes the driver before the application has necessarily drained its input.
+    pub(in crate::edge) fn ended(&self) -> bool {
+        self.last.has_changed().is_err()
+    }
     pub fn health(&self) -> Health {
         let (at, fast) = *self.last.borrow();
         let age = at.elapsed().as_secs();
-        if self.last.has_changed().is_err() || age >= if fast { 5 } else { 30 } {
+        if self.ended() || age >= if fast { 5 } else { 30 } {
             Health::Reconnecting
         } else if age >= if fast { 3 } else { 18 } {
             Health::Stale

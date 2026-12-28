@@ -125,41 +125,56 @@ impl Start {
     async fn serve(&self, identity: Identity) {
         let Ok(Ok((mut link, dialer))) = tokio::time::timeout(Duration::from_secs(15), self.race(identity)).await else { return };
         let mut pumps = JoinSet::new();
-        loop {
-            let (from, input) = mpsc::channel(1);
-            let (output, to) = mpsc::channel(1);
-            let (welcome, welcomed) = oneshot::channel();
-            let (view_tx, views) = views::Inbox::new();
-            let (terminals, requests) = Inputs::new();
-            let mut monitor = link.monitor();
-            let generation = monitor.generation();
-            let control = Control { input, output, views, terminals, waiting: VecDeque::new(), queued: 0, monitor: monitor.clone(), viewer: false, welcome: Some(welcome) };
-            if self.offers.try_send(control).is_err() {
-                return;
+        let mut active = None;
+        while let Some(next) = self.next(link, &dialer, &mut pumps, &mut active).await {
+            link = next;
+        }
+    }
+
+    async fn next(&self, link: Link, dialer: &Dialer, pumps: &mut JoinSet<()>, active: &mut Option<quic::Monitor>) -> Option<Link> {
+        assert!(pumps.len() <= 1, "one predecessor at most");
+        let (from, input) = mpsc::channel(1);
+        let (output, to) = mpsc::channel(1);
+        let (welcome, welcomed) = oneshot::channel();
+        let monitor = link.monitor();
+        let (view_tx, views) = views::Inbox::new();
+        let (terminals, requests) = Inputs::new();
+        let control = Control { input, output, views, terminals, waiting: VecDeque::new(), queued: 0, monitor: monitor.clone(), viewer: false, welcome: Some(welcome) };
+        if self.offers.try_send(control).is_err() {
+            return None;
+        }
+        self.waker.wake();
+        pumps.spawn(pump(link, from, to, view_tx, requests, self.waker.clone()));
+        // Only the writer retires a predecessor, by dropping its queues. A rejected offer
+        // drops its own welcome sender instead, leaving the previous monitor in charge.
+        let replacement = async {
+            if welcomed.await.is_ok() {
+                *active = Some(monitor);
             }
-            self.waker.wake();
-            let waker = self.waker.clone();
-            pumps.spawn(async move {
-                pump(link, from, to, view_tx, requests, waker).await;
-                generation
-            });
-            // Keep the old pump until the writer commits the replacement and drops its old queues.
-            let replacement = async {
-                welcomed.await.map_err(|_| io::ErrorKind::NotConnected)?;
-                monitor.replacement(&dialer).await
-            };
-            tokio::pin!(replacement);
+            let live = active.as_mut()?;
             loop {
-                tokio::select! {
-                    next = &mut replacement => {
-                        let Ok(next) = next else { return };
-                        link = next;
-                        break;
-                    }
-                    ended = pumps.join_next() => {
-                        if !matches!(ended, Some(Ok(old)) if old != generation) { return; }
-                    }
+                if live.ended() {
+                    // Let the pump drain the final frames before reporting disconnection.
+                    std::future::pending::<()>().await;
                 }
+                if let Ok(next) = live.replacement(dialer).await {
+                    return Some(next);
+                }
+                // A failed election doesn't own the old link. Don't spin on a lost path.
+                if live.health() == quic::Health::Reconnecting {
+                    let _ = live.changed().await;
+                }
+            }
+        };
+        tokio::pin!(replacement);
+        loop {
+            tokio::select! {
+                biased;
+                _ = pumps.join_next() => {
+                    self.waker.wake();
+                    if pumps.is_empty() { return None; }
+                }
+                next = &mut replacement, if pumps.len() == 1 => return next,
             }
         }
     }
@@ -171,17 +186,21 @@ async fn pump(mut link: Link, input: mpsc::Sender<Vec<u8>>, mut output: mpsc::Re
     let incoming = async {
         let mut bytes = Vec::new();
         let mut buf = vec![0; CONTROL_CHUNK];
+        let mut start = 0;
         while let Ok(room) = input.reserve().await {
             loop {
-                match Frame::split(&bytes, FRAME_BYTES_MAX) {
+                match Frame::split(&bytes[start..], FRAME_BYTES_MAX) {
+                    Ok(Some((Frame::Unknown { .. }, used))) => start += used,
                     Ok(Some((Frame::Message(payload), used))) => {
                         room.send(payload.to_vec());
-                        bytes.drain(..used);
+                        start += used;
                         waker.wake();
                         break;
                     }
                     Ok(None) => {
                         let Ok(n @ 1..) = read.read(&mut buf).await else { return };
+                        bytes.drain(..start);
+                        start = 0;
                         bytes.extend_from_slice(&buf[..n]);
                     }
                     _ => return,
@@ -201,17 +220,24 @@ async fn pump(mut link: Link, input: mpsc::Sender<Vec<u8>>, mut output: mpsc::Re
         while monitor.changed().await.is_some() {
             waker.wake();
         }
-        // A final reply can still be buffered after FIN.
-        std::future::pending::<()>().await;
     };
+    tokio::pin!(incoming);
+    tokio::select! {
+        biased;
+        () = input.closed() => return,
+        () = &mut incoming => return,
+        () = outgoing => {}
+        () = health => {}
+        () = views::receive(&link, views, &waker) => {}
+        () = terminals::receive(&link, requests, &waker) => {}
+    }
+    // FIN can break a concurrent write while a final reply waits behind a full input slot.
+    // Stop accepting writes, but keep that same reader until EOF, revocation or the drain limit.
+    output.close();
     tokio::select! {
         biased;
         () = input.closed() => {}
-        () = incoming => {}
-        () = outgoing => {}
-        () = health => {}
-        _ = views::receive(&link, views, &waker) => {}
-        () = terminals::receive(&link, requests, &waker) => {}
+        _ = tokio::time::timeout(super::CONTROL_DRAIN, incoming) => {}
     }
 }
 
@@ -245,6 +271,10 @@ struct Control {
 }
 
 impl Control {
+    fn ended(&self) -> bool {
+        self.input.is_closed() || self.output.is_closed() || self.monitor.ended()
+    }
+
     fn queue(&mut self, bytes: Vec<u8>) -> bool {
         if bytes.len() > FRAME_BYTES_MAX as usize {
             return false;
@@ -325,6 +355,11 @@ impl Client {
             return Ok(false);
         }
         if let Ok(mut control) = self.offers.try_recv() {
+            // A buffered offer outlives its pump. Reject it before allocating a durable
+            // generation, and never replace a predecessor still draining its last words.
+            if self.offers.is_closed() || control.ended() || matches!(&self.owner, Owner::Live(_, old) if old.ended()) {
+                return Ok(matches!(self.owner, Owner::Live(..)));
+            }
             let Ok((generation, hello)) = core.try_unit(|cx| {
                 let adopted = match &self.owner {
                     Owner::Initial(dial) => records::adopt_dial(cx, *dial),
@@ -334,7 +369,7 @@ impl Client {
                 Ok(adopted)
             })?
             else {
-                return Ok(false);
+                return Ok(matches!(self.owner, Owner::Live(..)));
             };
             control.viewer = viewer;
             control.monitor.viewer(viewer);
@@ -489,6 +524,101 @@ mod tests {
         text::Line,
     };
 
+    async fn pair(dial: &Dialer, server: &quic::Server) -> (Link, Link) {
+        let (link, incoming) = tokio::try_join!(dial.connect(quic::Transport::Tcp), async { server.accept().await?.finish().await }).unwrap();
+        let quic::Incoming::Machine(other) = incoming else { panic!() };
+        (link, other)
+    }
+
+    async fn sockets() -> (Dialer, quic::Server) {
+        let identity = || Identity::load_or_create(tempfile::tempdir().unwrap().path()).unwrap();
+        let addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        let (here, there) = (identity(), identity());
+        let server = quic::Server::bind(addr, &there, &[here.public()]).await.unwrap();
+        (Dialer::new(addr, &here, there.public(), server.addr(), server.addr()).unwrap(), server)
+    }
+
+    async fn final_frames(additive: bool) {
+        let (dial, server) = sockets().await;
+        let (mut link, mut peer) = pair(&dial, &server).await;
+        let mut pipe = peer.take_control().unwrap();
+        let mut bytes = vec![];
+        if additive {
+            Frame::Message(b"future").write(&mut bytes);
+            bytes[4] = 255;
+        }
+        Frame::Message(b"first").write(&mut bytes);
+        Frame::Message(b"last").write(&mut bytes);
+        pipe.write_all(&bytes).await.unwrap();
+        pipe.shutdown().await.unwrap();
+        // The transport has seen FIN. Its control pipe still holds two frames but writes fail.
+        link.finish_control().await;
+        let (waker, _wakes) = deckhand_os::wake::pair().unwrap();
+        let (from, mut read) = mpsc::channel(1);
+        let (write, to) = mpsc::channel(1);
+        if !additive {
+            write.try_send(vec![1]).unwrap();
+        }
+        // Poll the pump first, so its one input slot is full when the write fails.
+        let (view_tx, _views) = views::Inbox::new();
+        let (_terminals, requests) = Inputs::new();
+        tokio::join!(biased; pump(link, from, to, view_tx, requests, waker), async {
+            assert_eq!(read.recv().await.as_deref(), Some(b"first".as_slice()));
+            assert_eq!(read.recv().await.as_deref(), Some(b"last".as_slice()));
+            assert!(read.recv().await.is_none());
+        });
+    }
+
+    #[tokio::test]
+    async fn write_failure_does_not_cancel_final_input() {
+        tokio::time::timeout(Duration::from_secs(1), final_frames(false)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_additive_frame_does_not_end_control() {
+        tokio::time::timeout(Duration::from_secs(1), final_frames(true)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_offer_leaves_the_predecessor_in_service() {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let (dial, server) = sockets().await;
+            let (old, mut peer) = pair(&dial, &server).await;
+            let (mut next, mut failed) = pair(&dial, &server).await;
+            let mut pipe = peer.take_control().unwrap();
+            let mut closing = failed.take_control().unwrap();
+            closing.shutdown().await.unwrap();
+            next.finish_control().await;
+            let (waker, _wakes) = deckhand_os::wake::pair().unwrap();
+            let (offers, mut offered) = mpsc::channel(1);
+            let start = Start { peer: old.peer(), targets: vec![server.addr()], offers, waker: waker.clone() };
+            let (from, mut read) = mpsc::channel(1);
+            let (_write, to) = mpsc::channel(1);
+            let mut pumps = JoinSet::new();
+            let mut active = Some(old.monitor());
+            let (view_tx, _views) = views::Inbox::new();
+            let (_terminals, requests) = Inputs::new();
+            pumps.spawn(pump(old, from, to, view_tx, requests, waker));
+            let handoff = start.next(next, &dial, &mut pumps, &mut active);
+            tokio::pin!(handoff);
+            tokio::select! {
+                biased;
+                _ = &mut handoff => panic!("a dead speculative offer retired its predecessor"),
+                () = async {
+                    let candidate = offered.recv().await.unwrap();
+                    candidate.output.closed().await;
+                    drop(candidate);
+                    let mut bytes = vec![];
+                    Frame::Message(b"still live").write(&mut bytes);
+                    pipe.write_all(&bytes).await.unwrap();
+                    assert_eq!(read.recv().await.as_deref(), Some(b"still live".as_slice()));
+                } => {}
+            }
+        })
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn welcome_then_quiet_heartbeat_and_a_queued_old_close() {
         let addr = SocketAddr::from(([127, 0, 0, 1], 0));
@@ -523,25 +653,45 @@ mod tests {
             initiator_managed: true,
             initiator_runs_without_login: None,
         };
-        let generation = core
+        let initial = core
             .try_unit(|cx| {
                 let own = records::PublicKey(edge.identity.public());
                 records::set_local_public_key(cx, own);
                 let (handle, commit) = records::accept_pair_offer(cx, offer, own, &[])?;
                 records::commit_pair_remote(cx, &handle, commit.responder_removal_rev)?;
-                Ok(records::adopt_connection(cx, machine)?.0)
+                records::complete_login(cx, machine, 0)?;
+                records::take_pending_effects(cx, machine);
+                Ok(records::begin_dial(cx, machine).unwrap())
             })
             .unwrap()
             .unwrap();
         let dial = Dialer::new(addr, &edge.identity, peer, server.addr(), server.addr()).unwrap();
-        let (link, incoming) = tokio::try_join!(dial.connect(quic::Transport::Tcp), async { server.accept().await?.finish().await }).unwrap();
-        let quic::Incoming::Machine(other) = incoming else { panic!() };
+        let (link, other) = pair(&dial, &server).await;
+        let dead = || Control {
+            input: mpsc::channel(1).1,
+            output: mpsc::channel(1).0,
+            views: views::Inbox::new().1,
+            terminals: Inputs::new().0,
+            waiting: VecDeque::new(),
+            queued: 0,
+            monitor: link.monitor(),
+            viewer: false,
+            welcome: Some(oneshot::channel().0),
+        };
+        let (offer, offers) = mpsc::channel(1);
+        let mut pending = Client { peer, offers, owner: Owner::Initial(initial) };
+        offer.try_send(dead()).unwrap();
+        assert!(!pending.poll(&mut core, machine, false).unwrap());
+        pending.end(&mut core, machine).unwrap();
+        assert_eq!(records::current_gen(core.model(), machine), None);
+        let generation = core.try_unit(|cx| records::adopt_connection(cx, machine)).unwrap().unwrap().0;
+        assert_eq!(generation, ConnGen::FIRST);
         let (send, input) = mpsc::channel(1);
         let (output, mut read) = mpsc::channel(1);
         let (welcome, mut accepted) = oneshot::channel();
+        let (replace, offers) = mpsc::channel(1);
         let (_view_tx, views) = views::Inbox::new();
         let (terminals, _requests) = Inputs::new();
-        let (_replace, offers) = mpsc::channel(1);
         let control = Control { input, output, views, terminals, waiting: VecDeque::new(), queued: 0, monitor: link.monitor(), viewer: true, welcome: Some(welcome) };
         let mut client = Client { peer, offers, owner: Owner::Live(generation, Box::new(control)) };
         let welcome =
@@ -563,7 +713,9 @@ mod tests {
         let next = |core: &Core| records::Machines::next(core.model(), now).unwrap();
         let first = next(&core);
         assert!(first.since(now.mono) > records::STALE_AFTER);
+        replace.try_send(dead()).unwrap();
         assert!(client.poll(&mut core, machine, false).unwrap());
+        assert_eq!(records::current_gen(core.model(), machine), Some(generation));
         assert_eq!(next(&core), first, "a poll is not progress");
         let mut observed = link.monitor();
         other.monitor().viewer(false);

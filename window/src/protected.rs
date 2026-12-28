@@ -490,7 +490,7 @@ impl Answer {
 
 #[derive(Debug)]
 pub enum ProtectedEvent {
-    Answered(Answer),
+    Answered(Box<Answer>),
     /// `ctrl-alt-shift-escape`: go back to the bundled UI, whatever the user's or a mod's does.
     EmergencyReset,
     /// What is held of the modifiers now, wherever the keyboard is: not while a prompt is up.
@@ -1092,7 +1092,7 @@ impl ProtectedHostLayer {
         }
         let Some(Pending { prompt, .. }) = self.queue.pop_front() else { return };
         let typed = std::mem::take(&mut self.typed).text;
-        cx.emit(ProtectedEvent::Answered(Answer { prompt, choice, typed }));
+        cx.emit(ProtectedEvent::Answered(Box::new(Answer { prompt, choice, typed })));
         self.shown_changed(window, cx);
     }
 }
@@ -1706,7 +1706,7 @@ mod tests {
                 events.borrow_mut().push(match event {
                     ProtectedEvent::Held(_) => return,
                     ProtectedEvent::EmergencyReset => ProtectedEvent::EmergencyReset,
-                    ProtectedEvent::Answered(a) => ProtectedEvent::Answered(Answer { prompt: a.prompt.clone(), choice: a.choice, typed: a.typed.clone() }),
+                    ProtectedEvent::Answered(a) => ProtectedEvent::Answered(Box::new(Answer { prompt: a.prompt.clone(), choice: a.choice, typed: a.typed.clone() })),
                 });
             })
             .detach();

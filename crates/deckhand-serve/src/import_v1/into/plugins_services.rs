@@ -533,19 +533,7 @@ fn stage_plugins_in_unit(cx: &mut Cx<'_>, v1: &V1, prepared: &[PreparedMod], rep
             }
         }
 
-        let spec = UnapprovedPlugin {
-            id: item.plugin_id.clone(),
-            files: item.files.clone(),
-            hold,
-            archived,
-            first_seen,
-            last_used,
-            uses,
-            total_ms,
-            errors,
-            last_error,
-            problem,
-        };
+        let spec = UnapprovedPlugin { id: item.plugin_id.clone(), files: item.files.clone(), hold, archived, first_seen, last_used, uses, total_ms, errors, last_error, problem };
         match plugins::stage_unapproved(cx, spec) {
             Ok(waiting_hash) => {
                 report.plugins_imported.push(ImportedPlugin {
@@ -869,12 +857,7 @@ pub fn stage_setup_templates(stage: &VerifiedStage<'_>, project_ids: &BTreeMap<P
                     push_unique(&mut report.names, SETUP_TEMPLATES_FILE.into());
                     continue;
                 };
-                report.pinned_revisions.push(PinnedTemplateSnapshot {
-                    project_key: sanitize_for_report(project_key),
-                    template: template_id.clone(),
-                    pinned_rev: pin_rev,
-                    choices: hist.clone(),
-                });
+                report.pinned_revisions.push(PinnedTemplateSnapshot { project_key: sanitize_for_report(project_key), template: template_id.clone(), pinned_rev: pin_rev, choices: hist.clone() });
                 (pin_rev, true)
             }
             LinkMode::Live => {
@@ -920,11 +903,7 @@ pub fn stage_setup_templates(stage: &VerifiedStage<'_>, project_ids: &BTreeMap<P
 
 /// Captures a deterministic snapshot of plugins and services state for reload verification.
 pub fn capture_snapshot(model: &Model) -> PluginsServicesSnapshot {
-    PluginsServicesSnapshot {
-        unapproved_plugins: plugins::unapproved_plugins(model),
-        approved_plugins_count: plugins::approved_count(model),
-        approved_services_count: services::total_count(model),
-    }
+    PluginsServicesSnapshot { unapproved_plugins: plugins::unapproved_plugins(model), approved_plugins_count: plugins::approved_count(model), approved_services_count: services::total_count(model) }
 }
 
 /// Verifies that the reloaded staging store matches the committed snapshot, has ZERO approved

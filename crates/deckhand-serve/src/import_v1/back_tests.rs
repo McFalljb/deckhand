@@ -335,8 +335,8 @@ fn take_over_refuses_unchanged_active_v2_and_real_home_guard_panics() {
     let err = take_over_from_v1(&h.places, &state.report, 16 << 20, &mut sys, |_, _| Ok(())).unwrap_err();
     assert!(err.to_string().contains("never import over active v2"), "unexpected error: {err}");
 
-    // Real-home (`getpwuid`) panic guard preserved.
-    let real_home = deckhand_os::places::home().unwrap();
+    // Real-home / outside-temp panic guard preserved without asking the OS for the real account.
+    let outside = Path::new("/home/not-a-fixture");
     let ok = h._temp.path();
-    assert!(std::panic::catch_unwind(|| Places::new(&real_home, Folders { data: ok.into(), run: ok.into() }, vec![], &ok.join("scratch"))).is_err());
+    assert!(std::panic::catch_unwind(|| Places::new(outside, Folders { data: ok.into(), run: ok.into() }, vec![], &ok.join("scratch"))).is_err());
 }

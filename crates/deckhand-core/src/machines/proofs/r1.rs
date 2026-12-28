@@ -1226,8 +1226,8 @@ fn unread_machine_rows_allow_less_and_stay_intact_in_store() {
 
 #[test]
 fn awaiting_pairing_refuses_connect_auth_and_sync_until_genuinely_paired() {
-    use deckhand_protocol::command::desk::MachineRepair;
     use crate::machines::{AwaitingPairing, PairStage, add_awaiting_pairing, allowed_peers, awaiting_pairings, begin_dial, bind_ssh, machine_for_key, outbound_peer, seed_reconnects, take_ssh};
+    use deckhand_protocol::command::desk::MachineRepair;
 
     let mut t = TwoCores::new();
     enable_reachable(&mut t.a, &mut t.win_a);
@@ -1235,20 +1235,7 @@ fn awaiting_pairing_refuses_connect_auth_and_sync_until_genuinely_paired() {
     watch_machines(&mut t.a, &mut t.win_a);
     watch_machines(&mut t.a, &mut browser);
 
-    let row = t
-        .a
-        .commits(|cx| {
-            add_awaiting_pairing(
-                cx,
-                AwaitingPairing {
-                    name: "Lab Box".into(),
-                    target: "alice@lab.local".into(),
-                    os: Some(line("linux")),
-                    arch: Some(line("x86_64")),
-                },
-            )
-        })
-        .unwrap();
+    let row = t.a.commits(|cx| add_awaiting_pairing(cx, AwaitingPairing { name: "Lab Box".into(), target: "alice@lab.local".into(), os: Some(line("linux")), arch: Some(line("x86_64")) })).unwrap();
     let placeholder = row.machine;
     assert_eq!(row.name.as_str(), "Lab Box");
     assert_eq!(row.target.as_str(), "alice@lab.local");
@@ -1262,7 +1249,7 @@ fn awaiting_pairing_refuses_connect_auth_and_sync_until_genuinely_paired() {
     assert!(machine_for_key(t.a.model(), PublicKey([0u8; 32])).is_none());
     assert!(allowed_peers(t.a.model()).is_empty());
     assert!(link_state(t.a.model(), placeholder).is_none());
-    t.a.does(|cx| seed_reconnects(cx));
+    t.a.does(seed_reconnects);
     assert!(pending_effects_of(t.a.model(), placeholder).is_empty());
     assert!(t.a.commits(|cx| Ok(begin_dial(cx, placeholder))).unwrap().is_none());
     assert!(t.a.commits(|cx| Ok(take_ssh(cx))).unwrap().is_none());

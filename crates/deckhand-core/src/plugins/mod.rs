@@ -222,11 +222,7 @@ pub fn stage_unapproved(cx: &mut Cx<'_>, spec: UnapprovedPlugin) -> Result<Sha25
     if spec.id.machine.is_some() || !manifest::name(spec.id.local.as_str()) {
         return Err(bad("Invalid local plugin id."));
     }
-    let files = spec
-        .files
-        .into_iter()
-        .map(|(path, (bytes, mode))| (path, crate::engine::io::files::NewFile { text: std::sync::Arc::from(bytes), mode }))
-        .collect();
+    let files = spec.files.into_iter().map(|(path, (bytes, mode))| (path, crate::engine::io::files::NewFile { text: std::sync::Arc::from(bytes), mode })).collect();
     let pkg = package::Package::of(&spec.id, files)?;
     let hash = pkg.version.hash;
     let first = spec.first_seen.unwrap_or_else(|| cx.now().wall);
@@ -247,16 +243,7 @@ pub fn stage_unapproved(cx: &mut Cx<'_>, spec: UnapprovedPlugin) -> Result<Sha25
     if spec.uses > 0 || spec.errors > 0 || spec.total_ms > 0 {
         use deckhand_protocol::number::Count;
         let clamp = |n: u64| Count::new(n.min(Count::MAX.get())).expect("clamped to Count::MAX");
-        cx.model[Plugins].metrics.insert(
-            spec.id,
-            PluginUse {
-                runs: clamp(spec.uses),
-                errors: clamp(u64::from(spec.errors)),
-                ms: clamp(spec.total_ms),
-                first,
-                last: spec.last_used,
-            },
-        );
+        cx.model[Plugins].metrics.insert(spec.id, PluginUse { runs: clamp(spec.uses), errors: clamp(u64::from(spec.errors)), ms: clamp(spec.total_ms), first, last: spec.last_used });
     }
     Ok(hash)
 }

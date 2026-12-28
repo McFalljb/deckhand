@@ -135,26 +135,14 @@ pub fn stage_in_unit(cx: &mut Cx<'_>, v1: &V1, report: &mut MachinesImportReport
         let safe_name = sanitize_for_report(&entry.name);
         let safe_target = sanitize_for_report(&entry.target);
         if entry.target.contains(['?', '#']) {
-            report.skipped.push(SkippedMachine {
-                v1_no: entry.no,
-                name: safe_name,
-                target: safe_target,
-                why: "machine target contained query or fragment data and was refused".into(),
-            });
+            report.skipped.push(SkippedMachine { v1_no: entry.no, name: safe_name, target: safe_target, why: "machine target contained query or fragment data and was refused".into() });
             continue;
         }
         let os = map_v1_os(&entry.os, &mut report.warnings);
         let arch = map_v1_arch(&entry.arch, &mut report.warnings);
         match machines::add_awaiting_pairing(cx, AwaitingPairing { name: entry.name.clone(), target: entry.target.clone(), os, arch }) {
             Ok(row) => {
-                report.imported.push(ImportedMachine {
-                    v1_no: entry.no,
-                    machine: row.machine,
-                    name: row.name,
-                    target: sanitize_for_report(row.target.as_str()),
-                    os: row.os,
-                    arch: row.arch,
-                });
+                report.imported.push(ImportedMachine { v1_no: entry.no, machine: row.machine, name: row.name, target: sanitize_for_report(row.target.as_str()), os: row.os, arch: row.arch });
             }
             Err(why) => {
                 report.skipped.push(SkippedMachine { v1_no: entry.no, name: safe_name, target: safe_target, why: sanitize_for_report(why.message()) });

@@ -121,6 +121,45 @@ def in_menus(items):
         item["menu"] = menu
 
 
+# The frozen inventory predates #733. Check these exact v0.33.0 replacements (a00389a31)
+# against their original row IDs; do not accept either spelling or change suite membership.
+PANELS = "window/defaults/panels"
+RELEASE_ROWS = {
+    "look:themes/deckhand": "Deckhand | sha 005c86c418ad2ea5",
+    "look:themes/ghostty": "Ghostty | sha aeca2a48e5aab303",
+    "look:themes/standard": "Standard | sha 7d9290c2e74807b4",
+    "look:themes/warm": "Warm | sha e910b2d0168e039c",
+    "settings_page:alerts": "Notifications, Keys & Updates | in Workspace | found by alerts bell sound macos dock keyboard version download | settings none of the core",
+}
+# Some of the new words are indirect (the preview toast and project empty state),
+# or on another control (Add folder is now the form's submit). Require the use too.
+RELEASE_PANELS = {
+    f"confirm:{PANELS}/atlas/log.js:Log:undo-them-all": (
+        'ConfirmModal.new(this.confirm, "Undo eligible changes?"', '.confirm_label("Undo changes")'),
+    f"control:{PANELS}/dry_dock/main.js:this-question-discard-changes-what-you-c": (
+        'ConfirmModal.new(this.question, "Discard changes?", this.discarding)', '.confirm_label("Discard")',
+        'askDiscard(next, message = "Your unsaved Dry Dock changes will be lost.")', '.on_confirm((cx) => this.next(cx))'),
+    f"control:{PANELS}/kit_gallery/main.js:this-confirm-delete-nightly-audit-its-sc": (
+        'ConfirmModal.new(this.confirm, "Delete “Nightly audit”?", "The job’s note moves to the Trash. Its past runs stay in the data folder.")', '.confirm_label("Delete job")'),
+    f"control:{PANELS}/kit_gallery/main.js:this-modal-create-job": (
+        'FormModal.new(this.modal, this.editing ? "Edit job" : "Create job")', '.submit_label(this.editing ? "Save changes" : "Create job")'),
+    f"notice:{PANELS}/kit_gallery/main.js:KitGallery:job-created-preview-only": (
+        'const message = this.editing ? "Changes saved (preview only)" : "Job created (preview only)";', 'toast(message, "success")'),
+    f"control:{PANELS}/modals/chats.js:inbox": (
+        'empty("inbox", query ? `No chat matches “${query}”` : "No chats yet", query ? "Try a different search." : agents.length ? "Choose an agent above to chat outside a project." : "Set up an agent to start a conversation.")',),
+    f"control:{PANELS}/modals/fleet.js:layout-dashboard": (
+        'empty("layout-dashboard", "No open sessions", "Start a session on this Mac or a connected machine to track it here.")',),
+    f"control:{PANELS}/modals/message.js:message-circle": (
+        'empty("message-circle", "No agent to write to", "Start a session to send a message to its agent.", Button.new("message-new").label("New session…")',),
+    f"control:{PANELS}/modals/message.js:search": (
+        'empty("search", "No agent found", "Try a different session, project or agent name.")',),
+    f"control:{PANELS}/modals/projects.js:folder": (
+        'some ? ["No matching projects", "Change the search or scope to see more projects."] : ["No projects yet", "Add a folder to start your first project."]', 'empty("folder", none, how)'),
+    f"control:{PANELS}/overlays/main.js:new-add": (
+        'Button.new("new-path").label(path ? "Use existing" : "Add by path")', '.submit_label(path ? "Add folder"', '.on_submit(() => void (path ? this.addFolder() : this.start()))'),
+}
+
+
 def lost(p, items, root):
     """[(kind, id, what became of it)] of what isn't there any more."""
     names = parity.command_names(p)
@@ -128,14 +167,33 @@ def lost(p, items, root):
     in_menus(items)
     owners, now, there = p.owners(), {i["id"]: i for i in items}, collections.Counter(says(i, names) for i in items)
     asked = collections.defaultdict(list)
+    out = []
+
+    @functools.cache
+    def panel(path):
+        files = [v1.mask(f.read_text(), "js") for f in sorted((root / path).rglob("*.js"))]
+        return "\n".join(code for code, _, _ in files), "\n".join(text for _, _, text in files)
+
+    shown = functools.cache(lambda path: plain(panel(path)[1]))
+
     for item in p.items:
         if item["kind"] in KINDS and item["where"].startswith("window/") and (said := says(item, names)):
-            if looked_at(owners[item["id"]]):
+            key = item["id"]
+            if key in RELEASE_ROWS:
+                if now.get(key, {}).get("text") != RELEASE_ROWS[key]:
+                    out.append((item["kind"], key, f"expected v0.33.0: {RELEASE_ROWS[key]}"))
+            elif key in RELEASE_PANELS:
+                code, source = panel(folder(item))
+                for part in RELEASE_PANELS[key]:
+                    # Each fragment starts in code, not in a comment or a quoted example.
+                    if not any(code[m.start()] == part[0] for m in re.finditer(re.escape(part), source)):
+                        out.append((item["kind"], key, f"missing v0.33.0: {part}"))
+                        break
+            elif looked_at(owners[key]):
                 asked[said].append(item)
-            elif item["id"] in now and says(now[item["id"]], names) == said:
+                continue
+            if key in now and says(now[key], names) == said:
                 there[said] -= 1  # it stands for itself, not for another that is gone
-    shown = functools.cache(lambda path: plain("\n".join(v1.mask(f.read_text(), "js")[2] for f in sorted((root / path).rglob("*.js")))))
-    out = []
     for said, these in asked.items():
         if short := len(these) - there[said]:
             these.sort(key=lambda i: i["id"] in now and says(now[i["id"]], names) == said)
@@ -306,6 +364,21 @@ TAKEN = [  # (what, [(file, its text, what stands there then)], the rows that ar
         ("window/defaults/panels/kit_gallery/main.js", r'Would run “\$\{id\}”', "Ran it")], ["notice:*:KitGallery:would-run-id"]),
     ("a button's word that only a comment has", [("window/defaults/panels/update_bar/main.js", '"Try Again"', '"Retry" /* Try Again */')], ["control:*connect-again"]),
     ("a file that is gone", [("window/defaults/layouts/main.json", r"(?s)\A.*\Z", "")], ["slot:*"] * 8),
+    ("the sixteen pre-#733 expectations do not pass for the release", [
+        *((f"window/defaults/themes/{theme}.json", '"xxs": 2', '"xxs": 1') for theme in ("deckhand", "ghostty", "standard", "warm")),
+        (MODEL, "alerts bell sound", "bell sound"),
+        (f"{PANELS}/atlas/log.js", 'confirm_label\\("Undo changes"', 'confirm_label("Undo them all"'),
+        (f"{PANELS}/dry_dock/main.js", "Your unsaved Dry Dock changes will be lost.", "What you changed here has not been saved."),
+        (f"{PANELS}/kit_gallery/main.js", "The job’s note moves to the Trash", "Its schedule is removed"),
+        (f"{PANELS}/kit_gallery/main.js", 'this.editing \\? "Edit job" : "Create job"', '"Create job"'),
+        (f"{PANELS}/kit_gallery/main.js", 'toast\\(message, "success"\\)', '`toast(message, "success")`'),
+        (f"{PANELS}/modals/chats.js", "Try a different search.", "Try another word."),
+        (f"{PANELS}/modals/fleet.js", "Start a session on this Mac or a connected machine to track it here.", "What you start is listed here, on every machine."),
+        (f"{PANELS}/modals/message.js", "Start a session to send a message to its agent.", "An agent that runs in a session is listed here."),
+        (f"{PANELS}/modals/message.js", "Try a different session, project or agent name.", "No session, project or agent has these words."),
+        (f"{PANELS}/modals/projects.js", "Add a folder to start your first project.", "Add a folder to start agents in it."),
+        (f"{PANELS}/overlays/main.js", r"path \? this.addFolder\(\) : this.start\(\)", "this.start()"),
+    ], [*RELEASE_ROWS, *RELEASE_PANELS]),
 ]
 
 

@@ -3,9 +3,13 @@
 
 use std::{
     ffi::OsString,
+    net::SocketAddr,
     path::{Path, PathBuf},
     ptr,
-    sync::atomic::{AtomicBool, AtomicPtr, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicPtr, Ordering},
+    },
     time::Instant,
 };
 
@@ -20,7 +24,7 @@ use deckhand_files::credentials::Places;
 use deckhand_holder_wire::{Moment, message::Leave};
 use deckhand_os::{
     fd, machine,
-    places::{Account, CORE, CORE_SOCKET, Choice, Cores, run_v2},
+    places::{Account, CORE, CORE_SOCKET, Choice, Cores, data_v2, run_v2},
     process,
     wake::Waker,
 };
@@ -42,6 +46,11 @@ use crate::{
 /// So many files a core may have open, if the system lets it: launchd begins with 256. As in v1.
 const FILES: u64 = 10_240;
 
+enum EdgeMode {
+    Production(SocketAddr),
+    Custom(Option<Arc<dyn crate::machines::Edge>>),
+}
+
 /// One life of a core, in this process.
 ///
 /// **It begins in this order:** the lock · if another version is on trial, this process becomes that one
@@ -51,11 +60,20 @@ const FILES: u64 = 10_240;
 ///
 /// `goes_on`: this process was the core before this one until now, and handed on its lock ([`handover::handed_on`]).
 pub fn serve(system: &System, run: &Path, data: &Path, goes_on: bool) -> Result<End, String> {
-    serve_with_edge(system, run, data, goes_on, None)
+    serve_with_listen(system, run, data, goes_on, crate::edge::machine::DEFAULT_LISTEN)
+}
+
+/// Serve with the production machine edge bound lazily on `listen` (fixtures pass a loopback or ephemeral port).
+pub fn serve_with_listen(system: &System, run: &Path, data: &Path, goes_on: bool, listen: SocketAddr) -> Result<End, String> {
+    serve_core(system, run, data, goes_on, EdgeMode::Production(listen))
 }
 
 /// The edge supplies the public identity and the pinned QUIC/TCP probe. No private material crosses this boundary.
-pub fn serve_with_edge(system: &System, run: &Path, data: &Path, goes_on: bool, edge: Option<std::sync::Arc<dyn crate::machines::Edge>>) -> Result<End, String> {
+pub fn serve_with_edge(system: &System, run: &Path, data: &Path, goes_on: bool, edge: Option<Arc<dyn crate::machines::Edge>>) -> Result<End, String> {
+    serve_core(system, run, data, goes_on, EdgeMode::Custom(edge))
+}
+
+fn serve_core(system: &System, run: &Path, data: &Path, goes_on: bool, mode: EdgeMode) -> Result<End, String> {
     // (whoever was told to end while it became this one has left that to this one)
     process::reset_signals_but(if goes_on { &HEARS } else { &[] });
     process::ignore_broken_pipes();
@@ -73,6 +91,17 @@ pub fn serve_with_edge(system: &System, run: &Path, data: &Path, goes_on: bool, 
     let (waits, at) = if goes_on { (system.waits.holder, At::Rests(String::new())) } else { handover::gives_its_place(system, run, data, this.as_ref(), &lock)? };
     let trial = Trial::begins(system, run, data, this.clone(), goes_on)?;
     let files = fd::may_open(FILES).unwrap_or_default(); // (with fewer it can still do its work)
+    let (edge, runner) = match mode {
+        EdgeMode::Production(listen) => {
+            let machine = crate::edge::machine::MachineEdge::open_with_lock(&data_v2(data), &lock, listen, goes_on).map_err(|why| format!("Deckhand could not load its machine identity: {why}"))?;
+            #[cfg(test)]
+            if let Some(tx) = TEST_EDGE.lock().unwrap().take() {
+                let _ = tx.send(machine.clone());
+            }
+            (Some(machine.clone() as Arc<dyn crate::machines::Edge>), Some(crate::edge::machine::Runner::new(machine)))
+        }
+        EdgeMode::Custom(edge) => (edge, None),
+    };
     link::serve(run, lock, |links| {
         tell_the_loop_of_signals(links.waker());
         let ends_well = || trial.iter().for_each(Trial::ends_well);
@@ -109,11 +138,28 @@ pub fn serve_with_edge(system: &System, run: &Path, data: &Path, goes_on: bool, 
         let (limits, waker) = (system.trial, links.waker());
         let gives_way = Some(GivesWay { limits, run: run.into(), data: data.into(), this, holder: holder.clone(), workers: workers.clone(), waker, files, trial, at, answers: None });
         let machines = Some(service);
+        if let Some(runner) = &runner {
+            runner.set_waker(links.waker());
+        }
         let ended = move || workers.take().or_else(|| eyes.take());
+        #[cfg(test)]
+        let on_live = TEST_ON_LIVE.lock().unwrap().take();
+        #[cfg(test)]
+        let is_told_to_end: Box<dyn Fn() -> bool> = {
+            let tx = std::sync::Mutex::new(on_live);
+            Box::new(move || {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                was_told_to_end()
+            })
+        };
+        #[cfg(not(test))]
+        let is_told_to_end: Box<dyn Fn() -> bool> = Box::new(was_told_to_end);
         Ok(Parts {
             io: Box::new(world),
             setup: Box::new(move |window| Setup { window, ..about }),
-            around: Around { now: || Moment(machine::awake()), ended: Box::new(ended), is_told_to_end: Box::new(was_told_to_end), gives_way, holder: Some(holder), machines },
+            around: Around { now: || Moment(machine::awake()), ended: Box::new(ended), is_told_to_end, gives_way, holder: Some(holder), machines, edge: runner },
             last: Box::new(move |within| {
                 let (until, is_through) = (Instant::now() + within, ends.end(within));
                 closes.end(until.saturating_duration_since(Instant::now())) && is_through
@@ -160,6 +206,11 @@ pub(crate) fn tells(what: &AtomicBool) {
 pub(crate) fn was_told_to_end() -> bool {
     IS_TOLD_TO_END.load(Ordering::SeqCst)
 }
+
+#[cfg(test)]
+static TEST_EDGE: std::sync::Mutex<Option<std::sync::mpsc::SyncSender<Arc<crate::edge::machine::MachineEdge>>>> = std::sync::Mutex::new(None);
+#[cfg(test)]
+static TEST_ON_LIVE: std::sync::Mutex<Option<std::sync::mpsc::SyncSender<()>>> = std::sync::Mutex::new(None);
 
 /// The version that didn't work here, as a person knows it: without the hash that its folder has. `this`: the one that serves.
 /// (From its last start on it looks like one that didn't work.)
@@ -308,5 +359,166 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let known = temporary(link.clone());
         assert_eq!(known, [link, real].map(|path| Place::new(path.to_str().unwrap()).unwrap()));
+    }
+
+    #[test]
+    fn production_serve_registers_edge_after_lock_serves_r2_and_reuses_identity() {
+        use crate::{
+            edge::quic::{Dialer, Identity as QuicIdentity, Transport},
+            io::tests::core as make_test_core,
+            launch::system::{Names, WAITS, Waits},
+            machines::{Edge, Identity},
+        };
+        use deckhand_core::{
+            engine::Handle,
+            machines::{self as records, PairOffer, PublicKey},
+        };
+        use deckhand_os::places;
+        use deckhand_protocol::{command::desk::MachineSetReachable, id::MachineId};
+        use std::{
+            fs,
+            net::{TcpListener, TcpStream},
+            os::unix::fs::PermissionsExt,
+            sync::mpsc,
+            thread,
+            time::Duration,
+        };
+
+        struct ServeGuard(Option<thread::JoinHandle<Result<End, String>>>);
+        impl ServeGuard {
+            fn start(system: System, run: PathBuf, data: PathBuf, listen: SocketAddr) -> (Self, Arc<crate::edge::machine::MachineEdge>, mpsc::Receiver<()>) {
+                IS_TOLD_TO_END.store(false, Ordering::SeqCst);
+                let (edge_tx, edge_rx) = mpsc::sync_channel(1);
+                let (live_tx, live_rx) = mpsc::sync_channel(1);
+                *TEST_EDGE.lock().unwrap() = Some(edge_tx);
+                *TEST_ON_LIVE.lock().unwrap() = Some(live_tx);
+                let handle = thread::spawn(move || serve_with_listen(&system, &run, &data, false, listen));
+                let edge = edge_rx.recv_timeout(Duration::from_secs(2)).expect("serve_with_listen must register MachineEdge");
+                (Self(Some(handle)), edge, live_rx)
+            }
+            fn stop(mut self) -> Result<End, String> {
+                tells(&IS_TOLD_TO_END);
+                let res = self.0.take().unwrap().join().unwrap();
+                IS_TOLD_TO_END.store(false, Ordering::SeqCst);
+                res
+            }
+        }
+        impl Drop for ServeGuard {
+            fn drop(&mut self) {
+                *TEST_EDGE.lock().unwrap() = None;
+                *TEST_ON_LIVE.lock().unwrap() = None;
+                if let Some(handle) = self.0.take() {
+                    tells(&IS_TOLD_TO_END);
+                    let _ = handle.join();
+                    IS_TOLD_TO_END.store(false, Ordering::SeqCst);
+                }
+            }
+        }
+
+        let loopback_zero = || SocketAddr::from(([127, 0, 0, 1], 0));
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let data = tmp.path().join("data");
+        let run = tmp.path().join("run");
+        for dir in [&home, &data, &run] {
+            fs::create_dir_all(dir).unwrap();
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        // Fully synthetic System: never read ambient System::here(), user home, login shell, or live service names.
+        let system = System {
+            names: Names {
+                holder_jobs: "dev.deckhand.test.hold.",
+                core_jobs: "dev.deckhand.test.core.",
+                holder_scopes: "deckhand-test-holder-",
+                core_scopes: "deckhand-test-core-",
+                unit: "deckhand-core-test.service",
+            },
+            account: Some(Account { home: home.clone(), name: "test".into(), shell: "/bin/sh".into() }),
+            manager: Manager::Launchd { launchctl: tmp.path().join("no-launchctl") },
+            is_left_over: |_, _| false,
+            limit: Duration::from_secs(2),
+            trial: handover::LIMITS,
+            waits: Waits { other: Duration::from_millis(50), holder: Duration::from_millis(50), goodbye: Duration::from_millis(200), ..WAITS },
+        };
+        // Fixture-injected loopback listen address only (never 0.0.0.0:7434 in tests).
+        let listen = SocketAddr::from(([127, 0, 0, 1], TcpListener::bind(loopback_zero()).unwrap().local_addr().unwrap().port()));
+
+        // 1. When the core lock is already held, serve_with_listen returns ThereIsOne without creating machine.pk8.
+        let held = link::the_lock(&data, Duration::from_secs(1)).unwrap().unwrap();
+        assert_eq!(serve_with_listen(&system, &run, &data, false, listen).unwrap(), End::ThereIsOne);
+        assert!(!places::data_v2(&data).join("machine.pk8").exists(), "identity must never be created before core lock");
+        drop(held);
+
+        // 2. First real `serve_with_listen` creates machine.pk8 (0600), machine.public, pair.sock, and keeps listen closed.
+        let (guard, edge, live_rx) = ServeGuard::start(system.clone(), run.clone(), data.clone(), listen);
+        live_rx.recv_timeout(Duration::from_secs(2)).expect("serve_with_listen must reach live()");
+        let pk8 = places::data_v2(&data).join("machine.pk8");
+        let pub_file = places::data_v2(&data).join("machine.public");
+        let pair_sock = places::run_v2(&run).join("pair.sock");
+        assert_eq!(pk8.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        let first_id: Identity = serde_json::from_slice(&fs::read(&pub_file).unwrap()).expect("production serve must write machine.public");
+        assert_eq!(first_id.key.0, edge.public());
+        assert!(pair_sock.exists(), "production serve must register MachineEdge and open pair.sock");
+        assert!(!edge.is_listening() && TcpStream::connect(listen).is_err(), "listener must stay closed with zero paired peers");
+        assert_eq!(guard.stop().unwrap(), End::Over);
+        assert!(!pair_sock.exists());
+
+        // 3. Seed a committed peer (reachable=false) -> production serve reuses identity and still keeps listen closed.
+        let peer_a = QuicIdentity::load_or_create(tempfile::tempdir().unwrap().path()).unwrap();
+        let peer_c = QuicIdentity::load_or_create(tempfile::tempdir().unwrap().path()).unwrap();
+        let id_a = MachineId([41; 8]);
+        {
+            let mut setup = make_test_core(&data);
+            setup
+                .try_unit(|cx| {
+                    records::set_local_public_key(cx, first_id.key);
+                    let offer = PairOffer {
+                        initiator_machine: id_a,
+                        initiator_key: PublicKey(peer_a.public()),
+                        initiator_attempt: 1,
+                        initiator_name: Line::cleaned("peer-a"),
+                        initiator_addresses: vec![],
+                        initiator_os: Line::cleaned("linux"),
+                        initiator_arch: Line::cleaned("x86_64"),
+                        initiator_version: None,
+                        initiator_managed: true,
+                        initiator_runs_without_login: Some(true),
+                    };
+                    let (handle, commit) = records::accept_pair_offer(cx, offer, first_id.key, &[])?;
+                    records::commit_pair_remote(cx, &handle, commit.responder_removal_rev)?;
+                    Ok(())
+                })
+                .unwrap()
+                .unwrap();
+        }
+        let (guard, edge, live_rx) = ServeGuard::start(system.clone(), run.clone(), data.clone(), listen);
+        live_rx.recv_timeout(Duration::from_secs(2)).expect("serve_with_listen must reach live()");
+        let second_id: Identity = serde_json::from_slice(&fs::read(&pub_file).unwrap()).unwrap();
+        assert_eq!(second_id, first_id, "identity must be reused across restart");
+        assert!(!edge.is_listening() && TcpStream::connect(listen).is_err(), "listener must stay closed while reachable=false");
+        assert_eq!(guard.stop().unwrap(), End::Over);
+
+        // 4. Persist reachable=true -> real `serve_with_listen` binds loopback listen automatically and serves R2 QUIC+TCP.
+        {
+            let mut setup = make_test_core(&data);
+            setup.try_unit(|cx| MachineSetReachable { on: true }.run(cx).map(drop)).unwrap().unwrap();
+        }
+        let (guard, edge, live_rx) = ServeGuard::start(system, run, data, listen);
+        live_rx.recv_timeout(Duration::from_secs(2)).expect("serve_with_listen must reach live()");
+        assert_eq!(edge.wait_listening(Duration::from_secs(2)), Some(listen), "listener must bind via startup sync without polling");
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let dial_a = Dialer::new(loopback_zero(), &peer_a, first_id.key.0, listen, listen).unwrap();
+            let t = dial_a.connect(Transport::Tcp).await.expect("authorized peer must connect over TCP");
+            drop(t);
+            let q = dial_a.connect(Transport::Quic).await.expect("authorized peer must connect over QUIC");
+            drop(q);
+            let dial_c = Dialer::new(loopback_zero(), &peer_c, first_id.key.0, listen, listen).unwrap();
+            assert!(dial_c.connect(Transport::Tcp).await.is_err(), "unknown peer must be rejected");
+            assert!(dial_c.connect(Transport::Quic).await.is_err(), "unknown peer must be rejected");
+        });
+        assert_eq!(guard.stop().unwrap(), End::Over);
+        assert!(!pair_sock.exists());
+        assert!(TcpStream::connect(listen).is_err(), "listener must close on clean shutdown");
     }
 }

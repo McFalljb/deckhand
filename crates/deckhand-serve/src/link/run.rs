@@ -36,6 +36,7 @@ pub struct Around {
     /// `None`: this core never has a session holder, and can start nothing.
     pub holder: Option<holder::Link>,
     pub machines: Option<crate::machines::Service>,
+    pub edge: Option<crate::edge::machine::Runner>,
 }
 
 /// Sends what waits, sleeps until something happens, and takes it in.
@@ -66,8 +67,12 @@ pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<Endin
         if let Some(machines) = &mut around.machines {
             machines.poll(core).map_err(|Broken| "The machine pairing writer stopped.".to_string())?;
         }
+        if let Some(edge) = &mut around.edge {
+            edge.sync(core.model());
+        }
         let ControlFlow::Continue(next) = around.gives_way.as_mut().map_or(ControlFlow::Continue(None), |way| way.looks(core)) else { return Ok(Ending::Successor) };
-        let due = core.next_deadline().into_iter().chain(next).min().map(|at| at.since((around.now)()));
+        let edge_due = around.edge.as_ref().and_then(crate::edge::machine::Runner::retry_after);
+        let due = core.next_deadline().into_iter().chain(next).map(|at| at.since((around.now)())).chain(edge_due).min();
         wait(links, holder, if has_more { Some(Duration::ZERO) } else { due })?;
         // (what is there now came before it, so it is heard before it)
         let is_due = |core: &Core| core.next_deadline().is_some_and(|at| at <= (around.now)());
@@ -232,6 +237,9 @@ pub fn serve(run: &Path, lock: File, make: impl FnOnce(&Links) -> Result<Parts, 
         if let Some(machines) = &mut around.machines {
             machines.prepare(&mut core).map_err(|Broken| "The machine pairing writer stopped.".to_string())?;
         }
+        if let Some(edge) = &mut around.edge {
+            edge.sync(core.model());
+        }
         ours.publish(&token)?;
         links.listen(Some(ours.listen()?));
         drop(starts);
@@ -242,6 +250,7 @@ pub fn serve(run: &Path, lock: File, make: impl FnOnce(&Links) -> Result<Parts, 
         links.listen(None);
         // A handover can exec the next version. Stop and reap every pairing child before releasing either lock.
         drop(around.machines.take());
+        drop(around.edge.take());
         // (nobody waits for another one that is just starting there)
         match lock::take(run, Instant::now()) {
             Ok(Some(_lock)) => drop(ours),

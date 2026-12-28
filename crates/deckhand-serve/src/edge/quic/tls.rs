@@ -34,6 +34,19 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
+/// How this process obtained its machine identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// Created the first private key in a clean v2 data folder (no prior store or public identity file).
+    CreatedFirst,
+    /// Loaded and verified an existing private key file.
+    Reused,
+    /// Generated a key because `machine.pk8` was absent, while prior core state already existed.
+    RecoveredMissing,
+}
+
+const PRIOR_STATE: [&str; 5] = ["core.db", "core.db-shm", "core.db-wal", "core.db-journal", "machine.public"];
+
 /// The machine's one private identity. Only the public half leaves this module.
 #[derive(Clone)]
 pub struct Identity {
@@ -53,14 +66,30 @@ impl fmt::Debug for Identity {
 impl Identity {
     /// Use the core's private data directory. Never silently replace a damaged or exposed identity.
     pub fn load_or_create(data: &Path) -> io::Result<Self> {
+        Self::open(data).map(|(identity, _)| identity)
+    }
+    /// Load or create the identity while taking the directory lock (for standalone callers not holding the core lock).
+    pub fn open(data: &Path) -> io::Result<(Self, Origin)> {
         // Serialize the absence check and atomic publish without creating a second file of our own.
-        let directory = File::open(data)?;
+        let directory = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(data)?;
         directory.lock()?;
+        Self::open_in(data, &directory.metadata()?)
+    }
+    /// Load or create the identity while the caller already holds the core's exclusive directory lock on `data`.
+    pub fn open_with_lock(data: &Path, lock: &File) -> io::Result<(Self, Origin)> {
+        let directory = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(data)?;
+        let (lock_meta, dir_meta) = (lock.metadata()?, directory.metadata()?);
+        if lock_meta.dev() != dir_meta.dev() || lock_meta.ino() != dir_meta.ino() || lock_meta.uid() != dir_meta.uid() {
+            return Err(bad());
+        }
+        Self::open_in(data, &dir_meta)
+    }
+    fn open_in(data: &Path, dir_meta: &std::fs::Metadata) -> io::Result<(Self, Origin)> {
         let path = data.join("machine.pk8");
-        let bytes = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path) {
+        let (bytes, origin) = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path) {
             Ok(file) => {
                 let meta = file.metadata()?;
-                if !meta.is_file() || meta.mode() & 0o7777 != 0o600 || meta.nlink() != 1 || meta.uid() != directory.metadata()?.uid() {
+                if !meta.is_file() || meta.mode() & 0o7777 != 0o600 || meta.nlink() != 1 || meta.uid() != dir_meta.uid() {
                     return Err(bad());
                 }
                 let mut bytes = Vec::new();
@@ -68,19 +97,20 @@ impl Identity {
                 if bytes.len() > 128 {
                     return Err(bad());
                 }
-                bytes
+                (bytes, Origin::Reused)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let clean = PRIOR_STATE.iter().all(|name| data.join(name).symlink_metadata().is_err_and(|why| why.kind() == io::ErrorKind::NotFound));
                 let key = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).map_err(|_| bad())?;
                 write_atomic(&path, key.as_ref(), 0o600, Lasts::PowerCut).map_err(io::Error::other)?;
-                key.as_ref().to_vec()
+                (key.as_ref().to_vec(), if clean { Origin::CreatedFirst } else { Origin::RecoveredMissing })
             }
             Err(e) => return Err(e),
         };
         let key = provider().key_provider.load_private_key(PrivatePkcs8KeyDer::from(bytes).into()).map_err(|_| bad())?;
         let cert = CertificateDer::from(key.public_key().ok_or_else(bad)?.as_ref().to_vec());
         let public = raw(&cert).ok_or_else(bad)?;
-        Ok(Self { key: Arc::new(CertifiedKey::new(vec![cert], key)), public })
+        Ok((Self { key: Arc::new(CertifiedKey::new(vec![cert], key)), public }, origin))
     }
     /// The raw Ed25519 key to exchange at pairing.
     pub fn public(&self) -> PublicKey {

@@ -3,6 +3,7 @@
 
 mod hello;
 mod import_v1;
+mod machine_edge;
 mod machines;
 mod open_shell;
 mod pi_wire;

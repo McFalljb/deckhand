@@ -5,6 +5,10 @@ use std::{
     future::poll_fn,
     io,
     pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll, ready},
 };
 use tokio::{
@@ -16,10 +20,12 @@ use tokio::{
 pub(super) struct Mux {
     open: mpsc::Sender<oneshot::Sender<yamux::Stream>>,
     incoming: Mutex<mpsc::Receiver<yamux::Stream>>,
+    closed: Arc<AtomicBool>,
     driver: JoinHandle<()>,
 }
 impl Drop for Mux {
     fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
         self.driver.abort();
     }
 }
@@ -31,7 +37,16 @@ impl Mux {
         let mut conn = yamux::Connection::new(Compat(tls), config, mode);
         let (open, mut requests) = mpsc::channel::<oneshot::Sender<yamux::Stream>>(1);
         let (send, incoming) = mpsc::channel(STREAMS);
+        let closed = Arc::new(AtomicBool::new(false));
+        let mark_closed = closed.clone();
         let driver = tokio::spawn(async move {
+            struct OnExit(Arc<AtomicBool>);
+            impl Drop for OnExit {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+            let _exit = OnExit(mark_closed);
             let mut pending = None;
             while let Some(Ok(stream)) = poll_fn(|cx| {
                 if pending.is_none()
@@ -54,7 +69,10 @@ impl Mux {
                 let _ = send.try_send(stream);
             }
         });
-        Self { open, incoming: Mutex::new(incoming), driver }
+        Self { open, incoming: Mutex::new(incoming), closed, driver }
+    }
+    pub(super) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
     }
     pub(super) async fn open(&self) -> io::Result<Raw> {
         let (tx, rx) = oneshot::channel();

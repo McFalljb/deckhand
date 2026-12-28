@@ -17,7 +17,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-pub use tls::Identity;
+pub use tls::{Identity, Origin};
 use tls::{LIVE, UPDATE};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -110,16 +110,33 @@ pub enum Incoming {
     Machine(Link),
     Update(Door),
 }
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.udp.close(0u32.into(), b"");
+    }
+}
 impl Server {
-    pub async fn bind(addr: SocketAddr, identity: &Identity, peers: &[PublicKey]) -> io::Result<Self> {
-        let tls = Arc::new(identity.server(peers)?);
+    fn quic_config(tls: Arc<rustls::ServerConfig>) -> io::Result<quinn::ServerConfig> {
         // On trusted LAN/Tailscale links we skip Retry for a 1-RTT handshake instead of 2 RTTs.
         // A spoofed Initial can therefore spend the claimed source IP's admission budget.
-        let mut server = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls.clone()).map_err(|_| bad())?));
+        let mut server = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls).map_err(|_| bad())?));
         server.transport_config(transport()).migration(true).max_incoming(MAX_ACTIVE).incoming_buffer_size(16384).incoming_buffer_size_total(1 << 20);
+        Ok(server)
+    }
+    pub async fn bind(addr: SocketAddr, identity: &Identity, peers: &[PublicKey]) -> io::Result<Self> {
+        let tls = Arc::new(identity.server(peers)?);
+        let server = Self::quic_config(tls.clone())?;
         let tcp = TcpListener::bind(addr).await?;
         let addr = tcp.local_addr()?;
         Ok(Self { tcp, udp: Endpoint::server(server, addr)?, addr, tls: tls.into(), limits: Default::default() })
+    }
+    /// Refresh the authorized peer pins in place without rebinding the listening sockets.
+    pub fn refresh(&mut self, identity: &Identity, peers: &[PublicKey]) -> io::Result<()> {
+        let tls = Arc::new(identity.server(peers)?);
+        let server = Self::quic_config(tls.clone())?;
+        self.udp.set_server_config(Some(server));
+        self.tls = tls.into();
+        Ok(())
     }
     pub fn addr(&self) -> SocketAddr {
         self.addr
@@ -204,6 +221,18 @@ enum Path {
     Tcp(Mux, SocketAddr),
 }
 impl Path {
+    fn transport(&self) -> Transport {
+        match self {
+            Self::Quic(_) => Transport::Quic,
+            Self::Tcp(..) => Transport::Tcp,
+        }
+    }
+    fn is_closed(&self) -> bool {
+        match self {
+            Self::Quic(conn) => conn.close_reason().is_some(),
+            Self::Tcp(mux, _) => mux.is_closed(),
+        }
+    }
     async fn stream(&self, open: bool, control: bool) -> io::Result<Raw> {
         match self {
             Self::Tcp(mux, _) => {
@@ -320,5 +349,50 @@ impl Dialer {
     /// First authenticated answer wins. Dropping the other probe can't publish a second link at the receiver.
     pub async fn race(&self) -> io::Result<Link> {
         self.elect(self.probe_race().await?).await
+    }
+    /// Complete mutual authentication and the `0u8`/`0u8` probe without writing selection byte `1u8` yet.
+    pub(crate) async fn probe_candidate(self) -> io::Result<Candidate> {
+        let (path, control) = self.probe_race().await?;
+        Ok(Candidate { _dialer: self, path, control })
+    }
+    #[cfg(test)]
+    pub(crate) async fn probe_candidate_via(self, via: Transport) -> io::Result<Candidate> {
+        let (path, control) = self.probe(via).await?;
+        Ok(Candidate { _dialer: self, path, control })
+    }
+}
+
+/// A mutually authenticated candidate before selection (`1u8`) is written. Dropping it cancels without publishing a link.
+pub(crate) struct Candidate {
+    _dialer: Dialer,
+    path: Path,
+    control: Raw,
+}
+impl Candidate {
+    /// Transmit selection (`1u8`), half-close the probe control stream, and wait until the peer
+    /// admits the link and closes or answers the control stream while the transport stays open.
+    pub(crate) async fn elect_probe(mut self) -> io::Result<Transport> {
+        timeout(HANDSHAKE, async {
+            self.control.write_u8(1).await?;
+            self.control.flush().await?;
+            self.control.shutdown().await?;
+            let mut buf = [0u8; 1];
+            match self.control.read(&mut buf).await {
+                Ok(_) if !self.path.is_closed() => Ok(self.path.transport()),
+                _ => Err(bad()),
+            }
+        })
+        .await?
+    }
+    /// Wait until the peer aborts/closes this unselected candidate (rejecting timeouts and unexpected data).
+    #[cfg(test)]
+    pub(crate) async fn wait_peer_closed(&mut self) -> io::Result<()> {
+        let mut buf = [0u8; 1];
+        match self.control.read(&mut buf).await {
+            Ok(0) => Ok(()),
+            Err(e) if !matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Ok(()),
+            Ok(_) => Err(bad()),
+            Err(e) => Err(e),
+        }
     }
 }

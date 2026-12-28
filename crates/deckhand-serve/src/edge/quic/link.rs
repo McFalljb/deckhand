@@ -103,6 +103,9 @@ impl Link {
     pub fn peer(&self) -> PublicKey {
         self.peer
     }
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
     pub fn generation(&self) -> Generation {
         self.generation
     }

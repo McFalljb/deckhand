@@ -361,6 +361,7 @@ impl Home {
                         gives_way: None,
                         holder: None,
                         machines: None,
+                        edge: None,
                     },
                     last: Box::new(move |within| ends.end(within)),
                 })

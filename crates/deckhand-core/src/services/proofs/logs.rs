@@ -142,15 +142,150 @@ fn a_first_line_keeps_its_place_while_growing_across_rotations() {
     disk.rename(&path, format!("{path}.1"));
     disk.put(&path, "b");
     let held = send(&mut desk, &mut window, read.clone()).unwrap();
-    assert_eq!(held.next, place);
+    assert_eq!(held.next.offset, place.offset);
+    assert_ne!(held.next.run, place.run);
+    let fresh = send(&mut desk, &mut window, ServiceLogs { after: None, ..read.clone() }).unwrap();
+    assert_eq!(held.next, fresh.next);
     assert!(held.text.is_empty() && !held.gap && held.after.is_none());
+    read.after = Some(held.next.clone());
     disk.rename(format!("{path}.1"), format!("{path}.2"));
     disk.rename(&path, format!("{path}.1"));
     disk.put(&path, "c\n");
     let whole = send(&mut desk, &mut window, read).unwrap();
     assert!(!whole.gap);
-    assert_eq!(whole.from, place);
+    assert_eq!(whole.from, held.next);
     assert_eq!(whole.text, "a".repeat(200) + "bc\n");
+}
+
+#[test]
+fn an_empty_or_partial_first_poll_upgrades_before_same_inode_regrowth() {
+    for prefix in ["", "fir"] {
+        let (mut desk, mut window, path, mut read) = reader();
+        let disk = disk(&desk);
+        disk.put(&path, prefix);
+        let mut bare = send(&mut desk, &mut window, read.clone()).unwrap().next;
+        assert_eq!(bare.offset.get(), 0);
+        disk.put(&path, "first\nsecond\n");
+        let independent = send(&mut desk, &mut window, read.clone()).unwrap();
+        read.after = Some(bare.clone());
+        read.max_bytes = Some(7);
+        let page = send(&mut desk, &mut window, read.clone()).unwrap();
+        assert!(!page.gap && page.text == "first\n");
+        assert_eq!(page.from, independent.from);
+        assert_eq!(page.next.run, independent.next.run);
+        assert_eq!(page.after, Some(page.next.clone()));
+        bare.offset = page.next.offset;
+        read.after = Some(bare);
+        let invalid = send(&mut desk, &mut window, read.clone()).unwrap();
+        assert!(invalid.gap && invalid.from.offset.get() == 0);
+        read.after = page.after;
+        disk.put(&path, "other\nsecond\nmore\n");
+        let replaced = send(&mut desk, &mut window, read).unwrap();
+        assert!(replaced.gap && replaced.text == "other\n");
+    }
+}
+
+const TURN: usize = 10 * 1024 * 1024;
+
+#[test]
+fn interrupted_seal_drains_the_predecessor_before_reporting_the_break() {
+    let (mut desk, mut window, path, mut read) = reader();
+    let disk = disk(&desk);
+    let bootstrap = send(&mut desk, &mut window, read.clone()).unwrap().next;
+    disk.put(&path, "evicted\n");
+    let expired = send(&mut desk, &mut window, read.clone()).unwrap().next;
+    let mut old = vec![b'p'; TURN];
+    let suffix = b"\nold1\nold2\nleft";
+    old[TURN - suffix.len()..].copy_from_slice(suffix);
+    disk.put_anew(&path, old);
+    let retained = send(&mut desk, &mut window, read.clone()).unwrap().from;
+    let two = format!("{path}.2");
+    disk.rename(&path, &two);
+    let mut current = vec![b'x'; TURN];
+    current[..10].copy_from_slice(b"right\nnew\n");
+    disk.put(&path, current);
+    let fresh = send(&mut desk, &mut window, read.clone()).unwrap();
+    assert_eq!(fresh.path.unwrap().as_str(), path);
+    read.log = Some(LogStream::Previous);
+    let previous = send(&mut desk, &mut window, read.clone()).unwrap();
+    assert_eq!(previous.path.unwrap().as_str(), two);
+    assert_eq!(previous.text, "old1\nold2\n");
+    read.max_bytes = Some(5);
+    for (place, gap) in [(retained.clone(), false), (expired, true), (bootstrap, true)] {
+        read.after = Some(place);
+        for (line, lost) in [("old1\n", gap), ("old2\n", false), ("new\n", true)] {
+            let page = send(&mut desk, &mut window, read.clone()).unwrap();
+            assert_eq!((page.text.as_str(), page.gap), (line, lost));
+            if line != "new\n" {
+                assert_eq!(page.next.run, retained.run);
+                assert_eq!(page.after, Some(page.next.clone()));
+            } else {
+                assert_eq!(page.next, fresh.next);
+                assert_eq!(page.after, None);
+            }
+            read.after = page.after;
+        }
+    }
+}
+
+#[test]
+fn interrupted_seal_never_advertises_a_torn_prefix_or_normalizes_old_eof() {
+    let (mut desk, mut window, path, mut read) = reader();
+    let disk = disk(&desk);
+    disk.put(format!("{path}.2"), "prefix\nold\n");
+    disk.put(&path, "right");
+    read.log = Some(LogStream::Previous);
+    let old = send(&mut desk, &mut window, read.clone()).unwrap();
+    assert_eq!(old.text, "old\n");
+    assert_eq!(old.from.run, old.next.run);
+    assert_eq!(old.next.offset.get(), old.bytes.get());
+    assert!(old.after.is_none());
+    read.after = Some(old.next.clone());
+    let held = send(&mut desk, &mut window, read.clone()).unwrap();
+    assert!(held.gap && held.text.is_empty() && held.after.is_none());
+    assert_eq!(held.next, old.next);
+    read.after = Some(held.next);
+    disk.put(&path, "right\n");
+    let previous = send(&mut desk, &mut window, ServiceLogs { after: None, ..read.clone() }).unwrap();
+    assert!(previous.after.is_none());
+    let crossed = send(&mut desk, &mut window, read.clone()).unwrap();
+    assert!(crossed.gap && crossed.text.is_empty() && crossed.after.is_none());
+    read.after = Some(crossed.next);
+    disk.put(&path, "right\nnew\n");
+    let next = send(&mut desk, &mut window, read).unwrap();
+    assert!(!next.gap && next.text == "new\n" && next.after.is_none());
+}
+
+#[test]
+fn first_seal_cut_does_not_trust_the_oldest_prefix() {
+    let (mut desk, mut window, path, mut read) = reader();
+    let disk = disk(&desk);
+    disk.put(&path, "expired\n");
+    read.after = Some(send(&mut desk, &mut window, read.clone()).unwrap().next);
+    let mut old = vec![b'p'; TURN];
+    old[..10].copy_from_slice(b"right\nnew\n");
+    disk.put(format!("{path}.1"), old);
+    disk.put_anew(&path, vec![b'\n'; TURN]);
+    read.max_bytes = Some(10);
+    let page = send(&mut desk, &mut window, read).unwrap();
+    assert!(page.gap);
+    assert_eq!(page.text, "new\n");
+}
+
+#[test]
+fn after_the_seal_adjacent_history_is_contiguous_with_or_without_an_empty_current() {
+    let (mut desk, mut window, path, mut read) = reader();
+    let disk = disk(&desk);
+    disk.put(&path, "start\nleft");
+    read.after = Some(send(&mut desk, &mut window, read.clone()).unwrap().next);
+    disk.rename(&path, format!("{path}.2"));
+    disk.put(format!("{path}.1"), "right\nnew\n");
+    for _ in 0..2 {
+        let page = send(&mut desk, &mut window, read.clone()).unwrap();
+        assert!(!page.gap && page.after.is_none());
+        assert_eq!(page.text, "leftright\nnew\n");
+        disk.put(&path, "");
+    }
 }
 
 #[test]

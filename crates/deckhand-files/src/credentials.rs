@@ -348,7 +348,7 @@ impl Credentials {
         }
         let whole = lower(&path);
         let name = whole.rsplit('/').next().unwrap_or_default();
-        if SIGN_INS.contains(&name) || name.starts_with(".claude.json.") || whole.ends_with("/.codex/auth.json") {
+        if SIGN_INS.contains(&name) || name.starts_with(".claude.json.") || whole.ends_with("/.codex/auth.json") || whole.rsplit_once("/.pi/agent/").is_some_and(|(_, rel)| pi_hides(rel)) {
             return true;
         }
         self.secrets.iter().any(|secret| is_in_or_at(&whole, secret))

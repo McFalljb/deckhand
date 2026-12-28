@@ -2,6 +2,7 @@
 // Looked at as they do, and at what then arrives at the core.
 
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 import type { ActionItemState, Command, Views } from "../src/net/protocol.ts";
 import { LATER, refuse, type StandInCore } from "./core.ts";
@@ -265,6 +266,30 @@ test("a tap on a session shows at once; a refusal goes back, and only that of th
 });
 
 // ---- sessions and tabs
+
+test("the v2 page has no v1 session, close or theme commands", () => {
+  const page = new URL("../src/page/", import.meta.url);
+  const files = readdirSync(page, { recursive: true, encoding: "utf8" }).filter((name) => /\.tsx?$/.test(name));
+  const sources = files.map((name) => readFileSync(new URL(name, page), "utf8")).join("\n");
+  assert.doesNotMatch(sources, /\b(open_session|close_tab|set_theme)\b/);
+  for (const type of ["session.open", "tab.close", "setting.set"]) assert.ok(sources.includes(`"${type}"`), type);
+});
+
+test("on a phone the sheet stays mounted from a shell to Files before any diff", async () => {
+  await onScreen({ isPhone: true }, async ({ hand }) => {
+    await hand.press(/^Session 1/);
+    await hand.press("Tabs, 6 open");
+    await hand.press(/^Title tab_15/);
+    assert.match(hand.text, /terminal of tab_15/);
+    await hand.press("Tabs, 6 open");
+    const sheet = hand.dialog("Tabs");
+    assert.ok(sheet);
+    await hand.press("Files");
+    assert.ok(hand.dialog("Files") === sheet, "switching drawers must not replace the sheet");
+    await hand.press("Close");
+    assert.match(hand.text, /terminal of tab_15/);
+  });
+});
 
 test("a session's main tab and a pinned one have no way to be closed, also when they have ended; the others do", async () => {
   for (const isPhone of [true, false]) {

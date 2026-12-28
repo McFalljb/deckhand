@@ -44,8 +44,10 @@ const LINK_ROWS = 25;
 const FITS_MS = 500;
 const NOTHING = new Uint8Array(0);
 const encoder = new TextEncoder();
-const MOUSE = /^\x1b\[<\d+;\d+;\d+[Mm]$/;
-const FOCUS = ["\x1b[I", "\x1b[O"];
+// One xterm callback can contain several complete reports, including focus in/out.
+// A key next to them still counts as typing. X10 has three bytes after CSI M.
+const MOUSE = /^(?:\x1b\[(?:[IO]|M[\x20-\xff]{3}|<\d+;\d+;\d+[Mm]|\d+;\d+;\d+M))+$/;
+const FOCUS = /\x1b\[[IO]/g;
 const COLOURS = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite"] as const;
 
 function theme(): ITheme {
@@ -91,7 +93,13 @@ export class Screen {
     const term = (this.term = new Xterm({ allowProposedApi: true, disableStdin: true, fontFamily: 'Menlo, "SF Mono", ui-monospace, "JetBrains Mono", Consolas, monospace', fontSize, scrollback: ROWS_ABOVE, theme: theme(), linkHandler: link }));
     term.loadAddon(this.fitting);
     answersNothing(term);
-    term.onData((said) => FOCUS.includes(said) || (this.isWheel || MOUSE.test(said) ? hears.reports(encoder.encode(said)) : hears.types(encoder.encode(said))));
+    term.onData((said) => {
+      if (MOUSE.test(said)) {
+        const reports = said.replace(FOCUS, "");
+        if (reports) hears.reports(encoder.encode(reports));
+      } else if (this.isWheel) hears.reports(encoder.encode(said));
+      else hears.types(encoder.encode(said));
+    });
     term.onBinary((said) => hears.reports(Uint8Array.from(said, (it) => it.charCodeAt(0))));
     // (what a wheel turns into comes before this is over)
     term.attachCustomWheelEventHandler(() => {

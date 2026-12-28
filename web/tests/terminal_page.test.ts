@@ -90,7 +90,7 @@ test("a picture takes the place of all that was there, also of a sequence that w
 });
 
 test("the mouse and the wheel are said as the terminal's own, and typing as the user's; the keyboard's coming and going isn't typed", async () => {
-  await terminal({}, async ({ core, drawn, prints, settles }) => {
+  await terminal({}, async ({ core, drawn, got, prints, settles }) => {
     await prints("\x1b[?1000h\x1b[?1006h\x1b[?1004h");
     const said = async (text: string) => {
       const before = core.frames.length;
@@ -98,6 +98,13 @@ test("the mouse and the wheel are said as the terminal's own, and typing as the 
       await settles();
       return core.frames.slice(before).filter(({ kind }) => kind === "data" || kind === "report").map(({ kind }) => kind);
     };
+    assert.deepEqual(await said("\x1b[I\x1b[O"), []);
+    for (const report of ["\x1b[<0;3;4m", "\x1b[M #$", "\x1b[32;3;4M"]) {
+      assert.deepEqual(await said(report), ["report"], report);
+      assert.deepEqual(await said(`\x1b[I${report}\x1b[O`), ["report"], report);
+      assert.deepEqual(await said(`${report}k`), ["data"], "a real key counts");
+      assert.equal(got(), `${report}${report}${report}k`);
+    }
     assert.deepEqual([await said("\x1b[<0;3;4M"), await said("\x1b[<64;3;4M"), await said("\x1b[I"), await said("\x1b[O"), await said("\x1b[A"), await said("a")], [["report"], ["report"], [], [], ["data"], ["data"]]);
   });
 });

@@ -99,7 +99,10 @@ pub(super) async fn send(link: &Link, offers: mpsc::Sender<Port>, wake: &Option<
         let (channel, mut pipe) = match link.accept_stream().await {
             Ok((Stream::Terminal(channel), pipe)) if tasks.len() < MAX => (channel, pipe),
             Err(_) if !link.is_alive() => return,
-            _ => continue,
+            _ => {
+                tokio::task::yield_now().await;
+                continue;
+            }
         };
         let (tx, mut queue) = mpsc::channel(1);
         if offers.try_send((channel, tx)).is_err() {
@@ -123,7 +126,10 @@ pub(super) async fn send(link: &Link, offers: mpsc::Sender<Port>, wake: &Option<
             };
             tokio::select! {
                 _ = read.read_u8() => (),
-                () = send => (),
+                () = send => {
+                    // Let a replacement announced on control retire its previous pipe first.
+                    let _ = tokio::time::timeout(super::HELLO_WAIT,read.read_u8()).await;
+                }
             }
         });
     }
@@ -177,7 +183,9 @@ pub(super) async fn receive(link: &Link, mut requests: mpsc::Receiver<Port>, wak
     let mut tasks = JoinSet::new();
     while let Some((channel, queue)) = requests.recv().await {
         while tasks.try_join_next().is_some() {}
-        if queue.is_closed() {
+        if queue.is_closed() || tasks.len() >= MAX {
+            drop(queue);
+            wake.wake();
             continue;
         }
         let Ok(mut pipe) = link.open(Stream::Terminal(channel)).await else {

@@ -94,7 +94,7 @@ enum Comes {
 
 enum Transport {
     Local(ByteStream),
-    Machine { mailbox: Mailbox, machine: MachineId, opened: bool },
+    Machine { mailbox: Box<Mailbox>, machine: MachineId, opened: bool },
 }
 
 struct Link {
@@ -437,7 +437,7 @@ impl Links {
             }
             if let Some(machine) = mailbox.machine(model) {
                 let id = all.number();
-                let mut link = Link::new(Transport::Machine { mailbox, machine, opened: false }, "another machine".into(), None);
+                let mut link = Link::new(Transport::Machine { mailbox: Box::new(mailbox), machine, opened: false }, "another machine".into(), None);
                 link.reading.begins(0);
                 all.links.insert(id, link);
             }

@@ -1,0 +1,2 @@
+["rule_1",{"seq":1,"harness":"claude","row":"claude","pending":false,"by":{"kind":"user_here"},"min_version":"2.1.0","install":"npm install -g @anthropic-ai/claude-code","runs_install":"npm install -g @anthropic-ai/claude-code","status":[{"pattern":"waiting for input","means":"waiting"}],"why":"pin minimum release","created":1767323045000}]
+["rule_2",{"seq":2,"harness":"pi","row":"pi-subagents","pending":true,"by":{"kind":"plugin","plugin":"helper"},"min_version":"1.2.3","update":"{bin} update --self","runs_update":"pi update --self","created":1767323046000}]

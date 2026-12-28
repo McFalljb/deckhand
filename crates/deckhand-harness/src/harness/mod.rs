@@ -18,6 +18,7 @@
 
 mod accounts;
 mod adapter;
+mod capabilities;
 mod choices;
 mod composer;
 mod find;
@@ -30,6 +31,7 @@ mod node;
 mod pick;
 #[cfg(test)]
 mod proofs;
+mod rules;
 #[cfg(any(test, feature = "testing"))]
 pub mod scripted;
 mod setup;
@@ -42,7 +44,7 @@ use deckhand_protocol::{
         agents::{AgentExtension, AgentReloadLater, OfferKind},
         desk::Done,
     },
-    id::{AgentId, ChangeId, ConversationId, ProjectId},
+    id::{AgentId, ChangeId, ConversationId, ProjectId, RuleId},
     number::Count,
     text::HarnessId,
     version::Release,
@@ -60,6 +62,7 @@ pub use install::{InstallTabs, installer, installer_closed};
 pub use manifest::Installs;
 pub use node::{Folder, Keeps};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, on as with_its_profile, pick};
+pub use rules::{deactivate_plugin, effective_install, effective_min_version, effective_update, eval_status};
 pub use start::{
     AtlasLaunch, Begun, Chosen, EffectiveLaunch, LaunchInputs, Looks, McpFacts, Program, Saw, Sought, Talk, Wish, agreed, another_account, effective_launch, hold_resume, looks, may_resume, restarts,
     restarts_prepared, resume_holds, start, start_prepared, warns, warns_of,
@@ -68,10 +71,7 @@ pub use started::{Started, begins, can, first_pending, has_run, last_delivery, n
 
 use crate::{
     activity,
-    engine::{
-        Cx, Handle, Now, Outcome,
-        command::{commands, stubs},
-    },
+    engine::{Cx, Handle, Now, Outcome, command::commands},
     launch, ledger,
     model::{self, Domain, Model, place::Place, rows::state},
     views::See,
@@ -117,6 +117,8 @@ state! {
         /// The installer and its output, including while the core is away.
         installer: Kept<(), install::Run> = "installer",
         folders: Kept<(), folders::Choices> = "folder_choices",
+        /// User and plugin rules for harnesses: version floors, install/update overrides, status rules.
+        rules: Kept<RuleId, rules::Rule> = "agent_rules",
         /// Agents that still have an undelivered initial prompt waiting in `sessions.first`.
         first_pending: Live<AgentId, ()>,
         sheet: Live<(), ()>,
@@ -209,6 +211,7 @@ impl Domain for Harnesses {
         choices::check(model);
         accounts::check(model);
         install::check(model);
+        rules::check(model);
     }
 }
 
@@ -331,9 +334,4 @@ pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
 /// Why the login shell gave no environment.
 pub fn in_status(see: &See<'_>, status: &mut StatusView) {
     status.shell_env_problem = login::why(see.model);
-}
-
-stubs! {
-    Harnesses;
-    agents: AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject AgentRuleRemove;
 }

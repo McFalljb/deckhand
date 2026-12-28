@@ -66,7 +66,7 @@ pub(super) struct Plan {
     writable: Vec<Place>,
     absent: Vec<Place>,
 }
-fn quote(word: &str) -> String {
+pub(super) fn quote(word: &str) -> String {
     if !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-@=".contains(&b)) {
         return word.to_owned();
     }

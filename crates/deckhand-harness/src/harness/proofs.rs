@@ -8,6 +8,7 @@ mod install;
 mod login;
 mod orders;
 mod picks;
+mod rules;
 mod signed;
 mod texts;
 
@@ -1131,6 +1132,9 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::HELD_TEXTS_MAX | W::HELD_TEXT_BYTES_MAX => texts::so_many_texts_wait_and_none_is_too_long,
         W::FLAG_WORDS_MAX | W::FLAG_BYTES_MAX | W::FLAGS_BYTES_MAX => given::flags_can_be_so_many_and_so_long,
         W::ACCOUNTS_MAX | W::ACCOUNTS_FOUND_MAX | W::ACCOUNT_NAME_CHARS_MAX => signed::there_are_so_many_accounts_and_their_names_are_so_long,
+        W::USER_RULES_MAX | W::PLUGIN_RULES_MAX | W::RULES_PER_OWNER_MAX | W::RULE_STATUS_MAX | W::RULE_CMD_BYTES_MAX | W::RULE_PATTERN_BYTES_MAX => {
+            rules::harness_rules_enforce_separate_user_plugin_owner_and_size_limits
+        }
     }
 };
 

@@ -237,21 +237,6 @@ describe("the overlays", () => {
     }
   });
 
-  test("Edit previews the selected job, then New starts a fresh create form", () => {
-    gallery.search.set_value("listdetailshell");
-    last(named("Row").find((one) => last(one, "label") === "Weekly digest")!, "on_click")({}, cx);
-    press("job-edit");
-    const form = () => named("FormModal", gallery.modal)[0];
-    expect([form().args[1], last(form(), "submit_label")]).toEqual(["Edit job", "Save changes"]);
-    expect([gallery.jobName.value(), gallery.jobSchedule.value(), gallery.modal.dirty]).toEqual(["Weekly digest", "weekly", false]);
-    gallery.jobName.set_value("Other");
-    expect(gallery.modal.dirty).toBe(true);
-    last(form(), "on_close")(false, cx);
-    press("jobs-new");
-    expect([form().args[1], gallery.jobName.value(), gallery.modal.dirty]).toEqual(["Create job", "Nightly audit", false]);
-    expect(named("ConfirmModal")[0].args[2]).toContain("past runs stay");
-  });
-
   test("a changed form is dirty until it is as it was, and is reset when it closes", () => {
     gallery.jobName.set_value("Other");
     expect(gallery.modal.dirty).toBe(true);

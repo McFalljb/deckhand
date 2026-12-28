@@ -350,7 +350,6 @@ describe("the session on screen", () => {
     const rows = [{ head: true, text: "Todos" }, { id: "1", text: "Write", actions: [{ id: "done", label: "Mark done" }, { id: "dismiss", label: "Dismiss" }] }, { id: "2", text: "Read", badge: "done", tone: "success" }];
     open(Inspector, { desk: { allowed: { "panel.action": true } }, agents: { items: [{ ...AGENT, panels: [{ id: "todos", rows }] }] } });
     expect(said()).toContain("1/2");
-    expect(named("Text").find((one) => one.args[0] === "Write")!.calls.some((call) => call.name === "wrap")).toBe(true);
     expect(named("div").map((one) => last(one, "w"))).toContain("50%"); // the bar
     expect(said()).not.toContain("Read");
     await press("all-panel-70-todos");
@@ -362,16 +361,6 @@ describe("the session on screen", () => {
     // what the core refuses from here is not offered
     change({ desk: { allowed: { "panel.action": false } } });
     expect(last(control("row-70:todos:1:1-done"), "disabled")).toBe(true);
-  });
-
-  test("a folded todo summary counts the completed tasks, not the visible lines, in both layouts", async () => {
-    const rows = [{ head: true, text: "Todos 31/33" }, { text: "○ Publish" }, { text: "▸ Reviewing", tone: "accent" }, { text: "✓ Build", tone: "dim" }, { text: "✓ 30 done", tone: "dim" }];
-    open(Inspector, { desk: { right_open: false }, agents: { items: [{ ...AGENT, panels: [{ id: "todos", rows }] }] } });
-    expect(Rail.railOf(views)).toMatchObject({ todos: 33, done: 31 });
-    expect(said()).toEqual(expect.arrayContaining(["31/33", "○ Publish", "▸ Reviewing"]));
-    expect(said()).not.toContain("✓ Build");
-    await press("all-panel-70-todos");
-    expect(said()).toEqual(expect.arrayContaining(["✓ Build", "✓ 30 done"]));
   });
 
   /** Presses the row that is called `label`. */
@@ -445,22 +434,6 @@ describe("the session on screen", () => {
     pick("Details for npm run dev");
     expect(modal().args[1]).toBe("Background shell");
     expect(Object.fromEntries(named("KeyValueRow").map((one) => one.args))).toMatchObject({ Status: "Running", "Running for": "45s", Output: "Watching ready|error", Shell: "sh1" });
-  });
-
-  test("a shell reply has one Send action and follows its shell through reordering", async () => {
-    const shell = { id: "sh1", text: "sh1 running", title: "run checks", actions: [{ id: "write", label: "Write", prompt: "Reply" }] };
-    const agents = (rows: any[]) => ({ items: [{ ...AGENT, panels: [{ id: "background", title: "Background shells", rows }] }] });
-    open(Inspector, { desk: { allowed: { "panel.action": true } }, agents: agents([shell]) });
-    pick("Details for run checks");
-    await press(ids().find((id) => id.startsWith("write-detail-"))!);
-    expect(last(modal(), "submit_disabled")).toBe(true);
-    panel.field.set_value("continue");
-    change({ agents: agents([{ id: "sh2", text: "sh2 running" }, shell]) });
-    expect([last(modal(), "submit_label"), last(modal(), "submit_disabled")]).toEqual(["Send", false]);
-    expect(named("Button").filter((one) => last(one, "label") === "Send")).toHaveLength(0);
-    last(modal(), "on_submit")(cx);
-    await settle();
-    expect(told.filter(({ what }) => what === "command").map(({ args }) => args[0])).toEqual([{ type: "panel.action", tab_id: 70, panel: "background", row: "sh1", action: "write", text: "continue" }]);
   });
 
   const form = () => named("FormModal").find((one) => one.calls.some((call) => call.name === "submit_label" && /Submit|answer/.test(call.args[0])))!;

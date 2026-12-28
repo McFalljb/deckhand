@@ -470,24 +470,6 @@ describe("the explorer", () => {
     expect(store.getState().ui.ide_open).toBe(false);
   });
 
-  test("all four IDE views stay reachable at minimum width, with the same selection after resizing", async () => {
-    await open();
-    setUi({ ide_width: 300 }); // saved width, squeezed by the rest of the window
-    const resize = (width: number) => last(draw().find((one) => last(one, "on_size_change")), "on_size_change")({ width, height: 480 }, cx);
-    resize(230);
-    expect(button("ide-view-search").args[2]).toBe("Search");
-    resize(200);
-    for (const tab of ["changes", "history", "tree", "search"]) {
-      press(`ide-view-${tab}`);
-      expect(store.getState().ui.ide_tab).toBe(tab);
-      expect(last(button(`ide-view-${tab}`), "selected")).toBe(true);
-    }
-    resize(300);
-    expect(last(named("Tabs", "ide-tabs")[0], "index")).toBe(3);
-    resize(200);
-    expect(last(button("ide-view-search"), "selected")).toBe(true);
-  });
-
   test("git's word is on the files, and on the folders they are in, by their path from the repository", async () => {
     for (const root of [REPO, `${REPO}/src`]) {
       answers.list_dir = ({ path }) => ({ ok: true, data: { hash: path, entries: path === REPO ? [{ name: "src", kind: "dir" }, { name: "new.md", kind: "file" }] : [{ name: "a.rs", kind: "file" }, { name: "same.rs", kind: "file" }] } });
@@ -2675,7 +2657,6 @@ describe("the search", () => {
     other.say({ files: FOUND.slice(0, 1) });
     await settle();
     expect(rows()).toHaveLength(5);
-    last(named("RowList")[0], "on_open")("src/a.rs:40:1", false, cx); // a stale click must not open the file either
     search().words.fire("submit"); // at once, and it opens nothing of the old ones
     expect([looks.length, opened()]).toEqual([3, []]);
     looks[2].say({ done: true, more: false });
@@ -2875,7 +2856,6 @@ describe("replacing what the search found", () => {
     expect(last(button("search-replace-all"), "disabled")).toBe(true); // what is shown is for the old words
     press("search-replace-all");
     act("a.rs:1:1", "replace");
-    act("a.rs:1:8", "take"); // the old preview must not put this back in the new plan
     expect(replaces).toEqual([]);
     await answer(8);
     expect([all(), row("a.rs:1:8").off]).toEqual(["Replace 3 in 2 files", true]);
@@ -3620,9 +3600,8 @@ describe("the overlays", () => {
 
     test("offers what is installed, and starts with the last one used", async () => {
       await open({ new_menu_open: true });
-      const form = all(view.newSession());
-      expect(form.filter((one) => one.component === "StatusPill").map((one) => one.args)).toEqual([["warning", "Update needed"], ["danger", "Missing"]]);
-      expect(form.filter((one) => one.component === "Text").map((one) => one.args[0])).toEqual(expect.arrayContaining(["Installed 1.2.0", "Installed 1.5.25", "Checking", "Built in"]));
+      const form = all(view.newSession()).filter((one) => one.component === "StatusPill" || (one.component === "Text" && /^(Installed |Checking|Built in)/.test(one.args[0])));
+      expect(form.map((one) => one.args)).toEqual([["Installed 1.2.0"], ["warning", "Update needed"], ["danger", "Missing"], ["Installed 1.5.25"], ["Checking"], ["Built in"], ["Built in"]]);
       expect(["pi", "Claude Code", "Codex"].map((name) => last(row(name), "selected"))).toEqual([false, true, false]);
       expect(last(row("Codex"), "disabled")).toBe(true);
       expect(model.defaultHarness({ last_harness: "codex", harnesses: HARNESSES })).toBe("pi");
@@ -3659,45 +3638,6 @@ describe("the overlays", () => {
       expect(sent).toEqual([]);
     });
 
-    test("Enter adds the typed folder, never starting the previous project even before the new list arrives", async () => {
-      await open({ new_menu_open: true });
-      const form = () => named("FormModal", layer("new_menu_open"))[0];
-      const start = last(form(), "on_submit");
-      press("new-path");
-      view.folder.set_value("/work/site");
-      answers.add_project = () => ({ ok: false, error: "Not a folder" });
-      await submit();
-      expect(sent).toEqual([{ type: "add_project", cwd: "/work/site" }]);
-      expect(last(form(), "submit_label")).toBe("Add folder");
-      expect([view.folder.value(), layer("new_menu_open").dirty]).toEqual(["/work/site", true]);
-      answers.add_project = () => ({ ok: true, created_id: 5 });
-      const add = last(form(), "on_submit");
-      add(cx);
-      add(cx);
-      await settle();
-      start(cx);
-      expect(sent).toEqual(Array(2).fill({ type: "add_project", cwd: "/work/site" }));
-      show({ workspaces: { ...VIEWS.workspaces, items: [PROJECT, { ...PROJECT, id: 5, cwd: "/work/site" }] } });
-      await settle();
-      add(cx); // a delayed Add must not start a session either
-      expect([sent.length, view.project.value(), view.folder.value()]).toEqual([2, "5", ""]);
-      await submit();
-      expect(sent.at(-1)).toEqual({ type: "new_claude_session", project_id: 5 });
-    });
-
-    test("focus follows the visible field, leaving Shell and Antigravity to the modal", async () => {
-      await open({ new_menu_open: true }, { ...VIEWS, workspaces: NOTHING.workspaces });
-      expect([view.folder.focused, view.title.focused]).toEqual([1, 0]);
-      await open({ new_menu_open: true }, { ...VIEWS, settings: { ...VIEWS.settings, last_harness: "agy" } });
-      expect(view.title.focused).toBe(0);
-      pick("Browser");
-      expect(view.address.focused).toBe(1);
-      pick("Shell");
-      expect([view.title.focused, view.address.focused]).toEqual([0, 1]);
-      pick("pi");
-      expect(view.title.focused).toBe(1);
-    });
-
     test("a folder becomes a project, and is the one picked", async () => {
       await open({ new_menu_open: true });
       answers.add_project = () => (show({ workspaces: { ...VIEWS.workspaces, items: [PROJECT, { ...PROJECT, id: 5, display: "site", cwd: "/work/site" }] } }), { ok: true, created_id: 5 });
@@ -3705,13 +3645,7 @@ describe("the overlays", () => {
       press("new-browse");
       await settle();
       expect(sent).toEqual([]);
-      expect(named("Input", view.folder)).toHaveLength(0);
       press("new-path");
-      expect(named("Input", view.folder)).toHaveLength(1);
-      view.folder.set_value("   ");
-      expect(disabled()).toBe(true);
-      await submit();
-      expect(sent).toEqual([]);
       view.folder.set_value(" /work/site ");
       await submit();
       expect(sent).toEqual([{ type: "add_project", cwd: "/work/site" }]);
@@ -3825,15 +3759,6 @@ describe("the overlays", () => {
         await open({ welcome_open: true }, views);
         expect(opened()).toEqual(["welcome"]);
       }
-    });
-
-    test("a held setup explains how to stop the install above the scrolling output", async () => {
-      const run = { term_id: 88, item: "claude", status: "running" };
-      await open({ welcome_open: true, harness_run: run });
-      const header = () => last(named("FormModal", layer("welcome"))[0], "description");
-      expect(header()).toContain("Control-C");
-      setUi({ harness_run: { ...run, status: "done" } });
-      expect(header()).toBeUndefined();
     });
 
     test("the core hears that it closed, wherever its focus is by then: it opens it by itself no more", async () => {

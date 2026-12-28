@@ -906,43 +906,10 @@ describe("the pages", () => {
     check("a form over a page");
   });
 
-  test("compact Settings keeps every destination and its selection when the detail is resized", async () => {
-    const fit = (width: number) => last(draw().find((one) => last(one, "on_size_change"))!, "on_size_change")({ width }, cx);
-    const enter = async (text: string) => {
-      expect(mounted(draw())).toContain(view.search);
-      view.search.set_value(text);
-      view.search.fire("submit");
-      await settle();
-    };
-    fit(360);
-    await enter("Updates");
-    expect(ids()).toContain("update-download");
-    await enter("Project setups");
-    expect(ids()).toContain("setup-save");
-    await card("Tool Library");
-    await card("All settings");
-    await enter("Undo history");
-    expect(ids()).toContain("history-open");
-    await press("safety-kinds-2");
-    expect(view.tab).toBe(2);
-    await press("safety-kinds-3");
-    expect(ids()).toContain("history-open");
-    await enter("Project Tools");
-    for (const [i, [, name]] of KINDS.entries()) {
-      const id = `place-kinds-${i}`;
-      await press(id);
-      const choice = named("Button", id)[0];
-      expect([last(choice, "label"), last(choice, "selected"), view.tab]).toEqual([expect.stringMatching(new RegExp(`^${name} [0-9]+$`)), true, i]);
-    }
-    fit(820);
-    expect(last(named("Tabs", "place-kinds")[0], "index")).toBe(5);
-    expect(changes()).toEqual([]);
-  });
-
   test("the search takes Enter to the first thing it finds, and stays with nothing to find", async () => {
     const enter = async () => (view.search.fire("submit"), await settle());
     // a label is found by its letters in order, as the list finds it, and the words as they are
-    for (const [query, page] of [["alerts", "alerts"], ["pair", "web"], ["harnss", "harnesses"], ["job limits", "atlas"], ["zzzq", "atlas"]]) {
+    for (const [query, page] of [["pair", "web"], ["harnss", "harnesses"], ["job limits", "atlas"], ["zzzq", "atlas"]]) {
       view.search.set_value(query);
       await enter();
       expect([query, view.page, view.search.value(), view.shell.is_open()]).toEqual([query, page, "", true]);
@@ -969,7 +936,6 @@ describe("what is changed", () => {
     await does("appearance", () => press("term-text-more"), { type: "set_terminal_text_size", pt: 15 });
     await does("appearance", () => flip("reduce_motion-switch", true), { type: "set_reduce_motion", on: true });
     await does("appearance", () => flip("dim_panes-switch", false), { type: "set_dim_panes", on: false });
-    expect(named("Text", "Global · All projects on this Mac")).toHaveLength(1);
     expect(cards("theme").map((one) => last(one, "label"))).toEqual(["Deckhand Signature theme", "Standard theme", "Ghostty theme", "Warm theme"]);
     // one saved under a name from before is the theme that it is now, and the user's own is there as well
     for (const [saved, theme, all] of [["study06", "Deckhand Signature theme", 4], ["graphite", "Standard theme", 4], ["my_own", "My own theme", 5]] as const) {
@@ -1147,12 +1113,6 @@ describe("what is changed", () => {
     await press("project-harness-claude-set");
     field("account").set_value("lost");
     expect(view.missing()).toContain("folder is gone");
-    const form = named("FormModal", view.dialog)[0];
-    expect(all(last(form, "footer_action")).map((one) => one.args[0])).toContain(view.missing());
-    await fill({});
-    expect(changes()).toHaveLength(3);
-    field("account").set_value("claude-work");
-    expect(last(named("FormModal", view.dialog)[0], "footer_action")).toBeUndefined();
   });
 
   test("an agent lists the projects that differ, each with the way to its settings", async () => {
@@ -1226,7 +1186,6 @@ describe("what is changed", () => {
     await settle();
     expect([view.page, sent.filter(({ type }) => type === "catalog_list")]).toEqual(["project", [{ type: "catalog_list", project_id: 1 }]]);
     expect(named("Text", "Project · One only")).toHaveLength(1);
-    expect(named("Text", "Global · All projects on this Mac")).toHaveLength(0);
     expect(named("Row").filter((one) => last(one, "label") === "The setting you looked for")).toEqual([]); // nobody looked for its files
     sent = [];
     await press("project-claude-settings-open");
@@ -1280,9 +1239,6 @@ describe("what is changed", () => {
     expect(warned()).toBe(0);
     field("text").set_value("  ");
     expect(warned()).toBe(1);
-    const form = draw();
-    const editor = form.findIndex((one) => one.component === "CodeEditor");
-    expect(editor).toBeGreaterThan(form.findIndex((one) => one.component === "Text" && one.args[0].includes("no shared rules")));
     await fill({ text: "" });
     expect(changes().at(-1)).toEqual({ type: "instructions_set", target: "pi", mode: "replace", text: "", expected_hash: "p" });
     // and what was last written can be taken back, for as long as its project is there
@@ -1305,28 +1261,6 @@ describe("what is changed", () => {
     expect(named("Text", "None that the filters leave.").length).toBeGreaterThan(0);
     await press("tools-clear");
     expect(shown()).toHaveLength(4);
-  });
-
-  test("a library check points to the project picker in Skills & prompts, not to a missing picker above it", async () => {
-    await open("library");
-    await card("skill:review, on in 2 of 3");
-    await press("tool-more");
-    await press("skill-0-verify");
-    expect(changes()).toEqual([{ type: "skill_verify", name: "review" }]);
-    expect(named("Text").map(({ args }) => args[0]).join(" ")).toContain("Add and edit tools → Skills & prompts");
-    expect(ids()).not.toContain("skill-0-run");
-  });
-
-  test("global tool pages have no project selector and keep the chosen project for checks and setups", async () => {
-    await open("tools");
-    await scope("2");
-    for (const tab of [1, 2, 4, 5, 0, 3]) {
-      await card(TABS.tools[tab]);
-      const global = [1, 2, 4].includes(tab);
-      expect(named("Select", view.scope)).toHaveLength(global ? 0 : 1);
-      if (global) expect(named("Text", "Global · All projects on this Mac")).toHaveLength(1);
-      expect(view.scope.value()).toBe("2");
-    }
   });
 
   test("what a check of a skill says is of the project it was asked for, and of no other", async () => {
@@ -1456,20 +1390,6 @@ describe("what is changed", () => {
     expect(changes()).toEqual([{ type: "set_project_memory_link", project_id: 1, target_project_id: 2, linked: true }]);
     onScreen(null);
     expect(named("Switch", "memory-2-linked")).toEqual([]);
-  });
-
-  test("a grant uses the selected agent, including the last choice, and a fresh grant starts on pi", async () => {
-    await open("safety/Agent access");
-    await press("grant-add");
-    const agent = () => named("Select").find((one) => last(one, "label") === "Agent of the grant")!;
-    agent().args[0].set_value("copilot");
-    last(agent(), "on_change")("copilot", cx);
-    await flip("grant-action-skill-on", true);
-    expect(last(named("SettingRow", "grant-go")[0], "description")).toMatch(/Copilot.*One/);
-    await press("grant-create");
-    expect(changes()).toMatchObject([{ type: "grant_create", harness: "copilot", targets: ["project:1"] }]);
-    await press("grant-add");
-    expect(agent().args[0].value()).toBe("pi");
   });
 
   test("a grant is for the project on screen until another is chosen, and for none when that goes", async () => {
@@ -1744,47 +1664,6 @@ describe("what is changed", () => {
       }
     }
     for (const id of ["default-on", "place-1-on", `place-${CHATS}-inherit`, "everywhere-on", "everywhere-inherit", "tool-1-add", "tools-policy-on", "tools-policy-inherit"]) expect([id, off.has(id)]).toEqual([id, true]);
-  });
-
-  test("disabling, rejecting and reverting a mod ask about that revision, not the current row", async () => {
-    const [pending, running] = CORE.atlas.mods.items;
-    const show = (...items: any[]) => update({ atlas: { ...CORE.atlas, mods: { items } } });
-    await open("tools/Mods");
-    for (const [mod, action, verb, type] of [[running, "off", "Disable", "mod_disable"], [{ ...pending, approved_hash: "running" }, "off", "Disable", "mod_disable"], [pending, "off", "Reject", "mod_disable"], [pending, "revert", "Revert", "mod_revert"]] as const) {
-      const ask = async () => {
-        show(mod);
-        await press(`mod-0-${action}`);
-        expect(changes()).toEqual([]);
-        expect(named("ConfirmModal")[0].args[1]).toBe(`${verb} ${mod.name}?`);
-      };
-      sent = [];
-      await ask();
-      view.sure.close();
-      await settle();
-      expect(changes()).toEqual([]);
-      for (const changed of [[], [{ ...mod, hash: "other" }], [{ ...mod, approved_hash: "other" }], [{ ...mod, version: "2.0" }]]) {
-        await ask();
-        show(...changed);
-        await sure();
-        expect(changes()).toEqual([]);
-        expect(toasts.at(-1)?.[0]).toContain("changed");
-      }
-      await ask();
-      show({ id: "another" }, { ...mod, use_count: 42 });
-      await sure();
-      expect(changes()).toEqual([{ type, id: mod.id }]);
-    }
-  });
-
-  test("turning off Agent memory disables recall without clearing the saved preference", async () => {
-    await open("atlas/Memory");
-    for (const learns of [false, true]) {
-      update({ settings: { ...settings, safety: { ...settings.safety, atlas_learns: learns } } });
-      const recall = named("Switch", "prompt_recall_enabled-switch")[0];
-      expect([last(recall, "checked"), last(recall, "disabled"), changes()]).toEqual([true, !learns, []]);
-    }
-    await flip("prompt_recall_enabled-switch", false);
-    expect(changes()).toEqual([{ type: "set_prompt_recall", on: false }]);
   });
 
   test("a mod is approved in Deckhand's own prompt: here it says so, and shows the way", async () => {

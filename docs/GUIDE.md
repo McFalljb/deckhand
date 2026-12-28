@@ -3579,6 +3579,11 @@ holder to keep), or switch this Mac to its previous core: its machine **Update**
 Mac's sessions over to the new core. A browser you paired can't do any of these either. Allow only
 machines you trust as yourself.
 
+Direct machine links listen on UDP and TCP port `7434` (`0.0.0.0:7434`) using mutual TLS 1.3 pinned
+to each paired machine's Ed25519 key. The listener starts only while both **Machines** and **Allow
+other machines to connect** are on and at least one paired machine is enabled; disabling or removing
+the last paired machine closes the port immediately and revokes its access.
+
 #### Web access
 
 **Web access** (off by default; it asks first) lets a browser on a phone or another computer show

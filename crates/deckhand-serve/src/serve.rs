@@ -3,9 +3,13 @@
 
 use std::{
     ffi::OsString,
+    net::SocketAddr,
     path::{Path, PathBuf},
     ptr,
-    sync::atomic::{AtomicBool, AtomicPtr, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicPtr, Ordering},
+    },
     time::Instant,
 };
 
@@ -20,7 +24,7 @@ use deckhand_files::credentials::Places;
 use deckhand_holder_wire::{Moment, message::Leave};
 use deckhand_os::{
     fd, machine,
-    places::{Account, CORE, CORE_SOCKET, Choice, Cores, run_v2},
+    places::{Account, CORE, CORE_SOCKET, Choice, Cores, data_v2, run_v2},
     process,
     wake::Waker,
 };
@@ -42,6 +46,11 @@ use crate::{
 /// So many files a core may have open, if the system lets it: launchd begins with 256. As in v1.
 const FILES: u64 = 10_240;
 
+enum EdgeMode {
+    Production(SocketAddr),
+    Custom(Option<Arc<dyn crate::machines::Edge>>),
+}
+
 /// One life of a core, in this process.
 ///
 /// **It begins in this order:** the lock · if another version is on trial, this process becomes that one
@@ -51,11 +60,20 @@ const FILES: u64 = 10_240;
 ///
 /// `goes_on`: this process was the core before this one until now, and handed on its lock ([`handover::handed_on`]).
 pub fn serve(system: &System, run: &Path, data: &Path, goes_on: bool) -> Result<End, String> {
-    serve_with_edge(system, run, data, goes_on, None)
+    serve_with_listen(system, run, data, goes_on, crate::edge::machine::DEFAULT_LISTEN)
+}
+
+/// Serve with the production machine edge bound lazily on `listen` (fixtures pass a loopback or ephemeral port).
+pub fn serve_with_listen(system: &System, run: &Path, data: &Path, goes_on: bool, listen: SocketAddr) -> Result<End, String> {
+    serve_core(system, run, data, goes_on, EdgeMode::Production(listen))
 }
 
 /// The edge supplies the public identity and the pinned QUIC/TCP probe. No private material crosses this boundary.
-pub fn serve_with_edge(system: &System, run: &Path, data: &Path, goes_on: bool, edge: Option<std::sync::Arc<dyn crate::machines::Edge>>) -> Result<End, String> {
+pub fn serve_with_edge(system: &System, run: &Path, data: &Path, goes_on: bool, edge: Option<Arc<dyn crate::machines::Edge>>) -> Result<End, String> {
+    serve_core(system, run, data, goes_on, EdgeMode::Custom(edge))
+}
+
+fn serve_core(system: &System, run: &Path, data: &Path, goes_on: bool, mode: EdgeMode) -> Result<End, String> {
     // (whoever was told to end while it became this one has left that to this one)
     process::reset_signals_but(if goes_on { &HEARS } else { &[] });
     process::ignore_broken_pipes();
@@ -73,6 +91,13 @@ pub fn serve_with_edge(system: &System, run: &Path, data: &Path, goes_on: bool, 
     let (waits, at) = if goes_on { (system.waits.holder, At::Rests(String::new())) } else { handover::gives_its_place(system, run, data, this.as_ref(), &lock)? };
     let trial = Trial::begins(system, run, data, this.clone(), goes_on)?;
     let files = fd::may_open(FILES).unwrap_or_default(); // (with fewer it can still do its work)
+    let (edge, runner) = match mode {
+        EdgeMode::Production(listen) => {
+            let machine = crate::edge::machine::MachineEdge::open_with_lock(&data_v2(data), &lock, listen, goes_on).map_err(|why| format!("Deckhand could not load its machine identity: {why}"))?;
+            (Some(machine.clone() as Arc<dyn crate::machines::Edge>), Some(crate::edge::machine::Runner::new(machine)))
+        }
+        EdgeMode::Custom(edge) => (edge, None),
+    };
     link::serve(run, lock, |links| {
         tell_the_loop_of_signals(links.waker());
         let ends_well = || trial.iter().for_each(Trial::ends_well);
@@ -113,7 +138,7 @@ pub fn serve_with_edge(system: &System, run: &Path, data: &Path, goes_on: bool, 
         Ok(Parts {
             io: Box::new(world),
             setup: Box::new(move |window| Setup { window, ..about }),
-            around: Around { now: || Moment(machine::awake()), ended: Box::new(ended), is_told_to_end: Box::new(was_told_to_end), gives_way, holder: Some(holder), machines },
+            around: Around { now: || Moment(machine::awake()), ended: Box::new(ended), is_told_to_end: Box::new(was_told_to_end), gives_way, holder: Some(holder), machines, edge: runner },
             last: Box::new(move |within| {
                 let (until, is_through) = (Instant::now() + within, ends.end(within));
                 closes.end(until.saturating_duration_since(Instant::now())) && is_through

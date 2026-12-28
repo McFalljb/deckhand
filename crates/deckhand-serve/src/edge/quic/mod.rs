@@ -17,7 +17,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-pub use tls::Identity;
+pub use tls::{Identity, Origin};
 use tls::{LIVE, UPDATE};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -110,16 +110,33 @@ pub enum Incoming {
     Machine(Link),
     Update(Door),
 }
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.udp.close(0u32.into(), b"");
+    }
+}
 impl Server {
-    pub async fn bind(addr: SocketAddr, identity: &Identity, peers: &[PublicKey]) -> io::Result<Self> {
-        let tls = Arc::new(identity.server(peers)?);
+    fn quic_config(tls: Arc<rustls::ServerConfig>) -> io::Result<quinn::ServerConfig> {
         // On trusted LAN/Tailscale links we skip Retry for a 1-RTT handshake instead of 2 RTTs.
         // A spoofed Initial can therefore spend the claimed source IP's admission budget.
-        let mut server = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls.clone()).map_err(|_| bad())?));
+        let mut server = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls).map_err(|_| bad())?));
         server.transport_config(transport()).migration(true).max_incoming(MAX_ACTIVE).incoming_buffer_size(16384).incoming_buffer_size_total(1 << 20);
+        Ok(server)
+    }
+    pub async fn bind(addr: SocketAddr, identity: &Identity, peers: &[PublicKey]) -> io::Result<Self> {
+        let tls = Arc::new(identity.server(peers)?);
+        let server = Self::quic_config(tls.clone())?;
         let tcp = TcpListener::bind(addr).await?;
         let addr = tcp.local_addr()?;
         Ok(Self { tcp, udp: Endpoint::server(server, addr)?, addr, tls: tls.into(), limits: Default::default() })
+    }
+    /// Refresh the authorized peer pins in place without rebinding the listening sockets.
+    pub fn refresh(&mut self, identity: &Identity, peers: &[PublicKey]) -> io::Result<()> {
+        let tls = Arc::new(identity.server(peers)?);
+        let server = Self::quic_config(tls.clone())?;
+        self.udp.set_server_config(Some(server));
+        self.tls = tls.into();
+        Ok(())
     }
     pub fn addr(&self) -> SocketAddr {
         self.addr
@@ -320,5 +337,22 @@ impl Dialer {
     /// First authenticated answer wins. Dropping the other probe can't publish a second link at the receiver.
     pub async fn race(&self) -> io::Result<Link> {
         self.elect(self.probe_race().await?).await
+    }
+    /// Complete mutual authentication and the `0u8`/`0u8` probe without writing selection byte `1u8` yet.
+    pub(crate) async fn probe_candidate(self) -> io::Result<Candidate> {
+        let (path, control) = self.probe_race().await?;
+        Ok(Candidate { dialer: self, path, control })
+    }
+}
+
+/// A mutually authenticated candidate before selection (`1u8`) is written. Dropping it cancels without publishing a link.
+pub(crate) struct Candidate {
+    dialer: Dialer,
+    path: Path,
+    control: Raw,
+}
+impl Candidate {
+    pub(crate) async fn elect(self) -> io::Result<Link> {
+        self.dialer.elect((self.path, self.control)).await
     }
 }

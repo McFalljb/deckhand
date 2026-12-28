@@ -361,6 +361,19 @@ pub fn is_reachable(model: &Model) -> bool {
     model[Machines].is_reachable()
 }
 
+/// Public keys of committed, enabled paired machines allowed to connect while machines are enabled and reachable.
+pub fn allowed_peers(model: &Model) -> Vec<PublicKey> {
+    let state = &model[Machines];
+    if !state.is_enabled() || !state.is_reachable() {
+        return Vec::new();
+    }
+    let own = state.local_key.get(&()).copied();
+    let mut peers: Vec<PublicKey> = state.records.iter().filter(|(_, record)| record.enabled && Some(record.public_key) != own).map(|(_, record)| record.public_key).collect();
+    peers.sort_unstable();
+    peers.dedup();
+    peers
+}
+
 /// Returns the currently active connection generation for `machine`, if paired and connected/connecting.
 pub fn current_gen(model: &Model, machine: MachineId) -> Option<ConnGen> {
     model[Machines].links.get(&machine).and_then(LiveLink::current_gen)

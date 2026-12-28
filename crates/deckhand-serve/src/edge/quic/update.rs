@@ -167,6 +167,9 @@ impl Door {
     pub(super) fn new(io: Raw, peer: PublicKey, permit: Option<Permit>, connection: Option<quinn::Connection>) -> Self {
         Self { io, peer, permit, connection }
     }
+    pub fn peer(&self) -> PublicKey {
+        self.peer
+    }
     pub async fn hello(mut self, here: Info) -> io::Result<Exchange> {
         timeout(HANDSHAKE, async {
             write(&mut self.io, HELLO, &Hello::from(here)).await?;

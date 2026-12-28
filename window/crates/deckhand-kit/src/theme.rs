@@ -437,7 +437,8 @@ impl DeckhandTheme {
             "font.family": typography.ui_family,
             "mono_font.family": typography.mono_family,
             "mono_font.size": typography.mono,
-            "radius": self.radius.md as usize,
+            // The component library's default radius is used by buttons and fields.
+            "radius": self.radius.sm as usize,
             "radius.lg": self.radius.lg as usize,
             "shadow": true,
             "colors": self.component_colors(appearance),

@@ -634,7 +634,7 @@ export default class KitGallery extends View {
   }
 
   surfaces() {
-    const ladder = Panel.new()
+    const ladder = Panel.new().frame("sidebar")
       .inset("lg")
       .spacing("md")
       .child(Section.new("Panel").count(3).action(IconButton.new("surface-add", "plus", "Add a card").size("sm")).child(Text.new("A whole panel's ground.").size("sm").ink("muted")))

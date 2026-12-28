@@ -13,7 +13,7 @@ pub fn held_list(label: impl Into<SharedString>, options: Vec<HeldOption>, windo
     let (spacing, chosen_bg) = (kit.spacing(), kit.palette().bg.selected.hsla());
     let options = options.into_iter().enumerate().map(|(i, (name, content, chosen))| {
         let option = div().id(i).role(Role::ListBoxOption).aria_label(name).aria_selected(chosen);
-        option.px(px(spacing.sm)).py(px(spacing.xs)).rounded(kit.radius_md()).when(chosen, |this| this.bg(chosen_bg)).child(content)
+        option.px(px(spacing.sm)).py(px(spacing.xs)).rounded(kit.radius_sm()).when(chosen, |this| this.bg(chosen_bg)).child(content)
     });
     let list = card(cx).id("held-list").role(Role::ListBox).aria_label(label.into()).w(px(420.)).max_w_full().max_h_full().rounded(kit.radius_lg()).p(px(spacing.xs)).children(options);
     let place = div().w(viewport.width).h(viewport.height).flex().justify_center().items_start().pt(px(96.)).px(px(spacing.xl)).child(list);

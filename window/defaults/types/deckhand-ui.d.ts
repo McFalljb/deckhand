@@ -442,7 +442,7 @@ declare module "deckhand-ui" {
   /**
    * A whole panel's ground: a full-size column in the panel colour and text.
    */
-  export type PanelElement = Omit<NativeElement, "spacing" | "inset" | "align" | "justify" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type PanelElement = Omit<NativeElement, "spacing" | "inset" | "align" | "justify" | "frame" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * The gap between its children.
      */
@@ -459,6 +459,10 @@ declare module "deckhand-ui" {
      * How its children share its length.
      */
     justify(justify: "start" | "center" | "end" | "between"): PanelElement;
+    /**
+     * Round a sidebar or work pane against its divider, without taking space from its contents.
+     */
+    frame(surface: "sidebar" | "work"): PanelElement;
     /**
      * Not available on this component: `Panel` does not declare `disabled`, and the runtime refuses it.
      */

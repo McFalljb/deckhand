@@ -992,7 +992,7 @@ export default class Sidebar extends View {
     const found = this.read();
     const at = { ...found, query: "" }; // what is typed is for the search alone
     this.first = null;
-    return Panel.new()
+    return Panel.new().frame("sidebar")
       .w_full()
       .h_full()
       .child(

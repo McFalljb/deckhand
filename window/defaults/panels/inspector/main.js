@@ -171,6 +171,6 @@ export default class Inspector extends View {
       .child(detail(this, cx))
       .child(this.answer.render());
     // a file that is dropped here is for nothing in it, and the window does not open it either
-    return div().size_full().on_drop(() => {}).child(Panel.new().child(panel));
+    return div().size_full().on_drop(() => {}).child(Panel.new().frame("sidebar").child(panel));
   }
 }

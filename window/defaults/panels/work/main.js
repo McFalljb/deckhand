@@ -2,7 +2,7 @@
 // panes, and in the panes the terminals, editors and pages, which the window draws itself.
 
 import { Background, View, div } from "gpui-kit";
-import { Area, Badge, Button, Divider, DropArea, EmptyState, FormModal, HeaderBar, Icon, IconButton, Input, InputState, OverlayState, Row, Stack, Text, Tooltip } from "deckhand-ui";
+import { Area, Badge, Button, Divider, DropArea, EmptyState, FormModal, HeaderBar, Icon, IconButton, Input, InputState, OverlayState, Panel, Row, Stack, Text, Tooltip } from "deckhand-ui";
 import { ModSlot, Surface, command, run, setUi, store, toast, watch } from "deckhand";
 import { pathsToType } from "../../lib/paths.js";
 import { shallow } from "../../lib/store.js";
@@ -104,7 +104,9 @@ export default class Work extends View {
   }
 
   render(cx) {
-    this.colors = cx.theme().colors;
+    const { colors, radius } = cx.theme();
+    this.colors = colors;
+    this.tabRadius = radius.md;
     const session = this.session.value;
     // on the window's own ground: the panes have theirs
     const work = Stack.new().spacing("none").flex_1().min_w_0().h_full();
@@ -387,7 +389,7 @@ export default class Work extends View {
     if (panes.length === 0) content = this.takesDrops(session, null, this.emptySet(session));
     else if (zoomed || panes.length === 1 || !tree?.layout) content = shown(zoomed ?? this.focusedPane());
     else content = this.split(tree.layout, (id) => shown(panes.find((pane) => pane.id === id)));
-    return div().flex_1().min_h_0().w_full().child(content);
+    return Panel.new().flex_1().min_h_0().w_full().child(content);
   }
 
   /** A node of the core's tree: a pane, or two nodes with a divider to drag between them. */
@@ -458,16 +460,17 @@ export default class Work extends View {
       .flex()
       .flex_col()
       .when(!focused, (box) => box.on_mouse_down("left", () => void send({ type: "focus_pane", pane: pane.id })))
-      .children(this.strip(session, pane, focused, front))
-      .child(
-        div()
-          .id(`body-${pane.id}`)
-          .flex_1()
-          .min_h_0()
-          .w_full()
-          .overflow_hidden()
-          .child(front ? content : this.takesDrops(session, pane, content)),
-      );
+      .child(Panel.new().frame("work")
+        .children(this.strip(session, pane, focused, front))
+        .child(
+          div()
+            .id(`body-${pane.id}`)
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .child(front ? content : this.takesDrops(session, pane, content)),
+        ));
   }
 
   /**
@@ -618,6 +621,7 @@ export default class Work extends View {
       .flex_none()
       .h_full()
       .max_w(260)
+      .rounded_t(this.tabRadius)
       .overflow_hidden()
       .when(active && focused, (box) => box.bg(Background.linear_gradient(0, this.colors.primary, this.colors.surface).opacity(0.16)))
       .when(active, (box) => box.child(div().absolute().bottom_0().left_0().right_0().h(UNDERLINE).child(focused ? Divider.new().accent() : div().size_full().bg(this.colors.border))));

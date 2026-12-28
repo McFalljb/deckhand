@@ -534,6 +534,27 @@ fn a_component_has_the_room_its_place_gives_it() {
     };
     const MARK: &str = "deckhand.ModSlot.new('mark', { mod: 'none', pane: 'none' })";
 
+    // Rounding clips the child's paint at all four corners, not its layout or the straight edges.
+    for surface in ["sidebar", "work"] {
+        let body = format!("div().w(240).h(160).child(ui.Panel.new().frame('{surface}').child(div().size_full().bg('#ff0000').child({MARK})))");
+        let mut rig = drawn(&panel("", &body));
+        assert_eq!(slot(&mut rig).size, size(px(240.), px(160.)));
+        #[cfg(target_os = "macos")]
+        {
+            let image = rig.cx.capture_screenshot(rig.window).unwrap();
+            let scale = image.width() / 1200;
+            let (right, bottom) = (240 * scale - 1, 160 * scale - 1);
+            let center = image.get_pixel(right / 2, bottom / 2);
+            for x in [0, right] {
+                assert_eq!(image.get_pixel(x, bottom / 2), center);
+                for y in [0, bottom] {
+                    assert_ne!(image.get_pixel(x, y), center, "{surface} at {x},{y}");
+                    assert_eq!(image.get_pixel(right / 2, y), center);
+                }
+            }
+        }
+    }
+
     // a hairline is as high as its row, however the row places the others
     for align in ["start", "center", "end"] {
         let row =

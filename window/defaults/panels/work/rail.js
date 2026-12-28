@@ -78,5 +78,5 @@ export function rail(at, colors, bell) {
     .child(item("rail-todos", "list-checks", at.todos > 0 ? `Todos, ${at.done} of ${at.todos} done` : "Todos, none", at.todos > 0 ? `${at.done}/${at.todos}` : "", "secondary", open))
     .child(item("rail-crew", "users", `Subagents, ${crew}`, at.working + at.waiting, at.waiting > 0 ? "warning" : at.working > 0 ? "info" : "secondary", open))
     .child(item("rail-shells", "terminal", at.running > 0 ? `Background shells, ${at.running} running` : "Background shells, none running", at.running, at.running > 0 ? "info" : "secondary", open));
-  return Panel.new().flex_none().w(WIDTH).h_full().child(icons);
+  return Panel.new().frame("sidebar").flex_none().w(WIDTH).h_full().child(icons);
 }

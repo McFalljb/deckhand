@@ -302,7 +302,7 @@ impl CommandPalette {
     }
 
     fn row(&self, place: usize, cx: &Context<Self>) -> Option<AnyElement> {
-        let (p, t, s, radius) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing(), cx.kit().radius_md());
+        let (p, t, s, radius) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing(), cx.kit().radius_sm());
         let (i, spans) = match drawn_at(&self.ranked, place)? {
             Ok(row) => row,
             Err(section) => {

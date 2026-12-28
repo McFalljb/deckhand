@@ -241,7 +241,7 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                 }
                 let (id, selected, disabled) = (built.request.element_id().clone(), built.request.selected(), built.request.disabled());
                 let this = built.themed(|said, cx| {
-                    let (bg, radius) = (cx.kit().palette().bg.clone(), cx.kit().radius_md());
+                    let (bg, radius) = (cx.kit().palette().bg.clone(), cx.kit().radius_sm());
                     spaced(said, h_flex().rounded(radius), cx)
                         .id(id)
                         .role(gpui_kit::Role::Button)
@@ -262,7 +262,7 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
         component("Card", "A raised box for one thing: a column with a border.", vec![], spacing_methods(), |built| {
             boxed(built, |_, cx| {
                 let (p, s) = (cx.kit().palette(), cx.kit().spacing());
-                v_flex().p(px(s.md)).gap(px(s.sm)).rounded(cx.kit().radius_lg()).border_1().border_color(p.border.default.hsla()).bg(p.bg.elevated.hsla())
+                v_flex().p(px(s.md)).gap(px(s.sm)).rounded(cx.kit().radius_md()).border_1().border_color(p.border.default.hsla()).bg(p.bg.elevated.hsla())
             })
         }),
         component(
@@ -279,12 +279,32 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                 boxed(built, |_, cx| v_flex().w_full().gap(px(cx.kit().spacing().xs)).child(header))
             },
         ),
-        component("Panel", "A whole panel's ground: a full-size column in the panel colour and text.", vec![], spacing_methods(), |built| {
-            boxed(built, |_, cx| {
-                let (p, t) = (cx.kit().palette(), cx.kit().typography());
-                v_flex().size_full().min_h_0().bg(p.bg.panel.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md))
-            })
-        }),
+        component(
+            "Panel",
+            "A whole panel's ground: a full-size column in the panel colour and text.",
+            vec![],
+            spacing_methods()
+                .into_iter()
+                .chain([method("frame", "Round a sidebar or work pane against its divider, without taking space from its contents.", vec![one_of("surface", &["sidebar", "work"])])])
+                .collect(),
+            |mut built| {
+                let mut panel = built.themed(|said, cx| {
+                    let kit = cx.kit();
+                    let (p, t) = (kit.palette(), kit.typography());
+                    let frame = said.text("frame");
+                    let ground = if frame.as_deref() == Some("work") { p.bg.base } else { p.bg.panel };
+                    spaced(said, v_flex().size_full().min_h_0().bg(ground.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)), cx)
+                        .when(frame.is_some(), |panel| panel.rounded(kit.radius_md()).overflow_hidden())
+                })?;
+                // Split panes share a continuous ground under their corners and divider grips.
+                if built.text("frame").as_deref() == Some("sidebar") {
+                    panel = panel.children(built.request.take_children()?);
+                    let line = built.themed(|_, cx| cx.kit().palette().border.subtle.hsla())?;
+                    return built.finish(div().size_full().min_h_0().min_w_0().bg(line).child(panel));
+                }
+                built.finish(panel)
+            },
+        ),
         component("Text", "One line of text.", vec![text("text")], text_methods(), |mut built| {
             let this = built.themed(styled_text)?;
             built.finish(this)

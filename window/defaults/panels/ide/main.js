@@ -704,6 +704,6 @@ export default class Ide extends View {
       if (compact === this.compact) return;
       this.compact = compact;
       cx.notify();
-    }).child(Panel.new().child(panel));
+    }).child(Panel.new().frame("sidebar").child(panel));
   }
 }

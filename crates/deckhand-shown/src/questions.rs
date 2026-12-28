@@ -255,12 +255,15 @@ mod tests {
 
     #[test]
     fn review_names_only_the_placements_of_the_reviewed_hash() {
-        let adds = |id: &str| json!({ "actions":[], "events":[], "panes":[], "link_handlers":[], "services":[],
+        let adds = |id: &str| {
+            json!({ "actions":[], "events":[], "panes":[], "link_handlers":[], "services":[],
             "themes":[{"id":id,"title":"Theme","file":"ui/t.json"}], "layouts":[{"id":id,"title":"Layout","file":"ui/l.json"}],
-            "panel_overrides":[{"panel":"status_bar","pane":id,"title":"Status"}] });
+            "panel_overrides":[{"panel":"status_bar","pane":id,"title":"Status"}] })
+        };
         let mut row: PluginRow = serde_json::from_value(json!({"plugin":"tidy","name":"Tidy","version":"b","state":"waiting_for_review","errors":0,
             "approved":"aa".repeat(32), "package":"bb".repeat(32), "capabilities":["display","ui_override"], "asks_for":["display","ui_override"],
-            "adds":adds("a"), "would_add":adds("b")})).unwrap();
+            "adds":adds("a"), "would_add":adds("b")}))
+        .unwrap();
         for (state, hash, id) in [(PluginState::Disabled, Sha256([0xaa; 32]), "a"), (PluginState::WaitingForReview, Sha256([0xbb; 32]), "b")] {
             row.state = state;
             let r = Review::of(&row).unwrap();

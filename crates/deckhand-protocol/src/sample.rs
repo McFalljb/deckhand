@@ -122,6 +122,15 @@ impl FileShow {
         Self { line, ..self }
     }
 }
+impl crate::plugin::PluginBundle {
+    pub fn mended(mut self) -> Self {
+        if self.check().is_err() {
+            self.local = true;
+            self.plugin.machine = None;
+        }
+        self
+    }
+}
 impl PluginPropose {
     pub fn mended(mut self) -> Self {
         self.files.insert("plugin.toml".into(), "id = \"word-count\"".into());

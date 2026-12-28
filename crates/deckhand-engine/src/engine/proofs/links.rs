@@ -447,7 +447,7 @@ fn only_the_original_machine_can_resume_a_plugin_action_run() {
     let mut other = desk.pairs(the_machine(MachineId([8; 8]))).unwrap();
     let id = RequestId { epoch: hub.epoch, client: hub.run, seq: 1.into() };
     // Stand in for an approved plugin handler after the machine envelope was opened.
-    let call = PluginCall { plugin: "notes".parse().unwrap(), package: Sha256([5; 32]), action: Line::new("show").unwrap(), args: None, session: None };
+    let call = PluginCall { generation: None, plugin: "notes".parse().unwrap(), package: Sha256([5; 32]), action: Line::new("show").unwrap(), args: None, session: None };
     let plugin = Caller::Plugin { plugin: call.plugin.clone() };
     let asked = requests::Asked::new(desk.model(), id, plugin, None, call.into(), UnitNo::default());
     desk.core.life.let_in(asked.clone());

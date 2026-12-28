@@ -116,6 +116,7 @@ const CAPABILITIES = {
   harness_rules: ["Can change the rules your agents follow", true],
   exec: ["Can run any command on this Mac", true],
   service: ["Can keep a program running on this Mac", true],
+  ui_override: ["Can place panes in approved built-in slots on this Mac", true],
 };
 
 /** A capability this window does not know is a newer core's: it warns. `far`: the name of the other machine it is on. @param {string} name @returns {[string, boolean]} */

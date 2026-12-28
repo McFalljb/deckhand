@@ -131,7 +131,8 @@ args! {
     /// A plugin's action, with who asks: the machine it is on is in `plugin`, and the package that asks is
     /// named by its hash. A window fills in both; the plugin's own code has no say in them. The core runs
     /// it as that plugin, never as the user.
-    pub struct PluginCall { plugin: PluginId, package: Sha256, action: Line ; args: Json, session: SessionId }
+    /// `generation` is mandatory from a local window. Other clients are ordinary callers, never a pane.
+    pub struct PluginCall { plugin: PluginId, package: Sha256, action: Line ; args: Json, session: SessionId, generation: Count }
 }
 
 args! {
@@ -169,9 +170,28 @@ wire! {
 
     /// What a plugin shows outside its own panel. Deckhand draws it.
     pub struct PluginShown { bars: Vec<PluginBar>, styles: Vec<PluginStyle>, actions: Vec<ManifestAction> }
-    /// A plugin's window code, as the core approved it.
-    pub struct PluginBundle { plugin: PluginId, package: Sha256, local: bool, capabilities: Vec<PluginCapability>, files: Vec<BundleFile>, manifest: PluginManifest }
     pub struct BundleFile { path: String, code: Streamed }
+}
+checked! {
+    /// A plugin's window code and declared resources, as the core approved them.
+    pub struct PluginBundle { plugin: PluginId, package: Sha256, generation: Count, local: bool, capabilities: Vec<PluginCapability>, files: Vec<BundleFile>, manifest: PluginManifest }
+}
+impl PluginBundle {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if !self.local || self.plugin.machine.is_some() {
+            let spec = &self.manifest;
+            if self.capabilities.contains(&PluginCapability::UiOverride)
+                || spec.capabilities.contains(&PluginCapability::UiOverride)
+                || spec.themes.iter().flatten().next().is_some()
+                || spec.layouts.iter().flatten().next().is_some()
+                || spec.panel_overrides.iter().flatten().next().is_some()
+                || self.files.iter().any(|f| !f.path.ends_with(".js"))
+            {
+                return Err("Only local approved packages can offer themes, layouts or panel overrides.");
+            }
+        }
+        Ok(())
+    }
 }
 
 args! {

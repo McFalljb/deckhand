@@ -12,7 +12,8 @@ use crate::{
     message::StreamPlace,
     number::{Count, Positive},
     plugin::{
-        LogStream, ManifestAction, ManifestEvent, ManifestLayout, ManifestLinkHandler, ManifestPane, ManifestPanelOverride, ManifestTheme, PluginCall, PluginCapability, PluginStyle, RestartPolicy, ServiceSpec, StartPolicy, StoredValue, StyledKind,
+        LogStream, ManifestAction, ManifestEvent, ManifestLayout, ManifestLinkHandler, ManifestPane, ManifestPanelOverride, ManifestTheme, PluginCall, PluginCapability, PluginStyle, RestartPolicy,
+        ServiceSpec, StartPolicy, StoredValue, StyledKind,
     },
     text::{FileArg, HostPath, Line, PromptLine, Sha256, Text, Wall},
     which::{OneJob, OnePlugin, OneSession, OrAll},
@@ -234,7 +235,9 @@ args! {
     /// How a run of a plugin's own code ended. Whoever fails too often in a row is switched off: its token is gone then, and
     /// its links end. The core counts, and nobody else. A run that went well begins that count anew. So a worker's host says it
     /// of the first one after a load or a failure, and not of each.
-    pub struct PluginReport { ended: PluginRunEnd ; plugin: PluginId }
+    /// Only the window supplies `panel`; a worker reports under its credential.
+    pub struct PluginReport { ended: PluginRunEnd ; panel: PanelRun }
+    pub struct PanelRun { plugin: PluginId, package: Sha256, generation: Count, pane: Line }
     pub struct WentWell {}
     /// `error`: what it threw, with the lines of its own file, or which limit it passed.
     pub struct RunFailed { during: PluginRun, error: Text }
@@ -327,7 +330,7 @@ wire! {
     /// user's review. `actions`: those that were registered while it ran.
     pub struct PluginRow {
         plugin: PluginId, name: Line, version: Line, state: PluginState, package: Sha256, capabilities: Vec<PluginCapability>, errors: u32
-        ; description: Line, icon: Line, open: Line, approved: Sha256, asks_for: Vec<PluginCapability>, adds: PluginAdds, would_add: PluginAdds, last_error: Line, actions: Vec<ManifestAction>, can_revert: bool, by_agent: bool, archived: bool, promise: PluginPromise, used: PluginUse
+        ; generation: Count, description: Line, icon: Line, open: Line, approved: Sha256, asks_for: Vec<PluginCapability>, adds: PluginAdds, would_add: PluginAdds, last_error: Line, actions: Vec<ManifestAction>, can_revert: bool, by_agent: bool, archived: bool, promise: PluginPromise, used: PluginUse
     }
     /// What of Deckhand's a version adds to, as its manifest has it.
     pub struct PluginAdds { actions: Vec<ManifestAction>, events: Vec<ManifestEvent>, panes: Vec<ManifestPane>, link_handlers: Vec<ManifestLinkHandler>, services: Vec<ServiceSpec>

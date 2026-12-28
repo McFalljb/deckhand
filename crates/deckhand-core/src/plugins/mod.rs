@@ -5,6 +5,7 @@
 
 mod actions;
 mod brakes;
+mod bundles;
 mod exec;
 mod found;
 mod holds;
@@ -60,6 +61,9 @@ state! {
         retiring: Live<PluginId, crate::engine::io::PluginHost>,
         actions: Live<Run, Vec<ManifestAction>>,
         gestures: Live<Run, Moment>,
+        sending: Live<(), bundles::Delivery>,
+        delivered: Live<PluginId, bundles::Delivery>,
+        failures: Live<(Run, deckhand_protocol::text::Line), u32>,
         prompt: Live<(), actions::Prompt>,
         surfaces: Live<surfaces::Owner, surfaces::Surface>,
         jobs: Live<ExecId, exec::Job>,
@@ -96,11 +100,13 @@ impl Domain for Plugins {
         actions::hear(cx, news);
         surfaces::hear(cx, news);
         if let Some(News::Stopped(run)) = news.of() {
+            bundles::stopped(cx, run);
             worker::stopped(cx, run);
             exec::stopped(cx, run);
             let state = &mut cx.model[Plugins];
             state.surfaces.remove(&surfaces::Owner::Worker(run.clone()));
             state.gestures.remove(run);
+            state.failures.remove_each(|(owner, _), _| owner == run);
             state.actions.remove(run);
         } else if let Some(crate::engine::PluginCommand(name)) = news.of() {
             worker::command(cx, *name);
@@ -112,10 +118,14 @@ impl Domain for Plugins {
         }
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
+        if bundles::next(model).is_some() {
+            return Some(now.mono);
+        }
         worker::next(model, now).into_iter().chain(exec::next(model, now.mono)).min()
     }
     fn due(cx: &mut Cx<'_>) {
         worker::due(cx);
+        bundles::due(cx);
         exec::due(cx);
     }
     fn check(model: &Model) {
@@ -123,6 +133,10 @@ impl Domain for Plugins {
         store::check(model);
         exec::check(model);
         let state = &model[Plugins];
+        for ((run, _), strikes) in state.failures.iter() {
+            assert_eq!(current(model, &run.plugin).as_ref(), Some(run));
+            assert!((1..crate::limits::PLUGIN_STRIKES).contains(strikes));
+        }
         for (id, host) in state.hosts.iter() {
             assert_eq!(current(model, id).as_ref(), Some(&host.run));
             assert!(state.starting.get(id).is_none());
@@ -199,6 +213,7 @@ impl Record {
         };
         Some(PluginRow {
             plugin: id.clone(),
+            generation: (self.verified && self.eligible() && switches.on && !switches.paused).then(|| deckhand_protocol::number::Count::new(self.generation).unwrap()),
             name: spec.name.clone(),
             version: spec.version.clone(),
             description: spec.description.clone(),
@@ -263,7 +278,8 @@ pub fn plugins(see: &See<'_>) -> Option<Table<PluginId, PluginView>> {
             shown.actions = about.adds.as_ref().map(|a| a.actions.clone()).unwrap_or_default();
             shown.actions.extend(about.actions.iter().flatten().cloned());
         }
-        let data = state.data.get(&about.plugin).map(|data| Table(data.values.clone())).unwrap_or_default();
+        // The browser draws only the host-owned card and surfaces. The machine mirror still needs the store.
+        let data = if matches!(see.who, Caller::UserInBrowser { .. }) { Table::default() } else { state.data.get(&about.plugin).map(|data| Table(data.values.clone())).unwrap_or_default() };
         result.0.insert(about.plugin.clone(), PluginView { about: see.all(about), shown: see.all(shown), data });
     }
     Some(result)

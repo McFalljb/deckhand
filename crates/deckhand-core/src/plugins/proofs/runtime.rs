@@ -45,10 +45,11 @@ fn with_worker(desk: Desk, manifest: &str) -> (Desk, Someone, Someone, Sha256) {
     (d, user, worker, hash)
 }
 fn action(hash: Sha256) -> PluginAction {
-    PluginAction { plugin: id(), package: hash, action: line("check"), args: None, session: None }
+    PluginAction { plugin: id(), package: hash, generation: None, action: line("check"), args: None, session: None }
 }
 fn gesture(d: &mut Desk, user: &mut Someone, worker: &mut Someone, hash: Sha256) {
-    ask(d, user, action(hash)).unwrap();
+    let call = PluginAction { generation: private(d).about.generation, ..action(hash) };
+    ask(d, user, call).unwrap();
     assert!(d.hears(worker).iter().any(|e| matches!(e,CoreMessage::Event(it) if matches!(it.what,Happened::PluginAction(_)))));
 }
 fn value(s: &str) -> StoredValue {
@@ -218,15 +219,20 @@ fn store_canary_only_in_user_views_and_survives_restart() {
     let canary = "never-in-agent-output";
     ask(&mut d, &mut worker, write("secret", canary)).unwrap();
     let mut browser = d.browser();
-    for who in [&mut user, &mut browser] {
-        d.watch(who, &[ViewName::Plugins]);
-        assert_eq!(who.views.views().plugins.as_ref().unwrap().0[&id()].data.0["secret"], value(canary));
-    }
+    d.watch(&mut user, &[ViewName::Plugins]);
+    d.watch(&mut browser, &[ViewName::Plugins]);
+    let row = |who: &Someone| who.views.views().plugins.as_ref().unwrap().0[&id()].clone();
+    assert_eq!(row(&user).data.0["secret"], value(canary));
+    assert_eq!(row(&browser).about, row(&user).about);
+    assert!(row(&browser).data.0.is_empty());
     ask(&mut d, &mut worker, write("other", "second")).unwrap();
-    for who in [&mut user, &mut browser] {
-        d.hears(who);
-        assert_eq!(who.views.views().plugins.as_ref().unwrap().0[&id()].data.0.len(), 2);
-    }
+    ask(&mut d, &mut worker, bar("status")).unwrap();
+    d.hears(&mut user);
+    d.hears(&mut browser);
+    assert_eq!(row(&user).data.0.len(), 2);
+    assert_eq!(row(&user).data.0["secret"], value(canary));
+    assert_eq!(row(&browser).shown.bars[0].text, line("status"));
+    assert!(row(&browser).data.0.is_empty());
     d.asks(&mut agent, deckhand_protocol::command::desk::StateGet { select: None, after: None });
     d.asks(
         &mut agent,
@@ -369,7 +375,7 @@ fn register() -> PluginRegisterAction {
     PluginRegisterAction { action: line("dynamic"), title: line("Another"), subtitle: None }
 }
 fn report(bad: bool) -> PluginReport {
-    PluginReport { plugin: None, ended: if bad { PluginRunEnd::Failed(RunFailed { during: PluginRun::Handler, error: Text::new("error").unwrap() }) } else { PluginRunEnd::Well(WentWell {}) } }
+    PluginReport { panel: None, ended: if bad { PluginRunEnd::Failed(RunFailed { during: PluginRun::Handler, error: Text::new("error").unwrap() }) } else { PluginRunEnd::Well(WentWell {}) } }
 }
 #[test]
 pub(crate) fn strikes() {
@@ -393,7 +399,7 @@ pub(crate) fn strikes() {
     assert!(d.caller(&worker).is_none() && view.shown.bars.is_empty() && view.shown.actions.is_empty() && d.plugin_hosts().is_empty());
     d.there.0.borrow_mut().trouble = None;
     d.later(Duration::from_secs(6));
-    assert!(ask(&mut d, &mut user, PluginReport { plugin: Some(id()), ..report(false) }).is_err());
+    assert!(ask(&mut d, &mut user, report(false)).is_err());
 }
 fn launching() -> Desk {
     let (mut d, mut user, _) = running();
@@ -562,7 +568,7 @@ fn conversation_style_cannot_hide_an_invisible_session() {
 fn action_arguments_are_private_and_only_registered_actions_dispatch() {
     let (mut d, mut user, mut worker, hash) = active();
     let args = Json::of(&json!({"sensitive":"only-for-that-worker"})).unwrap();
-    let mut call = PluginAction { action: line("dynamic"), args: Some(args.clone()), ..action(hash) };
+    let mut call = PluginAction { generation: private(&d).about.generation, action: line("dynamic"), args: Some(args.clone()), ..action(hash) };
     assert_eq!(ask(&mut d, &mut user, call.clone()), Err(ErrorCode::NotFound));
     ask(&mut d, &mut worker, register()).unwrap();
     ask(&mut d, &mut user, call.clone()).unwrap();
@@ -737,7 +743,7 @@ fn panel_store_needs_the_stamp_and_never_uses_another_namespace() {
     let proposal = PluginPropose { plugin: other.clone(), ..propose(&A.replace("sample", "second")) };
     let second = ask(&mut d, &mut user, proposal).unwrap().package;
     ask(&mut d, &mut user, PluginApprove { plugin: other.clone(), package: second }).unwrap();
-    let mut write = PluginAction { action: line("store"), args: Some(Json::of(&json!({"set":{"name":"first"}})).unwrap()), ..action(hash) };
+    let mut write = PluginAction { generation: private(&d).about.generation, action: line("store"), args: Some(Json::of(&json!({"set":{"name":"first"}})).unwrap()), ..action(hash) };
     ask(&mut d, &mut user, write.clone()).unwrap();
     let mut agent = d.agent(1, Level::Free);
     assert!(ask(&mut d, &mut agent, write.clone()).is_err());
@@ -785,7 +791,8 @@ fn a_dead_worker_cannot_launch_pending_work() {
     d.there.0.borrow_mut().runs.remove(&process);
     d.later(Duration::ZERO);
     assert!(!d.is_at_work("PluginExec"));
-    assert!(ask(&mut d, &mut user, action(hash)).is_err());
+    let call = PluginAction { generation: private(&d).about.generation, ..action(hash) };
+    assert!(ask(&mut d, &mut user, call).is_err());
 }
 
 fn select(change: serde_json::Value, epoch: u32) -> deckhand_protocol::command::desk::UiLookSet {
@@ -858,7 +865,9 @@ fn look_is_opt_in_pinned_and_forgotten_after_removal_or_reset() {
     let (fs, root) = disk(&d);
     fs.delete(root.path());
     reload(&mut d, &mut user);
-    for (name, text) in look_files(LOOK) { fs.put(root.path().join(name), text); }
+    for (name, text) in look_files(LOOK) {
+        fs.put(root.path().join(name), text);
+    }
     reload(&mut d, &mut user);
     assert!(current(d.model(), &id()).is_some());
     assert_eq!(look(&user)["reset_epoch"], 1);
@@ -877,4 +886,84 @@ fn look_is_opt_in_pinned_and_forgotten_after_removal_or_reset() {
     assert_eq!(reset["layout"]["kind"], "shipped");
     assert_eq!(reset["theme"]["kind"], "shipped");
     assert_eq!(reset["panels"]["status_bar"]["kind"], "shipped");
+}
+
+#[test]
+fn panel_strikes_and_actions_belong_to_one_root_of_one_run() {
+    let (mut d, mut user, _) = running();
+    let (fs, root) = disk(&d);
+    let panes = "[[panes]]\nid='left'\ntitle='L'\nentry='ui/main.js'\n[[panes]]\nid='right'\ntitle='R'\nentry='ui/main.js'\n";
+    fs.put(root.path().join("plugin.toml"), format!("{A}{panes}"));
+    fs.put(root.path().join("ui/main.js"), "draw()");
+    fs.put(root.path().join("worker/main.js"), "function check(){}");
+    let hash = reload(&mut d, &mut user).plugins[0].package;
+    ask(&mut d, &mut user, approve(hash)).unwrap();
+    let panel = |generation, pane: &str, bad| PluginReport {
+        panel: Some(PanelRun { plugin: id(), package: hash, generation, pane: line(pane) }),
+        ended: if bad { PluginRunEnd::Failed(RunFailed { during: PluginRun::Panel, error: Text::new("error").unwrap() }) } else { PluginRunEnd::Well(WentWell {}) },
+    };
+    let old = private(&d).about.generation.unwrap();
+    let call = PluginAction { generation: Some(old), ..action(hash) };
+    let mut worker = connected(&mut d);
+    assert!(ask(&mut d, &mut worker, panel(old, "left", true)).is_err());
+    for mut who in [d.agent(1, Level::Free), d.program(for_script()), d.browser()] {
+        assert!(ask(&mut d, &mut who, call.clone()).is_err());
+    }
+    assert!(ask(&mut d, &mut user, action(hash)).is_err());
+    ask(&mut d, &mut user, call.clone()).unwrap();
+    ask(&mut d, &mut user, panel(old, "left", true)).unwrap();
+    ask(&mut d, &mut user, disable()).unwrap();
+    ask(&mut d, &mut user, approve(hash)).unwrap();
+    let mut worker = connected(&mut d);
+    let generation = private(&d).about.generation.unwrap();
+    assert_ne!(generation, old);
+    assert_eq!(ask(&mut d, &mut user, call), Err(ErrorCode::Stale));
+    assert_eq!(ask(&mut d, &mut user, panel(old, "left", true)), Err(ErrorCode::Stale));
+    assert_eq!(ask(&mut d, &mut user, panel(generation, "unknown", true)), Err(ErrorCode::Stale));
+    for bad in [true, true, false, true, true] {
+        ask(&mut d, &mut user, panel(generation, "left", bad)).unwrap();
+    }
+    ask(&mut d, &mut user, panel(generation, "right", false)).unwrap();
+    ask(&mut d, &mut worker, report(false)).unwrap();
+    assert_eq!(private(&d).about.state, PluginState::Running);
+    ask(&mut d, &mut user, panel(generation, "left", true)).unwrap();
+    assert_eq!(private(&d).about.state, PluginState::Quarantined);
+    assert!(d.plugin_hosts().is_empty() && d.caller(&worker).is_none());
+}
+
+#[test]
+fn bundles_are_local_immutable_ordered_and_revocable() {
+    use deckhand_protocol::plugin::PluginBundle;
+    let mut d = Desk::new();
+    let mut user = d.window();
+    let mut browser = d.browser();
+    d.watch(&mut browser, &[ViewName::Plugins]);
+    ask(&mut d, &mut user, PluginSetEnabled { on: true }).unwrap();
+    let proposal = PluginPropose { files: look_files(LOOK), ..propose(LOOK) };
+    let hash = ask(&mut d, &mut user, proposal).unwrap().package;
+    ask(&mut d, &mut user, approve(hash)).unwrap();
+    let (fs, root) = disk(&d);
+    fs.put(root.path().join("ui/theme.json"), "new version");
+    d.watch(&mut user, &[ViewName::Plugins]);
+    rests(&mut d);
+    let bundle = |d: &mut Desk, user: &mut Someone| {
+        let mut messages = d.hears_until(user, |m| matches!(m, CoreMessage::PluginBundles(_)));
+        let CoreMessage::PluginBundles(mut delta) = messages.pop().unwrap() else { panic!() };
+        let bundle = delta.plugins.remove(0);
+        let files: Vec<_> = bundle.files.iter().map(|f| (f.path.clone(), d.bytes(user.link, &f.code))).collect();
+        assert_eq!(files, [("layout.json".into(), b"[]".to_vec()), ("main.js".into(), b"panel()".to_vec()), ("theme.json".into(), b"{}".to_vec())]);
+        assert!(bundle.local && bundle.package == hash && Some(bundle.generation) == private(d).about.generation);
+        bundle
+    };
+    let mut first = bundle(&mut d, &mut user);
+    assert!(first.manifest.panes.as_ref().unwrap().is_empty());
+    first.local = false;
+    assert!(serde_json::from_value::<PluginBundle>(json!(first)).is_err());
+    let choose = select(json!({"panel":{"panel":"status_bar","source":{"kind":"plugin","plugin":"sample","package":hash,"pane":"compact"}}}), 0);
+    d.asks(&mut user, choose);
+    rests(&mut d);
+    assert_eq!(bundle(&mut d, &mut user).manifest.panes.unwrap()[0].id, line("compact"));
+    d.asks(&mut user, disable());
+    assert!(d.hears(&mut user).iter().any(|m| matches!(m, CoreMessage::PluginBundles(delta) if delta.removed == [id()] && delta.plugins.is_empty())));
+    assert!(d.hears(&mut browser).is_empty());
 }

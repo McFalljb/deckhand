@@ -279,6 +279,7 @@ pub enum Many {
 
 /// Fields of commands that no agent gives, and why. One that isn't here has to have an `Arg`. With a `=`: one kind of it.
 pub const NOT_GIVEN: &[(&str, &str)] = &[
+    ("generation", "only the window stamps an action with the generation of its provider"),
     ("size", "only a client that shows panes knows it"),
     ("unsaved", "the user decides that, in the window that shows them the text"),
     ("press", "an integration says it of what the user pressed in its panel"),

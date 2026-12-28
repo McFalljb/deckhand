@@ -318,7 +318,7 @@ fn a_mod(id: &str, package: &str, files: &[(&str, &str)]) -> ModCode {
     let hash = |text: &str| sha2::Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let of = |(path, source): &(&str, &str)| json!({ "path": path, "code": { "channel": 9, "bytes": source.len(), "hash": hash(source) } });
     let bundle = json!({
-        "plugin": id, "package": hash(package), "local": true, "capabilities": [], "files": files.iter().map(of).collect::<Vec<_>>(),
+        "plugin": id, "package": hash(package), "generation": 1, "local": true, "capabilities": [], "files": files.iter().map(of).collect::<Vec<_>>(),
         "manifest": { "id": id, "version": "1", "api": 1, "name": id, "capabilities": [], "panes": [{ "id": "main", "title": id, "kind": "panel", "entry": "ui/main.js" }] },
     });
     ModCode { bundle: serde_json::from_value(bundle).unwrap(), code: files.iter().map(|(_, source)| (*source).into()).collect() }

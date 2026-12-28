@@ -53,7 +53,7 @@ fn with_pane(main: &str) -> Rig {
 /// What the pane's action `id` asks of the core: as the mod, of the package that runs.
 fn asks(id: &str) -> Value {
     let package = &a_mod("tidy", "h1", &[]).bundle.package;
-    json!({ "type": "plugin.action", "plugin": "tidy", "package": package, "action": id })
+    json!({ "type": "plugin.action", "plugin": "tidy", "package": package, "generation": 1, "action": id })
 }
 
 #[test]

@@ -72,6 +72,7 @@ pub static REPLIES: &[&Is] = &[
     &Done, // request.cancel
     &RequestOutcomeReply, // request.outcome
     &Done, // setting.set
+    &Done, // ui.look.set
     &Done, // policy.set
     &Done, // standing_approval.add
     &Done, // standing_approval.revoke
@@ -533,8 +534,11 @@ pub static MailRow: Is = Record(&[must("bytes", &Number), must("expects_reply", 
 pub static ManagedOnly: Is = Record(&[must("everywhere", &Truth), must("here", &Choice), must("on", &Truth)]);
 pub static ManifestAction: Is = Record(&[may("handler", &Text(Others)), must("id", &Text(Others)), may("shortcut", &Text(Others)), may("subtitle", &Text(Others)), must("title", &Text(Others))]);
 pub static ManifestEvent: Is = Record(&[must("event", &Text(Others))]);
+pub static ManifestLayout: Is = Record(&[must("file", &Text(Others)), must("id", &Text(Others)), must("title", &Text(Others))]);
 pub static ManifestLinkHandler: Is = Record(&[may("action", &Text(Others)), must("id", &Text(Others)), may("pane", &Text(Others)), must("pattern", &Text(Others))]);
 pub static ManifestPane: Is = Record(&[may("argv", &List(&Text(Others))), may("entry", &Text(Others)), may("folder", &Text(Others)), must("id", &Text(Others)), must("kind", &Choice), may("placement", &Text(Others)), must("title", &Text(Others))]);
+pub static ManifestPanelOverride: Is = Record(&[may("description", &Text(Others)), must("pane", &Text(Others)), must("panel", &Text(Others)), must("title", &Text(Others))]);
+pub static ManifestTheme: Is = Record(&[must("file", &Text(Others)), must("id", &Text(Others)), must("title", &Text(Others))]);
 pub static MatchedNews: Is = Record(&[must("lines", &List(&Text(Others))), may("more", &Number), must("task", &TaskRow)]);
 pub static MemoryExportReply: Is = Record(&[must("files", &Number)]);
 pub static MemoryHit: Is = Record(&[must("date", &Moment), may("failed_calls", &Number), may("harness", &Ident("")), must("kind", &Choice), may("locked", &Truth), must("open", &Ident("")), may("owner", &NoteOwner), may("owner_name", &Text(Others)), may("pinned", &Truth), may("project", &Ident("project")), must("snippet", &Text(Others)), must("title", &Text(Others)), may("turns", &Number)]);
@@ -590,7 +594,7 @@ pub static PathProblem: Is = Record(&[must("path", &Text(Others)), must("why", &
 pub static PathReply: Is = Record(&[must("path", &Text(Others))]);
 pub static Place: Is = Record(&[may("default", &Truth), may("project", &Ident("project"))]);
 pub static Placement: Is = Either(&[&Choice, &Record(&[must("sandbox", &Ident("sandbox"))])]);
-pub static PluginAdds: Is = Record(&[must("actions", &List(&ManifestAction)), must("events", &List(&ManifestEvent)), must("link_handlers", &List(&ManifestLinkHandler)), must("panes", &List(&ManifestPane)), must("services", &List(&ServiceSpec))]);
+pub static PluginAdds: Is = Record(&[must("actions", &List(&ManifestAction)), must("events", &List(&ManifestEvent)), may("layouts", &List(&ManifestLayout)), must("link_handlers", &List(&ManifestLinkHandler)), may("panel_overrides", &List(&ManifestPanelOverride)), must("panes", &List(&ManifestPane)), must("services", &List(&ServiceSpec)), may("themes", &List(&ManifestTheme))]);
 pub static PluginDisableReply: Is = Record(&[must("warnings", &List(&Text(Others)))]);
 pub static PluginListReply: Is = Record(&[must("enabled", &Truth), must("paused", &Truth), must("plugins", &List(&PluginRow))]);
 pub static PluginOpenReply: Is = Record(&[may("note", &Text(Others)), must("opened", &Choice), may("tab", &Ident("tab"))]);
@@ -598,7 +602,7 @@ pub static PluginPromise: Is = Record(&[may("before", &Number), must("claim", &T
 pub static PluginPromptAnswer: Is = Record(&[must("accepted", &Truth), may("value", &Text(Others))]);
 pub static PluginReply: Is = Record(&[may("current", &Ident("")), may("grant", &Ident("grant")), may("group", &Ident("change")), must("package", &Ident("")), must("plugin", &Ident("")), must("state", &Choice), may("why", &Text(Others))]);
 pub static PluginRevertReply: Is = Record(&[must("package", &Ident("")), must("plugin", &Ident("")), must("state", &Choice), must("went_back", &Truth)]);
-pub static PluginRow: Is = Record(&[may("actions", &List(&ManifestAction)), may("adds", &PluginAdds), may("approved", &Ident("")), may("archived", &Truth), may("asks_for", &List(&Choice)), may("by_agent", &Truth), may("can_revert", &Truth), must("capabilities", &List(&Choice)), may("description", &Text(Others)), must("errors", &Number), may("icon", &Text(Others)), may("last_error", &Text(Others)), must("name", &Text(Others)), may("open", &Text(Others)), must("package", &Ident("")), must("plugin", &Ident("")), may("promise", &PluginPromise), must("state", &Choice), may("used", &PluginUse), must("version", &Text(Others)), may("would_add", &PluginAdds)]);
+pub static PluginRow: Is = Record(&[may("actions", &List(&ManifestAction)), may("adds", &PluginAdds), may("approved", &Ident("")), may("archived", &Truth), may("asks_for", &List(&Choice)), may("by_agent", &Truth), may("can_revert", &Truth), must("capabilities", &List(&Choice)), may("description", &Text(Others)), must("errors", &Number), may("generation", &Number), may("icon", &Text(Others)), may("last_error", &Text(Others)), must("name", &Text(Others)), may("open", &Text(Others)), must("package", &Ident("")), must("plugin", &Ident("")), may("promise", &PluginPromise), must("state", &Choice), may("used", &PluginUse), must("version", &Text(Others)), may("would_add", &PluginAdds)]);
 pub static PluginUse: Is = Record(&[must("errors", &Number), must("first", &Moment), may("last", &Moment), must("ms", &Number), must("runs", &Number)]);
 pub static Point: Is = Record(&[must("x", &Number), must("y", &Number)]);
 pub static PointerReply: Is = Record(&[must("at", &Point), must("page", &PageAfter)]);

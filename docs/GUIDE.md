@@ -5904,6 +5904,15 @@ Everything ⌘K can run, and after these your open sessions by name. One that do
 
 ## Mods and capabilities
 
+**Plugin looks in v2.** A local plugin with `display` may offer themes and layouts from
+its approved copy. Placing one of its panels in the status bar also needs `ui_override`:
+each version needs approval, even on Free. This grants no extra commands or access to data.
+Approval alone never changes your look. Only the local window can select a look, not a
+script, browser or ordinary setting. Selections belong to the exact package you chose.
+Stopping it restores the fallback; removing it forgets the selections. Reset returns to
+shipped choices without changing your own files. Browsers get plugin cards, actions,
+bars and styles, not the contents of a plugin's store.
+
 Deckhand isolates mods and scripted runs (`deckhand do`) behind a dedicated `mod` caller identity
 with ephemeral, in-memory per-mod tokens (never written to `tokens.json`) and an explicit
 capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`, `file_write`,

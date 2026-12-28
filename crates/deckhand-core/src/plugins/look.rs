@@ -73,7 +73,9 @@ impl Handle<Plugins> for UiLookSet {
         match self.change {
             LookChange::Theme(source) => look.theme = source,
             LookChange::Layout(source) => look.layout = source,
-            LookChange::Panel(choice) => { look.panels.insert(choice.panel, choice.source); }
+            LookChange::Panel(choice) => {
+                look.panels.insert(choice.panel, choice.source);
+            }
             LookChange::EmergencyReset(_) => {
                 look.theme = ThemeSource::Shipped(ShippedLook {});
                 look.layout = LayoutSource::Shipped(ShippedLook {});

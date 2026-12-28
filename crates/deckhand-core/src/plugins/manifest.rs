@@ -117,10 +117,16 @@ fn resources<'a>(display: bool, entries: impl Iterator<Item = (&'a Line, &'a Lin
     for (id, title, file) in entries {
         let path = file.as_str();
         if !display
-            || !name(id.as_str()) || !ids.insert(id) || ids.len() > limit
-            || !(1..=128).contains(&title.as_str().len()) || title.as_str().trim().is_empty()
-            || !path.starts_with("ui/") || !path.ends_with(".json") || path.len() > 512
-            || path.contains(['\\', ':', '\0']) || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+            || !name(id.as_str())
+            || !ids.insert(id)
+            || ids.len() > limit
+            || !(1..=128).contains(&title.as_str().len())
+            || title.as_str().trim().is_empty()
+            || !path.starts_with("ui/")
+            || !path.ends_with(".json")
+            || path.len() > 512
+            || path.contains(['\\', ':', '\0'])
+            || path.split('/').any(|part| matches!(part, "" | "." | ".."))
         {
             return Err(bad("Themes and layouts need display, distinct ids, titles and JSON files under ui/."));
         }
@@ -207,9 +213,13 @@ pub(super) fn parse(id: &PluginId, text: &str) -> Result<Manifest, Refusal> {
     resources(has(Cap::Display), spec.layouts.iter().flatten().map(|l| (&l.id, &l.title, &l.file)), PLUGIN_LAYOUTS_MAX)?;
     let mut targets = BTreeSet::new();
     for slot in spec.panel_overrides.iter().flatten() {
-        if !has(Cap::UiOverride) || !ELIGIBLE_REPLACEMENT_SLOTS.contains(&slot.panel.as_str())
-            || !targets.insert(&slot.panel) || targets.len() > PLUGIN_PANEL_OVERRIDES_MAX
-            || !fits(&slot.title, 128) || slot.title.as_str().trim().is_empty() || slot.description.as_ref().is_some_and(|s| !fits(s, 512))
+        if !has(Cap::UiOverride)
+            || !ELIGIBLE_REPLACEMENT_SLOTS.contains(&slot.panel.as_str())
+            || !targets.insert(&slot.panel)
+            || targets.len() > PLUGIN_PANEL_OVERRIDES_MAX
+            || !fits(&slot.title, 128)
+            || slot.title.as_str().trim().is_empty()
+            || slot.description.as_ref().is_some_and(|s| !fits(s, 512))
             || !spec.panes.iter().flatten().any(|p| p.id == slot.pane && p.kind == PaneKind::Panel)
         {
             return Err(bad("A panel override needs ui_override, an eligible slot and a declared panel pane."));

@@ -420,7 +420,8 @@ wire! {
     pub struct Missed { since: EventPlace, to: EventPlace }
     pub struct NewsMessage { news: Vec<News> }
     pub struct Toast { text: Line, tone: Tone }
-    pub struct PluginBundles { plugins: Vec<PluginBundle> }
+    /// Changes for this window link, starting from empty. Forget removals before accepting new generations.
+    pub struct PluginBundles { plugins: Vec<PluginBundle>, removed: Vec<PluginId> }
     pub struct Pong { n: Count }
 }
 
@@ -571,7 +572,7 @@ union! {
 impl CoreMessage {
     /// Whether only the window of the core's own machine may be sent it.
     pub fn is_for_window(&self) -> bool {
-        matches!(self, Self::AppEnv(_) | Self::AppSaid(_) | Self::AppLink(_))
+        matches!(self, Self::AppEnv(_) | Self::AppSaid(_) | Self::AppLink(_) | Self::PluginBundles(_))
     }
 }
 

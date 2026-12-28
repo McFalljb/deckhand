@@ -295,7 +295,7 @@ export default class Mods extends View {
 
   /** As the mod, and as the version that is approved: the core refuses another's. @param {Mod} mod */
   runAction(mod, { id, label }) {
-    this.act(`run:${mod.plugin}:${id}`, { type: "plugin.action", plugin: mod.plugin, package: mod.approved, action: id }, () => toast(`Asked ${nameOf(mod)}: ${label || id}`));
+    this.act(`run:${mod.plugin}:${id}`, { type: "plugin.action", plugin: mod.plugin, package: mod.approved, generation: mod.generation, action: id }, () => toast(`Asked ${nameOf(mod)}: ${label || id}`));
   }
 
   /**

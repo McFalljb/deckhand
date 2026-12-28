@@ -85,11 +85,7 @@ impl Package {
             digest.update(&file.text);
         }
         let text = |path: &str| {
-            files
-                .get(path)
-                .and_then(|f| std::str::from_utf8(&f.text).ok())
-                .filter(|s| !s.trim().is_empty() && !s.contains('\0'))
-                .ok_or_else(|| bad("Missing or invalid package text file."))
+            files.get(path).and_then(|f| std::str::from_utf8(&f.text).ok()).filter(|s| !s.trim().is_empty() && !s.contains('\0')).ok_or_else(|| bad("Missing or invalid package text file."))
         };
         let worker = files.contains_key(WORKER);
         if worker {

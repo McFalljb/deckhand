@@ -303,7 +303,7 @@ fn an_unapproved_plugin_action_is_never_a_user_command() {
     let mut c = connected();
     let mut plugin = PluginId::named("example").unwrap();
     plugin.machine = Some(c.id_b);
-    let call = PluginCall { plugin, package: Sha256([1; 32]), action: line("show"), args: None, session: None };
+    let call = PluginCall { generation: None, plugin, package: Sha256([1; 32]), action: line("show"), args: None, session: None };
     c.a.asks(&mut c.win_a, call);
     assert_eq!(c.a.answer(&mut c.win_a), Heard::Pending);
     let [ClientMessage::PluginCommand(it)] = &take(&mut c)[..] else { panic!() };

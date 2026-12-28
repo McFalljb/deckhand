@@ -15,6 +15,7 @@ use deckhand_protocol::{
         Command,
         desk::{LeftTab, ViewLayout},
     },
+    number::Count,
     plugin::{PaneKind, PluginBundle},
     settings::{self, Appearance, Setting},
     text::Sha256,
@@ -99,6 +100,7 @@ struct Panel {
 
 struct Mod {
     package: Sha256,
+    generation: Count,
     /// `None`: it failed, or was stopped too often.
     provider: Option<Provider>,
 }
@@ -781,7 +783,8 @@ impl Shell {
             provider.call("mods", &slice, window, cx);
         }
         let running: BTreeMap<String, &ModCode> = mods.iter().map(|one| (one.bundle.plugin.to_string(), one)).collect();
-        let gone: Vec<String> = self.mods.iter().filter(|(id, one)| running.get(*id).is_none_or(|now| now.bundle.package != one.package)).map(|(id, _)| id.clone()).collect();
+        let gone: Vec<String> =
+            self.mods.iter().filter(|(id, one)| running.get(*id).is_none_or(|now| now.bundle.package != one.package || now.bundle.generation != one.generation)).map(|(id, _)| id.clone()).collect();
         for id in gone {
             self.mods.remove(&id);
             self.link.packages.borrow_mut().remove(&id);
@@ -790,10 +793,10 @@ impl Shell {
         }
         for (id, one) in running {
             if !self.mods.contains_key(&id) {
-                self.link.packages.borrow_mut().insert(id.clone(), one.bundle.package);
+                self.link.packages.borrow_mut().insert(id.clone(), (one.bundle.package, one.bundle.generation));
                 let provider = self.run_mod(&id, one, window, cx);
                 self.replaced |= provider.is_some();
-                self.mods.insert(id, Mod { package: one.bundle.package, provider });
+                self.mods.insert(id, Mod { package: one.bundle.package, generation: one.bundle.generation, provider });
             }
         }
         self.count_generation();

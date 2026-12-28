@@ -596,7 +596,7 @@ describe("Jobs", () => {
     // job.mark_read allowed, job.report denied by actions.can
     await jobs({}, { actions: { can: ["job.mark_read"] } });
     sent.length = 0;
-    await press("job-output");
+    await press("job-last");
     expect([sent, texts().includes("That cannot be done from here.")]).toEqual([[], true]);
 
     // job.report allowed and fails
@@ -604,14 +604,14 @@ describe("Jobs", () => {
       core.on("job.report", () => refuse("not_found", "report missing"));
     });
     sent.length = 0;
-    await press("job-output");
+    await press("job-last");
     expect([sent.map((one) => one.type), texts().includes("report missing")]).toEqual([["job.report", "job.runs"], true]);
 
     // delayed job.report arriving after switching back to Overview does not send job.mark_read or leave output stuck loading on Runs
     await jobs({}, { actions: { can: ["job.report", "job.mark_read", "job.runs"] } });
     const answerReport = hold("job.report");
     sent.length = 0;
-    await press("job-output");
+    await press("job-last");
     await choose("job-tabs", 0);
     await answerReport(0, { run: { run: "run_2", status: "ok", started: NOW, read: false }, text: "Late output", truncated: false });
     expect([sent.filter((one) => one.type !== "job.runs"), texts().includes("Late output")]).toEqual([[{ type: "job.report", job: "a1", run: "run_2" }], false]);
@@ -623,7 +623,7 @@ describe("Jobs", () => {
       core.on("job.report", ({ run }) => ({ run: { run: run ?? "run_2", status: "ok", started: NOW, read: false }, text: "All good", truncated: false }));
     });
     sent.length = 0;
-    await press("job-output");
+    await press("job-last");
     expect([sent.filter((one) => one.type !== "job.runs"), texts().includes("All good")]).toEqual([
       [{ type: "job.report", job: "a1", run: "run_2" }, { type: "job.mark_read", which: { job: "a1" }, run: "run_2" }],
       true,

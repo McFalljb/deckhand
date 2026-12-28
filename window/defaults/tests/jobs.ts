@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import type { CommandName, RequestId, Views } from "../../../schema/v2/protocol.gen.js";
 import { LATER, refuse, standIn } from "./core";
-import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
+import { all, Background, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
 import { cx as ui, element, failed, fresh, put as putUi, timers } from "./settings_ui";
 export { LATER, refuse } from "./core";
 
@@ -193,6 +193,7 @@ function state(kind: string, args: any[]) {
 
 export const cx: any = {
   ...ui,
+  theme: () => ({ colors: { primary: "primary", surface: "surface", background: "background" } }),
   notify: () => (ui.notify(), void (dirty = true)),
   spawn: (work: (cx: any) => Promise<void>) => void work(cx).catch((error) => failed.push(error)),
   stop_propagation() {},
@@ -220,7 +221,7 @@ const deckhand = {
 
 export const [{ default: Jobs }, { default: Atlas }, Note, { addable }] = await load(
   {
-    "gpui-kit": { View: class {}, div: () => element("div", []) },
+    "gpui-kit": { Background, View: class {}, div: () => element("div", []) },
     "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) },
     deckhand,
     "../../lib/store.js": { shallow: rig.lib.shallow },
@@ -444,8 +445,9 @@ export async function submit() {
 }
 
 export const steps = (text: string) => Note.readNote(text).form.steps.map((step: any) => step.text).join(" / ");
-export const faults = () => draw().map((one) => last(one, "error")).filter(Boolean);
-export const crumb = async () => (last(named("WorkspacePage")[0], "on_crumb")(0, cx), settle());
+export const faults = () => named("ScrollArea", "job-form-all").flatMap((drawn) => all({ drawn }))
+  .filter((one) => one.component === "Text" && last(one, "ink") === "danger").map((one) => one.args[0]);
+export const switchJob = () => row("Digest, Failed");
 
 export async function newFromCore() {
   await show({ navigation: { focus: undefined } });

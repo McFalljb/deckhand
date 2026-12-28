@@ -833,6 +833,7 @@ dependencies = [
  "deckhand-release",
  "deckhand-trust",
  "futures-io",
+ "ghostty-sys",
  "hyper",
  "hyper-util",
  "jiff 1.1.1",

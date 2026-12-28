@@ -70,9 +70,17 @@ impl Guard {
         if self.hides(path) {
             return None;
         }
-        let file = read::open(path, Links::Follow, Of::Anyone(&self.0)).ok()?;
-        let real = file.real().to_owned();
-        (file.stamp().size <= most && !self.hides(&real)).then(|| (file.into_file(), real))
+        // An atomic save can unlink the opened inode before its real name is checked.
+        // Reopen under the same rules, never using the unnamed file or retrying a refusal.
+        for _ in 0..3 {
+            let file = match read::open(path, Links::Follow, Of::Anyone(&self.0)) {
+                Err(read::ReadError::Missing) => continue,
+                other => other.ok()?,
+            };
+            let real = file.real().to_owned();
+            return (file.stamp().size <= most && !self.hides(&real)).then(|| (file.into_file(), real));
+        }
+        None
     }
 
     /// Opens a file of `root` to read it: never through a link, and not what is hidden, whatever was

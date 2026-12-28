@@ -327,6 +327,7 @@ fn a_remote_log_waits_for_its_view_but_never_enters_the_hub_journal() {
     let clean = |c: &TwoCores| !c.a.there.0.borrow().store.values().any(|row| row.contains(text.trim()));
     assert!(c.a.there.0.borrow().store.keys().any(|(table, _)| table == "machines_journal"));
     assert!(clean(&c), "even an unreleased reply must stay out of the journal");
+    TwoCores::snapshot_store(&mut c.a);
     let released = deliver(&mut c, CoreMessage::ViewFull(ViewFull { at: needs, views: Views::default() }));
     assert_eq!(released.released.len(), 1);
     let shown = c.a.hears(&mut c.win_a).into_iter().find_map(|msg| match msg {
@@ -334,6 +335,17 @@ fn a_remote_log_waits_for_its_view_but_never_enters_the_hub_journal() {
         _ => None,
     });
     assert_eq!(shown, Some(reply));
+    assert!(clean(&c));
+
+    // A hub restored from the held state still knows this ended. It never gets the text again.
+    use deckhand_protocol::command::{Replied, desk::RequestOutcomeReply};
+    c.cut_a_to_b();
+    c.a.restart(Ends::PutBack);
+    c.win_a = c.a.window();
+    c.connect_a_to_b();
+    let [(remote, RequestOutcomeReply::Done(done))] = &c.reconciled_on_a[..] else { panic!("one completed command") };
+    assert_eq!(*remote, request.id);
+    assert_eq!(*done.answer, Replied::Untold("service.logs".into()));
     assert!(clean(&c));
 }
 

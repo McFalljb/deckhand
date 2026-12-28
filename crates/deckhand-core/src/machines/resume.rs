@@ -71,11 +71,11 @@ impl TerminalOutcome {
     // The live link still owes the window the answer once the view arrives. A restarted hub
     // may remember that the request ended, never the contents of a private reply.
     fn for_journal(&self, command: CommandName) -> Self {
-        if crate::engine::reply_is_secret(command) {
-            Self::Reconciled(RequestOutcomeReply::Done(AnsweredRequest { answer: Box::new(Replied::Untold(command.as_str().into())) }))
-        } else {
-            self.clone()
+        if !crate::engine::reply_is_secret(command) {
+            return self.clone();
         }
+        let answer = Box::new(Replied::Untold(command.as_str().into()));
+        Self::Reconciled(RequestOutcomeReply::Done(AnsweredRequest { answer }))
     }
 }
 

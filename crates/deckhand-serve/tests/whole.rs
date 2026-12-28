@@ -2,21 +2,7 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
 // The lifecycle executable plays many parts. Compile its modules here too, but register only the whole-system tests.
-pub mod lifecycle {
-    pub mod core;
-    pub mod gives_way;
-    pub mod installs;
-    #[cfg(target_os = "macos")]
-    pub mod jobs;
-    pub mod logs;
-    pub(crate) mod rig;
-    pub mod stand_in;
-    #[cfg(target_os = "linux")]
-    pub mod steps;
-    pub mod trials;
-    #[cfg(target_os = "linux")]
-    pub mod units;
-}
+pub mod lifecycle;
 use lifecycle::*;
 
 mod whole {

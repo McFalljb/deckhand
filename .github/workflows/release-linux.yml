@@ -8,10 +8,16 @@ name: Linux release tarball
 on:
   push:
     tags: ["v*"]
-  # a pull request that changes how the tarball is made, or what goes into the Linux core/CLI/mod-host,
+  # a pull request that changes how the tarball is made, or what goes into the Linux core/CLI/plugin-host,
   # builds one (version 0.0.0); window-only and test-only PRs skip this job.
   pull_request:
     paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/config.toml"
+      - "scripts/check-linked-libs.sh"
       - "src/core/**"
       - "src/fsio/**"
       - "src/transcript/**"
@@ -68,10 +74,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      # build.sh and tests/unit.py use Odin's undocumented -internal-module-per-file for test/debug builds: re-check it when bumping
-      ODIN_VERSION: dev-2026-09
-      # ci.yml's pins (update both with ODIN_VERSION); .github/actions/setup checks it
-      ODIN_SHA256_LINUX: 167c3e1d7056419dad2e04bb3bd98715b7ff286d4c125f3c5a5ee337c6254283
       # never interpolated into a script: read from the environment
       REF_TYPE: ${{ github.ref_type }}
       REF_NAME: ${{ github.ref_name }}
@@ -79,13 +81,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { persist-credentials: false }
-      # PRs reuse the cached web/dist bundle via setup; tag and manual release builds always build web/dist fresh from source.
-      - uses: ./.github/actions/setup
-        with: { cef: "false", web: "${{ github.event_name == 'pull_request' }}" }
-      - name: Set up Node (fresh web build for tag and manual releases)
-        if: github.event_name != 'pull_request'
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with: { node-version: "22.18.0" }
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
       - name: The version (the tag's, else the input)
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then
@@ -99,7 +96,7 @@ jobs:
           echo "TARBALL=deckhand-core-$v-linux-x86_64.tar.gz" >> "$GITHUB_ENV"
       - name: Build and pack (no test hooks)
         run: scripts/pack-linux.sh "$VERSION" dist
-      - name: Install it once (listing, install, version and build id)
+      - name: Install it once (listing, install, version, SQLite and deckhand do)
         run: tests/linux-release-check.sh "dist/$TARBALL" "$VERSION"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

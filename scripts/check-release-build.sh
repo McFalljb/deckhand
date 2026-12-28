@@ -9,13 +9,31 @@
 # never takes from a login shell or passes to a tab (window/crates/deckhand-core-client/src/env.rs),
 # and Rust runs its strings together. Its hooks are cargo's test-hooks feature, all or none: it must
 # hold nothing of the scene driver only that feature compiles in, nor a knob its CEF shim reads then.
-# Usage: scripts/check-release-build.sh [--window BINARY] BINARY...   (run from anywhere; reads src/
+# --core runs only on a locally built program, never a downloaded artifact. The
+# Rust CLI has a debug-only timeout knob; the core statically rejects testing/sim
+# in release (crates/deckhand-serve/src/main.rs).
+# Usage: scripts/check-release-build.sh [--window BINARY] [--core VERSION TARGET SERVE] BINARY...   (run from anywhere; reads src/
 # and window/ next to it)
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-usage() { echo "usage: scripts/check-release-build.sh [--window BINARY] BINARY..." >&2; exit 2; }
+usage() { echo "usage: scripts/check-release-build.sh [--window BINARY] [--core VERSION TARGET SERVE] BINARY..." >&2; exit 2; }
 WINDOW=
 if [ "${1:-}" = --window ]; then [ $# -ge 2 ] || usage; WINDOW=$2; shift 2; fi
+if [ "${1:-}" = --core ]; then
+  [ $# -ge 4 ] || usage
+  version=$2 target=$3; shift 3
+  about=$("$1" check)
+  printf %s "$about" | python3 -I -c '
+import json, sys
+check = json.load(sys.stdin)
+if (check["version"], check["target"]) != tuple(sys.argv[1:]):
+    sys.exit(f"check-release-build: wrong build: {check}")
+required = {"OMIT_LOAD_EXTENSION", "DQS=0", "OMIT_DEPRECATED", "OMIT_SHARED_CACHE", "LIKE_DOESNT_MATCH_BLOBS", "ENABLE_FTS5"}
+missing = required.difference(check["sqlite"]["options"])
+if missing:
+    sys.exit(f"check-release-build: missing SQLite options: {missing}")
+' "$version" "$target"
+fi
 [ $# -gt 0 ] || [ -n "$WINDOW" ] || usage
 NAMES=$(sed -n 's/^[[:space:]]*\.[A-Za-z_]*[[:space:]]*= "\(DECKHAND_[A-Z_]*\)",*$/\1/p' "$ROOT/src/core/test_hooks.odin")
 # the list itself must be there: an empty one would pass anything
@@ -27,7 +45,8 @@ TEST_PUB=$(sed -n 's/^.*UPDATE_TEST_PUBLIC_KEY :: "\(.*\)"$/\1/p' "$ROOT/src/cor
 python3 -I "$ROOT/scripts/check-env-reads.py" >/dev/null || { echo "check-release-build: scripts/check-env-reads.py failed (above)" >&2; exit 1; }
 # the holder's own test hooks (src/holder/keeper.odin, DECKHAND_TEST_HOOKS): never in a release holder
 NAMES="$NAMES
-DECKHAND_HOLDER_HOOKS"
+DECKHAND_HOLDER_HOOKS
+DECKHAND_TEST_HURRY"
 
 # The only DECKHAND_ and PI_DESK_ names a release binary may hold. None is read to steer what
 # Deckhand trusts, where its data lives or what it runs; each is one of (under both names: the
@@ -102,7 +121,9 @@ DECKHAND_PREV
 DECKHAND_STEPS_DIR
 DECKHAND_SCRATCH
 DECKHAND_EXPECT_CWD
-DECKHAND_EXPECT_DEV_INO"
+DECKHAND_EXPECT_DEV_INO
+DECKHAND_INSTRUCTIONS_FILE
+DECKHAND_OUT"
 for x in $ALLOWED_SUFFIXES; do ALLOWED="$ALLOWED
 DECKHAND_$x
 PI_DESK_$x"; done
@@ -201,9 +222,31 @@ for bin in "$@"; do
     echo "check-release-build: $bin holds \"$s\": a test hook in a release build (build it with DECKHAND_RELEASE=1 ./build.sh)" >&2
     fail=1
   done
-  # the catch-all: every name found but the allowed ones (NAME exactly a line of the list)
+  # Rust packs string literals back to back. Check *each* prefix in a run,
+  # even after prose. A word of prose can follow an allowed name, not an
+  # uppercase suffix like _OVERRIDE. The bare prefix beside wait_ms is the
+  # CLI's environment scrub next to catalogue text. Hooks above always win.
+  LC_ALL=C awk '
+    NR == FNR { ok[$0] = 1; next }
+    function allowed(word, name, tail) {
+      if (word in ok || word == "DECKHAND_wait_mstab_idtabtabIdcmdcommandcontent") return 1
+      for (name in ok) {
+        if (name == "DECKHAND_" || name == "PI_DESK_" || index(word, name) != 1) continue
+        tail = substr(word, length(name) + 1)
+        if (tail ~ /^([A-Z]?[a-z]|PI_KIT_READONLY)/) return 1
+      }
+      return 0
+    }
+    {
+      word = substr($0, index($0, ":") + 1)
+      while (match(substr(word, 2), /(DECKHAND|PI_DESK)_/)) {
+        if (!allowed(substr(word, 1, RSTART))) { print; next }
+        word = substr(word, RSTART + 1)
+      }
+      if (!allowed(word)) print
+    }' "$T/allowed" "$T/found" > "$T/unknown"
   # shellcheck disable=SC2013 # OFFSET:NAME, never a space in it
-  for m in $(LC_ALL=C awk 'NR == FNR { ok[$0] = 1; next } !(substr($0, index($0, ":") + 1) in ok)' "$T/allowed" "$T/found"); do
+  for m in $(cat "$T/unknown"); do
     off=${m%%:*} s=${m#*:}
     piece16 "$off" "$s" && continue
     imm64 "$off" "$s" "$bin" && continue

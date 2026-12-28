@@ -401,7 +401,35 @@ known = [
 ]
 
 # H2 reviews of docs/GUIDE.md: { section, sha256, reviewer, date } (check-parity.py --final).
-guide_signoff = []
+guide_signoff = [
+  { section = "Start your first session", sha256 = "23517932ccebd66605fe3de5fe2b8b157ef3d268f68f24b0086a2aa35d00c14e", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "Contents", sha256 = "3868f0ab3679063a29cadbb344640d81ecf2a5a3ee60b11d7fc691c08590e87b", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "The window", sha256 = "cd445074a6ae7ace66eee8319cb82b0430e680b33ef2fb32edd21a45195871af", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "How Deckhand runs", sha256 = "48ddbb7930f0553b1067468f40decebdc604f3accb3774cd4265d9cf18065edb", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "Services", sha256 = "a20bf11e86eac69af19a6a7f4eb1efb948a32155fb279c0acc38360fe6b761bb", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "Projects, sessions and chats", sha256 = "732901b383182d58f6e3c97e1f8159840305b8b532ab240aaaa92abb2a5a49fa", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "Tabs", sha256 = "bc9922babdde2bf7ef1f84992c39a9943bff56e33d192fae3e17853c59db9475", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "The terminal", sha256 = "c455f8ea0ce9c7655d8962892f38131e60ae504eae37aabb89d7753baf1c348e", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "Editor tabs", sha256 = "2868c5f3b6fae7d3151e4a9903a88c4f21f2cfdf02883a5bbc17cca248ab3f69", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "Markdown tabs", sha256 = "cc557639bcac45cd1b1e48d69236c136d9e19b3bc6b8ece6b79dd506992da41e", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "The Files tab", sha256 = "a12fb55909f8dc01c93c2762883b1213929c24bc7d9173ec525b7fec9056cbc1", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "The Changes tab", sha256 = "35799e2afc462cc4c2ed60cd235f7d36b937c642382b92a61d729077886fb184", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "The Settings page", sha256 = "2a1c127f8d9eeb030f428ee0754567c87e2b4054bdce2606f79f019fd7c615f1", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "Hot reload", sha256 = "4d52eacb8ac759129b15063a56436c480eae89c81aae8e507e7aa6fa5e825860", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "Atlas", sha256 = "f50f4811f166e48721c60fad3a0c4c3e5a18e9d112633e92fd760923e57db867", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "Jobs", sha256 = "f5d3a4f4c7db5beee3353bd94c1bee4c7d4884508f91430a3bcb32eeb64c1d20", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "Notifications", sha256 = "e2f4c84b96651c354a742db1c6144737dd911801c86fd6914e4fc1d9ab622dba", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "The palette and quick settings", sha256 = "84d2622f9687629c2ed8bb758884cc9fb8da0bb6f40fe924af11ad2198c4ae6c", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "Deckhand in a browser", sha256 = "b86a7ed9364134894706f7709793789f15210fdc377f3392a3ba9b97acff77e0", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "Updates", sha256 = "7d3a3a0a3276f2a072d415126d9ad4cd5c26cbaf8ff96a996793deefee0e9533", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "Your data", sha256 = "89ffc36f1601764cf344c444ff65c962a8bd4795b5f8561314f95b34ef246f5e", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "Troubleshooting", sha256 = "2f6a6fa0a09507b9c978288b21bab9321b2cdcebc4dceea6a324f887b75fa6df", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "All shortcuts", sha256 = "8d200300ba11ab3bfcabf55543111e9348e04d79e55a41ba2beae4ca302dae07", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "All palette actions", sha256 = "2192459ced68b2355525aa7313563143fa526b58743751004de4e5c55f56148f", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "Mods and capabilities", sha256 = "07bfebcd305ab681c64b3c770ef4b7999925e22254bb1307accddb9088744a6b", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "Peer messaging", sha256 = "c5610bdad191930bacbb85a7902fa4210b8981573060b6915d0da22eb10c541f", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+  { section = "Coming soon", sha256 = "697d7af9bf5d27428d9096ae919bb3e57ef471283e6ba14528058203b7139fe6", reviewer = "Gemini 4 Neon", date = "2026-12-28" },
+]
 
 row = [
   # ---- behaviour: 283 ----

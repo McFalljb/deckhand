@@ -13,7 +13,10 @@ use deckhand_protocol::{command::library::Inherited, id::ProjectId, which::Templ
 use serde_json::json;
 
 use super::notes::open_offline;
-use super::plugins_services::{MOD_STATE_FILE, PluginPackageStatus, SERVICES_FILE, SETUP_TEMPLATES_FILE, StagedSetupTemplates, import_plugins_services_and_templates, stage_setup_templates};
+use super::plugins_services::{
+    MOD_STATE_FILE, PluginPackageStatus, SERVICES_FILE, SETUP_TEMPLATES_FILE, StagedSetupTemplates, import_plugins_services_and_templates, prepare_mods, stage_setup_templates, write_staged_plugin,
+    write_staged_plugin_at,
+};
 use crate::import_v1::{Places, read, switch::VerifiedStage};
 
 struct Fixture {
@@ -348,8 +351,9 @@ fn template_name_with_only_zero_width_chars_is_rejected_after_line_cleaned() {
 fn stage_pathname_swap_refuses_plugin_and_template_writes_outside_pinned_stage_fd() {
     let fx = Fixture::new();
     let mod_dir = fx.data.join("mods/alpha");
+    let expected_toml = sample_mod_toml("alpha");
     fs::create_dir_all(&mod_dir).unwrap();
-    fs::write(mod_dir.join("mod.toml"), sample_mod_toml("alpha")).unwrap();
+    fs::write(mod_dir.join("mod.toml"), &expected_toml).unwrap();
     fs::write(
         fx.data.join(SETUP_TEMPLATES_FILE),
         json!({
@@ -364,7 +368,15 @@ fn stage_pathname_swap_refuses_plugin_and_template_writes_outside_pinned_stage_f
     let v1 = read::read(&fx.places[0]);
     let stage = fx.make_stage(&v1, 1);
 
-    // Swap the stage pathname to a symlink pointing outside the verified stage dir AFTER stage verification!
+    // Prepare the real `alpha` fixture and obtain the pinned stage descriptor BEFORE swapping the pathname.
+    let mut prep_rep = super::plugins_services::PluginsServicesReport::default();
+    let prepared = prepare_mods(stage.data_root(), &v1, &mut prep_rep).unwrap();
+    assert_eq!(prepared.len(), 1);
+    let alpha = &prepared[0];
+    let stage_fd = stage.verify_stage_dir().unwrap();
+    let stage_dev = stage.stage_dev();
+
+    // Swap the stage pathname to a symlink pointing outside the verified stage dir AFTER obtaining `stage_fd`!
     let stage_path = stage.path().to_path_buf();
     let moved_aside = fx.data.join("v2.moved-aside");
     let outside = fx._temp.path().join("outside-target");
@@ -372,13 +384,16 @@ fn stage_pathname_swap_refuses_plugin_and_template_writes_outside_pinned_stage_f
     fs::rename(&stage_path, &moved_aside).unwrap();
     std::os::unix::fs::symlink(&outside, &stage_path).unwrap();
 
-    // Direct template staging refuses and writes ZERO bytes outside.
+    // Invoke the descriptor-only plugin writer body AFTER swapping: it MUST write exact `plugin.toml`
+    // bytes through the pinned fd into `moved_aside/plugins/alpha` and NEVER touch `outside/plugins`!
+    write_staged_plugin_at(stage_fd, stage_dev, alpha).unwrap();
+    assert_eq!(fs::read(moved_aside.join("plugins/alpha/plugin.toml")).unwrap(), expected_toml.as_bytes());
+    assert!(!outside.join("plugins").exists());
+
+    // Checked wrappers still refuse after swap and write ZERO bytes outside.
+    assert!(write_staged_plugin(&stage, alpha).is_err());
     let mut rep = super::plugins_services::PluginsServicesReport::default();
     assert!(stage_setup_templates(&stage, &BTreeMap::new(), &mut rep).is_err());
-    assert!(!outside.join(SETUP_TEMPLATES_FILE).exists());
-
-    // Full import also refuses and writes ZERO bytes outside.
-    assert!(import_plugins_services_and_templates(&stage, &BTreeMap::new()).is_err());
     assert!(!outside.join("plugins").exists());
     assert!(!outside.join(SETUP_TEMPLATES_FILE).exists());
 }

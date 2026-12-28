@@ -232,36 +232,33 @@ pub fn import_into_stage(places: &Places, v1: &V1, stage: &Path, previous_v2: Op
     Ok(report)
 }
 
-/// Decided #8: even when the user keeps v2's side on re-entry, *forgotten* is ONLY EVER added to.
-/// Reads v1's `FORGOTTEN.md` and adds every entry to `v2_store` (a `core.db` path).
-pub fn carry_forgotten(places: &Places, v1: &V1, v2_store: &Path) -> io::Result<CarryForgottenReport> {
-    safe(v2_store);
+fn forgotten_entries_for_carry(v1: &V1) -> Result<&[v1_notes::Forgotten], String> {
+    match &v1.notes {
+        Err(Not::Missing) => Ok(&[]),
+        Err(Not::Readable(_) | Not::Unchanged) => Err("FORGOTTEN.md".into()),
+        Ok(found) => match &found.it.forgotten {
+            Err(Not::Missing) => Ok(&[]),
+            Err(Not::Readable(_) | Not::Unchanged) => Err(found.it.folder.join("FORGOTTEN.md").to_string_lossy().into_owned()),
+            Ok(f) if !f.lost.is_empty() => Err(found.it.folder.join("FORGOTTEN.md").to_string_lossy().into_owned()),
+            Ok(f) => Ok(&f.it),
+        },
+    }
+}
+
+/// Decided #8: carries v1's `FORGOTTEN.md` fingerprints into an already-open `Core` without reopening by pathname.
+pub(in crate::import_v1) fn carry_forgotten_in_core(v1: &V1, core: &mut Core) -> io::Result<CarryForgottenReport> {
     let mut out = CarryForgottenReport::default();
-    let entries = match &v1.notes {
-        Err(Not::Missing) => return Ok(out),
-        Err(Not::Readable(_) | Not::Unchanged) => {
-            out.held = Some("FORGOTTEN.md".into());
+    let entries = match forgotten_entries_for_carry(v1) {
+        Ok(entries) => entries,
+        Err(held) => {
+            out.held = Some(held);
             return Ok(out);
         }
-        Ok(found) => match &found.it.forgotten {
-            Err(Not::Missing) => return Ok(out),
-            Err(Not::Readable(_) | Not::Unchanged) => {
-                out.held = Some(found.it.folder.join("FORGOTTEN.md").to_string_lossy().into_owned());
-                return Ok(out);
-            }
-            Ok(f) if !f.lost.is_empty() => {
-                out.held = Some(found.it.folder.join("FORGOTTEN.md").to_string_lossy().into_owned());
-                return Ok(out);
-            }
-            Ok(f) => &f.it,
-        },
     };
     if entries.is_empty() {
         return Ok(out);
     }
 
-    check_private(places, v1, &[v2_store, v2_store.parent().ok_or_else(|| io::Error::other("no store folder"))?])?;
-    let mut core = open_offline(places, v2_store.to_path_buf())?;
     let before = memory::forgotten(core.model()).map_err(|why| io::Error::other(why.to_string()))?.count();
     let unit = core
         .try_unit(|cx| {
@@ -279,6 +276,23 @@ pub fn carry_forgotten(places: &Places, v1: &V1, v2_store: &Path) -> io::Result<
     let after = memory::forgotten(core.model()).map_err(|why| io::Error::other(why.to_string()))?.count();
     out.added = after.saturating_sub(before);
     Ok(out)
+}
+
+/// Decided #8: even when the user keeps v2's side on re-entry, *forgotten* is ONLY EVER added to.
+/// Reads v1's `FORGOTTEN.md` and adds every entry to `v2_store` (an already-existing `core.db` path).
+pub fn carry_forgotten(places: &Places, v1: &V1, v2_store: &Path) -> io::Result<CarryForgottenReport> {
+    safe(v2_store);
+    let entries = match forgotten_entries_for_carry(v1) {
+        Ok(entries) => entries,
+        Err(held) => return Ok(CarryForgottenReport { added: 0, held: Some(held) }),
+    };
+    if entries.is_empty() {
+        return Ok(CarryForgottenReport::default());
+    }
+
+    check_private(places, v1, &[v2_store, v2_store.parent().ok_or_else(|| io::Error::other("no store folder"))?])?;
+    let mut core = open_offline_existing(places, v2_store.to_path_buf(), None)?;
+    carry_forgotten_in_core(v1, &mut core)
 }
 
 /// Reads only the forgotten fingerprints from an earlier v2 store via a private read-only scratch copy,
@@ -1427,6 +1441,12 @@ pub(in crate::import_v1) fn open_offline(places: &Places, db_path: PathBuf) -> i
     safe(&db_path);
     let setup = offline_setup(places)?;
     Core::offline(Box::new(OfflineIo { store: Store::at(db_path) }), setup, &deckhand_core::ALL).map_err(io::Error::other)
+}
+
+pub(in crate::import_v1) fn open_offline_existing(places: &Places, db_path: PathBuf, expected: Option<(u64, u64)>) -> io::Result<Core> {
+    safe(&db_path);
+    let setup = offline_setup(places)?;
+    Core::offline(Box::new(OfflineIo { store: Store::existing(db_path, expected) }), setup, &deckhand_core::ALL).map_err(io::Error::other)
 }
 
 pub(in crate::import_v1) fn open_offline_draft(places: &Places, store: Arc<Mutex<DraftStore>>) -> io::Result<Core> {

@@ -24,19 +24,19 @@ use deckhand_core::engine::Cx;
 use deckhand_core::memory;
 use deckhand_files::write::{self, Sync as WriteSync};
 use deckhand_protocol::error::Refusal;
-use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
 use super::backup::{self, Snapshot};
-use super::into::notes::{bring_v1_forgotten, carry_forgotten, open_offline, open_offline_draft, read_previous_forgotten};
+use super::into::notes::{bring_v1_forgotten, carry_forgotten_in_core, open_offline_draft, open_offline_existing, read_previous_forgotten};
 use super::into::settings::{ownership_digest, verify_staged_endpoints};
-use super::locks::{self, Id};
+use super::locks::{self, Id, Locks};
 use super::look::{self, Processes, Report, digest};
 use super::publish;
 use super::read::{self, V1};
 use super::stop::{self, Control};
-use super::switch::{Phase, Record, checkpoint, fingerprint, locked, selected};
+use super::switch::{Phase, Record, checkpoint, fingerprint, locked, selected, stat_id};
 use super::{Places, safe};
 use crate::io::store::DraftStore;
 
@@ -92,6 +92,9 @@ pub struct RewrittenProfile {
     pub backup_rel: String,
     /// Target profile path on disk (must reside within an approved harness profile root).
     pub target: PathBuf,
+    /// Approved base directory `(dev, ino)` captured from its opened descriptor at backup time.
+    /// Manifests lacking this identity fail closed at deserialization rather than trusting a redirected base.
+    pub base_id: Id,
     /// SHA-256 hex digest of the exact original bytes before rewrite.
     pub original_sha256: String,
     /// SHA-256 hex digest of the rewritten bytes written for v2.
@@ -163,22 +166,30 @@ fn ensure_private_dir_nofollow(parent: BorrowedFd<'_>, name: &str, expected_dev:
     Ok(dir)
 }
 
-fn read_regular_at(dir: BorrowedFd<'_>, name: &str, euid: u32, max: usize) -> io::Result<(Vec<u8>, u32)> {
+/// Opens a single-component regular file relative to `dir` with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`
+/// so FIFOs/symlinks never hang or redirect, and verifies regular type, single link, and ownership.
+fn open_regular_nofollow(dir: BorrowedFd<'_>, name: &str, euid: u32) -> io::Result<File> {
     if name.is_empty() || name == "." || name == ".." || name.contains('/') {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid filename"));
     }
-    let fd = rustix::fs::openat(dir, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
+    let fd = rustix::fs::openat(dir, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?;
     let file = File::from(fd);
     let meta = file.metadata()?;
     if !meta.is_file() || meta.nlink() != 1 || meta.uid() != euid {
         return Err(io::Error::other(format!("file failed regular/ownership/hardlink check: {name}")));
     }
+    Ok(file)
+}
+
+fn read_regular_at(dir: BorrowedFd<'_>, name: &str, euid: u32, max: usize) -> io::Result<(Vec<u8>, u32)> {
+    let file = open_regular_nofollow(dir, name, euid)?;
+    let mode = file.metadata()?.mode() & 0o777;
     let mut buf = Vec::new();
     file.take((max as u64).saturating_add(1)).read_to_end(&mut buf)?;
     if buf.len() > max {
         return Err(io::Error::other(format!("file exceeds size limit: {name}")));
     }
-    Ok((buf, meta.mode() & 0o777))
+    Ok((buf, mode))
 }
 
 fn write_atomic_at(dir: BorrowedFd<'_>, dir_file: &File, name: &str, bytes: &[u8], mode: u32, euid: u32, with_checkpoints: bool) -> io::Result<()> {
@@ -244,9 +255,10 @@ fn approved_profile_roots(place: &Places, v1: &V1) -> Vec<(PathBuf, &'static [&'
 }
 
 /// Production-enforced confinement + descriptor-pinned no-follow traversal to a profile file's parent directory.
-/// Rejects any path outside approved harness profile roots, any `..` component, and any symlinked ancestor
-/// under the trusted base directory.
-fn open_confined_profile_parent(place: &Places, v1: &V1, target: &Path) -> io::Result<(File, String)> {
+/// Rejects any path outside approved harness profile roots, any `..` component, any symlinked ancestor
+/// under the trusted base directory, and (when `expected_base_id` is given) any redirected base directory
+/// whose `(dev, ino)` no longer matches the identity recorded at backup time.
+fn open_confined_profile_parent(place: &Places, v1: &V1, target: &Path, expected_base_id: Option<Id>) -> io::Result<(File, String, Id)> {
     safe(target);
     if !target.is_absolute() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "profile path must be absolute"));
@@ -254,8 +266,12 @@ fn open_confined_profile_parent(place: &Places, v1: &V1, target: &Path) -> io::R
     if target.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "profile path must not contain '..'"));
     }
+    if expected_base_id == Some((0, 0)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid profile base directory identity"));
+    }
 
     let euid = rustix::process::geteuid().as_raw();
+    let mut saw_base_mismatch = false;
     for (base, sub_parts) in approved_profile_roots(place, v1) {
         let Ok(base_real) = base.canonicalize() else { continue };
         let mut expected_raw = base.clone();
@@ -288,20 +304,31 @@ fn open_confined_profile_parent(place: &Places, v1: &V1, target: &Path) -> io::R
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid relative profile path"));
         }
 
-        // Open the trusted canonical base dir, then walk EVERY subpath and parent component with O_NOFOLLOW!
-        let base_fd = rustix::fs::open(&base_real, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
+        // Open the real base dir without following a final symlink, verify ownership, and when restoring
+        // require its `(dev, ino)` to match the recorded base identity before traversing descendants.
+        let base_fd = rustix::fs::open(&base_real, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
         let mut cur_dir = File::from(base_fd);
         let base_meta = cur_dir.metadata()?;
         if !base_meta.is_dir() || base_meta.uid() != euid {
             return Err(io::Error::other(format!("profile base directory failed ownership check: {}", base_real.display())));
         }
+        let base_id = (base_meta.dev(), base_meta.ino());
+        if let Some(want_id) = expected_base_id
+            && base_id != want_id
+        {
+            saw_base_mismatch = true;
+            continue;
+        }
         let (file_name, parent_tail) = tail.split_last().expect("non-empty");
         for &comp in sub_parts.iter().chain(parent_tail.iter()) {
             cur_dir = open_dir_nofollow(cur_dir.as_fd(), comp, euid)?;
         }
-        return Ok((cur_dir, (*file_name).to_owned()));
+        return Ok((cur_dir, (*file_name).to_owned(), base_id));
     }
 
+    if saw_base_mismatch {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("profile base directory identity mismatch; refusing to follow redirected base for {}", target.display())));
+    }
     Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("profile path is outside approved harness profile roots: {}", target.display())))
 }
 
@@ -342,9 +369,39 @@ fn open_profile_backup_dir(data_root: &Path, generation: u64, create: bool) -> i
     }
 }
 
-/// Records an original profile file under `<data dir>/backups/profiles-<generation>/` before or
-/// alongside a v2 profile rewrite so `go_back` can restore the exact original bytes safely.
-/// Strictly confines `target` to approved harness profile roots with no-follow traversal.
+/// Which generation owns the profile backup directory for a rollback attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProfileOwner {
+    /// Explicit `Record.profile_generation` recorded when backups were durably saved:
+    /// the backup folder and manifest MUST exist (fail closed if missing).
+    Recorded(u64),
+    /// Explicit legacy fallback when `Record.profile_generation` is absent (`None`):
+    /// check only `backups/profiles-<record.generation>` if present (missing dir/manifest
+    /// means no rewritten profiles; a legacy manifest lacking `base_id` still fails closed
+    /// at deserialization). Never subtracts one and never scans `backups/`.
+    LegacyIfPresent(u64),
+}
+
+fn resolve_profile_owner(record: &Record) -> ProfileOwner {
+    match record.profile_generation {
+        Some(generation) => ProfileOwner::Recorded(generation),
+        None => ProfileOwner::LegacyIfPresent(record.generation),
+    }
+}
+
+struct ResolvedProfileBackup {
+    entry: RewrittenProfile,
+    original: Vec<u8>,
+    parent_dir: File,
+    file_name: String,
+    current: Vec<u8>,
+    mode: u32,
+}
+
+/// Records an original profile file under `<data dir>/backups/profiles-<generation>/` before a v2
+/// profile rewrite so `go_back` can restore the exact original bytes safely.
+/// Serializes with switch-record writers via `Locks::serialize`, captures the approved base directory's
+/// `(dev, ino)` from its opened descriptor, and durably advances `Record.profile_generation`.
 pub fn record_profile_backup(place: &Places, generation: u64, target: &Path, original: &[u8], rewritten: &[u8]) -> io::Result<RewrittenProfile> {
     safe(target);
     if generation == 0 {
@@ -353,9 +410,20 @@ pub fn record_profile_backup(place: &Places, generation: u64, target: &Path, ori
     if original.len() > MAX_PROFILE_BYTES || rewritten.len() > MAX_PROFILE_BYTES {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "profile exceeds size limit"));
     }
+
+    let pair = [place.clone(), place.clone()];
+    let locks = Locks::serialize(&pair)?;
+    let mut record = Record::load_locked(&place.folders.data)?.ok_or_else(|| io::Error::other("no switch record; cannot record profile backup"))?;
+    if record.generation != generation {
+        return Err(io::Error::other("not this generation; refusing profile backup"));
+    }
+    if !matches!(record.phase, Phase::Started | Phase::Prepared | Phase::Active) {
+        return Err(io::Error::other("cannot record profile backup in this switch phase"));
+    }
+
     let v1 = read::read(place);
-    // Enforce production confinement and no-follow parent traversal at backup time too.
-    let _ = open_confined_profile_parent(place, &v1, target)?;
+    // Enforce production confinement and capture the trusted base directory `(dev, ino)` at backup time.
+    let (_parent, _file_name, base_id) = open_confined_profile_parent(place, &v1, target, None)?;
 
     let euid = rustix::process::geteuid().as_raw();
     let data = place.folders.data.canonicalize()?;
@@ -368,40 +436,57 @@ pub fn record_profile_backup(place: &Places, generation: u64, target: &Path, ori
 
     let original_sha256 = digest(original);
     let rewritten_sha256 = digest(rewritten);
-    if let Some(existing) = manifest.entries.iter().find(|e| e.target == target) {
-        if existing.original_sha256 == original_sha256 && existing.rewritten_sha256 == rewritten_sha256 {
-            return Ok(existing.clone());
+    let entry = if let Some(existing) = manifest.entries.iter().find(|e| e.target == target) {
+        if existing.base_id == base_id && existing.original_sha256 == original_sha256 && existing.rewritten_sha256 == rewritten_sha256 {
+            existing.clone()
+        } else {
+            return Err(io::Error::other(format!("conflicting profile backup already exists for {}", target.display())));
         }
-        return Err(io::Error::other(format!("conflicting profile backup already exists for {}", target.display())));
-    }
+    } else {
+        let backup_rel = format!("profile-{}.orig", manifest.entries.len() + 1);
+        write_atomic_at(gen_dir.as_fd(), &gen_dir, &backup_rel, original, 0o600, euid, false)?;
+        let (verify_bytes, _) = read_regular_at(gen_dir.as_fd(), &backup_rel, euid, MAX_PROFILE_BYTES)?;
+        if digest(&verify_bytes) != original_sha256 {
+            return Err(io::Error::other("profile backup verification failed"));
+        }
 
-    let backup_rel = format!("profile-{}.orig", manifest.entries.len() + 1);
-    write_atomic_at(gen_dir.as_fd(), &gen_dir, &backup_rel, original, 0o600, euid, false)?;
-    let (verify_bytes, _) = read_regular_at(gen_dir.as_fd(), &backup_rel, euid, MAX_PROFILE_BYTES)?;
-    if digest(&verify_bytes) != original_sha256 {
-        return Err(io::Error::other("profile backup verification failed"));
-    }
+        let entry = RewrittenProfile { backup_rel, target: target.to_path_buf(), base_id, original_sha256, rewritten_sha256 };
+        manifest.entries.push(entry.clone());
+        let raw = serde_json::to_vec(&manifest).map_err(io::Error::other)?;
+        write_atomic_at(gen_dir.as_fd(), &gen_dir, PROFILE_BACKUP_MANIFEST, &raw, 0o600, euid, false)?;
+        entry
+    };
 
-    let entry = RewrittenProfile { backup_rel, target: target.to_path_buf(), original_sha256, rewritten_sha256 };
-    manifest.entries.push(entry.clone());
-    let raw = serde_json::to_vec(&manifest).map_err(io::Error::other)?;
-    write_atomic_at(gen_dir.as_fd(), &gen_dir, PROFILE_BACKUP_MANIFEST, &raw, 0o600, euid, false)?;
+    locks.verify(&pair)?;
+    if record.profile_generation != Some(generation) {
+        record.profile_generation = Some(generation);
+        record.save()?;
+    }
     Ok(entry)
 }
 
-/// Validates manifest, backup digests, confinement, and no-follow parent descriptors before rollback starts.
-fn preflight_rewritten_profiles(place: &Places, v1: &V1, data: &Path, generation: u64) -> io::Result<()> {
+/// Shared manifest loading, digest validation, base-identity verification, and no-follow parent
+/// resolution used by both preflight and restore.
+fn load_and_validate_profile_backups(place: &Places, v1: &V1, data: &Path, owner: ProfileOwner) -> io::Result<Vec<ResolvedProfileBackup>> {
+    let (generation, required) = match owner {
+        ProfileOwner::Recorded(generation) => (generation, true),
+        ProfileOwner::LegacyIfPresent(generation) => (generation, false),
+    };
     let Some(gen_dir) = open_profile_backup_dir(data, generation, false)? else {
-        return Ok(());
+        if required {
+            return Err(io::Error::other(format!("recorded profile backup directory missing for generation {generation}")));
+        }
+        return Ok(Vec::new());
     };
     let euid = rustix::process::geteuid().as_raw();
     let (manifest_bytes, _) = match read_regular_at(gen_dir.as_fd(), PROFILE_BACKUP_MANIFEST, euid, MAX_PROFILE_BYTES) {
         Ok(v) => v,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !required => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
     let manifest: ProfileBackupManifest = serde_json::from_slice(&manifest_bytes).map_err(io::Error::other)?;
-    for entry in &manifest.entries {
+    let mut resolved = Vec::with_capacity(manifest.entries.len());
+    for entry in manifest.entries {
         if Path::new(&entry.backup_rel).components().count() != 1 || !matches!(Path::new(&entry.backup_rel).components().next(), Some(Component::Normal(_))) {
             return Err(io::Error::other("invalid profile backup filename"));
         }
@@ -409,78 +494,111 @@ fn preflight_rewritten_profiles(place: &Places, v1: &V1, data: &Path, generation
         if digest(&original) != entry.original_sha256 {
             return Err(io::Error::other(format!("profile backup digest mismatch for {}", entry.target.display())));
         }
-        let (parent_dir, file_name) = open_confined_profile_parent(place, v1, &entry.target)?;
-        let _ = read_regular_at(parent_dir.as_fd(), &file_name, euid, MAX_PROFILE_BYTES)?;
-    }
-    Ok(())
-}
-
-fn restore_rewritten_profiles(place: &Places, v1: &V1, data: &Path, generation: u64, report: &mut GoBackReport) -> io::Result<()> {
-    let Some(gen_dir) = open_profile_backup_dir(data, generation, false)? else {
-        return Ok(());
-    };
-    let euid = rustix::process::geteuid().as_raw();
-    let (manifest_bytes, _) = match read_regular_at(gen_dir.as_fd(), PROFILE_BACKUP_MANIFEST, euid, MAX_PROFILE_BYTES) {
-        Ok(v) => v,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-
-    let manifest: ProfileBackupManifest = serde_json::from_slice(&manifest_bytes).map_err(io::Error::other)?;
-    for entry in &manifest.entries {
-        if Path::new(&entry.backup_rel).components().count() != 1 || !matches!(Path::new(&entry.backup_rel).components().next(), Some(Component::Normal(_))) {
-            return Err(io::Error::other("invalid profile backup filename"));
-        }
-        let (original, _) = read_regular_at(gen_dir.as_fd(), &entry.backup_rel, euid, MAX_PROFILE_BYTES)?;
-        if digest(&original) != entry.original_sha256 {
-            return Err(io::Error::other(format!("profile backup digest mismatch for {}", entry.target.display())));
-        }
-
-        // Pin parent directory with strict production confinement and no-follow traversal at every component.
-        let (parent_dir, file_name) = open_confined_profile_parent(place, v1, &entry.target)?;
+        let (parent_dir, file_name, _base_id) = open_confined_profile_parent(place, v1, &entry.target, Some(entry.base_id))?;
         let (current, mode) = read_regular_at(parent_dir.as_fd(), &file_name, euid, MAX_PROFILE_BYTES)?;
-        let current_hash = digest(&current);
-        if current_hash == entry.original_sha256 {
-            report.profiles_already_original.push(entry.target.clone());
+        resolved.push(ResolvedProfileBackup { entry, original, parent_dir, file_name, current, mode });
+    }
+    Ok(resolved)
+}
+
+fn restore_resolved_profiles(backups: Vec<ResolvedProfileBackup>, report: &mut GoBackReport) -> io::Result<()> {
+    let euid = rustix::process::geteuid().as_raw();
+    for item in backups {
+        let current_hash = digest(&item.current);
+        if current_hash == item.entry.original_sha256 {
+            report.profiles_already_original.push(item.entry.target);
             continue;
         }
-        if current_hash != entry.rewritten_sha256 {
+        if current_hash != item.entry.rewritten_sha256 {
             // User manually edited this profile in v2: never clobber their edits.
-            report.profiles_kept_edited.push(entry.target.clone());
-            report.names.push(entry.target.to_string_lossy().into_owned());
+            report.names.push(item.entry.target.to_string_lossy().into_owned());
+            report.profiles_kept_edited.push(item.entry.target);
             continue;
         }
 
-        let restore_mode = if mode == 0 { 0o600 } else { mode };
-        write_atomic_at(parent_dir.as_fd(), &parent_dir, &file_name, &original, restore_mode, euid, true)?;
-        let (after_bytes, _) = read_regular_at(parent_dir.as_fd(), &file_name, euid, MAX_PROFILE_BYTES)?;
-        if digest(&after_bytes) != entry.original_sha256 {
-            return Err(io::Error::other(format!("restored profile failed verification: {}", entry.target.display())));
+        let restore_mode = if item.mode == 0 { 0o600 } else { item.mode };
+        write_atomic_at(item.parent_dir.as_fd(), &item.parent_dir, &item.file_name, &item.original, restore_mode, euid, true)?;
+        let (after_bytes, _) = read_regular_at(item.parent_dir.as_fd(), &item.file_name, euid, MAX_PROFILE_BYTES)?;
+        if digest(&after_bytes) != item.entry.original_sha256 {
+            return Err(io::Error::other(format!("restored profile failed verification: {}", item.entry.target.display())));
         }
-        report.profiles_restored.push(entry.target.clone());
+        report.profiles_restored.push(item.entry.target);
     }
     Ok(())
 }
 
-/// Verifies via pinned no-follow descriptors that `v2_dir` matches `expected_id` and holds a readable
-/// regular `core.db` file (never treating a missing database as an empty store).
-fn verify_v2_store_db_present(v2_dir: &Path, expected_id: Id) -> io::Result<PathBuf> {
-    safe(v2_dir);
-    let euid = rustix::process::geteuid().as_raw();
-    let dir_fd = rustix::fs::open(v2_dir, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
-    let dir_file = File::from(dir_fd);
-    let dir_meta = dir_file.metadata()?;
-    if !dir_meta.is_dir() || (dir_meta.dev(), dir_meta.ino()) != expected_id || dir_meta.uid() != euid {
-        return Err(io::Error::other("v2 store missing or unrecognized; refusing to continue"));
+/// Pinned descriptors for a verified `v2/` directory and its regular `core.db` file.
+/// Keep this alive until AFTER SQLite closes its connection so process-scoped POSIX file locks
+/// are never released early by closing another descriptor on the same inode.
+struct PinnedV2Db {
+    data_dir: File,
+    dir: File,
+    dir_id: Id,
+    _db: File,
+    db_id: Id,
+    db_path: PathBuf,
+}
+
+impl PinnedV2Db {
+    fn open(data_root: &Path, expected_dir_id: Id) -> io::Result<Self> {
+        safe(data_root);
+        let euid = rustix::process::geteuid().as_raw();
+        let data_fd = rustix::fs::open(data_root, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
+        let data_dir = File::from(data_fd);
+        let data_meta = data_dir.metadata()?;
+        if !data_meta.is_dir() || data_meta.uid() != euid {
+            return Err(io::Error::other("data directory failed ownership check"));
+        }
+        let dir = open_dir_nofollow(data_dir.as_fd(), "v2", euid).map_err(|_| io::Error::other("v2 store missing or unrecognized; refusing to continue"))?;
+        let dir_meta = dir.metadata()?;
+        if !dir_meta.is_dir() || (dir_meta.dev(), dir_meta.ino()) != expected_dir_id || dir_meta.uid() != euid {
+            return Err(io::Error::other("v2 store missing or unrecognized; refusing to continue"));
+        }
+        let db =
+            open_regular_nofollow(dir.as_fd(), "core.db", euid).map_err(|e| io::Error::other(format!("v2 store core.db unusable; refusing to activate without preserving forgotten prints: {e}")))?;
+        let db_meta = db.metadata()?;
+        if db_meta.dev() != expected_dir_id.0 {
+            return Err(io::Error::other("v2 store core.db failed device verification"));
+        }
+        let db_id = (db_meta.dev(), db_meta.ino());
+        let db_path = data_root.join("v2").join("core.db");
+        safe(&db_path);
+        Ok(Self { data_dir, dir, dir_id: expected_dir_id, _db: db, db_id, db_path })
     }
-    let db_fd = rustix::fs::openat(dir_file.as_fd(), "core.db", OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
-        .map_err(|_| io::Error::other("v2 store is missing core.db; refusing to activate without preserving forgotten prints"))?;
-    let db_file = File::from(db_fd);
-    let db_meta = db_file.metadata()?;
-    if !db_meta.is_file() || db_meta.nlink() != 1 || db_meta.uid() != euid || db_meta.dev() != expected_id.0 {
-        return Err(io::Error::other("v2 store core.db failed regular-file/ownership verification"));
+
+    /// Rechecks that the `v2` and `v2/core.db` names still resolve to the retained directory and
+    /// database descriptors immediately before activation.
+    fn verify_names(&self) -> io::Result<()> {
+        let euid = rustix::process::geteuid().as_raw();
+        let dir_st = rustix::fs::statat(self.data_dir.as_fd(), "v2", AtFlags::SYMLINK_NOFOLLOW)?;
+        if FileType::from_raw_mode(dir_st.st_mode) != FileType::Directory || stat_id(&dir_st) != self.dir_id || dir_st.st_uid != euid {
+            return Err(io::Error::other("v2 store directory changed before activation"));
+        }
+        let db_st = rustix::fs::statat(self.dir.as_fd(), "core.db", AtFlags::SYMLINK_NOFOLLOW)?;
+        if FileType::from_raw_mode(db_st.st_mode) != FileType::RegularFile || db_st.st_nlink != 1 || db_st.st_uid != euid || stat_id(&db_st) != self.db_id {
+            return Err(io::Error::other("v2 store core.db changed or disappeared before activation"));
+        }
+        Ok(())
     }
-    Ok(v2_dir.join("core.db"))
+}
+
+#[cfg(test)]
+type KeepV2Hook = Box<dyn FnOnce(&Path) -> io::Result<()>>;
+
+#[cfg(test)]
+std::thread_local! {
+    static KEEP_V2_BEFORE_OPEN_HOOK: std::cell::RefCell<Option<KeepV2Hook>> = std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+pub(super) fn set_keep_v2_before_open_hook(hook: Option<KeepV2Hook>) {
+    KEEP_V2_BEFORE_OPEN_HOOK.with(|slot| *slot.borrow_mut() = hook);
+}
+
+#[cfg(test)]
+fn run_keep_v2_before_open_hook(v2_dir: &Path) -> io::Result<()> {
+    let hook = KEEP_V2_BEFORE_OPEN_HOOK.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook { hook(v2_dir) } else { Ok(()) }
 }
 
 fn plan_for_existing_v2(after: Id, v1_sources: Option<String>) -> io::Result<publish::Plan> {
@@ -565,6 +683,7 @@ pub fn go_back(places: &[Places; 2], generation: u64, system: &mut impl Processe
     let chosen = selected(places, &record.consent)?;
     let data = record.consent.data.canonicalize()?;
     let v1 = read::read(chosen);
+    let profile_owner = resolve_profile_owner(&record);
     let mut out = GoBackReport { generation: record.generation, fingerprint: record.fingerprint.clone(), ..GoBackReport::default() };
 
     match record.phase {
@@ -576,24 +695,25 @@ pub fn go_back(places: &[Places; 2], generation: u64, system: &mut impl Processe
                 }
                 out.v2_preserved = true;
             }
-            preflight_rewritten_profiles(chosen, &v1, &data, record.generation)?;
+            let backups = load_and_validate_profile_backups(chosen, &v1, &data, profile_owner)?;
             locks.verify(places)?;
             // Durably record rollback intent FIRST so `may_start_core` refuses v2 if interrupted mid-restore.
             record.phase = Phase::RolledBack;
             record.save()?;
-            restore_rewritten_profiles(chosen, &v1, &data, record.generation, &mut out)?;
+            restore_resolved_profiles(backups, &mut out)?;
             Ok(out)
         }
         Phase::Publishing => {
-            preflight_rewritten_profiles(chosen, &v1, &data, record.generation)?;
+            let backups = load_and_validate_profile_backups(chosen, &v1, &data, profile_owner)?;
             publish::rollback_publishing(places, &mut locks, &mut record)?;
-            restore_rewritten_profiles(chosen, &v1, &data, record.generation, &mut out)?;
+            restore_resolved_profiles(backups, &mut out)?;
             out.v2_preserved = locks::id(&data.join("v2"))?.is_some();
             Ok(out)
         }
         Phase::RolledBack => {
             // Idempotent retry: finish any remaining profile restores without modifying generation/fingerprint.
-            restore_rewritten_profiles(chosen, &v1, &data, record.generation, &mut out)?;
+            let backups = load_and_validate_profile_backups(chosen, &v1, &data, profile_owner)?;
+            restore_resolved_profiles(backups, &mut out)?;
             out.already_rolled_back = out.profiles_restored.is_empty();
             out.v2_preserved = locks::id(&data.join("v2"))?.is_some();
             Ok(out)
@@ -606,12 +726,12 @@ pub fn go_back(places: &[Places; 2], generation: u64, system: &mut impl Processe
             if locks::id(&data.join("v2"))? != Some(prev_v2) {
                 return Err(io::Error::other("unrecognized v2 store; refusing rollback"));
             }
-            preflight_rewritten_profiles(chosen, &v1, &data, record.generation)?;
+            let backups = load_and_validate_profile_backups(chosen, &v1, &data, profile_owner)?;
             locks.verify(places)?;
             record.plan = Some(plan_for_existing_v2(prev_v2, None)?);
             record.phase = Phase::RolledBack;
             record.save()?;
-            restore_rewritten_profiles(chosen, &v1, &data, record.generation, &mut out)?;
+            restore_resolved_profiles(backups, &mut out)?;
             out.v2_preserved = true;
             Ok(out)
         }
@@ -641,7 +761,7 @@ pub fn keep_v2(places: &[Places; 2], agreed: &Report, system: &mut impl Processe
     safe(&v2_dir);
 
     let expected_v2 = record.plan.as_ref().map(|p| p.after).or(record.previous).ok_or_else(|| io::Error::other("no v2 store to keep; take over from v1 instead"))?;
-    let v2_db = verify_v2_store_db_present(&v2_dir, expected_v2)?;
+    let pinned = PinnedV2Db::open(&data, expected_v2)?;
 
     let v1 = read::read(chosen);
     let snapshot = Snapshot::of(chosen, &v1)?;
@@ -653,6 +773,7 @@ pub fn keep_v2(places: &[Places; 2], agreed: &Report, system: &mut impl Processe
 
     match record.phase {
         Phase::Active if !v1_changed => {
+            pinned.verify_names()?;
             return Ok(KeepV2Report { generation: record.generation, fingerprint: record.fingerprint, forgotten_added: 0, already_active: true });
         }
         Phase::RolledBack | Phase::Active | Phase::Started | Phase::Refused => {}
@@ -661,19 +782,23 @@ pub fn keep_v2(places: &[Places; 2], agreed: &Report, system: &mut impl Processe
         }
     }
 
-    // Verify existing `v2/core.db` opens cleanly and its forgotten table is readable before activation.
-    {
-        let core = open_offline(chosen, v2_db.clone())?;
+    #[cfg(test)]
+    run_keep_v2_before_open_hook(&v2_dir)?;
+
+    // Open ONE offline core against the already-existing, identity-pinned `core.db` (never creating if missing,
+    // zero pathname reopens), verify its forgotten table is readable, and carry over v1's FORGOTTEN.md prints.
+    // Keep `pinned` alive until AFTER `core` closes so process-scoped POSIX locks are never released early.
+    let forgotten_added = {
+        let mut core = open_offline_existing(chosen, pinned.db_path.clone(), Some(pinned.db_id))?;
         let _ = memory::forgotten(core.model()).map_err(|why| io::Error::other(why.to_string()))?.count();
-    }
+        let carry = carry_forgotten_in_core(&v1, &mut core)?;
+        if let Some(held_file) = carry.held {
+            return Err(io::Error::other(format!("{held_file} cannot be read; holding v2 activation until repaired")));
+        }
+        carry.added
+    };
 
-    // Decided #8: NEVER merge v1 into v2, EXCEPT always carry over v1's FORGOTTEN.md fingerprints!
-    let carry = carry_forgotten(chosen, &v1, &v2_db)?;
-    if let Some(held_file) = carry.held {
-        return Err(io::Error::other(format!("{held_file} cannot be read; holding v2 activation until repaired")));
-    }
-    let forgotten_added = carry.added;
-
+    pinned.verify_names()?;
     locks.verify(places)?;
     record.fingerprint = fp_now.clone();
     match &mut record.plan {
@@ -734,12 +859,14 @@ pub fn take_over_from_v1(
     let had_old_v2 = expected_old_v2.is_some();
 
     // Read prior v2 forgotten prints from a private read-only scratch copy BEFORE stop/publish touches `v2/`.
-    // Fails closed if `v2/core.db` is missing or unreadable!
+    // Fails closed if `v2/core.db` is missing, a FIFO, or unreadable!
     let prior_forgotten = if let Some(expected_id) = expected_old_v2 {
-        let _ = verify_v2_store_db_present(&old_v2, expected_id)?;
+        let pinned_old = PinnedV2Db::open(&data_root, expected_id)?;
         let v1_pre = read::read(chosen);
         backup::check_private(chosen, &v1_pre, &[&old_v2, &chosen.scratch])?;
-        read_previous_forgotten(chosen, &old_v2)?
+        let rows = read_previous_forgotten(chosen, &old_v2)?;
+        pinned_old.verify_names()?;
+        rows
     } else {
         Vec::new()
     };

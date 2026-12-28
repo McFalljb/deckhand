@@ -12,7 +12,7 @@ use deckhand_os::places::Folders;
 use deckhand_protocol::error::ErrorCode;
 use serde_json::json;
 
-use super::back::{ReturnChoice, ReturnStatus, go_back, inspect_return, keep_v2, record_profile_backup, take_over_from_v1};
+use super::back::{ReturnChoice, ReturnStatus, go_back, inspect_return, keep_v2, record_profile_backup, set_keep_v2_before_open_hook, take_over_from_v1};
 use super::into::machines::import_machines;
 use super::into::notes::open_offline;
 use super::look::{self, Identity, Process, Processes, Role};
@@ -493,5 +493,224 @@ fn failed_takeover_in_started_phase_remains_recoverable_via_retry_keep_v2_or_go_
         assert!(rep.v2_preserved);
         let rolled = inspect_return(&h.places, &mut sys).unwrap();
         assert!(matches!(rolled.status, ReturnStatus::NeedsChoice { phase: Phase::RolledBack, has_v2_store: true, .. }));
+    }
+}
+
+fn make_fifo(path: &Path) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `c_path` is a valid NUL-terminated path pointing inside our temporary fixture directory.
+    let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+    assert_eq!(rc, 0, "mkfifo failed for {}: {}", path.display(), io::Error::last_os_error());
+}
+
+#[test]
+fn profile_restore_refuses_redirected_base_symlink_and_legacy_manifest_without_base_id() {
+    let h = BackHome::new();
+    let mut sys = DummySystem::default();
+    let gen1 = initial_switch_to_v2(&h, &mut sys);
+
+    let orig_bytes = fs::read(&h.profile_path).unwrap();
+    let rewritten_bytes = b"---\nmode: read-only\n---\nv2 rewritten for base test\n".to_vec();
+    let entry = record_profile_backup(&h.places[0], gen1, &h.profile_path, &orig_bytes, &rewritten_bytes).unwrap();
+    fs::write(&h.profile_path, &rewritten_bytes).unwrap();
+
+    // 1. Replace `<main_dir>` itself with a symlink to another directory holding matching rewritten bytes.
+    let redirected_main = h._temp.path().join("redirected-main");
+    fs::create_dir_all(redirected_main.join("instructions/agents")).unwrap();
+    fs::write(redirected_main.join("instructions/agents/worker.md"), &rewritten_bytes).unwrap();
+    let real_main_aside = h._temp.path().join("main-real-aside");
+    fs::rename(&h.main_dir, &real_main_aside).unwrap();
+    std::os::unix::fs::symlink(&redirected_main, &h.main_dir).unwrap();
+
+    let err = go_back(&h.places, gen1, &mut sys).unwrap_err();
+    assert!(err.to_string().contains("base directory identity"), "unexpected redirected-base error: {err}");
+    assert_eq!(fs::read(redirected_main.join("instructions/agents/worker.md")).unwrap(), rewritten_bytes, "redirected base target must never be overwritten");
+
+    // Put real `<main_dir>` back.
+    fs::remove_file(&h.main_dir).unwrap();
+    fs::rename(&real_main_aside, &h.main_dir).unwrap();
+
+    // 2. A legacy manifest entry lacking `base_id` MUST fail closed rather than silently trusting a new anchor.
+    let manifest_path = h.data.join(format!("backups/profiles-{gen1}/manifest.json"));
+    let good_manifest = fs::read(&manifest_path).unwrap();
+    let legacy_manifest = json!({
+        "entries": [{
+            "backup_rel": entry.backup_rel,
+            "target": entry.target,
+            "original_sha256": entry.original_sha256,
+            "rewritten_sha256": entry.rewritten_sha256,
+        }]
+    });
+    fs::write(&manifest_path, serde_json::to_vec(&legacy_manifest).unwrap()).unwrap();
+    assert!(go_back(&h.places, gen1, &mut sys).is_err(), "manifest without base_id must fail closed");
+    assert_eq!(fs::read(&h.profile_path).unwrap(), rewritten_bytes);
+
+    // 3. Restoring the valid manifest lets go_back complete cleanly and restore exact original bytes.
+    fs::write(&manifest_path, good_manifest).unwrap();
+    let rep = go_back(&h.places, gen1, &mut sys).unwrap();
+    assert_eq!(rep.profiles_restored, vec![h.profile_path.clone()]);
+    assert_eq!(fs::read(&h.profile_path).unwrap(), orig_bytes);
+}
+
+#[test]
+fn fifo_in_profile_manifest_or_core_db_refuses_without_hanging() {
+    // Subcase A: FIFO replacing rewritten profile file refuses immediately without hanging.
+    {
+        let h = BackHome::new();
+        let mut sys = DummySystem::default();
+        let gen1 = initial_switch_to_v2(&h, &mut sys);
+        let orig = fs::read(&h.profile_path).unwrap();
+        let rewritten = b"v2 rewritten\n".to_vec();
+        record_profile_backup(&h.places[0], gen1, &h.profile_path, &orig, &rewritten).unwrap();
+        fs::remove_file(&h.profile_path).unwrap();
+        make_fifo(&h.profile_path);
+        assert!(go_back(&h.places, gen1, &mut sys).is_err(), "FIFO profile must fail closed without hanging");
+    }
+
+    // Subcase B: FIFO replacing profile backup manifest refuses immediately without hanging.
+    {
+        let h = BackHome::new();
+        let mut sys = DummySystem::default();
+        let gen1 = initial_switch_to_v2(&h, &mut sys);
+        let orig = fs::read(&h.profile_path).unwrap();
+        let rewritten = b"v2 rewritten\n".to_vec();
+        record_profile_backup(&h.places[0], gen1, &h.profile_path, &orig, &rewritten).unwrap();
+        let manifest_path = h.data.join(format!("backups/profiles-{gen1}/manifest.json"));
+        fs::remove_file(&manifest_path).unwrap();
+        make_fifo(&manifest_path);
+        assert!(go_back(&h.places, gen1, &mut sys).is_err(), "FIFO manifest must fail closed without hanging");
+    }
+
+    // Subcase C: FIFO replacing `v2/core.db` refuses both `keep_v2` and `take_over_from_v1` without hanging.
+    {
+        let h = BackHome::new();
+        let mut sys = DummySystem::default();
+        let gen1 = initial_switch_to_v2(&h, &mut sys);
+        go_back(&h.places, gen1, &mut sys).unwrap();
+        let db_path = h.data.join("v2/core.db");
+        fs::remove_file(&db_path).unwrap();
+        make_fifo(&db_path);
+        let state = inspect_return(&h.places, &mut sys).unwrap();
+        assert!(keep_v2(&h.places, &state.report, &mut sys).is_err(), "FIFO core.db must fail keep_v2 without hanging");
+        assert!(take_over_from_v1(&h.places, &state.report, 16 << 20, &mut sys, |_, _| Ok(())).is_err(), "FIFO core.db must fail take_over without hanging");
+    }
+}
+
+#[test]
+fn keep_v2_refuses_disappearing_or_swapped_core_db_without_creating_empty_store() {
+    // Subcase A: `v2/core.db` disappears AFTER PinnedV2Db::open and BEFORE Store::existing opens it.
+    {
+        let h = BackHome::new();
+        let mut sys = DummySystem::default();
+        let gen1 = initial_switch_to_v2(&h, &mut sys);
+        go_back(&h.places, gen1, &mut sys).unwrap();
+        fs::write(h.main_dir.join("memory/FORGOTTEN.md"), "- must not activate empty replacement\n").unwrap();
+        let state = inspect_return(&h.places, &mut sys).unwrap();
+
+        set_keep_v2_before_open_hook(Some(Box::new(|v2_dir| fs::remove_file(v2_dir.join("core.db")))));
+        let err = keep_v2(&h.places, &state.report, &mut sys).unwrap_err();
+        set_keep_v2_before_open_hook(None);
+        assert!(err.to_string().contains("core.db") || err.to_string().contains("does not exist"), "unexpected error: {err}");
+        assert!(!h.data.join("v2/core.db").exists(), "keep_v2 must NEVER create a replacement empty core.db");
+        assert!(may_start_core(&h.places, &mut sys).is_err(), "v2 must stay paused after disappearing core.db");
+    }
+
+    // Subcase B: `v2/core.db` is swapped with a different empty store inode AFTER PinnedV2Db::open.
+    {
+        let h = BackHome::new();
+        let mut sys = DummySystem::default();
+        let gen1 = initial_switch_to_v2(&h, &mut sys);
+        go_back(&h.places, gen1, &mut sys).unwrap();
+        let decoy_dir = h._temp.path().join("decoy-v2");
+        fs::create_dir_all(&decoy_dir).unwrap();
+        let decoy_db = decoy_dir.join("core.db");
+        drop(open_offline(&h.places[0], decoy_db.clone()).unwrap());
+        let state = inspect_return(&h.places, &mut sys).unwrap();
+
+        set_keep_v2_before_open_hook(Some(Box::new(move |v2_dir| {
+            fs::remove_file(v2_dir.join("core.db"))?;
+            fs::rename(&decoy_db, v2_dir.join("core.db"))
+        })));
+        let err = keep_v2(&h.places, &state.report, &mut sys).unwrap_err();
+        set_keep_v2_before_open_hook(None);
+        assert!(err.to_string().contains("identity"), "unexpected swap error: {err}");
+        assert!(may_start_core(&h.places, &mut sys).is_err(), "v2 must stay paused after swapped core.db");
+    }
+}
+
+#[test]
+fn active_failed_takeover_interrupted_rollback_retry_restores_original_profile_bytes() {
+    // Subcase A: Active (gen 1 with rewritten profile) -> v1 changes -> failed takeover (gen 2 Started) ->
+    // interrupted rollback (mid-restore crash after durable RolledBack) -> retry restores exact v1 profile bytes!
+    {
+        let h = BackHome::new();
+        let mut sys = DummySystem::default();
+        let gen1 = initial_switch_to_v2(&h, &mut sys);
+        assert_eq!(gen1, 1);
+
+        let orig_bytes = fs::read(&h.profile_path).unwrap();
+        let rewritten_bytes = b"---\nmode: read-only\n---\nv2 rewritten gen1 profile\n".to_vec();
+        record_profile_backup(&h.places[0], gen1, &h.profile_path, &orig_bytes, &rewritten_bytes).unwrap();
+        fs::write(&h.profile_path, &rewritten_bytes).unwrap();
+
+        // Change v1 while gen 1 is Active so takeover is eligible.
+        fs::write(h.main_dir.join("memory/FORGOTTEN.md"), "- changed in v1 while active\n").unwrap();
+        let before_takeover = inspect_return(&h.places, &mut sys).unwrap();
+        assert!(matches!(before_takeover.status, ReturnStatus::NeedsChoice { generation: 1, phase: Phase::Active, v1_changed: true, .. }));
+
+        // Attempt takeover (gen 2) and fail during populate AFTER stop::stop wrote Started (gen 2).
+        let err =
+            take_over_from_v1(&h.places, &before_takeover.report, 16 << 20, &mut sys, |_, _| Err(deckhand_protocol::error::Refusal::new(ErrorCode::BadArguments, "injected gen2 populate failure")))
+                .unwrap_err();
+        assert!(err.to_string().contains("injected gen2 populate failure"));
+
+        let after_fail = inspect_return(&h.places, &mut sys).unwrap();
+        assert!(matches!(after_fail.status, ReturnStatus::NeedsChoice { generation: 2, phase: Phase::Started, has_v2_store: true, .. }));
+        assert_eq!(fs::read(&h.profile_path).unwrap(), rewritten_bytes);
+
+        // Interrupt go_back(gen 2) AFTER durable RolledBack is saved, mid-profile-restore (checkpoint 2).
+        switch::FAULT.set(Some((2, libc::ENOSPC)));
+        let fault = go_back(&h.places, 2, &mut sys).unwrap_err();
+        assert_eq!(fault.raw_os_error(), Some(libc::ENOSPC));
+        switch::FAULT.set(None);
+        assert!(may_start_core(&h.places, &mut sys).is_err(), "v2 must refuse startup after interrupted rollback");
+
+        // Retry go_back(gen 2) in Phase::RolledBack -> MUST resolve gen 1's backups and restore original bytes!
+        let rep = go_back(&h.places, 2, &mut sys).unwrap();
+        assert_eq!(rep.generation, 2);
+        assert!(!rep.already_rolled_back);
+        assert!(rep.v2_preserved);
+        assert_eq!(rep.profiles_restored, vec![h.profile_path.clone()]);
+        assert_eq!(fs::read(&h.profile_path).unwrap(), orig_bytes, "retry must restore exact original v1 profile bytes");
+    }
+
+    // Subcase B: Active (gen 1 with rewritten profile) -> failed takeover (gen 2 Started) -> Keep v2 ->
+    // later go_back(gen 2) STILL preserves profile_generation=1 and restores exact original bytes!
+    {
+        let h = BackHome::new();
+        let mut sys = DummySystem::default();
+        let gen1 = initial_switch_to_v2(&h, &mut sys);
+        let orig_bytes = fs::read(&h.profile_path).unwrap();
+        let rewritten_bytes = b"---\nmode: read-only\n---\nv2 rewritten before keep_v2\n".to_vec();
+        record_profile_backup(&h.places[0], gen1, &h.profile_path, &orig_bytes, &rewritten_bytes).unwrap();
+        fs::write(&h.profile_path, &rewritten_bytes).unwrap();
+
+        fs::write(h.main_dir.join("memory/FORGOTTEN.md"), "- changed before failed takeover\n").unwrap();
+        let before_takeover = inspect_return(&h.places, &mut sys).unwrap();
+        assert!(
+            take_over_from_v1(&h.places, &before_takeover.report, 16 << 20, &mut sys, |_, _| { Err(deckhand_protocol::error::Refusal::new(ErrorCode::BadArguments, "injected failure")) }).is_err()
+        );
+
+        let after_fail = inspect_return(&h.places, &mut sys).unwrap();
+        let kept = keep_v2(&h.places, &after_fail.report, &mut sys).unwrap();
+        assert_eq!(kept.generation, 2);
+        let permit = may_start_core(&h.places, &mut sys).unwrap().expect("active after keep_v2");
+        drop(permit);
+
+        let rep = go_back(&h.places, 2, &mut sys).unwrap();
+        assert_eq!(rep.profiles_restored, vec![h.profile_path.clone()]);
+        assert_eq!(fs::read(&h.profile_path).unwrap(), orig_bytes);
     }
 }

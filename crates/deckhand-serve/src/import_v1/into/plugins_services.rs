@@ -178,7 +178,7 @@ pub struct StagedTemplateLink {
     pub pinned: bool,
 }
 
-struct PreparedMod {
+pub(super) struct PreparedMod {
     id: String,
     plugin_id: PluginId,
     package_hash: [u8; 32],
@@ -204,7 +204,7 @@ fn unix_secs_to_wall(secs: i64) -> Option<Wall> {
 
 /// Read-only inspection of `<data dir>/mods/<id>/` and `<data dir>/plugins/<id>/`.
 /// Never touches `<data dir>/mods/` or `<data dir>/plugins/`.
-fn prepare_mods(data_root: &Path, v1: &V1, report: &mut PluginsServicesReport) -> io::Result<Vec<PreparedMod>> {
+pub(super) fn prepare_mods(data_root: &Path, v1: &V1, report: &mut PluginsServicesReport) -> io::Result<Vec<PreparedMod>> {
     let mods_root = data_root.join("mods");
     safe(&mods_root);
     match mods_root.symlink_metadata() {
@@ -469,12 +469,19 @@ fn normal_rel_components(rel: &str) -> io::Result<Vec<&str>> {
     Ok(parts)
 }
 
-/// Writes one validated plugin package into `<stage>/plugins/<id>/` exclusively through the pinned
-/// stage directory descriptor (`openat` / `mkdirat` / `O_NOFOLLOW`), and verifies its `Package` hash
-/// via fd-relative readback without ever re-resolving the stage pathname.
-fn write_staged_plugin(stage: &VerifiedStage<'_>, item: &PreparedMod) -> io::Result<()> {
+/// Checked wrapper: verifies the stage descriptor before and after invoking the descriptor-only
+/// plugin writer [`write_staged_plugin_at`].
+pub(super) fn write_staged_plugin(stage: &VerifiedStage<'_>, item: &PreparedMod) -> io::Result<()> {
     let stage_fd = stage.verify_stage_dir()?;
-    let stage_dev = stage.stage_dev();
+    write_staged_plugin_at(stage_fd, stage.stage_dev(), item)?;
+    let _ = stage.verify_stage_dir()?;
+    Ok(())
+}
+
+/// Descriptor-only plugin writer: writes one validated plugin package into `<stage_fd>/plugins/<id>/`
+/// exclusively through the pinned stage directory descriptor (`openat` / `mkdirat` / `O_NOFOLLOW`),
+/// and verifies its `Package` hash via fd-relative readback without ever re-resolving the stage pathname.
+pub(super) fn write_staged_plugin_at(stage_fd: BorrowedFd<'_>, stage_dev: u64, item: &PreparedMod) -> io::Result<()> {
     let euid = rustix::process::geteuid().as_raw();
 
     let plugins_dir = ensure_private_subdir(stage_fd, "plugins", stage_dev, euid, false)?;
@@ -536,7 +543,6 @@ fn write_staged_plugin(stage: &VerifiedStage<'_>, item: &PreparedMod) -> io::Res
     if verified_list.hash().0 != item.package_hash {
         return Err(io::Error::other(format!("staged plugin hash mismatch for {}", item.id)));
     }
-    let _ = stage.verify_stage_dir()?;
     Ok(())
 }
 

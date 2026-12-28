@@ -11,17 +11,24 @@ use deckhand_core::{
 use deckhand_files::{
     sqlite::{
         is_full,
-        rows::{Rows, SealedImage},
+        rows::{FileId, Rows, SealedImage},
     },
     write,
 };
 use deckhand_os::{machine, places};
 use deckhand_protocol::error::{ErrorCode, Refusal};
 
+#[derive(Debug, Clone, Copy)]
+enum OpenMode {
+    OpenOrCreate,
+    Existing(Option<FileId>),
+}
+
 /// Only for the core that has the lock ([`deckhand_os::lock`]).
 #[derive(Debug)]
 pub struct Store {
     path: PathBuf,
+    mode: OpenMode,
     rows: Option<Rows>,
 }
 
@@ -32,11 +39,19 @@ impl Store {
     }
     /// A store at an explicit path, such as inside a staging folder before publication.
     pub fn at(path: PathBuf) -> Self {
-        Self { path, rows: None }
+        Self { path, mode: OpenMode::OpenOrCreate, rows: None }
+    }
+    /// An already-existing store that must never be created if missing, optionally pinned to an expected `(dev, ino)`.
+    pub fn existing(path: PathBuf, expected: Option<FileId>) -> Self {
+        Self { path, mode: OpenMode::Existing(expected), rows: None }
     }
     fn open(&mut self) -> Result<Found, Box<dyn std::error::Error>> {
         self.rows = None;
-        let (rows, all) = Rows::open(&self.path, &machine::this_start()?)?;
+        let start = machine::this_start()?;
+        let (rows, all) = match self.mode {
+            OpenMode::OpenOrCreate => Rows::open(&self.path, &start)?,
+            OpenMode::Existing(expected) => Rows::open_existing(&self.path, &start, expected)?,
+        };
         let all = all.into_iter().map(|[table, key, row]| Stored { table, key, row }).collect();
         let (revision, may_lack) = (rows.revision(), rows.may_lack());
         self.rows = Some(rows);

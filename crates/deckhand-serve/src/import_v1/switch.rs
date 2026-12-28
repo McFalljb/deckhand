@@ -46,6 +46,10 @@ pub(super) struct Record {
     pub before: String,
     pub backup: Option<String>,
     pub plan: Option<Plan>,
+    /// Last generation that durably recorded profile rewrites (`backups/profiles-<gen>/`).
+    /// Inherited across switch attempts and rollback retries; advanced only when new profile backups are durably saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_generation: Option<u64>,
 }
 
 impl Record {
@@ -57,6 +61,16 @@ impl Record {
         let Some(raw) = raw else { return Ok(None) };
         let record: Self = serde_json::from_slice(&raw)?;
         if record.generation == 0 || record.consent.data != report.data || record.consent.roots != report.roots {
+            return Err(io::Error::other("the chosen folders changed since the switch"));
+        }
+        Ok(Some(record))
+    }
+
+    /// Loads the switch record from `data` while the caller holds `Locks::serialize`.
+    pub fn load_locked(data: &Path) -> io::Result<Option<Self>> {
+        let Some(raw) = look::record_bytes(data)? else { return Ok(None) };
+        let record: Self = serde_json::from_slice(&raw)?;
+        if record.generation == 0 || record.consent.data != data {
             return Err(io::Error::other("the chosen folders changed since the switch"));
         }
         Ok(Some(record))
@@ -574,7 +588,7 @@ impl<'a> VerifiedStage<'a> {
 }
 
 #[allow(clippy::unnecessary_cast, reason = "st_dev is i32 on macOS and u64 on Linux")]
-fn stat_id(st: &rustix::fs::Stat) -> Id {
+pub(super) fn stat_id(st: &rustix::fs::Stat) -> Id {
     (st.st_dev as u64, st.st_ino as u64)
 }
 

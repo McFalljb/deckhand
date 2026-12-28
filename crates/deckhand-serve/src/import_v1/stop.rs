@@ -203,6 +203,7 @@ pub fn stop<'a>(places: &'a [Places; 2], agreed: &Report, import_bytes: u64, sys
     }
     snapshot.private(&agreed.data.join(format!("v2.kept-{generation}")))?;
     snapshot.private(&agreed.data.join(format!("v2.partial-{generation}")))?;
+    let profile_generation = previous.as_ref().and_then(|r| r.profile_generation);
     let mut writers = previous.map_or_else(Vec::new, |r| r.writers);
     writers.retain(|p| !gone(p, system));
     for p in agreed.list.processes.iter().filter(|p| writer(p)) {
@@ -211,7 +212,18 @@ pub fn stop<'a>(places: &'a [Places; 2], agreed: &Report, import_bytes: u64, sys
         }
     }
     let before = snapshot.save(place, &format!("before-{generation}"), true)?;
-    let mut record = Record { generation, phase: Phase::Started, consent: agreed.clone(), writers, fingerprint: fingerprint(&snapshot, &v1)?, previous: active, before, backup: None, plan: None };
+    let mut record = Record {
+        generation,
+        phase: Phase::Started,
+        consent: agreed.clone(),
+        writers,
+        fingerprint: fingerprint(&snapshot, &v1)?,
+        previous: active,
+        before,
+        backup: None,
+        plan: None,
+        profile_generation,
+    };
     if look::check(places, system)? != *agreed {
         return Err(io::Error::other("list changed; ask again"));
     }

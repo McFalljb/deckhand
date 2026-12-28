@@ -8,9 +8,9 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/envreads.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 CHECK="python3 -I $ROOT/scripts/check-env-reads.py --root $T"
-mkdir -p "$T/src/native" "$T/tools" "$T/integrations/pi/lib" "$T/window/src" "$T/window/crates/x/src" "$T/window/crates/x/vendor/y" "$T/window/defaults/panels"
+mkdir -p "$T/crates/x/src" "$T/src/native" "$T/tools" "$T/integrations/pi/lib" "$T/window/src" "$T/window/crates/x/src" "$T/window/crates/x/vendor/y" "$T/window/defaults/panels"
 reset() {
-  rm -f "$T/src/bad.odin" "$T/src/native/bad.m" "$T/integrations/pi/lib/bad.ts" "$T/window/crates/x/src/bad.rs" "$T/window/defaults/panels/bad.js"
+  rm -f "$T/crates/x/src/bad.rs" "$T/src/bad.odin" "$T/src/native/bad.m" "$T/integrations/pi/lib/bad.ts" "$T/window/crates/x/src/bad.rs" "$T/window/defaults/panels/bad.js"
   cat > "$T/src/ok.odin" <<'ODIN'
 package ok
 HOME_VAR :: "HOME"
@@ -96,6 +96,7 @@ refused() {
     odin) f="$T/src/bad.odin"; printf 'package bad\n%s\n' "$2" > "$f" ;;
     m)    f="$T/src/native/bad.m"; printf '// bad\n%s\n' "$2" > "$f" ;;
     ts)   f="$T/integrations/pi/lib/bad.ts"; printf '// bad\n%s\n' "$2" > "$f" ;;
+    root) f="$T/crates/x/src/bad.rs"; printf '// bad\n%s\n' "$2" > "$f" ;;
     rs)   f="$T/window/crates/x/src/bad.rs"; printf '// bad\n%s\n' "$2" > "$f" ;;
     js)   f="$T/window/defaults/panels/bad.js"; printf '// bad\n%s\n' "$2" > "$f" ;;
   esac
@@ -159,6 +160,11 @@ refused odin 'x := os.get_env_buf(buf[:], "DECKHAND_X")'
 refused odin 'x, _ := os.lookup_env_buf(buf[:], "DECKHAND_X")'
 refused odin 'x := os.replace_environment_placeholders(s)'
 refused odin 'e, _ := os2.environ(context.temp_allocator)'
+# Shipped core programs, not just the window.
+refused root 'let x = std::env::var("DECKHAND_UNKNOWN");'
+refused root 'let x = std::env::var_os(format!("DECKHAND_{name}"));'
+refused root 'let x = std::env::vars();'
+refused root 'let x = option_env!("UNKNOWN_BUILD_KNOB");'
 # the window's Rust and its panels
 refused rs 'let x = std::env::var("DECKHAND_FOO");'
 refused rs 'let x = env::var_os("DECKHAND_FOO").is_some();'

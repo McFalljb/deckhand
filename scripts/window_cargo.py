@@ -44,11 +44,18 @@ GRAMMARS = ("deckhand-editor",)
 OBJECT = re.compile(r"(.+-[0-9a-f]{16})\.[0-9a-z]+\.([0-9a-z]+)\.rcgu\.o")
 
 
+def release(args):
+    return "--release" in args or ("--profile", "release-cli") in zip(args, args[1:])
+
+
 def toolchain(command, args, root=ROOT, manifest="window/Cargo.toml"):
     """(argv, environment) of cargo COMMAND in window/, or for another MANIFEST."""
     want = re.search(r'^channel = "(.*)"$', (root / "window/rust-toolchain.toml").read_text(), re.M).group(1)
     argv = [os.environ.get("CARGO", "cargo"), command, "--manifest-path", str(root / manifest), *args]
     env = {**os.environ, "MACOSX_DEPLOYMENT_TARGET": os.environ.get("MACOSX_DEPLOYMENT_TARGET", MACOS_MIN)}
+    # Cargo runs in window/, but callers pass and read the target folder relative to the root.
+    if env.get("CARGO_TARGET_DIR"):
+        env["CARGO_TARGET_DIR"] = str(root / env["CARGO_TARGET_DIR"])
     if "CARGO" in os.environ:
         return argv, env
     with contextlib.suppress(OSError):
@@ -57,7 +64,7 @@ def toolchain(command, args, root=ROOT, manifest="window/Cargo.toml"):
             return argv, env
     if not shutil.which("devbox"):
         sys.exit(f"window_cargo.py: the window needs Rust {want} (window/rust-toolchain.toml): install rustup or devbox")
-    if sys.platform == "darwin" and "--release" not in args:
+    if sys.platform == "darwin" and not release(args):
         argv = [str(root / "scripts/linker/cc"), "--first", *argv]
     return ["devbox", "run", "-q", "--", *argv], env
 
@@ -281,7 +288,7 @@ def main():
     if not args:
         sys.exit(__doc__)
     argv, env = toolchain(args[0], args[1:], **manifest)
-    if "--release" in args:
+    if release(args):
         os.chdir(ROOT / "window")
         os.execvpe(argv[0], argv, env)
     if kind:

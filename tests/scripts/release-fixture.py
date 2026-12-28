@@ -1,5 +1,5 @@
 """A stand-in for the Linux core's release tarball (scripts/pack-linux.sh's layout), for
-tests/scripts/release-checks.sh: the three binaries are copies of BIN (a binary with no Deckhand
+tests/scripts/release-checks.sh: the four binaries are copies of BIN (a binary with no Deckhand
 names), plus the integrations' marker files. KIND bends it the ways scripts/release-linux.sh must
 refuse:
   good      the layout
@@ -42,6 +42,11 @@ def main():
         if kind != "missing":
             add(top + "/deckhand-core", binary, 0o755)
         add(top + "/deckhand", binary, 0o755)
+        if kind != "nohost":
+            add(top + "/deckhand-plugin-host", binary, 0o644 if kind == "noexec" else 0o755)
+        if kind != "nocopilot":
+            add(top + "/copilot", mode=0o755, kind_=tarfile.DIRTYPE)
+            add(top + "/copilot/plugin.json", b"{}\n")
         add(top + "/LICENSE", b"license\n")
         add(top + "/pi", mode=0o755, kind_=tarfile.DIRTYPE)
         add(top + "/pi/extensions.json", b"{}\n")

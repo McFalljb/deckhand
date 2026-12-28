@@ -30,7 +30,10 @@ use trial::{Not, Step};
 
 pub use unused::{Users, remove_unused};
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = match option_env!("DECKHAND_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 /// Without one of these a core can't do what it is there for.
 const PROGRAMS: [&str; 4] = [places::CORE, places::HOLDER, "deckhand", "deckhand-plugin-host"];

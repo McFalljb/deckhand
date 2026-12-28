@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build Deckhand. macOS only for now.
-# The window is Rust and GPUI (window/, cargo); the core, the session holder, the CLI and the mod
-# host are Odin (src/, tools/).
+# The window is Rust and GPUI (window/); the v2 programs are in the root Rust workspace.
+# The v1 tests and scene stand-in still use Odin.
 #   ./build.sh          release build -> build/deckhand
 #   ./build.sh debug    debug build
 #   ./build.sh run      release build, then run
@@ -25,15 +25,10 @@
 # binary, so `build/deckhand ARGS` works as before (build/pi-desk is the same wrapper,
 # for older scripts). DECKHAND_NO_CEF=1: the bare binary at build/deckhand (and a
 # build/pi-desk link to it), no browser (docs/BROWSER.md §1.5).
-# DECKHAND_RELEASE=1 (scripts/release.sh): the release or debug build without the test hooks
-# (-define:DECKHAND_TEST_HOOKS=false, src/core/test_hooks.odin; the window without its test-hooks
-# feature): no test mode, no DECKHAND_* overrides, no --print-token. Scenes need the hooks: build
-# again without it before running them.
-# Needs: odin, clang (Xcode command line tools), the Rust release in window/rust-toolchain.toml (rustup
-# or devbox: scripts/window_cargo.py). Does NOT need Zig: libghostty-vt
-# comes prebuilt from vendor/libghostty-vt/ (see scripts/build-ghostty.sh). The zstd decoder the
-# core links (src/zstd) is compiled from vendor/zstd/ into build/zstd/ (scripts/build-zstd.sh), and
-# SQLite (src/sqlite, read only) from vendor/sqlite/ into build/sqlite/ (scripts/build-sqlite.sh).
+# DECKHAND_RELEASE=1 (scripts/release.sh): the release build without the test hooks
+# (the window without its test-hooks feature, the core and CLI without debug assertions).
+# Needs: clang (Xcode command line tools) and the pinned Rust (rustup or devbox:
+# scripts/window_cargo.py). libghostty-vt comes prebuilt from vendor/libghostty-vt/.
 set -eu
 ROOT=$(cd "$(dirname "$0")" && pwd)
 cd "$ROOT"
@@ -49,7 +44,7 @@ MACOS_MIN=14.0
 export MACOSX_DEPLOYMENT_TARGET=$MACOS_MIN
 # Odin's undocumented -internal-module-per-file: one LLVM module per source file instead of one per
 # package, so LLVM uses every core inside the big packages (the core's test binary 42 s -> 7 s). Test, debug and probe builds only: a release (-o:speed) stays one module per
-# package, as it ships (DECKHAND_RELEASE_FAST_CODEGEN=1 below opts out). Verified on Odin dev-2026-09 (tests/unit.py passes the same flag:
+# package. Verified on Odin dev-2026-09 (tests/unit.py passes the same flag:
 # ODIN_MODULE_PER_FILE there); check it again whenever ODIN_VERSION (.github/workflows) is bumped.
 ODIN_MODULE_PER_FILE=-internal-module-per-file
 
@@ -140,14 +135,15 @@ prepared() {
   prepare_pids=
   [ $_pr_failed = 0 ] || exit 1
 }
-# the zstd decoder (vendor/zstd/zstddeclib.c) the core links, for MACOS_MIN: build/zstd/libzstddec.a
-prepare scripts/build-zstd.sh
-# SQLite (vendor/sqlite/sqlite3.c) the core links, read only, for MACOS_MIN: build/sqlite/libsqlite3.a
-prepare scripts/build-sqlite.sh
-# QuickJS-NG (vendor/quickjs-ng) for `deckhand do` and the mod host (src/js_sandbox): build/libquickjs.a
-prepare scripts/build-quickjs.sh
-# Tree-sitter and the editor grammars, also linked by the headless core
-prepare scripts/build-tree-sitter.sh
+if [ "$MODE" = test ]; then
+  [ "${DECKHAND_RELEASE:-0}" != 1 ] || { echo "build.sh: DECKHAND_RELEASE=1 is for release builds, not $MODE"; exit 1; }
+  # The v1 tests still need the Odin libraries and web bundle.
+  prepare scripts/build-web.sh
+  prepare scripts/build-zstd.sh
+  prepare scripts/build-sqlite.sh
+  prepare scripts/build-quickjs.sh
+  prepare scripts/build-tree-sitter.sh
+fi
 # CEF (docs/BROWSER.md §1.5, §1.6): the pinned distribution (scripts/fetch-cef.sh) and the helper
 # (src/native/cef_helper.c), against CEF's C API headers only: no C++ wrapper, no CMake. The shim
 # (src/native/cef_macos.m) is compiled into the window by window/crates/deckhand-browser/build.rs.
@@ -166,20 +162,11 @@ if [ "$MODE" = debug ] || [ "$MODE" = test ]; then OPT="-o:none $ODIN_MODULE_PER
 # (deckhand-browser/build.rs leaves CEF out for DECKHAND_NO_CEF=1)
 CARGO_ARGS=--release CARGO_OUT=release
 if [ "$MODE" = debug ]; then CARGO_ARGS="" CARGO_OUT=debug; fi
-DEFINES=""
 if [ "${DECKHAND_RELEASE:-0}" = 1 ]; then
-  [ "$MODE" = test ] && { echo "build.sh: DECKHAND_RELEASE=1 is for release builds, not $MODE"; exit 1; }
   [ "${DECKHAND_NO_CEF:-0}" = 1 ] && { echo "build.sh: DECKHAND_NO_CEF=1 is for development builds, never with DECKHAND_RELEASE=1"; exit 1; }
-  DEFINES="-define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_WEB_REQUIRED=true"
+  [ "$MODE" != debug ] || { echo "build.sh: debug assertions enable CLI test hooks"; exit 1; }
   CARGO_ARGS="$CARGO_ARGS --no-default-features --features cef --locked"
-  export DECKHAND_WEB_REQUIRED=1 # scripts/build-web.sh: no Node is an error, not a placeholder
-  # DECKHAND_RELEASE_FAST_CODEGEN=1 (scripts/release.sh --fast-codegen): the -o:speed compiles one
-  # LLVM module per file, not per package. This CHANGES THE SHIPPED CODE
-  # (no inlining across files within a package): opt-in only, never the default.
-  if [ "${DECKHAND_RELEASE_FAST_CODEGEN:-0}" = 1 ] && [ "$MODE" != debug ]; then OPT="-o:speed $ODIN_MODULE_PER_FILE"; fi
 fi
-# the browser client (web/, docs/PROTOCOL.md §5b) into web/dist/, which the core embeds
-prepare scripts/build-web.sh
 if [ $WITH_CEF = 1 ]; then
   CEF=$(scripts/fetch-cef.sh)
   if [ ! -f build/cef_helper ] || [ src/native/cef_helper.c -nt build/cef_helper ] || [ vendor/cef/VERSION -nt build/cef_helper ]; then
@@ -195,7 +182,7 @@ prepared
 # NAME PACKAGE FLAGS...: compiles build/.NAME.new, unless build/NAME is what it would make already
 # (scripts/odin_build.py; never skipped for a release)
 odin_new() { python3 scripts/odin_build.py "$@"; }
-# supervised sandboxed mod host (src/core/mod_host.odin): built for both app builds and `./build.sh test`
+# supervised sandboxed mod host (src/core/mod_host.odin): for `./build.sh test`
 # Built beside (build/.deckhand-mod-host.new): install_new moves it in
 build_mod_host() {
   odin_new deckhand-mod-host tools/deckhand-mod-host $OPT -minimum-os-version:$MACOS_MIN
@@ -205,13 +192,7 @@ build_mod_host() {
 # in place is killed at its next page-in). Called once every job passed, so a failed build leaves
 # the last good set, not a mix.
 install_new() { python3 scripts/odin_build.py --installed "$@"; }
-# Claude Code tabs (src/core/claude.odin, docs/CLAUDE-TABS.md): the deckhand CLI the plugin's bin/deckhand
-# (and its alias bin/pi-desk) runs (tools/deckhand-cli; from src/ only src/jsonguard, which imports only core), and the plugin itself next to the binary
-# (build/claude-code; bundle-app.sh copies both into the app)
-build_cli() {
-  odin_new deckhand-cli tools/deckhand-cli $OPT -minimum-os-version:$MACOS_MIN
-}
-build_claude() { # after build_cli and build_mod_host
+build_claude() {
   integrations_made same && return 0
   rm -rf build/claude-code build/copilot
   cp -R integrations/claude-code build/claude-code
@@ -234,31 +215,28 @@ build_pi() {
   cp integrations/pi/extensions.json integrations/pi/package.json integrations/pi/README.md build/pi/
 }
 
-# the session holder (src/holder, docs/plans/background-core.md §3): build/deckhand-core, and the
-# separate core (src/coremain, §10.3 M4-C): build/deckhand-core-serve; signed
-# (scripts/sign.sh) with its own identifier (bundle-app.sh copies it into the app). Links libSystem, and
-# Security and CoreFoundation (an upgrade checks the new image's code: src/trust/code_darwin.odin).
-# Built and signed beside it, then renamed in (install_new): a holder running build/deckhand-core (a scene's)
-# keeps its file (a signed binary changed in place is killed at its next page-in).
+# Keep the core, holder and plugin host unwinding. Only the CLI aborts on panic.
+# Sign copies, not Cargo's outputs: a running holder keeps its old inode until it exits.
 build_core() {
-  sign_resolve
-  export SIGNED_AS="$SIGN_AS" # (another identity: made again)
-  odin_new deckhand-core src/holder $OPT -minimum-os-version:$MACOS_MIN
-  # the separate core (src/coremain: `deckhand-core-serve serve`, the core package headless; its
-  # own executable: see src/coremain/main.odin), with its Obj-C shim (App Nap, the Trash), which
-  # is linked only here, never into src/core
-  if [ ! -f build/dh_coremain.a ] || [ src/coremain/core_macos.m -nt build/dh_coremain.a ]; then
-    clang -c -O2 -Wall -fobjc-arc -mmacosx-version-min=$MACOS_MIN src/coremain/core_macos.m -o build/dh_coremain.o
-    rm -f build/dh_coremain.a
-    ZERO_AR_DATE=1 ar rcs build/dh_coremain.a build/dh_coremain.o # (the same bytes each time: scripts/odin_build.py)
+  set -- -p deckhand-serve -p deckhand-holder -p deckhand-plugin-host
+  cli=debug
+  if [ "$CARGO_OUT" = debug ]; then
+    python3 scripts/window_cargo.py --manifest Cargo.toml build --locked "$@" -p deckhand-cli
+  else
+    python3 scripts/window_cargo.py --manifest Cargo.toml build --locked --release "$@"
+    cli=release-cli
+    python3 scripts/window_cargo.py --manifest Cargo.toml build --locked --profile release-cli -p deckhand-cli
   fi
-  odin_new deckhand-core-serve src/coremain $OPT -minimum-os-version:$MACOS_MIN $DEFINES -show-system-calls > build/.core-link.txt 2>&1 ||
-    { cat build/.core-link.txt; return 1; }
-  if [ -e build/.deckhand-core.new ]; then sign_code -i dev.deckhand.core build/.deckhand-core.new; fi
-  if [ -e build/.deckhand-core-serve.new ]; then
-    linked_minos build/.core-link.txt
-    sign_code -i dev.deckhand.core build/.deckhand-core-serve.new
-  fi
+  for program in deckhand-core deckhand-core-serve deckhand-plugin-host deckhand-cli; do
+    case "$program" in
+      deckhand-cli) profile=$cli id=cli ;;
+      deckhand-plugin-host) profile=$CARGO_OUT id=plugin-host ;;
+      *) profile=$CARGO_OUT id=core ;;
+    esac
+    rm -f "build/.$program.new"
+    cp "${CARGO_TARGET_DIR:-target}/$profile/$program" "build/.$program.new"
+    sign_code -i "dev.deckhand.$id" "build/.$program.new"
+  done
 }
 # test builds only: the holder with its test hooks (src/holder/keeper.odin) for the re-exec tests,
 # and the same binary signed with another identifier (the swapped binary they must refuse); ad hoc,
@@ -486,7 +464,7 @@ build_window() {
   rm -f build/.deckhand-app.new
   # shellcheck disable=SC2086 # a list of flags
   python3 scripts/window_cargo.py --keep build build $CARGO_ARGS
-  /bin/cp -c "window/target/$CARGO_OUT/deckhand" build/.deckhand-app.new 2>/dev/null || cp "window/target/$CARGO_OUT/deckhand" build/.deckhand-app.new
+  /bin/cp -c "${CARGO_TARGET_DIR:-window/target}/$CARGO_OUT/deckhand" build/.deckhand-app.new 2>/dev/null || cp "${CARGO_TARGET_DIR:-window/target}/$CARGO_OUT/deckhand" build/.deckhand-app.new
   # deckhand-browser/build.rs only warns when it builds a stub instead of the browser
   if [ $WITH_CEF = 1 ] && ! python3 -c 'import mmap, sys; f = open(sys.argv[1], "rb"); sys.exit(mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ).find(b"Chromium Embedded Framework.framework") < 0)' build/.deckhand-app.new; then
     echo "build.sh: the window was built without CEF (deckhand-browser's warning above says why)"
@@ -530,21 +508,15 @@ test_unit_small() {
 
 case "$MODE" in
   debug|release|run)
-    # the compiles don't depend on one another, and at -o:speed each is mostly LLVM on one core
-    # (one module per package): all at once, so the build takes about as long as the app's; at most
-    # one per core (a debug compile keeps several busy: a 3-core CI runner took longer all at once)
-    cpus=$(sysctl -n hw.logicalcpu)
-    TEST_JOBS=$((cpus < 8 ? cpus : 8))
+    TEST_JOBS=2
     job_init build/jobs
     test_start window build_window
     test_start core build_core
-    test_start cli build_cli
-    test_start mod-host build_mod_host
     test_wait || { job_times; exit 1; }
     trap - INT TERM HUP
     job_times
     # every job passed: the whole set moves in together
-    install_new deckhand-cli deckhand-mod-host deckhand-core deckhand-core-serve
+    for program in deckhand-cli deckhand-plugin-host deckhand-core deckhand-core-serve; do mv -f "build/.$program.new" "build/$program"; done
     mv -f build/.deckhand-app.new "$OUT"
     build_claude ;;
   test)

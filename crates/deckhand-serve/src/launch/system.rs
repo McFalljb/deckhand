@@ -120,8 +120,14 @@ impl System {
     /// The account's home and its runtime folder, if this is its own data folder. An error: why nothing may be done as if it were.
     pub(crate) fn own(&self, data: &Path) -> Result<(&Path, PathBuf), String> {
         let home = &self.account.as_ref().ok_or("the system has no account for this user")?.home;
-        let own = places::folders(home)?;
-        if own.data == data { Ok((home, own.run)) } else { Err(format!("{} isn't this account's own data folder", data.display())) }
+        // An explicit install elsewhere must not even probe this user's sockets.
+        if places::data_folders(home).iter().any(|folder| folder == data) {
+            let own = places::folders(home)?;
+            if own.data == data {
+                return Ok((home, own.run));
+            }
+        }
+        Err(format!("{} isn't this account's own data folder", data.display()))
     }
 
     /// All that a program gets which is started to go on by itself: the same whoever starts it, an agent's shell too, and no
@@ -162,4 +168,17 @@ impl System {
 fn tool(name: &str) -> PathBuf {
     let places = ["/usr/bin", "/bin", "/run/current-system/sw/bin"].map(|folder| Path::new(folder).join(name));
     places.iter().find(|path| path.is_file()).unwrap_or(&places[0]).clone()
+}
+
+#[test]
+fn another_data_folder_never_probes_the_account_home() {
+    let folder = tempfile::tempdir().unwrap();
+    let home = folder.path().join("home");
+    // A lookup under this home would fail with a symlink loop.
+    std::os::unix::fs::symlink(&home, &home).unwrap();
+    let mut system = System::here();
+    system.account = Some(Account { home: home.clone(), name: "test".into(), shell: "/bin/sh".into() });
+    let data = folder.path().join("data");
+    assert!(system.own(&data).unwrap_err().contains("isn't this account's own data folder"));
+    assert!(system.own(&places::data_folders(&home)[0]).unwrap_err().contains("nobody can tell"));
 }

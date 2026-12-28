@@ -1,13 +1,13 @@
 #!/bin/sh
 # The release flow's guards without building a release or touching GitHub (docs/DEVELOPING.md,
-# "Releases"): build/update-sign's key-file rules, and scripts/release.sh's refusals before
+# "Releases"): Rust update-sign's key-file rules, and scripts/release.sh's refusals before
 # it builds anything, in a temp git repo holding the few files they need, with the THROWAWAY
-# test key (tests/update/test-key.txt) and a fake `gh` that fails if it is ever called.
+# test key and a fake `gh` that fails if it is ever called.
 #   key file: readable by others, a link, in a folder others can write: refused
 #   release.sh: a dirty tree, HEAD not exactly vX.Y.Z, another version's tag, the placeholder
-#   key, a key file readable by others, a key that is not UPDATE_PUBLIC_KEY, a rotation bridge
+#   key, a key file readable by others, a key that is not RELEASE_KEY, a rotation bridge
 #   whose key is not the old one: refused
-#   test hooks (src/core/test_hooks.odin): src/coremain built with -define:DECKHAND_TEST_HOOKS=false holds no
+#   test hooks: Rust release builds hold no
 #   hook name, --print-token or test key (scripts/check-release-build.sh passes it), binaries
 #   planted with a single hook string, or any DECKHAND_ name the check does not allow, fail it;
 #   the source lint (scripts/check-env-reads.py) refuses an env read of a built or unknown name;
@@ -17,7 +17,7 @@
 #   its commit, a failed or unfinished run, no artifact, a sha256 that is not the log's (or none,
 #   or two), a member with .., absolute, outside its folder, a link, a missing binary, a hook
 #   string; update-sign's none rules; release.sh refusing before its build
-# Usage: tests/scripts/release-checks.sh   (builds build/update-sign)
+# Usage: tests/scripts/release-checks.sh [target/release/update-sign]
 set -eu
 umask 022 # the fixtures' modes as on CI, whatever the user's umask (as fresh-build.sh)
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -25,7 +25,10 @@ cd "$ROOT"
 W="$ROOT/build/release-checks"
 rm -rf "$W"
 mkdir -p "$W"
-odin build tools/update-sign -out:build/update-sign
+if [ $# = 0 ]; then
+  python3 scripts/window_cargo.py --manifest Cargo.toml build --release --locked -p deckhand-release --bin update-sign
+fi
+SIGN=${1:-${CARGO_TARGET_DIR:-target}/release/update-sign}
 fail=0
 ok() { echo "ok: $*"; }
 bad() { echo "FAIL: $*"; fail=1; }
@@ -34,37 +37,39 @@ bad() { echo "FAIL: $*"; fail=1; }
 K="$W/keys"
 mkdir -p "$K/private" "$K/shared"
 chmod 700 "$K/private"
-cp tests/update/test-key.txt "$K/private/k"
+"$SIGN" keygen "$K/private/k" >/dev/null
 chmod 600 "$K/private/k"
-TEST_PUB=$(build/update-sign pubkey "$K/private/k") && ok "a 0600 key in a private folder" || bad "a good key file was refused"
+TEST_PUB=$("$SIGN" pubkey "$K/private/k") && ok "a 0600 key in a private folder" || bad "a good key file was refused"
 chmod 644 "$K/private/k"
-build/update-sign pubkey "$K/private/k" >/dev/null 2>&1 && bad "a key readable by others was read" || ok "a key readable by others refused"
+"$SIGN" pubkey "$K/private/k" >/dev/null 2>&1 && bad "a key readable by others was read" || ok "a key readable by others refused"
 chmod 600 "$K/private/k"
 ln -s "$K/private/k" "$K/private/link"
-build/update-sign pubkey "$K/private/link" >/dev/null 2>&1 && bad "a key through a link was read" || ok "a key through a link refused"
-cp "$K/private/k" "$K/shared/k"
+"$SIGN" pubkey "$K/private/link" >/dev/null 2>&1 && bad "a key through a link was read" || ok "a key through a link refused"
+"$SIGN" keygen "$K/shared/k" >/dev/null
 chmod 600 "$K/shared/k"
 chmod 777 "$K/shared"
-build/update-sign pubkey "$K/shared/k" >/dev/null 2>&1 && bad "a key in a folder others can write was read" || ok "a key in a folder others can write refused"
+"$SIGN" pubkey "$K/shared/k" >/dev/null 2>&1 && bad "a key in a folder others can write was read" || ok "a key in a folder others can write refused"
 chmod 770 "$K/shared"
-build/update-sign pubkey "$K/shared/k" >/dev/null 2>&1 && bad "a key in a group-writable folder was read" || ok "a key in a group-writable folder refused"
+"$SIGN" pubkey "$K/shared/k" >/dev/null 2>&1 && bad "a key in a group-writable folder was read" || ok "a key in a group-writable folder refused"
 chmod 700 "$K/shared"
 
 # ---- release.sh's refusals, before any build -----------------------------------------------
 R="$W/repo"
-mkdir -p "$R/scripts" "$R/src/core" "$R/src/updatesig" "$R/tools/update-sign" "$R/build" "$W/bin"
+# All fixture release calls, including release-linux.sh, use our copy of the signer.
+export CARGO_TARGET_DIR="$W/custom target"
+mkdir -p "$R/scripts" "$R/crates/deckhand-core/src/updates" "$R/crates/deckhand-release/src" "$CARGO_TARGET_DIR/release" "$W/bin"
 cp scripts/release.sh scripts/release-linux.sh scripts/sign.sh "$R/scripts/"
-cp src/updatesig/updatesig.odin "$R/src/updatesig/"
-cp src/core/update_core.odin "$R/src/core/" # UPDATE_REPO, the repository release.sh uploads to
-cp tools/update-sign/main.odin "$R/tools/update-sign/"
-cp build/update-sign "$R/build/"
-touch "$R/build/update-sign"
+cp crates/deckhand-core/src/updates/release.rs crates/deckhand-core/src/updates/bundle.rs "$R/crates/deckhand-core/src/updates/"
+cp rust-toolchain.toml "$R/"
+cp "$SIGN" "$CARGO_TARGET_DIR/release/update-sign"
+# Only the signer is built before the release guardrails; use the supplied one.
+: > "$R/scripts/window_cargo.py"
 printf 'build/\ndist/\n' > "$R/.gitignore"
 printf '#!/bin/sh\necho "FAKE_BUILD:${DECKHAND_RELEASE:-0}:$*" >&2\nexit 1\n' > "$R/build.sh"
 chmod +x "$R/build.sh"
 printf '#!/bin/sh\necho "fake gh: must not be called" >&2\nexit 1\n' > "$W/bin/gh"
 chmod +x "$W/bin/gh"
-keyfile() { printf 'package core\nUPDATE_PUBLIC_KEY :: "%s"\n' "$1" > "$R/src/core/update_key.odin"; }
+keyfile() { printf 'const RELEASE_KEY: &str = "%s";\n' "$1" > "$R/crates/deckhand-release/src/key.rs"; }
 keyfile "$TEST_PUB"
 git -C "$R" init -q
 git -C "$R" add -A
@@ -91,11 +96,11 @@ keyfile "PLACEHOLDER-no-release-key-yet"
 git -C "$R" -c user.name=t -c user.email=t@example.invalid commit -qam placeholder
 git -C "$R" tag v0.3.0
 refused "the placeholder key" "placeholder" --version 0.3.0 --no-upload
-build/update-sign keygen "$K/private/other" > /dev/null
-keyfile "$(build/update-sign pubkey "$K/private/other")"
+"$SIGN" keygen "$K/private/other" > /dev/null
+keyfile "$("$SIGN" pubkey "$K/private/other")"
 git -C "$R" -c user.name=t -c user.email=t@example.invalid commit -qam otherkey
 git -C "$R" tag v0.4.0
-refused "a key that is not UPDATE_PUBLIC_KEY" "is not src/core/update_key.odin's UPDATE_PUBLIC_KEY" --version 0.4.0 --no-upload
+refused "a key that is not RELEASE_KEY" "is not crates/deckhand-release/src/key.rs's RELEASE_KEY" --version 0.4.0 --no-upload
 keyfile "$TEST_PUB"
 git -C "$R" -c user.name=t -c user.email=t@example.invalid commit -qam testkey
 git -C "$R" tag v0.5.0
@@ -103,7 +108,7 @@ chmod 644 "$K/private/k"
 refused "a key file readable by others" "readable by others" --version 0.5.0 --no-upload
 chmod 600 "$K/private/k"
 refused "a pre-release" "pre-release" --version 0.5.0-rc.1 --no-upload
-OTHER_PUB=$(build/update-sign pubkey "$K/private/other")
+OTHER_PUB=$("$SIGN" pubkey "$K/private/other")
 refused "--rotating-from with a key that is not OLDPUB" "is not OLDPUB" --version 0.5.0 --no-upload --rotating-from "$OTHER_PUB"
 refused "--rotating-from the key the app already has" "they are the same here" --version 0.5.0 --no-upload --rotating-from "$TEST_PUB"
 # the repository: the app's (UPDATE_REPO) unless --allow-other-repo says otherwise
@@ -162,11 +167,11 @@ lin_refused() { # WHAT WANT_TEXT [--preflight]
 
 fixture good
 if lin_fetch; then
-  build/update-sign verify "$TEST_PUB" $LV "$LOUT/$LNAME" "$LOUT/$LNAME.sig" >/dev/null && ok "linux: the tarball is fetched, checked and signed" || bad "linux: its .sig does not verify"
+  "$SIGN" verify "$TEST_PUB" $LV "$LOUT/$LNAME" "$LOUT/$LNAME.sig" >/dev/null && ok "linux: the tarball is fetched, checked and signed" || bad "linux: its .sig does not verify"
   [ "$(head -2 "$LOUT/$LNAME.sig")" = "deckhand-update-sig v3
 cdhash none" ] && ok "linux: the .sig is v3 with cdhash none" || bad "linux: the .sig's head: $(head -2 "$LOUT/$LNAME.sig")"
   (cd "$LOUT" && shasum -a 256 -c "$LNAME.sha256") >/dev/null 2>&1 && ok "linux: its .sha256 checks" || bad "linux: its .sha256 does not check"
-  grep -qF "$(cat "$K/private/k")" "$W/out.txt" && bad "linux: the private key is in the output" || ok "linux: the private key is not printed"
+  grep -qF -f "$K/private/k" "$W/out.txt" && bad "linux: the private key is in the output" || ok "linux: the private key is not printed"
   grep -q -- "--workflow release-linux.yml --event push" "$G/calls" && ok "linux: the run is the workflow's, for a push" || bad "linux: gh run list was: $(head -1 "$G/calls")"
 else bad "linux: a good tarball was refused: $(tail -1 "$W/out.txt")"; fi
 [ -z "$(ls -A "$W/tmp")" ] && ok "linux: no temp folder left" || bad "linux: a temp folder was left in $W/tmp"
@@ -196,23 +201,23 @@ fixture good; printf 'x\ty\tz tarball-sha256 %s %s\n' 11111111111111111111111111
 lin_refused "two sha256 values in the log" "more than one sha256"
 fixture good; printf 'x\ty\tz tarball-sha256 %s %s.evil\n' 1111111111111111111111111111111111111111111111111111111111111111 "$LNAME" >> "$G/log.txt"
 lin_fetch && ok "linux: a sha256 line for another name is ignored" || bad "linux: another name's line counted: $(tail -1 "$W/out.txt")"
-for k in dotdot:"a member with .." abs:"a member outside" symlink:"not a file or a folder" hardlink:"not a file or a folder" outside:"a member outside" missing:"has no $LTOP/deckhand-core" hook:"test hooks"; do
+for k in dotdot:"a member with .." abs:"a member outside" symlink:"not a file or a folder" hardlink:"not a file or a folder" outside:"a member outside" missing:"has no $LTOP/deckhand-core" nohost:"has no $LTOP/deckhand-plugin-host" noexec:"has no executable $LTOP/deckhand-plugin-host" nocopilot:"has no $LTOP/copilot/plugin.json" hook:"test hooks"; do
   fixture "${k%%:*}"
   lin_refused "a tarball with ${k%%:*}" "${k#*:}"
 done
 # update-sign: none only for the tarball, and only in v3; a zip still needs its CDHash
 U="$W/usign"; rm -rf "$U"; mkdir -p "$U"
 echo x > "$U/$LNAME"; echo x > "$U/deckhand-$LV-macos-arm64.zip"
-build/update-sign sign --v2 "$K/private/k" $LV "$U/$LNAME" none "$U/s" >/dev/null 2>&1 && bad "update-sign: a v2 tarball .sig was made" || ok "update-sign: a tarball needs v3"
-build/update-sign sign --v3 "$K/private/k" $LV "$U/$LNAME" 0123456789abcdef0123456789abcdef01234567 "$U/s" >/dev/null 2>&1 && bad "update-sign: a tarball signed with a CDHash" || ok "update-sign: a tarball's cdhash is none"
-build/update-sign sign --v3 "$K/private/k" $LV "$U/deckhand-$LV-macos-arm64.zip" none "$U/s" >/dev/null 2>&1 && bad "update-sign: a zip signed with cdhash none" || ok "update-sign: a zip needs its CDHash"
-build/update-sign sign "$K/private/k" $LV "$U/deckhand-$LV-macos-arm64.zip" 0123456789abcdef0123456789abcdef01234567 "$U/d.sig" >/dev/null
+"$SIGN" sign --v2 "$K/private/k" $LV "$U/$LNAME" none "$U/s" >/dev/null 2>&1 && bad "update-sign: a v2 tarball .sig was made" || ok "update-sign: a tarball needs v3"
+"$SIGN" sign --v3 "$K/private/k" $LV "$U/$LNAME" 0123456789abcdef0123456789abcdef01234567 "$U/s" >/dev/null 2>&1 && bad "update-sign: a tarball signed with a CDHash" || ok "update-sign: a tarball's cdhash is none"
+"$SIGN" sign --v3 "$K/private/k" $LV "$U/deckhand-$LV-macos-arm64.zip" none "$U/s" >/dev/null 2>&1 && bad "update-sign: a zip signed with cdhash none" || ok "update-sign: a zip needs its CDHash"
+"$SIGN" sign "$K/private/k" $LV "$U/deckhand-$LV-macos-arm64.zip" 0123456789abcdef0123456789abcdef01234567 "$U/d.sig" >/dev/null
 [ "$(head -1 "$U/d.sig")" = "deckhand-update-sig v3" ] && ok "update-sign: a zip is signed v3 by default (the bundle id flip)" || bad "update-sign: the default zip .sig's head: $(head -1 "$U/d.sig")"
-build/update-sign sign --v3 "$K/private/k" $LV "$U/$LNAME" none "$U/t.sig" >/dev/null
+"$SIGN" sign --v3 "$K/private/k" $LV "$U/$LNAME" none "$U/t.sig" >/dev/null
 sed 's/^deckhand-update-sig v3$/pi-desk-update-sig v2/' "$U/t.sig" > "$U/t2.sig"
-build/update-sign verify "$TEST_PUB" $LV "$U/$LNAME" "$U/t2.sig" >/dev/null 2>&1 && bad "update-sign: a v2 cdhash none .sig verified" || ok "update-sign: a v2 cdhash none .sig refused"
+"$SIGN" verify "$TEST_PUB" $LV "$U/$LNAME" "$U/t2.sig" >/dev/null 2>&1 && bad "update-sign: a v2 cdhash none .sig verified" || ok "update-sign: a v2 cdhash none .sig refused"
 cp "$U/$LNAME" "$U/deckhand-$LV-macos-arm64.zip"; cp "$U/t.sig" "$U/z.sig"
-build/update-sign verify "$TEST_PUB" $LV "$U/deckhand-$LV-macos-arm64.zip" "$U/z.sig" >/dev/null 2>&1 && bad "update-sign: a cdhash none .sig verified a zip" || ok "update-sign: a cdhash none .sig never verifies a zip"
+"$SIGN" verify "$TEST_PUB" $LV "$U/deckhand-$LV-macos-arm64.zip" "$U/z.sig" >/dev/null 2>&1 && bad "update-sign: a cdhash none .sig verified a zip" || ok "update-sign: a cdhash none .sig never verifies a zip"
 # release.sh: the run is looked for before the build, and the tarball fetched after the Mac files
 (export DECKHAND_SIGN_IDENTITY=- FAKE_GH="$G" GH_BIN="$G/bin"; : > "$G/runs.tsv"
  refused "release.sh with no Linux run for the tag" "no run of the \"Linux release tarball\" workflow" --version 0.5.0 --no-upload; exit $fail) || fail=1
@@ -255,28 +260,45 @@ RC=$(git -C "$R" rev-parse HEAD)
 refused "--prepare with --run-tests" "runs no tests" --version 0.5.0 --prepare --run-tests
 grep -q 'bg_run "\$TMP/linux.log" scripts/release-linux.sh --version "\$VERSION" --commit "\$COMMIT" --repo "\$REPO" --key "\$KEY" --pub "\$SIGN_PUB" --out "\$TMP/linux"' scripts/release.sh && ok "release.sh fetches and signs the Linux tarball" || bad "release.sh does not fetch the Linux tarball"
 [ "$(sed -n '/^# --- the draft GitHub Release/,$p' scripts/release.sh | grep -c '"$DIST/$LINUX_TAR" "$DIST/$LINUX_TAR.sha256" "$DIST/$LINUX_TAR.sig"')" = 3 ] && ok "release.sh checks and uploads the Linux files" || bad "release.sh does not upload the Linux files (create and upload)"
-# the release's names come from the app's source: none there, no release
-sed -i '' '/^UPDATE_APP ::/d' "$R/src/core/update_core.odin"
+# Both core archives go through the same release checks, uploads and round trip.
+[ "$(sed -n '/^# --- the draft GitHub Release/,$p' scripts/release.sh | grep -c '"$DIST/$MAC_TAR" "$DIST/$MAC_TAR.sha256" "$DIST/$MAC_TAR.sig"')" = 3 ] && ok "release.sh checks and uploads the Mac core" || bad "release.sh omits Mac core files"
+# Use the packer on a stand-in bundle with a long path, then sign the actual tarball.
+eval "$(sed -n '/^pack_mac_core()/,/^}/p' scripts/release.sh)"
+MAC_TOP=deckhand-core-$LV-macos-arm64
+MAC="$U/$MAC_TOP.tar.gz"
+mkdir -p "$U/core/Contents/MacOS" "$U/core/Contents/Resources/integrations/copilot"
+cp /usr/bin/true "$U/core/Contents/MacOS/deckhand-core-serve"
+cp integrations/copilot/plugin.json "$U/core/Contents/Resources/integrations/copilot/"
+pack_mac_core "$U/core" "$U/$MAC_TOP" "$MAC"
+"$SIGN" sign --v3 "$K/private/k" $LV "$MAC" none "$MAC.sig" >/dev/null
+"$SIGN" verify "$TEST_PUB" $LV "$MAC" "$MAC.sig" >/dev/null && ok "Mac core signature verifies" || bad "Mac core signature failed"
+python3 -I - "$MAC" "$MAC_TOP" <<'PYTHON'
+import sys, tarfile
+with tarfile.open(sys.argv[1]) as archive:
+    for item in archive:
+        if not (item.isdir() or item.isreg()) or set(item.pax_headers) - {"path", "mtime"}:
+            sys.exit(f"bad archive member: {item.name}")
+    bundle = sys.argv[2] + "/Deckhand Core.app/Contents/"
+    if not archive.getmember(bundle + "MacOS/deckhand-core-serve").mode & 0o100:
+        sys.exit("the core is not executable")
+    archive.getmember(bundle + "Resources/integrations/copilot/plugin.json")
+PYTHON
+printf x >> "$MAC"
+"$SIGN" verify "$TEST_PUB" $LV "$MAC" "$MAC.sig" >/dev/null 2>&1 && bad "changed Mac core verified" || ok "changed Mac core refused"
+ln -s missing "$U/core/link"
+pack_mac_core "$U/core" "$U/bad" "$U/bad.tar.gz" 2>/dev/null && bad "packed a symlink" || ok "Mac core link refused"
+# The bundle's name comes from the app's source: none there, no release
+sed -i '' '/^pub(super) const APP:/d' "$R/crates/deckhand-core/src/updates/bundle.rs"
 git -C "$R" -c user.name=t -c user.email=t@example.invalid commit -qam noapp
 git -C "$R" tag v0.6.0
-refused "no UPDATE_APP in src/core/update_core.odin" "UPDATE_APP" --version 0.6.0 --no-upload
-git -C "$R" checkout -q HEAD~1 -- src/core/update_core.odin
-sed -i '' '/^ZIP_PREFIX ::/d' "$R/src/updatesig/updatesig.odin"
-git -C "$R" -c user.name=t -c user.email=t@example.invalid commit -qam nozip
-git -C "$R" tag v0.7.0
-refused "no ZIP_PREFIX in src/updatesig/updatesig.odin" "ZIP_PREFIX" --version 0.7.0 --no-upload
+refused "no APP in bundle.rs" "expected APP" --version 0.6.0 --no-upload
+"$SIGN" sign --v3 "$K/private/k" $LV "$U/z.sig" none "$U/bad.sig" >/dev/null 2>&1 && bad "signed an unknown asset name" || ok "unknown asset name refused"
 
-# ---- test hooks out of release builds (src/core/test_hooks.odin) ----------------------------------
+# ---- test hooks out of release builds -----------------------------------------------------------
 H="$W/hooks"
 mkdir -p "$H"
-scripts/build-tree-sitter.sh
-scripts/build-zstd.sh >/dev/null # the zstd decoder the core links (src/zstd)
-scripts/build-sqlite.sh >/dev/null # and SQLite (src/sqlite)
-clang -c -O2 -Wall -fobjc-arc -mmacosx-version-min=14.0 src/coremain/core_macos.m -o "$H/dh_coremain.o"
-[ -f build/dh_coremain.a ] || ar rcs build/dh_coremain.a "$H/dh_coremain.o"
-odin build src/coremain -out:"$H/nohooks" -define:DECKHAND_TEST_HOOKS=false -minimum-os-version:14.0 >"$H/build.log" 2>&1 || { cat "$H/build.log"; bad "src/coremain did not build without hooks"; }
-scripts/check-release-build.sh "$H/nohooks" >"$H/out.txt" 2>&1 && ok "a build without hooks passes the check" || bad "a build without hooks: $(cat "$H/out.txt")"
-for s in DECKHAND_SCRIPT DECKHAND_DATA_DIR DECKHAND_RUNTIME_DIR DECKHAND_UPDATE_URL --print-token; do
+scripts/check-release-build.sh "$SIGN" >"$H/out.txt" 2>&1 && ok "the Rust signer passes the check" || bad "Rust signer: $(cat "$H/out.txt")"
+for s in DECKHAND_TEST_HURRY DECKHAND_TEST_NEW hook_env DECKHAND_SCRIPT DECKHAND_DATA_DIR DECKHAND_RUNTIME_DIR DECKHAND_UPDATE_URL --print-token; do
   cp /usr/bin/true "$H/planted"
   printf 'x%sx' "$s" >> "$H/planted"
   scripts/check-release-build.sh "$H/planted" >"$H/out.txt" 2>&1 && bad "a binary holding $s passed" || ok "a binary holding $s refused"
@@ -293,13 +315,13 @@ for s in 'ASSERT FAILED step' '\000DECKHAND_CEF_SPARE\000' '\000DECKHAND_CEF_NET
 done
 # the catch-all: any other DECKHAND_ name fails too (a knob outside HOOK_ENV); the allowed ones pass
 # (the old PI_DESK_ names too: an old hook name, a knob under the old prefix)
-for s in DECKHAND_NEW_KNOB DECKHAND_AUTHORITY_PROBE DECKHAND_CEF_NETLOG DECKHAND_CEF_SPARE DECKHAND_x PI_DESK_SCRIPT PI_DESK_DATA_DIR PI_DESK_NEW_KNOB PI_DESK_x; do
+for s in DECKHAND_SOCKETDECKHAND_NEW_KNOB DECKHAND_TOKENUNREVIEWED DECKHAND_SOCKET_OVERRIDE DECKHAND_NEW_KNOB DECKHAND_AUTHORITY_PROBE DECKHAND_CEF_NETLOG DECKHAND_CEF_SPARE DECKHAND_x PI_DESK_SCRIPT PI_DESK_DATA_DIR PI_DESK_NEW_KNOB PI_DESK_x; do
   cp /usr/bin/true "$H/planted"
   printf '\001%s\001' "$s" >> "$H/planted"
   scripts/check-release-build.sh "$H/planted" >"$H/out.txt" 2>&1 && bad "a binary holding $s passed" || ok "a binary holding $s refused"
 done
 cp /usr/bin/true "$H/planted"
-printf '\001DECKHAND_SOCKET\001DECKHAND_GUI_LAUNCH\001DECKHAND_*\001' >> "$H/planted"
+printf '\001DECKHAND_SOCKETDECKHAND_TOKENDeckhand\001DECKHAND_GUI_LAUNCH\001DECKHAND_*\001DECKHAND_SOCKETHOMEDECKHAND_TOKENPATHDECKHAND_commandcontent\001' >> "$H/planted"
 scripts/check-release-build.sh "$H/planted" >"$H/out.txt" 2>&1 && ok "the allowed DECKHAND_ names pass" || bad "an allowed name refused: $(cat "$H/out.txt")"
 cp /usr/bin/true "$H/planted"
 printf '\001PI_DESK_SOCKET\001PI_DESK_CLAUDE_TOKEN\001PI_DESK_CLI\001PI_DESK_GUI_LAUNCH\001PI_DESK_\001' >> "$H/planted"
@@ -400,11 +422,11 @@ python3 -I scripts/check-env-reads.py >"$H/out.txt" 2>&1 && ok "env lint: the tr
 grep -qF -- '--no-default-features --features cef --locked' build.sh &&
   grep -A1 -F 'if !set("CARGO_FEATURE_TEST_HOOKS") {' window/crates/deckhand-browser/build.rs | grep -qF 'shim.define("DH_RELEASE", "1");' &&
   grep -q '#ifndef DH_RELEASE' src/native/cef_macos.m && ok "the CEF shim's knobs are out of release builds" || bad "build.sh, deckhand-browser/build.rs or cef_macos.m lost DH_RELEASE"
-grep -q '^DECKHAND_RELEASE=1 ./build.sh$' scripts/release.sh && ok "release.sh builds without hooks" || bad "release.sh does not build with DECKHAND_RELEASE=1"
+grep -q '^DECKHAND_VERSION="$VERSION" DECKHAND_RELEASE=1 ./build.sh$' scripts/release.sh && ok "release.sh builds without hooks" || bad "release.sh does not build with DECKHAND_RELEASE=1"
 HOOKS_CHECK=$(grep -F 'scripts/check-release-build.sh --window "$EXE" ' scripts/release.sh || true)
 [ -n "$HOOKS_CHECK" ] && ok "release.sh checks its binaries, the window as one" || bad "release.sh does not run check-release-build.sh --window"
 grep -qF 'SERVE="$BUILT/$CORE_REL/Contents/MacOS/deckhand-core-serve"' scripts/release.sh &&
-  printf '%s\n' "$HOOKS_CHECK" | grep -qF '"$BUILT/$CORE_REL/Contents/MacOS/deckhand-core" "$SERVE" "$BUILT/$CORE_REL/Contents/MacOS/deckhand" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-mod-host"' && ok "release.sh checks Deckhand Core.app's binaries" || bad "release.sh does not check Deckhand Core.app's binaries"
+  printf '%s\n' "$HOOKS_CHECK" | grep -qF -- '--core "$VERSION" "$MAC_TARGET" "$SERVE" "$BUILT/Contents/MacOS/deckhand-cli" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core" "$BUILT/$CORE_REL/Contents/MacOS/deckhand" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-plugin-host"' && ok "release.sh checks Deckhand Core.app's binaries" || bad "release.sh does not check Deckhand Core.app's binaries"
 DECKHAND_RELEASE=1 ./build.sh test >"$H/out.txt" 2>&1 && bad "build.sh test ran without hooks" || ok "build.sh refuses DECKHAND_RELEASE=1 for tests"
 DECKHAND_RELEASE=1 DECKHAND_NO_CEF=1 ./build.sh >"$H/out.txt" 2>&1 && bad "build.sh ran DECKHAND_NO_CEF=1 with DECKHAND_RELEASE=1" || ok "build.sh refuses DECKHAND_NO_CEF=1 with DECKHAND_RELEASE=1"
 

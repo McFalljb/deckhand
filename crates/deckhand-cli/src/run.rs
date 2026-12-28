@@ -60,7 +60,26 @@ pub fn run(typed: &[String]) -> u8 {
 }
 
 /// What this program does without a command of the core's. `rest`: what stands behind its word.
-fn by_itself(own: catalogue::Own, _rest: &[String]) -> u8 {
+fn by_itself(own: catalogue::Own, rest: &[String]) -> u8 {
+    if own == catalogue::Own::Do {
+        use std::os::unix::process::CommandExt;
+        use std::process::Command;
+
+        // Never look on PATH: the host inherits the caller's authority. The window's
+        // copy of the CLI shares the host in its nested core bundle.
+        let error = match std::env::current_exe().and_then(std::fs::canonicalize) {
+            Ok(cli) => {
+                let mut host = cli.with_file_name("deckhand-plugin-host");
+                if cli.ends_with("Contents/MacOS/deckhand-cli") && !host.exists() {
+                    host = cli.with_file_name("../Helpers/Deckhand Core.app/Contents/MacOS/deckhand-plugin-host");
+                }
+                Command::new(host).arg(own.word()).args(rest).exec()
+            }
+            Err(why) => why,
+        };
+        edge::complain(&format!("deckhand do: cannot start the installed plugin host: {error}\n"));
+        return FAILED;
+    }
     edge::complain(&format!("deckhand: `deckhand {}` isn't written yet.\n", own.word()));
     FAILED
 }
@@ -71,7 +90,7 @@ fn no_command(typed: &[String]) -> u8 {
     let words: Vec<_> = typed.iter().skip_while(is_flag).take_while(|word| !is_flag(word)).cloned().collect();
     let group = GROUPS.iter().flat_map(|(_, groups)| *groups).find(|group| words.first().is_some_and(|word| word == group.name));
     match (group, &words[..]) {
-        _ if typed == ["--version"] => print(&format!("deckhand {}\n", env!("CARGO_PKG_VERSION"))),
+        _ if typed == ["--version"] => print(&format!("deckhand {}\n", option_env!("DECKHAND_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")))),
         _ if given::asks(typed, "help") || typed.iter().any(|word| word == "-h") => explain(&words),
         (_, []) if typed.is_empty() => explain(&[]).max(USAGE),
         (Some(group), [_]) => refused(&Refusal::new(ErrorCode::UnknownCommand, format!("`deckhand {}` is a group of commands. Say which one of them.", group.name)), group.name, form(typed)),

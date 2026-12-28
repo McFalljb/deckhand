@@ -13,6 +13,7 @@
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
+UPDATE_SIGN=${CARGO_TARGET_DIR:-target}/release/update-sign
 WORKFLOW=release-linux.yml
 PREFLIGHT=0 VERSION="" COMMIT="" REPO="" KEY="" PUB="" OUT=""
 while [ $# -gt 0 ]; do
@@ -33,11 +34,7 @@ printf %s "$COMMIT" | grep -Eq '^[0-9a-f]{40}$' || fail "--commit must be the ta
 case "$REPO" in */*) ;; *) fail "--repo OWNER/NAME is needed" ;; esac
 [ $PREFLIGHT = 1 ] || { [ -n "$KEY" ] && [ -n "$PUB" ] && [ -n "$OUT" ]; } || fail "--key, --pub and --out are needed"
 TAG=v$VERSION
-PREFIX=$(sed -n 's/^LINUX_TAR_PREFIX :: "\(.*\)"$/\1/p' src/updatesig/updatesig.odin)
-SUFFIX=$(sed -n 's/^LINUX_TAR_SUFFIX :: "\(.*\)"$/\1/p' src/updatesig/updatesig.odin)
-case "$PREFIX$SUFFIX" in *-linux-x86_64.tar.gz) ;; *) fail "no LINUX_TAR_PREFIX/SUFFIX in src/updatesig/updatesig.odin" ;; esac
-NAME=$PREFIX$VERSION$SUFFIX
-case "$NAME" in *[!A-Za-z0-9._-]*) fail "LINUX_TAR_PREFIX/SUFFIX in src/updatesig/updatesig.odin: letters, digits, ., _ and - only" ;; esac
+NAME=deckhand-core-$VERSION-linux-x86_64.tar.gz
 TOP=${NAME%.tar.gz}
 WAIT="the \"Linux release tarball\" workflow (.github/workflows/$WORKFLOW) for $TAG"
 command -v gh >/dev/null || fail "gh (GitHub CLI) is needed to fetch $NAME from $WAIT"
@@ -98,20 +95,23 @@ done < "$TMP/names"
 tar -tvzf "$TMP/dl/$NAME" > "$TMP/long"
 BAD=$(cut -c1 "$TMP/long" | grep -v '^[-d]$' || true)
 [ -z "$BAD" ] || fail "$NAME has a member that is not a file or a folder (a link?)"
-for m in deckhand-core-serve deckhand-core deckhand pi/extensions.json claude-code/.claude-plugin/plugin.json; do
+for m in deckhand-core-serve deckhand-core deckhand deckhand-plugin-host pi/extensions.json claude-code/.claude-plugin/plugin.json copilot/plugin.json; do
   grep -qxF "$TOP/$m" "$TMP/names" || fail "$NAME has no $TOP/$m"
 done
 mkdir "$TMP/x"
 tar -xzf "$TMP/dl/$NAME" -C "$TMP/x"
-scripts/check-release-build.sh "$TMP/x/$TOP/deckhand-core-serve" "$TMP/x/$TOP/deckhand-core" "$TMP/x/$TOP/deckhand" ||
+for m in deckhand-core-serve deckhand-core deckhand deckhand-plugin-host; do
+  [ -f "$TMP/x/$TOP/$m" ] && [ -x "$TMP/x/$TOP/$m" ] || fail "$NAME has no executable $TOP/$m"
+done
+scripts/check-release-build.sh "$TMP/x/$TOP/deckhand-plugin-host" "$TMP/x/$TOP/deckhand-core-serve" "$TMP/x/$TOP/deckhand-core" "$TMP/x/$TOP/deckhand" ||
   fail "$NAME's binaries have test hooks in them"
 
-# --- signed here: v3, cdhash none (src/updatesig) --------------------------------------------
+# --- signed here: v3, cdhash none (deckhand-release) --------------------------------------------
 mkdir -p "$OUT"
 rm -f "$OUT/$NAME" "$OUT/$NAME.sha256" "$OUT/$NAME.sig"
 cp "$TMP/dl/$NAME" "$OUT/$NAME"
 printf '%s  %s\n' "$LOG_SUM" "$NAME" > "$OUT/$NAME.sha256"
 (cd "$OUT" && shasum -a 256 -c "$NAME.sha256") >/dev/null || fail "$OUT/$NAME changed after it was checked"
-build/update-sign sign --v3 "$KEY" "$VERSION" "$OUT/$NAME" none "$OUT/$NAME.sig"
-build/update-sign verify "$PUB" "$VERSION" "$OUT/$NAME" "$OUT/$NAME.sig"
+"$UPDATE_SIGN" sign --v3 "$KEY" "$VERSION" "$OUT/$NAME" none "$OUT/$NAME.sig"
+"$UPDATE_SIGN" verify "$PUB" "$VERSION" "$OUT/$NAME" "$OUT/$NAME.sig"
 echo "release-linux: $OUT/$NAME ($(du -h "$OUT/$NAME" | cut -f1)) from run $RUN, sha256 $SUM, signed"

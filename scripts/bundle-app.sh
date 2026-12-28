@@ -10,7 +10,7 @@
 #   Contents/Helpers/Deckhand Core.app             dev.deckhand.core (docs/plans/background-core.md §7.1)
 #     Contents/MacOS/deckhand-core                 the session holder (build/deckhand-core)
 #     Contents/MacOS/deckhand                      the CLI (build/deckhand-cli)
-#     Contents/Resources/integrations/{pi,claude-code}
+#     Contents/Resources/integrations/{pi,claude-code,copilot}
 # Signed with DECKHAND_SIGN_IDENTITY (scripts/sign.sh: the self-signed identity, else ad hoc
 # with a warning), inside out: framework, helpers, CLI, Core.app (its CLI, then the bundle), app.
 # No --deep, no hardened runtime (until the Developer ID: §5.4). The framework is copied only when the pin changed, and signed again only then or
@@ -175,7 +175,7 @@ fi
 # running binary keeps its file until it exits).
 CORE_APP="$C/Helpers/Deckhand Core.app"
 made() {
-  python3 scripts/made.py "$1" core-app "$CORE_APP" -- build/deckhand-core build/deckhand-cli build/deckhand-mod-host \
+  python3 scripts/made.py "$1" core-app "$CORE_APP" -- build/deckhand-core build/deckhand-cli build/deckhand-plugin-host \
     build/deckhand-core-serve build/pi build/claude-code build/copilot scripts/bundle-app.sh scripts/sign.sh
 }
 if [ -f build/deckhand-core ] && ! made same; then
@@ -185,13 +185,9 @@ if [ -f build/deckhand-core ] && ! made same; then
   mkdir -p "$N/Contents/MacOS" "$N/Contents/Resources/integrations"
   plist "$N/Contents/Info.plist" deckhand-core dev.deckhand.core "Deckhand Core" ui_element
   cp build/deckhand-core "$N/Contents/MacOS/deckhand-core"
-  [ -f build/deckhand-cli ] && cp build/deckhand-cli "$N/Contents/MacOS/deckhand"
-  [ -f build/deckhand-mod-host ] && cp build/deckhand-mod-host "$N/Contents/MacOS/deckhand-mod-host"
-  # a separate core (src/coremain, §10.3 M4-C): `deckhand-core-serve serve`, the same identifier
-  [ -f build/deckhand-core-serve ] && cp build/deckhand-core-serve "$N/Contents/MacOS/deckhand-core-serve"
-  [ -d build/pi ] && cp -R build/pi "$N/Contents/Resources/integrations/pi"
-  [ -d build/claude-code ] && cp -R build/claude-code "$N/Contents/Resources/integrations/claude-code"
-  [ -d build/copilot ] && cp -R build/copilot "$N/Contents/Resources/integrations/copilot"
+  cp build/deckhand-cli "$N/Contents/MacOS/deckhand"
+  cp build/deckhand-plugin-host build/deckhand-core-serve "$N/Contents/MacOS/"
+  cp -R build/pi build/claude-code build/copilot "$N/Contents/Resources/integrations/"
   # inside out: the nested executables, then the bundle (shared with release.sh via scripts/sign.sh)
   sign_core_app "$N"
   rm -rf "$CORE_APP.old"

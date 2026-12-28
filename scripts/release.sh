@@ -5,12 +5,12 @@
 # (optional Developer ID and notarization), the zip and its SHA-256, the updater's signature
 # (.sig) from the bundle just built, the Linux core's tarball that CI built for the tag
 # (scripts/release-linux.sh: downloaded, checked against CI's sha256, signed here), then a DRAFT
-# GitHub Release with the six files, whose .sigs are downloaded again and verified against the
+# GitHub Release with the nine files, whose .sigs are downloaded again and verified against the
 # local files. Publish the draft on GitHub.
 #
 # Usage: scripts/release.sh --version X.Y.Z [--prepare | --no-upload | --upload-only] [--key FILE]
 #                           [--repo OWNER/NAME [--allow-other-repo]] [--rotating-from OLDPUB]
-#                           [--prev vX.Y.Z | --skip-prev-updater] [--run-tests] [--fast-codegen]
+#                           [--prev vX.Y.Z | --skip-prev-updater] [--run-tests]
 #   --version      the version; HEAD must be exactly the tag vX.Y.Z (git describe
 #                  --exact-match), already pushed to the release repository
 #   --prepare      only the slow parts, right after tagging while CI runs (no CI gate, nothing
@@ -21,16 +21,13 @@
 #   --upload-only  draft what an earlier --no-upload run left in dist/ (checked again first)
 #   --run-tests    run the tests here (./build.sh test, then the time budgets at their limits as a
 #                  warning) instead of requiring CI's
-#   --fast-codegen (or DECKHAND_RELEASE_FAST_CODEGEN=1) the release compiles with one LLVM module
-#                  per file instead of per package (build.sh): about a minute faster, but it
-#                  CHANGES THE SHIPPED CODE (no inlining across files within a package)
 #   --key FILE     the update key (default: $DECKHAND_UPDATE_KEY_FILE, else
 #                  ~/.config/deckhand/update.key); a 600 file of yours in a private folder,
-#                  read only by build/update-sign
-#   --repo         the GitHub repository (default: $DECKHAND_RELEASE_REPO, else UPDATE_REPO in
-#                  src/core/update_core.odin, the repository the app's updater reads)
+#                  read only by update-sign
+#   --repo         the GitHub repository (default: $DECKHAND_RELEASE_REPO, else REPOSITORY in
+#                  crates/deckhand-core/src/updates/release.rs, the repository the app's updater reads)
 #   --allow-other-repo
-#                  release to a repository that is not UPDATE_REPO (a fork, a test): installed
+#                  release to a repository that is not REPOSITORY (a fork, a test): installed
 #                  copies never look there
 #   --prev TAG     the current release whose updater must install the new zip
 #                  (tests/scripts/update-from-release.sh; default: the latest published one, by gh;
@@ -38,22 +35,22 @@
 #   --skip-prev-updater
 #                  leave that test out (only when there is no earlier release to test with)
 #   --rotating-from OLDPUB
-#                  the key-rotation bridge release only: this checkout's UPDATE_PUBLIC_KEY is the
+#                  the key-rotation bridge release only: this checkout's RELEASE_KEY is the
 #                  NEW key, and the release is signed with the OLD key (--key OLDFILE, whose
 #                  public half must be OLDPUB), the one installed copies trust
 #
 # Refuses, before building anything, unless: X.Y.Z (no pre-releases: the updater never offers
 # them); the worktree is clean (no changes, no untracked files); HEAD is exactly the tag vX.Y.Z;
-# src/core/update_key.odin has a real key; the key file's public half is that key; the CI workflow
+# crates/deckhand-release/src/key.rs has a real key; the key file's public half is that key; the CI workflow
 # (.github/workflows/ci.yml) has a successful run, for a push or by hand (workflow_dispatch), at
 # exactly HEAD's commit (unless --run-tests or --prepare; a pull request's run does not count: it
-# runs only some of the jobs). After the build: the app's main executable holds UPDATE_PUBLIC_KEY
+# runs only some of the jobs). After the build: the core executable holds RELEASE_KEY
 # and not the test key, and no binary holds a test hook (scripts/check-release-build.sh: env
 # overrides, test mode, --print-token).
 #
 # The release build is reused, not built again, when build/release-build.stamp says build/ holds
-# one of exactly this commit, made from a clean tree with the same flags and toolchain (odin,
-# clang, the SDK, node), and build/Deckhand.app still has the CDHash recorded then and verifies
+# one of exactly this commit, made from a clean tree with the same flags and toolchain (Rust,
+# clang, the SDK), and build/Deckhand.app still has the CDHash recorded then and verifies
 # (codesign --deep --strict); release.sh always ensures the release signature on the staged copy,
 # and every check after the build runs all the same.
 #
@@ -69,13 +66,14 @@
 #   signed like MACOS_CERT_P12's (hardened runtime, timestamp).
 #
 # Writes dist/deckhand-<version>-macos-arm64.zip (holding Deckhand.app), its .sha256, its .sig,
-# dist/deckhand-core-<version>-linux-x86_64.tar.gz with its .sha256 and .sig, and release-notes.md.
+# both dist/deckhand-core-<version>-{macos-arm64,linux-x86_64}.tar.gz with .sha256 and .sig, and release-notes.md.
 # The Linux tarball comes from the "Linux release tarball" workflow (.github/workflows/
 # release-linux.yml) run that the tag's push started: release.sh checks before building that it
 # has not failed, and after the Mac files that it passed.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
+UPDATE_SIGN=${CARGO_TARGET_DIR:-target}/release/update-sign
 
 VERSION="" UPLOAD=1 PACKAGE=1 ROTATING_FROM="" ALLOW_OTHER_REPO=0 SKIP_PREV=0 PREV_TAG="" PREPARE=0 RUN_TESTS=0
 KEY=${DECKHAND_UPDATE_KEY_FILE:-$HOME/.config/deckhand/update.key}
@@ -84,9 +82,9 @@ if [ -z "${DECKHAND_UPDATE_KEY_FILE:-}" ] && [ ! -e "$KEY" ] && [ -e "$HOME/.con
   KEY=$HOME/.config/pi-desk/update.key
   echo "release: warning: using the key at its old place, $KEY; move it to ~/.config/deckhand/ (mkdir -m 700 ~/.config/deckhand && mv \"$KEY\" ~/.config/deckhand/)" >&2
 fi
-# the repository: the one the app's updater reads (src/core/update_core.odin's UPDATE_REPO)
-APP_REPO=$(sed -n 's/^UPDATE_REPO :: "\(.*\)"$/\1/p' src/core/update_core.odin)
-[ -n "$APP_REPO" ] || { echo "release: no UPDATE_REPO in src/core/update_core.odin" >&2; exit 1; }
+# the repository: the one the app's updater reads (crates/deckhand-core/src/updates/release.rs's REPOSITORY)
+APP_REPO=$(sed -n 's|^const REPOSITORY: &str = "https://github.com/\(.*\)";$|\1|p' crates/deckhand-core/src/updates/release.rs)
+[ -n "$APP_REPO" ] || { echo "release: no REPOSITORY in crates/deckhand-core/src/updates/release.rs" >&2; exit 1; }
 REPO=${DECKHAND_RELEASE_REPO:-$APP_REPO}
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -95,7 +93,6 @@ while [ $# -gt 0 ]; do
     --upload-only) PACKAGE=0; shift ;;
     --prepare) PREPARE=1; shift ;;
     --run-tests) RUN_TESTS=1; shift ;;
-    --fast-codegen) DECKHAND_RELEASE_FAST_CODEGEN=1; export DECKHAND_RELEASE_FAST_CODEGEN; shift ;;
     --key) KEY=${2:?--key needs a file}; shift 2 ;;
     --repo) REPO=${2:?--repo needs OWNER/NAME}; shift 2 ;;
     --rotating-from) ROTATING_FROM=${2:?--rotating-from needs the old public key}; shift 2 ;;
@@ -107,7 +104,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ "$REPO" != "$APP_REPO" ] && [ $ALLOW_OTHER_REPO = 0 ]; then
-  echo "release: $REPO (from --repo or DECKHAND_RELEASE_REPO) is not the repository the app updates from ($APP_REPO, UPDATE_REPO in src/core/update_core.odin): installed copies would never see this release. Pass --allow-other-repo if that is what you want" >&2
+  echo "release: $REPO (from --repo or DECKHAND_RELEASE_REPO) is not the repository the app updates from ($APP_REPO, REPOSITORY in crates/deckhand-core/src/updates/release.rs): installed copies would never see this release. Pass --allow-other-repo if that is what you want" >&2
   exit 1
 fi
 if [ $PACKAGE = 0 ] && [ $UPLOAD = 0 ]; then
@@ -142,22 +139,21 @@ AT=$(git describe --tags --exact-match --match "$TAG" HEAD 2>/dev/null || true)
 [ "$AT" = "$TAG" ] || { echo "release: HEAD is not exactly the tag $TAG (git tag $TAG at the commit to release, push it, check it out)" >&2; exit 1; }
 
 # --- the update key: real, and the one this checkout's app trusts ----------------------------
-APP_PUB=$(sed -n 's/^UPDATE_PUBLIC_KEY :: "\(.*\)"$/\1/p' src/core/update_key.odin)
+APP_PUB=$(sed -n 's/^const RELEASE_KEY: &str = "\(.*\)";$/\1/p' crates/deckhand-release/src/key.rs)
 case "$APP_PUB" in
-  ""|PLACEHOLDER*) echo "release: src/core/update_key.odin still has the placeholder update key: put the real public key in first (docs/DEVELOPING.md, \"Update signing\")" >&2; exit 1 ;;
+  ""|PLACEHOLDER*) echo "release: crates/deckhand-release/src/key.rs still has the placeholder update key: put the real public key in first (docs/DEVELOPING.md, \"Update signing\")" >&2; exit 1 ;;
 esac
 mkdir -p build
-[ -x build/update-sign ] && [ ! tools/update-sign/main.odin -nt build/update-sign ] && [ ! src/updatesig/updatesig.odin -nt build/update-sign ] ||
-  odin build tools/update-sign -out:build/update-sign
-KEY_PUB=$(build/update-sign pubkey "$KEY") || { echo "release: the update key file is not usable: $KEY" >&2; exit 1; }
+python3 scripts/window_cargo.py --manifest Cargo.toml build --release --locked -p deckhand-release --bin update-sign
+KEY_PUB=$("$UPDATE_SIGN" pubkey "$KEY") || { echo "release: the update key file is not usable: $KEY" >&2; exit 1; }
 # SIGN_PUB: the public key the .sig must verify under (the one installed copies trust)
 if [ -z "$ROTATING_FROM" ]; then
   [ "$KEY_PUB" = "$APP_PUB" ] ||
-    { echo "release: the key file's public half is not src/core/update_key.odin's UPDATE_PUBLIC_KEY (wrong key, or a checkout from before a key rotation)" >&2; exit 1; }
+    { echo "release: the key file's public half is not crates/deckhand-release/src/key.rs's RELEASE_KEY (wrong key, or a checkout from before a key rotation)" >&2; exit 1; }
   SIGN_PUB=$APP_PUB
 else
   [ "$ROTATING_FROM" != "$APP_PUB" ] ||
-    { echo "release: --rotating-from is the old key, and src/core/update_key.odin already has the new one: they are the same here" >&2; exit 1; }
+    { echo "release: --rotating-from is the old key, and crates/deckhand-release/src/key.rs already has the new one: they are the same here" >&2; exit 1; }
   [ "$KEY_PUB" = "$ROTATING_FROM" ] ||
     { echo "release: --rotating-from: the key file's public half is not OLDPUB (sign the bridge release with the old key)" >&2; exit 1; }
   echo "release: key rotation bridge release: signed with the old key, the app trusts the new one"
@@ -165,20 +161,14 @@ else
 fi
 
 DIST=dist
-# the app, and the release files the updater looks for: read from its source, never typed here
-# (src/core/update_core.odin UPDATE_APP; src/updatesig/updatesig.odin ZIP_PREFIX and ZIP_SUFFIX)
-APP_NAME=$(sed -n 's/^UPDATE_APP :: "\(.*\)"$/\1/p' src/core/update_core.odin)
-ZIP_PREFIX=$(sed -n 's/^ZIP_PREFIX :: "\(.*\)"$/\1/p' src/updatesig/updatesig.odin)
-ZIP_SUFFIX=$(sed -n 's/^ZIP_SUFFIX :: "\(.*\)"$/\1/p' src/updatesig/updatesig.odin)
-case "$APP_NAME" in */*|"") echo "release: no usable UPDATE_APP in src/core/update_core.odin" >&2; exit 1 ;; *.app) ;; *) echo "release: UPDATE_APP in src/core/update_core.odin is not an .app" >&2; exit 1 ;; esac
-case "$ZIP_PREFIX" in */*|"") echo "release: no usable ZIP_PREFIX in src/updatesig/updatesig.odin" >&2; exit 1 ;; esac
-case "$ZIP_SUFFIX" in */*|"") echo "release: no usable ZIP_SUFFIX in src/updatesig/updatesig.odin" >&2; exit 1 ;; *.zip) ;; *) echo "release: ZIP_SUFFIX in src/updatesig/updatesig.odin does not end in .zip" >&2; exit 1 ;; esac
-NAME="$ZIP_PREFIX$VERSION${ZIP_SUFFIX%.zip}"
+# The updater's bundle name, and the asset names deckhand-release validates before signing.
+APP_NAME=$(sed -n 's/^pub(super) const APP: &str = "\(.*\)";$/\1/p' crates/deckhand-core/src/updates/bundle.rs)
+[ "$APP_NAME" = Deckhand.app ] || { echo "release: expected APP in crates/deckhand-core/src/updates/bundle.rs" >&2; exit 1; }
+NAME=deckhand-$VERSION-macos-arm64
 NOTES="$DIST/release-notes.md"
-# the Linux core's tarball (src/updatesig/updatesig.odin LINUX_TAR_PREFIX and LINUX_TAR_SUFFIX;
-# scripts/release-linux.sh)
-LINUX_TAR="$(sed -n 's/^LINUX_TAR_PREFIX :: "\(.*\)"$/\1/p' src/updatesig/updatesig.odin)$VERSION$(sed -n 's/^LINUX_TAR_SUFFIX :: "\(.*\)"$/\1/p' src/updatesig/updatesig.odin)"
-case "$LINUX_TAR" in "deckhand-core-$VERSION-linux-x86_64.tar.gz") ;; *) echo "release: no usable LINUX_TAR_PREFIX/SUFFIX in src/updatesig/updatesig.odin" >&2; exit 1 ;; esac
+LINUX_TAR=deckhand-core-$VERSION-linux-x86_64.tar.gz
+MAC_TARGET=macos-$(uname -m)
+MAC_TAR=deckhand-core-$VERSION-$MAC_TARGET.tar.gz
 COMMIT=$(git rev-parse HEAD)
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/deckhand-release.XXXXXX")
@@ -285,16 +275,16 @@ if [ $RUN_TESTS = 1 ]; then
     { grep -E "PERF OVER|^unit: perf" build/release-perf.log | sed 's/^/release: warning: /'; echo "release: warning: time budgets over their limits on this machine (build/release-perf.log); not stopping" >&2; }
 fi
 # --- the release build --------------------------------------------------------------------------
-# with CEF and without the test hooks (src/core/test_hooks.odin); bundle-app.sh lays out and signs
+# with CEF and without test hooks; bundle-app.sh lays out and signs
 # build/Deckhand.app (scripts/sign.sh). Reused when build/ already holds this one (the header)
 BUILT=build/$APP_NAME
 RB_STAMP=build/release-build.stamp
-# Key the stamp on compiled-code inputs only (commit, codegen flag, toolchain). release.sh always
+# Key the stamp on compiled-code inputs only (commit, version, toolchain). release.sh always
 # ensures the release signature across every binary on the staged copy below, so changing certs
 # never forces a recompile and never leaks stale signatures.
 RB_KEY=$({
-  printf 'commit %s\nfast-codegen %s\n' "$COMMIT" "${DECKHAND_RELEASE_FAST_CODEGEN:-0}"
-  odin version; clang --version; xcrun --sdk macosx --show-sdk-build-version; node --version 2>&1 || true
+  printf 'commit %s\nversion %s\n' "$COMMIT" "$VERSION"
+  cat rust-toolchain.toml; clang --version; xcrun --sdk macosx --show-sdk-build-version
 } | shasum -a 256 | cut -d' ' -f1)
 app_cdhash() { codesign -d -vvv "$1" 2>&1 | sed -n 's/^CDHash=//p' | head -1; }
 RB_HASH=$(sed -n 2p "$RB_STAMP" 2>/dev/null || true)
@@ -307,7 +297,7 @@ if [ -n "${MACOS_CERT_P12:-}" ] && [ -n "${MACOS_CERT_PASSWORD:-}" ]; then
   # Developer ID signing re-signs every binary on the staged copy below; build.sh needs no keychain
   DECKHAND_SIGN_IDENTITY=-; export DECKHAND_SIGN_IDENTITY
 fi
-DECKHAND_RELEASE=1 ./build.sh
+DECKHAND_VERSION="$VERSION" DECKHAND_RELEASE=1 ./build.sh
 # recorded only if HEAD is still COMMIT and the tree stayed clean through the build
 if [ "$(git rev-parse HEAD)" = "$COMMIT" ] && [ -z "$(git status --porcelain --untracked-files=normal)" ] && RB_HASH=$(app_cdhash "$BUILT") && [ -n "$RB_HASH" ]; then
   printf '%s\n%s\n' "$RB_KEY" "$RB_HASH" > "$RB_STAMP"
@@ -320,21 +310,19 @@ EXE=$BUILT/Contents/MacOS/$EXE_NAME
 BUILT_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$BUILT/Contents/Info.plist" 2>/dev/null || true)
 [ "$BUILT_ID" = dev.deckhand.app ] ||
   { echo "release: $BUILT has bundle id \"$BUILT_ID\", not dev.deckhand.app" >&2; exit 1; }
-# the app must trust the release key, and never the test key (a test build would trust the
-# public test key: -define:DECKHAND_UPDATE_TEST)
+# The core must contain the release key. check-release-build also rejects the test key.
 CORE_REL="Contents/Helpers/Deckhand Core.app"
 SERVE="$BUILT/$CORE_REL/Contents/MacOS/deckhand-core-serve" # the core checks and installs the updates
 LC_ALL=C grep -aqF "$APP_PUB" "$SERVE" ||
-  { echo "release: $SERVE does not contain UPDATE_PUBLIC_KEY" >&2; exit 1; }
-TEST_PUB=$(sed -n 's/^.*UPDATE_TEST_PUBLIC_KEY :: "\(.*\)"$/\1/p' src/core/update_key.odin)
-if [ -n "$TEST_PUB" ] && LC_ALL=C grep -aqF "$TEST_PUB" "$SERVE"; then
-  echo "release: $BUILT has the update TEST key in it (a test build?)" >&2
-  exit 1
-fi
+  { echo "release: $SERVE does not contain RELEASE_KEY" >&2; exit 1; }
 # no test hook in anything Deckhand runs: the env overrides, test mode, --print-token; Deckhand
-# Core.app's binaries too (the holder, the CLI, the mod host: scripts/bundle-app.sh)
-[ -x "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core" ] && [ -x "$BUILT/$CORE_REL/Contents/MacOS/deckhand" ] && [ -x "$SERVE" ] && [ -x "$BUILT/$CORE_REL/Contents/MacOS/deckhand-mod-host" ] ||
-  { echo "release: $BUILT has no $CORE_REL with deckhand-core, deckhand-core-serve, deckhand and deckhand-mod-host" >&2; exit 1; }
+# Core.app's binaries too (the holder, the CLI, the plugin host: scripts/bundle-app.sh)
+[ -x "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core" ] && [ -x "$BUILT/$CORE_REL/Contents/MacOS/deckhand" ] && [ -x "$SERVE" ] && [ -x "$BUILT/$CORE_REL/Contents/MacOS/deckhand-plugin-host" ] ||
+  { echo "release: $BUILT has no $CORE_REL with deckhand-core, deckhand-core-serve, deckhand and deckhand-plugin-host" >&2; exit 1; }
+for marker in pi/extensions.json claude-code/.claude-plugin/plugin.json copilot/plugin.json; do
+  [ -s "$BUILT/$CORE_REL/Contents/Resources/integrations/$marker" ] || { echo "release: missing $marker in the core" >&2; exit 1; }
+done
+[ "$("$BUILT/$CORE_REL/Contents/MacOS/deckhand" --version)" = "deckhand $VERSION" ] || { echo "release: wrong CLI version" >&2; exit 1; }
 # without them the window reads the source tree it was built in (window/src/host.rs, defaults_dir)
 [ -s "$BUILT/Contents/Resources/window/defaults/layouts/main.json" ] ||
   { echo "release: $BUILT has no Contents/Resources/window/defaults" >&2; exit 1; }
@@ -342,7 +330,7 @@ fi
   { echo "release: $BUILT still has the bare Contents/Helpers/deckhand-core (an old build/ tree? remove build/Deckhand.app and build again)" >&2; exit 1; }
 # (meanwhile: joined by hooks_join before the app goes to Apple or the .sig is made, or before
 # --prepare ends)
-bg_run "$TMP/hooks.log" scripts/check-release-build.sh --window "$EXE" "$BUILT/Contents/MacOS/deckhand-cli" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core" "$SERVE" "$BUILT/$CORE_REL/Contents/MacOS/deckhand" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-mod-host"
+bg_run "$TMP/hooks.log" scripts/check-release-build.sh --window "$EXE" --core "$VERSION" "$MAC_TARGET" "$SERVE" "$BUILT/Contents/MacOS/deckhand-cli" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-core" "$BUILT/$CORE_REL/Contents/MacOS/deckhand" "$BUILT/$CORE_REL/Contents/MacOS/deckhand-plugin-host"
 HOOKS_PID=$BG_PID
 hooks_join() {
   [ -n "$HOOKS_PID" ] || return 0
@@ -390,6 +378,7 @@ CORE="$APP/$CORE_REL"
 STAGED=1
 rm -rf "$STAGE"
 rm -f "$DIST/$NAME.zip" "$DIST/$NAME.zip.sha256" "$DIST/$NAME.zip.sig" \
+  "$DIST/$MAC_TAR" "$DIST/$MAC_TAR.sha256" "$DIST/$MAC_TAR.sig" \
   "$DIST/$LINUX_TAR" "$DIST/$LINUX_TAR.sha256" "$DIST/$LINUX_TAR.sig" "$NOTES"
 mkdir -p "$STAGE"
 ditto "$BUILT" "$APP"
@@ -439,7 +428,7 @@ if [ -n "${MACOS_CERT_P12:-}" ] && [ -n "${MACOS_CERT_PASSWORD:-}" ] || case "${
     esac
   done
   sign "$APP/Contents/MacOS/deckhand-cli" # Claude tabs' CLI (src/core/claude.odin)
-  # Deckhand Core.app (the session holder, core-serve, mod-host, CLI; identifier dev.deckhand.core)
+  # Deckhand Core.app (the session holder, core-serve, plugin-host, CLI; identifier dev.deckhand.core)
   sign_core_app "$CORE" sign
   sign --entitlements scripts/entitlements/app.plist "$APP"
   SIGNED=developer-id
@@ -470,7 +459,7 @@ APP_SIGNER=$(sign_signer "$APP")
 [ -n "$APP_SIGNER" ] || { echo "release: $APP has no signer" >&2; exit 1; }
 for _b in "$APP" "$APP/Contents/MacOS/deckhand-cli" "$FW" "$APP"/Contents/Frameworks/*Helper*.app "$CORE" \
           "$CORE/Contents/MacOS/deckhand-core" "$CORE/Contents/MacOS/deckhand-core-serve" \
-          "$CORE/Contents/MacOS/deckhand" "$CORE/Contents/MacOS/deckhand-mod-host"; do
+          "$CORE/Contents/MacOS/deckhand" "$CORE/Contents/MacOS/deckhand-plugin-host"; do
   [ -e "$_b" ] || continue
   _s=$(sign_signer "$_b")
   [ "$_s" = "$APP_SIGNER" ] || { echo "release: $_b signer ($_s) does not match $APP ($APP_SIGNER)" >&2; exit 1; }
@@ -540,9 +529,8 @@ fi
   echo "shasum -a 256 -c $NAME.zip.sha256"
   echo '```'
   echo
-  echo "\`$LINUX_TAR\` (with its \`.sha256\` and \`.sig\`) is Deckhand's core for another machine running"
-  echo "Linux on x86_64, reached over ssh: you don't download it yourself. Settings › Machines installs it"
-  echo "there and checks its signature first."
+  echo "\`$MAC_TAR\` and \`$LINUX_TAR\` are signed cores for other machines."
+  echo "Settings › Machines installs them and checks their signatures first."
   echo
   if [ $NOTARIZED = 1 ]; then
     echo "The app is signed with a Developer ID and notarized by Apple."
@@ -575,6 +563,7 @@ ditto -x -k "$DIST/$NAME.zip" "$TMP/check"
 [ "$(ls -A "$TMP/check")" = "$APP_NAME" ] || { echo "release: the zip does not hold exactly $APP_NAME" >&2; exit 1; }
 codesign --verify --deep --strict "$TMP/check/$APP_NAME"
 # it opens on a Mac that has nothing but macOS (0.32.1 wanted a library from /nix/store)
+scripts/check-minos.sh 14.0 "$TMP/check/$APP_NAME"
 scripts/check-linked-libs.sh "$TMP/check/$APP_NAME"
 CDHASH=$(codesign -d -vvv "$APP" 2>&1 | sed -n 's/^CDHash=//p' | head -1)
 CHECK_CDHASH=$(codesign -d -vvv "$TMP/check/$APP_NAME" 2>&1 | sed -n 's/^CDHash=//p' | head -1)
@@ -584,10 +573,35 @@ hooks_join
 # v3 (deckhand update v3) since the bundle id flip: Deckhand 0.1.6 and older cannot take it.
 # Signed into $TMP and moved into $DIST only after the updater test passes, so a failed updater
 # run can never leave signed assets for --upload-only.
-build/update-sign sign --v3 "$KEY" "$VERSION" "$DIST/$NAME.zip" "$CDHASH" "$TMP/$NAME.zip.sig"
+"$UPDATE_SIGN" sign --v3 "$KEY" "$VERSION" "$DIST/$NAME.zip" "$CDHASH" "$TMP/$NAME.zip.sig"
 [ "$(head -1 "$TMP/$NAME.zip.sig")" = "deckhand-update-sig v3" ] ||
   { echo "release: $TMP/$NAME.zip.sig is not v3 ($(head -1 "$TMP/$NAME.zip.sig"))" >&2; exit 1; }
-build/update-sign verify "$SIGN_PUB" "$VERSION" "$DIST/$NAME.zip" "$TMP/$NAME.zip.sig"
+"$UPDATE_SIGN" verify "$SIGN_PUB" "$VERSION" "$DIST/$NAME.zip" "$TMP/$NAME.zip.sig"
+
+# A separate, signed core update. The receiver expects one named top-level folder,
+# then Deckhand Core.app. Ustar needs no extended headers at all.
+pack_mac_core() { # CORE TOP OUT
+  mkdir "$2"
+  ditto "$1" "$2/Deckhand Core.app"
+  odd=$(find "$2" ! -type d ! -type f)
+  [ -z "$odd" ] || { echo "release: not a regular file or folder: $odd" >&2; return 1; }
+  chmod -R go-w "$2"
+  tar --no-mac-metadata --no-xattrs --format=ustar -czf "$3" -C "$(dirname "$2")" "$(basename "$2")"
+}
+MAC_TOP=${MAC_TAR%.tar.gz}
+pack_mac_core "$CORE" "$TMP/$MAC_TOP" "$TMP/$MAC_TAR"
+tar -xzf "$TMP/$MAC_TAR" -C "$TMP/check"
+ARCHIVED="$TMP/check/$MAC_TOP/Deckhand Core.app"
+codesign --verify --deep --strict -R '=identifier "dev.deckhand.core"' "$ARCHIVED"
+CORE_HASH=$(app_cdhash "$CORE")
+[ -n "$CORE_HASH" ] && [ "$(app_cdhash "$ARCHIVED")" = "$CORE_HASH" ] || { echo "release: core archive differs from the app" >&2; exit 1; }
+scripts/check-minos.sh 14.0 "$ARCHIVED"
+scripts/check-linked-libs.sh "$ARCHIVED"
+BIN="$ARCHIVED/Contents/MacOS"
+scripts/check-release-build.sh --core "$VERSION" "$MAC_TARGET" "$BIN/deckhand-core-serve" "$BIN/deckhand-core" "$BIN/deckhand" "$BIN/deckhand-plugin-host"
+(cd "$TMP" && shasum -a 256 "$MAC_TAR" > "$MAC_TAR.sha256")
+"$UPDATE_SIGN" sign --v3 "$KEY" "$VERSION" "$TMP/$MAC_TAR" none "$TMP/$MAC_TAR.sig"
+"$UPDATE_SIGN" verify "$SIGN_PUB" "$VERSION" "$TMP/$MAC_TAR" "$TMP/$MAC_TAR.sig"
 
 # the current release's updater installed the new zip (above)
 if [ $SKIP_PREV = 0 ]; then
@@ -602,8 +616,9 @@ wait "$LINUX_PID" && LINUX_OK=1 || LINUX_OK=0
 LINUX_PID=""
 cat "$TMP/linux.log"
 [ "$LINUX_OK" = 1 ] || { echo "release: no Linux tarball (above); the Mac files are in $DIST/" >&2; exit 1; }
-# publish both signatures and Linux assets into $DIST only once every verification has passed
+# publish all signatures and core assets into $DIST only once every verification has passed
 mv -f "$TMP/$NAME.zip.sig" "$DIST/$NAME.zip.sig"
+mv -f "$TMP/$MAC_TAR" "$TMP/$MAC_TAR.sha256" "$TMP/$MAC_TAR.sig" "$DIST/"
 mv -f "$TMP/linux/$LINUX_TAR" "$TMP/linux/$LINUX_TAR.sha256" "$TMP/linux/$LINUX_TAR.sig" "$DIST/"
 
 echo "release: $DIST/$NAME.zip ($(du -h "$DIST/$NAME.zip" | cut -f1)), signature: $SIGNED, notarized: $NOTARIZED, update CDHash: $CDHASH"
@@ -617,18 +632,17 @@ if [ $UPLOAD = 0 ]; then
   exit 0
 fi
 [ -n "$TMP" ] || TMP=$(mktemp -d "${TMPDIR:-/tmp}/deckhand-release.XXXXXX")
-for f in "$DIST/$NAME.zip" "$DIST/$NAME.zip.sha256" "$DIST/$NAME.zip.sig" "$DIST/$LINUX_TAR" "$DIST/$LINUX_TAR.sha256" "$DIST/$LINUX_TAR.sig" "$NOTES"; do
+for f in "$DIST/$NAME.zip" "$DIST/$NAME.zip.sha256" "$DIST/$NAME.zip.sig" "$DIST/$MAC_TAR" "$DIST/$MAC_TAR.sha256" "$DIST/$MAC_TAR.sig" \
+    "$DIST/$LINUX_TAR" "$DIST/$LINUX_TAR.sha256" "$DIST/$LINUX_TAR.sig" "$NOTES"; do
   [ -s "$f" ] || { echo "release: $f missing (run without --upload-only first)" >&2; exit 1; }
 done
 # what goes up is what was signed here
-(cd "$DIST" && shasum -a 256 -c "$NAME.zip.sha256") >/dev/null ||
-  { echo "release: $DIST/$NAME.zip does not match its .sha256" >&2; exit 1; }
-build/update-sign verify "$SIGN_PUB" "$VERSION" "$DIST/$NAME.zip" "$DIST/$NAME.zip.sig" >/dev/null ||
-  { echo "release: $DIST/$NAME.zip.sig does not verify" >&2; exit 1; }
-(cd "$DIST" && shasum -a 256 -c "$LINUX_TAR.sha256") >/dev/null ||
-  { echo "release: $DIST/$LINUX_TAR does not match its .sha256" >&2; exit 1; }
-build/update-sign verify "$SIGN_PUB" "$VERSION" "$DIST/$LINUX_TAR" "$DIST/$LINUX_TAR.sig" >/dev/null ||
-  { echo "release: $DIST/$LINUX_TAR.sig does not verify" >&2; exit 1; }
+for asset in "$NAME.zip" "$MAC_TAR" "$LINUX_TAR"; do
+  (cd "$DIST" && shasum -a 256 -c "$asset.sha256") >/dev/null ||
+    { echo "release: $DIST/$asset does not match its .sha256" >&2; exit 1; }
+  "$UPDATE_SIGN" verify "$SIGN_PUB" "$VERSION" "$DIST/$asset" "$DIST/$asset.sig" >/dev/null ||
+    { echo "release: $DIST/$asset.sig does not verify" >&2; exit 1; }
+done
 command -v gh >/dev/null || { echo "release: gh (GitHub CLI) is needed to upload" >&2; exit 1; }
 if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
   # a re-run: replace the assets, but only on a release nobody has published yet
@@ -638,19 +652,20 @@ if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
     exit 1
   fi
   gh release upload "$TAG" --repo "$REPO" --clobber "$DIST/$NAME.zip" "$DIST/$NAME.zip.sha256" "$DIST/$NAME.zip.sig" \
+    "$DIST/$MAC_TAR" "$DIST/$MAC_TAR.sha256" "$DIST/$MAC_TAR.sig" \
     "$DIST/$LINUX_TAR" "$DIST/$LINUX_TAR.sha256" "$DIST/$LINUX_TAR.sig"
 else
   # --verify-tag: the tag must already be on GitHub (gh would otherwise make one)
   gh release create "$TAG" --repo "$REPO" --draft --verify-tag --title "Deckhand $VERSION" \
     --notes-file "$NOTES" --generate-notes "$DIST/$NAME.zip" "$DIST/$NAME.zip.sha256" "$DIST/$NAME.zip.sig" \
+    "$DIST/$MAC_TAR" "$DIST/$MAC_TAR.sha256" "$DIST/$MAC_TAR.sig" \
     "$DIST/$LINUX_TAR" "$DIST/$LINUX_TAR.sha256" "$DIST/$LINUX_TAR.sig"
 fi
 # the round trip: what GitHub serves is what was signed here
 mkdir -p "$TMP/rt"
-gh release download "$TAG" --repo "$REPO" -p "$NAME.zip.sig" -D "$TMP/rt"
-cmp -s "$DIST/$NAME.zip.sig" "$TMP/rt/$NAME.zip.sig" || { echo "release: the uploaded .sig differs from the one signed" >&2; exit 1; }
-build/update-sign verify "$SIGN_PUB" "$VERSION" "$DIST/$NAME.zip" "$TMP/rt/$NAME.zip.sig"
-gh release download "$TAG" --repo "$REPO" -p "$LINUX_TAR.sig" -D "$TMP/rt"
-cmp -s "$DIST/$LINUX_TAR.sig" "$TMP/rt/$LINUX_TAR.sig" || { echo "release: the uploaded Linux .sig differs from the one signed" >&2; exit 1; }
-build/update-sign verify "$SIGN_PUB" "$VERSION" "$DIST/$LINUX_TAR" "$TMP/rt/$LINUX_TAR.sig"
-echo "release: draft $TAG on $REPO has the zip and the Linux tarball, each with its .sha256 and .sig; check it and publish it on GitHub"
+for asset in "$NAME.zip" "$MAC_TAR" "$LINUX_TAR"; do
+  gh release download "$TAG" --repo "$REPO" -p "$asset.sig" -D "$TMP/rt"
+  cmp -s "$DIST/$asset.sig" "$TMP/rt/$asset.sig" || { echo "release: the uploaded $asset.sig differs from the one signed" >&2; exit 1; }
+  "$UPDATE_SIGN" verify "$SIGN_PUB" "$VERSION" "$DIST/$asset" "$TMP/rt/$asset.sig"
+done
+echo "release: draft $TAG on $REPO has the zip and both core tarballs, each with its .sha256 and .sig; check it and publish it on GitHub"

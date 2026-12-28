@@ -27,6 +27,7 @@ const AMPLE: Duration = Duration::from_secs(50);
 #[derive(Default)]
 struct Fixture {
     commands: Vec<Value>,
+    focus: Option<Value>,
     logs: Vec<String>,
     delay: Duration,
 }
@@ -39,6 +40,10 @@ impl Host for Fixture {
         let refused = |code, message: &str| Err(NoReply { code, message: message.into() });
         let reply = match command["type"].as_str().unwrap() {
             "state.get" => json!({ "sessions": [{ "session": "ses_1", "name": "é ✓" }] }),
+            "session.next_needing_you" => match self.focus.take() {
+                Some(reply) => reply,
+                None => return refused("not_allowed", "Focus unavailable."),
+            },
             "plugin.register_action" => json!({}),
             "plugin.exec" => json!({ "exec": if command["command"]["line"] == "slow" { "exec_8" } else { "exec_7" }, "state": "queued" }),
             "plugin.exec_status" => json!({ "exec": "exec_8", "state": "done", "exit": { "signal": 9 } }),
@@ -156,6 +161,21 @@ fn conformance() {
         assert!(host.commands.contains(&want), "{want} in {:#?}", host.commands);
     }
     assert_eq!(worker.dispatch("job.finished", "{}", "", &mut host), Ok(false), "an event nobody listens for");
+}
+
+#[test]
+fn next_up_only_focuses_on_request_and_publishes_the_outcome_not_the_session() {
+    let source = include_str!("../../../../examples/plugins/next-up/worker/main.js");
+    let mut host = Fixture::default();
+    let manifest = Manifest { handlers: vec!["next".into()], ..Manifest::default() };
+    let mut worker = Worker::load(source, "worker/main.js", &manifest, Budget::default(), &mut host).unwrap();
+    assert!(host.commands.is_empty());
+    for (focus, last) in [(Some(json!({"session":"ses_1","tab":"tab_1"})), "Focused"), (Some(json!({})), "Nothing waiting"), (None, "Focus unavailable")] {
+        host.focus = focus;
+        assert_eq!(worker.dispatch("plugin.action", r#"{"action":"next"}"#, "next", &mut host), Ok(true));
+        assert_eq!(host.commands, [json!({"type":"session.next_needing_you"}), json!({"type":"plugin.store","set":{"last":last}})]);
+        host.commands.clear();
+    }
 }
 
 /// Each value is read once, and what was looked at is what is sent. Otherwise this one would take the draft out.

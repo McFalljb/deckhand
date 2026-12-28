@@ -1,0 +1,9 @@
+{
+  "name": "focus",
+  "root": {
+    "column": [
+      { "slot": "work", "grow": true, "stack": true },
+      { "slot": "status_bar" }
+    ]
+  }
+}

@@ -327,6 +327,42 @@ fn status_placement_changes_neither_authority_nor_provenance() {
 }
 
 #[test]
+fn next_up_example_shares_one_entry_and_store_until_the_shipped_bar_returns() {
+    let source = include_str!("../../../../../examples/plugins/next-up/ui/main.js");
+    crate::shell::check_theme("signal", include_str!("../../../../../examples/plugins/next-up/ui/signal.json")).unwrap();
+    crate::layout::Layout::plugin(include_str!("../../../../../examples/plugins/next-up/ui/focus.json")).unwrap();
+    let mut one = a_mod("next-up", "1", &[("main.js", source)]);
+    one.bundle.capabilities.extend([deckhand_protocol::plugin::PluginCapability::Focus, deckhand_protocol::plugin::PluginCapability::UiOverride]);
+    let spec = &mut one.bundle.manifest;
+    spec.capabilities.clone_from(&one.bundle.capabilities);
+    spec.panel_overrides = Some(serde_json::from_value(json!([{"panel":"status_bar","pane":"bar","title":"Next Up"}])).unwrap());
+    let slot = panel("", "deckhand.ModSlot.new('slot', {mod:'next-up',pane:'main'})");
+    let mut rig = Rig::new(&[in_slot("work", "work", &slot), in_slot("status_bar", "status_bar", &panel("", "ui.Text.new('shipped')"))].concat(), &[]);
+    rig.inspect(true);
+    rig.mods(vec![one.clone()]);
+    let shipped = |rig: &mut Rig| rig.nodes().iter().any(|n| n.visible == "shipped");
+    assert!(shipped(&mut rig));
+    let panes = one.bundle.manifest.panes.as_mut().unwrap();
+    panes.push(serde_json::from_value(json!({"id":"bar","kind":"panel","title":"Next Up bar","entry":"ui/main.js"})).unwrap());
+    rig.delta(1, use_status(&one));
+    rig.mods(vec![one.clone()]);
+    assert!(!shipped(&mut rig), "{:?}", rig.problems());
+    let mut rows = rig.update(|shell, _, _| json!(shell.views().plugins));
+    rows["next-up"]["data"]["last"] = json!("Focused");
+    rig.delta(2, json!({"plugins":rows}));
+    let nodes = rig.nodes();
+    assert_eq!(nodes.iter().filter(|n| n.visible == "Last: Focused").count(), 2);
+    for button in nodes.iter().filter(|n| n.label == "Next needing you") {
+        let at = button.bounds.center();
+        rig.press(f32::from(at.x), f32::from(at.y));
+    }
+    let call = json!({"type":"plugin.action","plugin":"next-up","package":one.bundle.package,"generation":1,"action":"next"});
+    assert_eq!(rig.sent(), [call.clone(), call]);
+    rig.mods(vec![]);
+    assert!(shipped(&mut rig));
+}
+
+#[test]
 fn status_strikes_follow_the_exact_root_and_successful_rebuilds_only() {
     let source = panel(
         "this.bar = props.pane === 'bar'; this.n = watch(s => s.views.plugins.tidy.data.tick);",

@@ -23,14 +23,14 @@ mod typing;
 mod viewers;
 mod vt;
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 
 use deckhand_holder_wire::{
     ChildKey, Instance, Moment,
     attach::Attached,
     launch::{Kind, Size},
-    message::{Code, Fault, Piece, ToCore, ToHolder},
-    record::{ChildRecord, Process, Step},
+    message::{Code, Fault, InputResult, Needs, Piece, ToCore, ToHolder},
+    record::{ChildRecord, Front as HolderFront, Process, Step},
 };
 use deckhand_protocol::{
     activity::Exit,
@@ -42,6 +42,7 @@ use deckhand_protocol::{
 
 use adopt::{Arrived, Returns};
 use child::Child;
+pub use marks::Prompt;
 use picture::{For, Later};
 use size::LaidOut;
 pub use size::{StartsWith, room_for, size_for};
@@ -105,6 +106,14 @@ state! {
         /// The terminals don't have the colours of now.
         repaints: Live<(), ()>,
         fronts: Live<ChildKey, Front>,
+        /// What the holder last reported for a terminal's foreground group and termios (`ToCore::FrontIs`).
+        front_seen: Live<ChildKey, HolderFront>,
+        /// How old the child already was (in ms) when this core first saw it from the holder.
+        initial_age_ms: Live<ChildKey, u64>,
+        /// Terminals that have observed OSC 133 or alternate screen (startup is one-way).
+        settled: Live<ChildKey, ()>,
+        /// Monotonic request id for `ToHolder::Front` / `ToHolder::InputIfIdle`.
+        ask_seq: Live<(), u64>,
         /// Which child each tab shows.
         shown: Live<TabId, Shown>,
         viewers: Live<At, Viewer>,
@@ -170,6 +179,10 @@ pub enum News {
     StdioErrors { child: ChildKey, offset: u64, bytes: Box<[u8]> },
     /// The holder's latest record for a `Kind::Stdio` child (on attach or change).
     StdioRecord { child: ChildKey, record: ChildRecord },
+    /// The holder reported a terminal's foreground group and line-editing state.
+    Front { child: ChildKey, ask: u64, front: HolderFront },
+    /// The holder answered a conditional write (`ToHolder::InputIfIdle`).
+    InputResult { child: ChildKey, ask: u64, result: InputResult },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fate {
@@ -249,6 +262,9 @@ pub fn says_whether_to_keep(cx: &mut Cx<'_>) {
 
 pub fn attached(cx: &mut Cx<'_>, it: Attached) {
     cx.model[Terminals].holder.insert((), (it.instance, it.holder.revision));
+    for (key, _, record) in &it.children {
+        cx.model[Terminals].initial_age_ms.insert(*key, record.age_ms);
+    }
     says_whether_to_keep(cx);
     cx.tell(News::Attached { holder: it.instance, children: it.children });
 }
@@ -261,6 +277,9 @@ pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: im
     gone.into_iter().for_each(|key| adopt::is_let_go(&mut cx.model[Terminals], key));
     cx.model[Terminals].children.remove_each(|key, _| is_gone(key));
     cx.model[Terminals].typed.remove_each(|key, _| is_gone(key));
+    cx.model[Terminals].front_seen.remove_each(|key, _| is_gone(key));
+    cx.model[Terminals].initial_age_ms.remove_each(|key, _| is_gone(key));
+    cx.model[Terminals].settled.remove_each(|key, _| is_gone(key));
     cx.model[Terminals].shown.remove_each(|_, shown| is_gone(&shown.child));
     for (key, kind, record) in all {
         if wants(cx.model, *key) {
@@ -281,6 +300,7 @@ pub fn holder_gone(cx: &mut Cx<'_>) {
     adopt::loses_its_link(cx);
     cx.model[Terminals].holder.remove(&());
     cx.model[Terminals].stdio.remove_each(|_, _| true);
+    cx.model[Terminals].front_seen.remove_each(|_, _| true);
     cx.model[Terminals].all().into_iter().for_each(|child| stops_listening(cx, child));
     cx.tell(News::HolderGone);
     adopt::begins_next(cx);
@@ -319,6 +339,18 @@ pub fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {
             } else {
                 cx.tell(News::Refused { child: key, code });
             }
+        }
+        ToCore::FrontIs { key, ask, front } => {
+            if cx.model[Terminals].children.get(&key).is_some() {
+                cx.model[Terminals].front_seen.insert(key, front);
+            }
+            cx.tell(News::Front { child: key, ask, front });
+        }
+        ToCore::InputResult { key, ask, result } => {
+            if result == InputResult::Written {
+                scrolls_down(cx, key);
+            }
+            cx.tell(News::InputResult { child: key, ask, result });
         }
         // (also of one that it was asked something else about: whoever waits for its start knows)
         ToCore::Refused { key: Some(key), code, .. } => cx.tell(News::Refused { child: key, code }),
@@ -458,6 +490,9 @@ pub fn is_let_go(cx: &mut Cx<'_>, child: ChildKey) {
     adopt::is_let_go(&mut cx.model[Terminals], child);
     cx.model[Terminals].children.remove(&child);
     cx.model[Terminals].typed.remove(&child);
+    cx.model[Terminals].front_seen.remove(&child);
+    cx.model[Terminals].initial_age_ms.remove(&child);
+    cx.model[Terminals].settled.remove(&child);
 }
 /// What is left to do, a part of it each turn.
 pub fn goes_on(cx: &mut Cx<'_>) {
@@ -512,6 +547,46 @@ impl Terminals {
     pub fn shows_pane(&self, link: LinkId, pane: PaneId) -> bool {
         self.panes.get(&link).is_some_and(|it| it.sizes.contains_key(&pane))
     }
+    /// Whether any connected client has reported a laid-out size for this pane.
+    pub fn any_shows_pane(&self, pane: PaneId) -> bool {
+        self.panes.iter().any(|(_, it)| it.sizes.contains_key(&pane))
+    }
+    /// Foreground process group and termios state last reported by the holder (`ToCore::FrontIs`).
+    pub fn front(&self, child: ChildKey) -> Option<HolderFront> {
+        self.front_seen.get(&child).copied()
+    }
+    /// How old this child already was when this core first observed it from the holder.
+    pub fn initial_age(&self, child: ChildKey) -> Duration {
+        Duration::from_millis(self.initial_age_ms.get(&child).copied().unwrap_or(0))
+    }
+    /// Whether this terminal has observed OSC 133 or entered alternate screen (startup is one-way).
+    pub fn is_settled(&self, child: ChildKey) -> bool {
+        self.settled.get(&child).is_some()
+    }
+    /// Whether this terminal is currently using the alternate screen buffer (DEC modes 1049 or 47).
+    pub fn alt_screen(&self, child: ChildKey) -> bool {
+        self.screen(child).is_some_and(|s| s.vt.terminal().dec_mode(1049) == Some(true) || s.vt.terminal().dec_mode(47) == Some(true))
+    }
+    /// What its shell last said of its prompt (OSC 133). `None` if it never said, or has no screen.
+    pub fn prompt(&self, child: ChildKey) -> Option<Prompt> {
+        self.screen(child)?.vt.marks().prompt()
+    }
+    /// The folder its program last named (OSC 7), on this machine.
+    pub fn folder(&self, child: ChildKey, host: &str) -> Option<deckhand_protocol::text::HostPath> {
+        self.screen(child)?.vt.folder(host)
+    }
+    /// Whether this tab currently shows a terminal.
+    pub fn has_tab(&self, tab: TabId) -> bool {
+        self.shown.get(&tab).is_some()
+    }
+    /// Whether this child is still starting in the holder.
+    pub fn is_starting(&self, child: ChildKey) -> bool {
+        self.starts.get(&child).is_some()
+    }
+    /// Whether this child's process is currently running in the holder.
+    pub fn is_live(&self, child: ChildKey) -> bool {
+        self.children.get(&child).is_some_and(|c| c.record.process == Process::Running)
+    }
     pub fn running(&self, child: ChildKey) -> Option<&str> {
         self.fronts.get(&child)?.program.as_deref()
     }
@@ -545,6 +620,35 @@ pub fn stdio_input(cx: &mut Cx<'_>, child: ChildKey, offset: u64, bytes: &[u8]) 
 /// Closes a stdio child's stdin after `offset` bytes, once the commit is on the drive.
 pub fn stdio_close_input(cx: &mut Cx<'_>, child: ChildKey, offset: u64) -> Result<(), Fault> {
     cx.tell_holder(Sole(()), &ToHolder::CloseInput { key: child, offset }, Effect::Acts)
+}
+
+fn next_ask(cx: &mut Cx<'_>) -> u64 {
+    let next = cx.model[Terminals].ask_seq.get(&()).copied().unwrap_or(0) + 1;
+    cx.model[Terminals].ask_seq.insert((), next);
+    next
+}
+
+/// Asks the holder for this terminal's foreground group and termios state (`ToCore::FrontIs` follows).
+pub fn ask_front(cx: &mut Cx<'_>, child: ChildKey) -> Option<u64> {
+    if cx.model[Terminals].holder().is_none() || !cx.holder_has_room() {
+        return None;
+    }
+    let ask = next_ask(cx);
+    cx.tell_holder(Sole(()), &ToHolder::Front { key: child, ask }, Effect::Looks).expect("it always fits");
+    Some(ask)
+}
+
+/// Conditionally writes `text` to an idle shell via the holder (`ToCore::InputResult` follows).
+/// Returns `None` if input is still draining or the holder cannot accept a frame right now.
+pub fn type_if_idle(cx: &mut Cx<'_>, child: ChildKey, needs: Needs, text: &str) -> Option<u64> {
+    stands(cx.model, child).filter(|it| it.is_read && cx.holder_has_room() && !cx.has_happened())?;
+    if !cx.model[Terminals].is_live(child) {
+        return None;
+    }
+    let ask = next_ask(cx);
+    cx.tell_holder(Sole(()), &ToHolder::InputIfIdle { key: child, ask, needs, text: text.as_bytes() }, Effect::Acts).expect("a piece fits");
+    cx.model[Terminals].has_key.insert((), ());
+    Some(ask)
 }
 
 stubs! {

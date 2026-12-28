@@ -106,6 +106,9 @@ pub(super) fn listed(cx: &mut Cx<'_>, key: ChildKey, record: &ChildRecord) {
         terminals.starts.insert(key, starts.flatten());
     }
     let (Some(size), Process::Running | Process::Ended { .. }) = (record.size, &record.process) else { return };
+    if terminals.initial_age_ms.get(&key).is_none() {
+        terminals.initial_age_ms.insert(key, record.age_ms);
+    }
     if let Some(child) = terminals.children.change(&key) {
         (child.record, child.rest) = (record.clone(), rest);
     } else if starts.is_none() {
@@ -231,7 +234,8 @@ fn reads(cx: &mut Cx<'_>, key: ChildKey) {
     let now = cx.now().wall;
     let status = |vt: &Vt| {
         use deckhand_protocol::view::ReportedState::*;
-        (vt.terminal().dec_mode(2004) == Some(true), [Working, Waiting, Idle, Done, Error].map(|state| vt.marks().says(state)))
+        let alt = vt.terminal().dec_mode(1049) == Some(true) || vt.terminal().dec_mode(47) == Some(true);
+        (vt.terminal().dec_mode(2004) == Some(true), alt, vt.marks().prompt(), vt.terminal().pwd(), [Working, Waiting, Idle, Done, Error].map(|state| vt.marks().says(state)))
     };
     let before = status(&cx.model[Terminals].screen(key).expect("it is there").vt);
     let Child { told, record, .. } = cx.model[Terminals].children.get(&key).expect("whoever asks has looked").clone();
@@ -252,7 +256,11 @@ fn reads(cx: &mut Cx<'_>, key: ChildKey) {
             break;
         }
     }
-    if before != status(&cx.model[Terminals].screen(key).expect("it is there").vt) {
+    let after = status(&cx.model[Terminals].screen(key).expect("it is there").vt);
+    if after.1 || after.2.is_some() {
+        cx.model[Terminals].settled.insert(key, ());
+    }
+    if before != after {
         cx.tell(super::News::Status(key));
     }
     viewers::show(cx, key);

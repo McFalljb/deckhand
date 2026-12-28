@@ -51,6 +51,12 @@ impl Warning {
     pub fn all(them: impl IntoIterator<Item = Self>) -> Option<Self> {
         them.into_iter().reduce(|all, it| Self { what: [all.what, it.what].concat(), words: format!("{} {}", all.words, it.words) })
     }
+    /// Binds an additional value (e.g. exact session membership or composer revision) to this warning
+    /// without altering the user-facing text. If the bound value changes, prior approval no longer covers it.
+    pub fn bind(mut self, value: &impl Serialize) -> Self {
+        self.what.push(serde_json::to_string(value).expect("ids, names and numbers"));
+        self
+    }
 }
 
 /// Whether a command changes nothing at all: not the model, a file, a page or what somebody sees. The table of authority

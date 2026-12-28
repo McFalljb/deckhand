@@ -345,7 +345,7 @@ pub(super) fn begin(cx: &mut Cx<'_>, litter: Vec<ChildKey>, settles: Option<(Chi
     let matters = settles.is_some() || matches!(does, Does::Keep(_) | Does::ReadBack { .. });
     assert!(cx.model[Terminals].at_drive.insert((), matters).is_none(), "one after the other");
     if let Err(why) = cx.begin(on::work(AtDrive { folder: folder(cx.model), litter, settles, does }), did.clone()) {
-        did.apply(cx, Err(why));
+        did.apply(cx, Err(why), true);
         return false;
     }
     true
@@ -363,7 +363,7 @@ impl Unasked for Did {
     }
 }
 impl Did {
-    fn apply(self, cx: &mut Cx<'_>, came: Result<Made, Refusal>) {
+    fn apply(self, cx: &mut Cx<'_>, came: Result<Made, Refusal>, never_left: bool) {
         cx.model[Terminals].at_drive.remove(&());
         match (self, came) {
             (Self::Nothing, _) => {}
@@ -383,6 +383,13 @@ impl Did {
                 }
             }
             (Self::Kept(..), Err(why)) => {
+                // If the engine itself refused to dispatch the write (e.g. store disk full or queue full),
+                // back off all checkpoints together to match WRITE_AGAIN rather than re-snapshotting every second.
+                if never_left {
+                    let retry_at = cx.now().mono.after(Duration::from_secs(5));
+                    let next = cx.model[Terminals].kept_from.get(&()).copied().unwrap_or(Moment(0)).max(retry_at);
+                    cx.model[Terminals].kept_from.insert((), next);
+                }
                 if cx.model[Terminals].cant_keep.insert((), ()).is_none() {
                     cx.note(&format!("the screens of terminals can't be kept for the next core: {}", why.code()));
                 }
@@ -394,7 +401,8 @@ impl Step for Did {
     type Came = Made;
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<Made, Refusal>) -> Outcome<Done> {
-        self.apply(cx, came);
+        let never_left = cx.never_left();
+        self.apply(cx, came, never_left);
         adopt::begins_next(cx);
         Ok(Done {}.into())
     }

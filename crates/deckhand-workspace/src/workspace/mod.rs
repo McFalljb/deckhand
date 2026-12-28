@@ -53,7 +53,7 @@ pub use self::{
     docks::make_dock,
     stage::{Does, commit, discard, discard_loses, may_discard, stage},
     tree::{reveal, root as shown_tree},
-    worktrees::{clean_up, make_checkout, remove_checkout},
+    worktrees::{CheckedWorktree, InspectCheckout, checkout_warning, clean_up, finish_clean_up, inspect_clean_up, make_checkout, may_remove_after_sessions, remove_checkout},
 };
 
 use deckhand_holder_wire::Moment;
@@ -324,6 +324,10 @@ pub trait Above: Sync {
     }
     /// What nobody but the user at this machine can save any more once this folder is taken off a list.
     fn unsaved_in(&self, _: &Cx<'_>, _: &Place) -> Option<Warning> {
+        None
+    }
+    /// Opens a session for a newly created dock project when `dock.create` asked to `open` it.
+    fn open_dock_session(&self, _: &mut Cx<'_>, _: ProjectId, _: &Place) -> Option<SessionId> {
         None
     }
 }
@@ -638,6 +642,21 @@ pub fn tree_root<'a>(model: &'a Model, who: &Caller, base: &'a Place) -> &'a Pla
 /// The checkout that this folder is the top of, for whoever has git look at it. `None`: none is known there.
 pub fn one_checkout(model: &Model, folder: &Place) -> Option<OneCheckout> {
     model[Workspace].one_checkout(folder)
+}
+/// Whether `folder` is a listed git checkout belonging to `project`.
+pub fn is_checkout_of(model: &Model, project: ProjectId, folder: &Place) -> Result<(), Refusal> {
+    let project_folder = folder_of(model, project)?.clone();
+    let open = OpenIn { folder: project_folder.clone(), project: Some(project), alone: false };
+    is_part_of(model, &open, folder)?;
+    let Some(target) = one_checkout(model, folder) else {
+        return Err(Refusal::new(ErrorCode::NotFound, "There is no git worktree at that folder."));
+    };
+    if let Some(main) = one_checkout(model, &project_folder)
+        && target.common != main.common
+    {
+        return Err(Refusal::new(ErrorCode::OutsideProject, "That worktree belongs to another repository."));
+    }
+    Ok(())
 }
 /// What would be lost with a folder that is taken off a list, for the question to the user.
 pub fn unsaved_in(cx: &Cx<'_>, folder: &Place) -> Option<Warning> {

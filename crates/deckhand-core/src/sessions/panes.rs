@@ -5,10 +5,7 @@ use std::borrow::Cow;
 use deckhand_protocol::{
     authority::{Is, Target},
     caller::Caller,
-    command::{
-        CommandArgs,
-        desk::{Done, PaneClose, PaneContent, PaneEqualize, PaneFocus, PaneReply, PaneResize, PaneSplit, PaneZoom, TabFocus, TabKeep, TabMove},
-    },
+    command::desk::{Done, PaneClose, PaneContent, PaneEqualize, PaneFocus, PaneReply, PaneResize, PaneSplit, PaneZoom, TabFocus, TabKeep, TabMove},
     error::{ErrorCode, Refusal},
     id::{PaneId, SessionId, SplitId, TabId},
     policy::Reach,
@@ -19,10 +16,10 @@ use deckhand_protocol::{
 use super::{
     Change, Front, Layout, Sessions, Side, Sight, To, Viewer, agents, change,
     membership::{no_such, not_now},
-    no_session, project_of, shown,
+    no_session, project_of, shell, shown,
 };
 use crate::{
-    engine::{Cx, Handle, Outcome, command::not_built},
+    engine::{Cx, Handle, Outcome},
     views::See,
 };
 
@@ -55,6 +52,17 @@ fn shown_to<'a>(see: &See<'a>, session: SessionId) -> Option<(Cow<'a, Layout>, S
 
 // ---- whose it is, and what is meant
 
+/// Reach from the caller's own session to `session`.
+pub(super) fn reach(cx: &Cx<'_>, session: SessionId) -> Reach {
+    let own = own_session(cx);
+    let project = |session| project_of(cx.model, session);
+    match own {
+        Some(own) if own == session => Reach::OwnSession,
+        Some(own) if project(own).is_some() && project(own) == project(session) => Reach::SameProject,
+        _ => Reach::AllLocal,
+    }
+}
+
 /// Atlas's own tabs only the user arranges.
 pub(super) fn about(cx: &Cx<'_>, session: SessionId) -> Result<Target, Refusal> {
     if !agents::may_see_session(&cx.see(), session) {
@@ -63,14 +71,7 @@ pub(super) fn about(cx: &Cx<'_>, session: SessionId) -> Result<Target, Refusal> 
     if cx.model[Sessions].session(session)?.is_atlas() && !cx.caller.is_user() {
         return Err(Refusal::new(ErrorCode::UserOnly, "Only the user arranges Atlas's tabs."));
     }
-    let own = own_session(cx);
-    let project = |session| project_of(cx.model, session);
-    let at = match own {
-        Some(own) if own == session => Reach::OwnSession,
-        Some(own) if project(own).is_some() && project(own) == project(session) => Reach::SameProject,
-        _ => Reach::AllLocal,
-    };
-    Ok(Target::new(at, Is::Thing { started: false, taken_over: false }))
+    Ok(Target::new(reach(cx, session), Is::Thing { started: false, taken_over: false }))
 }
 fn about_tab(cx: &Cx<'_>, tab: TabId) -> Result<Target, Refusal> {
     about(cx, agents::tab(cx, tab)?.session)
@@ -113,7 +114,7 @@ fn looks_at(cx: &Cx<'_>) -> Option<SessionId> {
     shown::at(cx.model, Viewer::of(&cx.see())).session.filter(|session| agents::may_see_session(&cx.see(), *session))
 }
 /// This client shows that session from now on, on the side where the keyboard is. An agent that arranges tabs brings nobody there.
-fn looks_there(cx: &mut Cx<'_>, session: SessionId) -> Result<(), Refusal> {
+pub(super) fn looks_there(cx: &mut Cx<'_>, session: SessionId) -> Result<(), Refusal> {
     if !matches!(cx.caller, Caller::Agent { .. } | Caller::Sandboxed { .. }) {
         let side = layout(cx, session)?.side_of(sight(cx, session)?.keyboard());
         shown::goes_to(cx, session, side);
@@ -124,7 +125,7 @@ fn looks_there(cx: &mut Cx<'_>, session: SessionId) -> Result<(), Refusal> {
 /// How far to the front something comes that is moved. `keys`: whether it is to have the keyboard, if somebody says. Only the user's
 /// own hand, or their script, brings it there: an agent leaves them where they are, and a plugin that may move a tab may not have the
 /// leave to take their keyboard.
-fn front(cx: &Cx<'_>, keys: Option<bool>) -> Front {
+pub(super) fn front(cx: &Cx<'_>, keys: Option<bool>) -> Front {
     match cx.caller {
         _ if keys == Some(false) => Front::Beside,
         by if !by.is_user() && !matches!(by, Caller::Script {}) => Front::Behind,
@@ -201,8 +202,9 @@ impl Handle<Sessions> for PaneSplit {
             PaneContent::Shell(_) if layout(cx, session)?.side_of(pane) == Some(Side::Files) => {
                 return Err(Refusal::new(ErrorCode::WrongKind, "A shell opens beside the session's agent, and not among its files. Split this pane with one of them."));
             }
-            // **A stand-in:** S2 opens the shell, with `Change::New` and this very `to`.
-            PaneContent::Shell(_) => return Err(not_built(Self::NAME)),
+            PaneContent::Shell(new_shell) => {
+                return shell::split(cx, session, pane, self.direction, front, new_shell.size);
+            }
         };
         change(cx, session, Change::Move { tab, to, front })?;
         if front == Front::Keys {

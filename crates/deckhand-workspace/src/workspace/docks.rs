@@ -449,9 +449,13 @@ struct Opened(DockReply);
 impl Step for Opened {
     type Came = Typed;
     type Reply = DockReply;
-    fn go_on(mut self, _: &mut Cx<'_>, came: Result<Typed, Refusal>) -> Outcome<DockReply> {
+    fn go_on(mut self, cx: &mut Cx<'_>, came: Result<Typed, Refusal>) -> Outcome<DockReply> {
         self.0.project = came.ok().and_then(|it| it.read::<ProjectReply>().ok()).map(|it| it.project);
-        if self.0.project.is_none() {
+        if let Some(project) = self.0.project {
+            if let Some(folder) = self.0.folder.as_ref().and_then(|it| Place::new(it.as_str()).ok()) {
+                self.0.session = super::above(cx.model).find_map(|it| it.open_dock_session(cx, project, &folder));
+            }
+        } else {
             self.0.tools_problem = Some(Line::cleaned("The dock is ready, but the project could not be opened."))
         }
         Ok(self.0.into())

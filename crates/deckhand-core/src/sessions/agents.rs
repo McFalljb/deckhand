@@ -389,7 +389,8 @@ impl Old {
             chosen.model = model;
         }
         let title = Some(Title { text: title, by_user: matches!(self.chat.title, super::titles::Title::User(_)) });
-        let new = Wish { talk, title, chosen, prompt, by_hand: cx.caller.is_user(), ..plain(Owner::Tab(tab), agent, self.chat.harness.clone(), by, (open.folder.clone(), open.project)) };
+        let by_hand = cx.caller.is_user();
+        let new = Wish { talk, title, chosen, prompt, by_hand, unwatched: !by_hand, ..plain(Owner::Tab(tab), agent, self.chat.harness.clone(), by, (open.folder.clone(), open.project)) };
         Ok(Start { new: Some(Box::new(new)), size, ..Start::on(cx, agent) })
     }
 }

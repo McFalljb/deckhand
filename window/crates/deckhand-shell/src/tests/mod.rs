@@ -945,6 +945,18 @@ fn a_layer_a_script_closes_is_not_closed_by_the_user() {
 }
 
 #[test]
+fn a_jobs_delta_makes_no_messages_for_mods() {
+    // The desk no longer builds even a shared redacted message for these panes.
+    let before = views_of(json!({ "jobs": { "unread": 1 } }));
+    let now = views_of(json!({ "jobs": { "unread": 2 } }));
+    let moved = deckhand_shown::Moved::Part(Box::new(before.diff(&now).unwrap()));
+    assert!(views::message(&now, &moved, &crate::trust::Trust::Bundled).is_some());
+    for id in ["a", "b", "c", "d"] {
+        assert!(views::message(&now, &moved, &crate::trust::Trust::Mod(id.into())).is_none(), "{id}");
+    }
+}
+
+#[test]
 fn a_closed_shell_leaves_nothing_behind() {
     let source = panel("this.modal = ui.OverlayState.new('modal'); this.modal.open();", "ui.FormModal.new(this.modal, 'One')");
     let mut rig = Rig::new(&in_slot("own", "work", &source), &[]);

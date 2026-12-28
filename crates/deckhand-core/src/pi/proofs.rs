@@ -1219,7 +1219,7 @@ fn start_real_pi(desk: &mut Desk, window: &mut Someone, cmd: AgentStart) -> Agen
     drain_pi_jobs(desk);
     desk.holder(|holder| holder.reads_all());
     let starting = desk.there.0.borrow().holder.starting();
-    assert_eq!(starting.len(), 1, "expected 1 starting child, got {starting:?}, heard: {:?}", desk.hears(window));
+    assert_eq!(starting.len(), 1, "expected 1 starting child, got {starting:?}, heard: {:?}, pending: {:?}", desk.hears(window), desk.there.0.borrow().jobs);
     desk.holder(|holder| vec![holder.starts(starting[0])]);
     match desk.hears(window).as_slice() {
         [CoreMessage::Finished(f)] => f.answer.clone().read::<AgentStart>().expect("AgentStart finished ok"),
@@ -1230,7 +1230,7 @@ fn start_real_pi(desk: &mut Desk, window: &mut Someone, cmd: AgentStart) -> Agen
 fn drain_pi_jobs(desk: &mut Desk) {
     for _ in 0..32 {
         let mut did = false;
-        for name in ["LoadPi", "LooksIn {", "Looks { folders", "Looks { harness", "Scans(", "OnDisk", "ListModels"] {
+        for name in ["LoadPi", "LooksIn {", "Looks { folders", "Looks { harness", "Scans(", "Discover(", "OnDisk", "ListModels"] {
             if desk.is_at_work(name) {
                 desk.works(name);
                 did = true;

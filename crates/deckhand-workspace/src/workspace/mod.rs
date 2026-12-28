@@ -50,7 +50,8 @@ use std::{
 pub use self::{
     changes::{Finds, InCheckout, IsIn, in_file_tree as changes_in_file_tree, list as list_changes},
     diff::{let_go as closes_changes, looks_at as looks_at_changes, select as select_change},
-    docks::make_dock,
+    docks::{Dock, brings_dock, make_dock, stored_docks},
+    recipes::brings_recipe,
     stage::{Does, commit, discard, discard_loses, may_discard, stage},
     tree::{reveal, root as shown_tree},
     worktrees::{clean_up, make_checkout, remove_checkout},

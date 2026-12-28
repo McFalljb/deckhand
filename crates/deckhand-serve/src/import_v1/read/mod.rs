@@ -410,7 +410,8 @@ impl V1 {
             return Err(io::Error::other("skill usage changed while staging"));
         }
         let stores = stores::read(data);
-        if stores.tools != self.stores.tools
+        if stores.docks != self.stores.docks
+            || stores.tools != self.stores.tools
             || stores.instructions_applied != self.stores.instructions_applied
             || stores.overlays != self.stores.overlays
             || stores.skill_uses != self.stores.skill_uses

@@ -53,6 +53,8 @@ pub struct Dock {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 enum Phase {
+    /// A pre-existing folder without creation receipts. Never sweep or remove its contents.
+    Unverified,
     Making,
     Adding,
     Removing(usize),
@@ -71,6 +73,9 @@ impl Dock {
     }
     pub fn check(&self) {
         assert!(self.made.len() <= self.resources.len() && self.resources.len() <= 32);
+        if self.phase == Phase::Unverified {
+            assert!(self.root.is_none() && self.made.is_empty());
+        }
         if self.phase == Phase::Done {
             assert!(self.root.is_some() && self.made.len() == self.resources.len());
         }
@@ -83,7 +88,7 @@ impl Dock {
             Phase::Removing(i) => i..i + 1,
             Phase::Adding => self.resources.len() - 1..self.resources.len(),
             Phase::Making => 0..self.resources.len(),
-            Phase::Done => 0..0,
+            Phase::Done | Phase::Unverified => 0..0,
         }
     }
 }
@@ -620,7 +625,7 @@ impl Step for Removed {
                     dock.problem = None;
                     dock.check();
                 }
-                Phase::Done => unreachable!(),
+                Phase::Done | Phase::Unverified => unreachable!(),
             }
             self.failure.map_or_else(|| Ok(reply(self.id.clone())), Err)
         } else if matches!(dock.phase, Phase::Removing(_)) {
@@ -669,4 +674,31 @@ fn pending(cx: &Cx<'_>, acts: impl Fn(&DockId) -> bool) -> bool {
     let building = |step: &Building| acts(&step.id);
     let removing = |step: &Removed| acts(&step.id);
     cx.waiting().any(building) || cx.is_at_work(building) || cx.waiting().any(removing) || cx.is_at_work(removing)
+}
+
+pub fn brings_dock(cx: &mut Cx<'_>, id: DockId, name: Line, folder: Place, created: Wall, recipe: Option<RecipeId>, mut resources: Vec<DockResource>) -> Result<(), Refusal> {
+    let name = recipes::name(&name)?;
+    recipes::validate(&mut resources)?;
+    let table = &mut cx.model[Workspace].docks;
+    if table.len() >= 256 || table.find(&id).is_some() || table.iter().any(|(_, d)| d.folder == folder) {
+        return Err(place::taken());
+    }
+    let row = Dock {
+        name,
+        folder,
+        created,
+        recipe,
+        resources,
+        root: None,
+        made: vec![],
+        phase: Phase::Unverified,
+        problem: Some(Line::cleaned("Read only: the original creation receipts aren't available.")),
+    };
+    row.check();
+    table.insert(id, row);
+    Ok(())
+}
+pub fn stored_docks(model: &Model) -> (Vec<(DockId, Dock)>, Vec<RecipeRow>) {
+    let ws = &model[Workspace];
+    (ws.docks.iter().map(|(k, v)| (k.clone(), v.clone())).collect(), ws.recipes.iter().map(|(_, r)| r.clone()).collect())
 }

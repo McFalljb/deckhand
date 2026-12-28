@@ -1,5 +1,6 @@
 //! Converts v1's plain read values into v2's SQLite rows inside a staging store before publication.
 
+mod docks;
 mod jobs;
 mod library;
 pub mod notes;
@@ -178,6 +179,7 @@ fn maybe_inject_late_refusal(ws_report: &WorkspaceImportReport) -> Result<(), de
 #[derive(Debug, Clone, PartialEq)]
 struct Snapshot {
     projects: Vec<ProjectInfo>,
+    docks: (Vec<(deckhand_protocol::id::DockId, core_workspace::Dock)>, Vec<deckhand_protocol::command::files::RecipeRow>),
     selected: Option<ProjectId>,
     recent_folders: Vec<String>,
     tree_roots: BTreeMap<Place, (Place, u64)>,
@@ -213,6 +215,7 @@ impl Snapshot {
         let _ = (&model[Settings], &model[Policy]);
         Self {
             projects: core_workspace::stored_projects(model),
+            docks: core_workspace::stored_docks(model),
             selected: core_workspace::selected(model, &who),
             recent_folders,
             tree_roots: core_workspace::stored_tree_roots(model, &who),
@@ -239,6 +242,17 @@ impl Snapshot {
         let mut out = BTreeSet::new();
         for place in self.folders.values().flatten() {
             out.insert(place.told().into_string());
+        }
+        for (_, dock) in &self.docks.0 {
+            out.insert(dock.folder.told().into_string());
+            for item in &dock.resources {
+                out.insert(item.source.as_str().to_owned());
+            }
+        }
+        for recipe in &self.docks.1 {
+            for item in &recipe.resources {
+                out.insert(item.source.as_str().to_owned());
+            }
         }
         for info in &self.projects {
             out.insert(info.folder.told().into_string());
@@ -281,6 +295,9 @@ fn verify_snapshot(expected: &Snapshot, actual: &Snapshot, ws: &WorkspaceImportR
         if ws.project_ids.get(&info.folder) != Some(&info.id) {
             return Err(io::Error::other(format!("project id map mismatch for {}", info.folder.told())));
         }
+    }
+    if (actual.docks.0.len(), actual.docks.1.len()) != (ws.docks, ws.recipes) {
+        return Err(io::Error::other("staged dock count mismatch"));
     }
     if actual.recent_folders.len() != ws.recent_folders {
         return Err(io::Error::other(format!("recent folder count mismatch: stored {}, report {}", actual.recent_folders.len(), ws.recent_folders)));

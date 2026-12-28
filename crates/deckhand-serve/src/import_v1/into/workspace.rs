@@ -70,6 +70,8 @@ pub struct WorkspaceImportReport {
     pub projects_forgotten: usize,
     pub selected_project: Option<ProjectId>,
     pub recent_folders: usize,
+    pub docks: usize,
+    pub recipes: usize,
     pub tree_roots: usize,
     pub expanded_trees: usize,
     pub hides_ignored: Option<bool>,
@@ -242,7 +244,8 @@ pub fn stage_in_unit(cx: &mut Cx<'_>, v1: &V1, aside_kept: Vec<String>, report: 
     stage_selected(cx, ws, report)?;
     stage_files_tab(cx, ws, report)?;
     account_workspace_ids(v1, report);
-    enumerate_deferred(ws, v1, report);
+    super::docks::stage(cx, v1, report);
+    enumerate_deferred(ws, report);
 
     Ok(())
 }
@@ -539,7 +542,7 @@ fn account_workspace_ids(v1: &V1, report: &mut WorkspaceImportReport) {
     }
 }
 
-fn enumerate_deferred(ws: &V1Workspace, v1: &V1, report: &mut WorkspaceImportReport) {
+fn enumerate_deferred(ws: &V1Workspace, report: &mut WorkspaceImportReport) {
     if !ws.sidebar.pinned_projects.is_empty() {
         push_unique(&mut report.deferred, "sidebar.pinned_projects (sessions slice)".into());
     }
@@ -568,9 +571,6 @@ fn enumerate_deferred(ws: &V1Workspace, v1: &V1, report: &mut WorkspaceImportRep
     }
     if !ws.sessions.is_empty() || ws.current.is_some() || !ws.open_files.is_empty() || ws.atlas.is_some() || !ws.history.is_empty() {
         push_unique(&mut report.deferred, "sessions, open_files, atlas, history (sessions slice)".into());
-    }
-    if !matches!(v1.stores.docks, Err(Not::Missing)) {
-        push_unique(&mut report.deferred, "dry_docks.json (docks slice)".into());
     }
 }
 

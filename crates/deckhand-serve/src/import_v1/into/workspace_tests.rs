@@ -207,7 +207,7 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
 
     // Deferred items are explicitly enumerated rather than silently dropped.
     assert!(report.workspace.deferred.iter().any(|d| d.contains("sidebar.pinned_projects")));
-    assert!(report.workspace.deferred.iter().any(|d| d.contains("dry_docks.json")));
+    assert_eq!((report.workspace.docks, report.workspace.recipes), (1, 1));
     assert!(report.settings.deferred.iter().any(|d| d.contains("agent_name")));
     assert_eq!((report.jobs.jobs, report.jobs.runs, report.jobs.retired), (5, 6, 2));
 
@@ -223,6 +223,9 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
     assert_eq!(report.library.choices, expected["project_harnesses"].as_array().unwrap().len());
     assert_eq!(report.library.seen as u64, expected["skill_uses_seen"].as_u64().unwrap());
     assert_eq!(report.library.changes as u64, expected["ledger_changes"].as_u64().unwrap());
+    let docks = workspace::stored_docks(reopened.model());
+    assert_eq!(docks.0[0].1.resources.len(), 4);
+    assert_eq!(docks.0[0].1.identity(), None);
     let jobs = deckhand_core::jobs::stored_history(reopened.model());
     assert!(!jobs.rules.paused);
     assert_eq!(jobs.rules.offered.len(), 2);

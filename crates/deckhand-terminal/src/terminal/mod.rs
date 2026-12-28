@@ -17,6 +17,7 @@ mod child;
 mod look;
 mod marks;
 mod picture;
+mod recover;
 mod size;
 mod tail;
 mod typing;
@@ -46,6 +47,7 @@ use adopt::{Arrived, Returns};
 use child::Child;
 pub use marks::Prompt;
 use picture::{For, Later};
+pub use recover::{AUTO_DELAYS, AUTO_STEADY, AutoSchedule, HolderAction, holder_action, holder_from_another_build, holder_recover_failed, holder_status};
 use size::LaidOut;
 pub use size::{StartsWith, room_for, size_for};
 use tail::Tail;
@@ -59,7 +61,7 @@ use crate::{
     engine::{
         Cx, LinkId,
         above::{self, ForEngine},
-        command::{commands, stubs},
+        command::commands,
         io::{Effect, ProcessId},
         links,
     },
@@ -78,6 +80,10 @@ state! {
     pub struct Terminals {
         /// The holder that there is a link to.
         holder: Live<(), (Instance, u32)>,
+        /// Session holder lifecycle for `holder.{replace,recover,restart}` and `StatusView`.
+        life: Live<(), recover::HolderLife>,
+        /// Automatic recovery backoff schedule for a proven-dead holder.
+        auto_recover: Live<(), recover::AutoSchedule>,
         /// Per link: Child may arrive before the last Output and Errors frames.
         stdio: Live<ChildKey, Stdio>,
         /// The terminals that the holder was asked to start, until their programs run.
@@ -225,6 +231,7 @@ impl Domain for Terminals {
         }
         it.check_viewers();
         it.check_children();
+        recover::check(model);
     }
 }
 /// What it does for the engine.
@@ -283,6 +290,7 @@ pub fn says_whether_to_keep(cx: &mut Cx<'_>) {
 
 pub fn attached(cx: &mut Cx<'_>, it: Attached) {
     cx.model[Terminals].holder.insert((), (it.instance, it.holder.revision));
+    recover::on_attached(cx, &it);
     for (key, _, record) in &it.children {
         cx.model[Terminals].initial_age_ms.insert(*key, record.age_ms);
     }
@@ -322,6 +330,7 @@ pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: im
 pub fn holder_gone(cx: &mut Cx<'_>) {
     adopt::loses_its_link(cx);
     cx.model[Terminals].holder.remove(&());
+    recover::on_gone(cx);
     cx.model[Terminals].stdio.remove_each(|_, _| true);
     cx.model[Terminals].front_seen.remove_each(|_, _| true);
     cx.model[Terminals].front_ask.remove_each(|_, _| true);
@@ -699,11 +708,6 @@ pub fn type_if_idle(cx: &mut Cx<'_>, child: ChildKey, needs: Needs, text: &str) 
     cx.tell_holder(Sole(()), &ToHolder::InputIfIdle { key: child, ask, needs, text: text.as_bytes() }, Effect::Acts).expect("a piece fits");
     cx.model[Terminals].has_key.insert((), ());
     Some(ask)
-}
-
-stubs! {
-    Terminals;
-    desk: HolderReplace HolderRecover HolderRestart;
 }
 
 #[cfg(any(test, feature = "testing"))]

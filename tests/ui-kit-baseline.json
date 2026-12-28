@@ -3,5 +3,5 @@
     "status_bar/main.js": 1,
     "update_bar/main.js": 1
   },
-  "own_core": ["examples.test.ts", "inspector.ts", "kit_gallery.test.ts", "load.test.ts"]
+  "own_core": ["inspector.ts", "kit_gallery.test.ts", "load.test.ts"]
 }

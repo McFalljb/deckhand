@@ -1,28 +1,13 @@
-// What the example mods run in: their panes over a `deckhand-ui` that writes down what it is told and a store of the test's,
-// their workers over the real `deck` (src/js_sandbox/prelude.js) with a core that answers from a list. (mod_surfaces_test.odin
-// runs them in the real host.) How a window draws and calls back is here for the Mods page's tests, too (mods.ts).
-//
+// How the window draws and calls back, shared by the Plugins page and the example panes.
 // Not a test file itself.
 
 import { expect } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync, readdirSync } from "node:fs";
-import { createContext, runInContext } from "node:vm";
 import { all, type Drawn, last, ROOT } from "./load";
 
 export const REPO = `${ROOT}../../`;
-export const EXAMPLES = `${REPO}examples/mods`;
 export const read = (path: string) => readFileSync(path, "utf8");
-
-/** Only the legacy examples need the old command table. Loading the shared UI harness must not read it. */
-let table: Map<string, string[]>;
-const commands = () => table ??= new Map([...read(`${REPO}src/core/command_table.odin`).matchAll(/^\t\{type = "([\w.]+)", (?:args = "([^"]*)", )?.*who = \.\w+[,}]/gm)].map(([, type, args = ""]) => [type, args.split(", ").map((arg) => arg.replace("?", ""))]));
-export const COMMANDS = {
-  get size() { return commands().size; },
-  get(type: string) { return commands().get(type); },
-};
-
-// ---- the window ----
 
 /** Whether the handler of a click still runs, before its first `await`: `in_user_gesture` of gpui-shell. */
 export let gesture = false;
@@ -172,56 +157,11 @@ export const settle = async () => {
 };
 /** Before each test. */
 export const begin = () => {
-  [copied, watchers, shown, layers, focused, asked] = [[], [], [], [], undefined, []];
-  views = Object.fromEntries(["workspaces", "sessions", "navigation", "atlas", "ui"].map((name) => [name, {}]));
+  [copied, watchers, shown, layers, focused] = [[], [], [], [], undefined];
+  views = {};
 };
-
-// ---- the examples ----
-
-export const manifest = (id: string): any => Bun.TOML.parse(read(`${EXAMPLES}/${id}/mod.toml`));
-export const files = (id: string) => (readdirSync(`${EXAMPLES}/${id}`, { recursive: true }) as string[]).filter((file) => /\.\w+$/.test(file)).sort();
-
-/** A mod's worker over the real `deck`: `core` answers its commands. */
-export async function worker(id: string, core: (command: any) => any = () => ({})) {
-  const calls: any[] = [];
-  const logs: string[] = [];
-  const said: any[] = [];
-  const { events = [], actions = [], capabilities } = manifest(id);
-  const context = createContext({});
-  const host = {
-    call(text: string) {
-      const command = JSON.parse(text);
-      const known = COMMANDS.get(command.type);
-      if (!known) throw new Error(`no command ${command.type}`);
-      for (const name of Object.keys(command)) if (name !== "type" && !known.some((arg) => arg.split(" ").includes(name))) throw new Error(`${command.type} takes no ${name}`);
-      if (command.type === "mod_register_action") return JSON.stringify({ ok: true, data: { actions: actions.filter((one: any) => (one.handler ?? one.id) === command.action_id).map((one: any) => one.id) } });
-      calls.push(command);
-      return JSON.stringify({ ok: true, ...core(command) });
-    },
-    log: (line: string) => void logs.push(line),
-  };
-  const driver = runInContext(read(`${REPO}src/js_sandbox/prelude.js`), context)(host, { mode: "mod", args: [], events: events.map((one: any) => one.match) });
-  context.fail = (error: any) => said.push(error);
-  await runInContext(`(async () => {"use strict";${read(`${EXAMPLES}/${id}/worker/main.js`)}\n})().catch(fail)`, context);
-  await settle();
-  driver.loaded();
-  expect(said).toEqual([]);
-  return {
-    calls, logs, capabilities,
-    async send(name: string, event: any = {}) {
-      driver.dispatch(name, event, event.action_id);
-      await settle();
-    },
-    act: async (action_id: string, more: any = {}) => (driver.dispatch("mod.action", { action_id, ...more }, action_id), await settle()),
-    of: (type: string) => calls.filter((one) => one.type === type),
-  };
-}
-
-/** What a pane asked its worker for. */
-export let asked: string[] = [];
 
 /** What a test sets anew. (It reads them by their names.) */
 export const rig = {
-  set asked(value: typeof asked) { asked = value; },
   set focused(value: typeof focused) { focused = value; },
 };

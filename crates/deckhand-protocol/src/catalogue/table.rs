@@ -1008,6 +1008,7 @@ pub(super) const fn of(command: CommandName) -> Offer {
         MemoryLock | MemorySetEnabled | MemoryExport | LedgerRecord | ProposalApprove | ProposalDismiss => Offer::Never,
         GrantCreate | GrantList | GrantPause | GrantResume | GrantRevoke | GrantNarrow | GrantUndoGroup => Offer::Never,
         JobFollowUp | JobSetPiPath | JobSetLimits | ServiceLogs | ServiceSave => Offer::Never,
+        UiLookSet => Offer::Never,
         PluginReload | PluginApprove | PluginApproveRemotePanel | PluginRevokeRemotePanel | PluginDisable | PluginRevert | PluginOpen | PluginSetEnabled | PluginPauseAll | PluginAllowHideRows => Offer::Never,
         PluginRegisterAction | PluginReport | PluginPrompt | PluginPromptReply | PluginExec | PluginExecStatus | PluginExecCancel => Offer::Never,
         PluginStore => Offer::Never,

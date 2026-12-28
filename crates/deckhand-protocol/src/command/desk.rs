@@ -13,7 +13,7 @@ use crate::{
     macros::{args, choice, one_of, union, wire},
     number::{Count, Positive},
     policy::PolicyChange,
-    settings::Setting,
+    settings::{LayoutSource, PanelSource, Setting, ThemeSource},
     text::{FileArg, HarnessId, HostPath, Line, Secret, SocketAddress, Text, Wall, WebAddress},
     version::OrNew,
     view::{AskRow, MachineRow, ProjectRow, SessionPanes, SessionRow, TabRow, UsageRow},
@@ -363,6 +363,9 @@ choice! {
 // ---- settings
 args! {
     pub struct SettingSet { setting: Setting }
+    /// From a local window gesture. The epoch of the displayed look must still be current.
+    pub struct UiLookSet { reset_epoch: Count, change: LookChange }
+    pub struct PanelChoice { panel: Line, source: PanelSource }
     pub struct PolicySet { change: PolicyChange, place: Place }
     /// `which`: the agents that are told, by their role.
     pub struct StandingApprovalAdd { project: ProjectId, text: Line, which: OrAll<OneRole> }
@@ -428,4 +431,8 @@ wire! {
     pub struct WebDevicesReply { devices: Vec<crate::view::BrowserRow> }
     /// `tab`: where SSH asks for a password, or something else that only the user can say.
     pub struct MachineReply { machine: MachineId ; tab: TabId }
+}
+
+one_of! {
+    pub enum LookChange { Theme(ThemeSource) = "theme", Layout(LayoutSource) = "layout", Panel(PanelChoice) = "panel", EmergencyReset(Yes) = "emergency_reset" }
 }

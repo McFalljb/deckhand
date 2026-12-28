@@ -24,7 +24,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     message::Facts,
     policy::{Level, Reach},
-    settings::{Appearance, CloseConfirm, CloseRule, NotificationSettings, NotifyBy, Setting, SettingName, Settings as Values, TabKind, TextSize},
+    settings::{Appearance, CloseConfirm, CloseRule, NotificationSettings, NotifyBy, Setting, SettingName, Settings as Values, TabKind, TextSize, UiLook},
     text::{HarnessId, Line},
     view::{PolicyView, SettingsView, ViewName, Views, WebView},
 };
@@ -58,6 +58,7 @@ type Closes = (TabKind, Option<HarnessId>);
 state! {
     pub struct Settings {
         /// All but the rules for closing: there are several of those.
+        look: Kept<(), UiLook> = "ui_look",
         set: Kept<SettingName, Setting> = "settings",
         closing: Kept<Closes, CloseRule> = "close_rules",
         /// Whether the system is light, as this machine's window said last. A core without one goes on with that.
@@ -224,6 +225,16 @@ impl Settings {
 
     // ---- for those who go by them
 
+    /// The pinned choices. Plugins filters unavailable packages when building the view.
+    pub fn ui_look(&self) -> UiLook {
+        self.look.get(&()).cloned().unwrap_or_default()
+    }
+    /// Only after the plugins domain has checked the window, approval and package.
+    pub fn set_ui_look(&mut self, look: UiLook) {
+        assert!(look.reset_epoch >= self.ui_look().reset_epoch);
+        self.look.let_go_of(|_| true);
+        self.look.insert((), look);
+    }
     /// Whether what runs goes on when Deckhand quits. It does until the user says otherwise.
     pub fn keeps_sessions(&self) -> bool {
         now!(self, KeepSessions)
@@ -318,6 +329,7 @@ impl Handle<Settings> for SettingSet {
 pub fn settings(see: &See<'_>) -> SettingsView {
     SettingsView {
         settings: Values(see.model[Settings].all()),
+        ui_look: None,
         policy: PolicyView { level: Level::Strict, names: BTreeMap::new(), within: vec![], unread: vec![], set: None },
         accounts: vec![],
         choices: vec![],

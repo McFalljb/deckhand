@@ -154,6 +154,9 @@ impl Step for Scanned {
                     holds::retire(cx, &id);
                     row.generation += 1;
                 }
+                if row.archived {
+                    super::look::uninstalled(cx, &id);
+                }
                 cx.model[Plugins].records.insert(id, row);
             }
         }

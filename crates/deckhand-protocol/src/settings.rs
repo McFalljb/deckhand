@@ -4,11 +4,33 @@
 use serde::de::Error as _;
 
 use crate::{
-    id::{HasIds, SeeId},
+    id::{HasIds, PluginId, SeeId},
     json::{self, Fields, Object, Typed},
-    macros::{args, by_fields, checked, choice, names},
-    text::{HarnessId, Line},
+    macros::{args, by_fields, checked, choice, names, union},
+    number::Count,
+    text::{HarnessId, Line, Sha256},
 };
+
+// A look is not a Setting: no general settings writer can select package resources.
+args! {
+    pub struct UiLook { theme: ThemeSource, layout: LayoutSource, panels: std::collections::BTreeMap<Line, PanelSource>, reset_epoch: Count }
+    pub struct ShippedLook {}
+    pub struct AutoLayout {}
+    pub struct UserPanel {}
+    pub struct UserLook { name: Line }
+    pub struct PluginLook { plugin: PluginId, package: Sha256, id: Line }
+    pub struct PluginPanel { plugin: PluginId, package: Sha256, pane: Line }
+}
+union! {
+    "kind" pub enum ThemeSource { Shipped(ShippedLook) = "shipped", User(UserLook) = "user", Plugin(PluginLook) = "plugin" }
+    "kind" pub enum LayoutSource { Auto(AutoLayout) = "auto", Shipped(ShippedLook) = "shipped", User(UserLook) = "user", Plugin(PluginLook) = "plugin" }
+    "kind" pub enum PanelSource { Shipped(ShippedLook) = "shipped", User(UserPanel) = "user", Plugin(PluginPanel) = "plugin" }
+}
+impl Default for UiLook {
+    fn default() -> Self {
+        Self { theme: ThemeSource::Shipped(ShippedLook {}), layout: LayoutSource::Auto(AutoLayout {}), panels: Default::default(), reset_epoch: Count::default() }
+    }
+}
 
 macro_rules! settings {
     ($( $(#[$m:meta])* $v:ident($t:ty) = $name:tt; )*) => {

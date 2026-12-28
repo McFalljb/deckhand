@@ -8,6 +8,7 @@ mod brakes;
 mod exec;
 mod found;
 mod holds;
+mod look;
 mod manifest;
 mod package;
 #[cfg(test)]
@@ -269,6 +270,7 @@ pub fn plugins(see: &See<'_>) -> Option<Table<PluginId, PluginView>> {
 }
 pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
     let switches = see.model[Plugins].settings();
+    view.ui_look = see.only_here(look::effective(see.model));
     view.plugins_on = switches.on;
     view.plugins_paused = switches.paused;
     view.plugins_hide_rows = switches.hide;

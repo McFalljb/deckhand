@@ -98,7 +98,7 @@ pub const WINDOWS_OWN: [&str; 4] = [REVIEW_MOD, REVIEW_REMOTE_PANEL, SET_EDITOR,
 
 /// `NeverFromAPanel` in `window/defaults/lib/store.d.ts`, which says why: what answers for the user, and what the window says for
 /// itself. Neither a panel of Deckhand's nor one of the user's can send it, whatever its types say.
-pub(crate) const NEVER: [CommandName; 17] = {
+pub(crate) const NEVER: [CommandName; 18] = {
     use CommandName as C;
     [
         C::ConfirmAccept,
@@ -110,6 +110,7 @@ pub(crate) const NEVER: [CommandName; 17] = {
         C::HolderReplace,
         C::PluginApproveRemotePanel,
         C::PluginReport,
+        C::UiLookSet,
         C::BrowserTakeOver,
         C::RequestCancel,
         C::RequestOutcome,

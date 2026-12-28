@@ -787,3 +787,94 @@ fn a_dead_worker_cannot_launch_pending_work() {
     assert!(!d.is_at_work("PluginExec"));
     assert!(ask(&mut d, &mut user, action(hash)).is_err());
 }
+
+fn select(change: serde_json::Value, epoch: u32) -> deckhand_protocol::command::desk::UiLookSet {
+    serde_json::from_value(json!({"change":change,"reset_epoch":epoch})).unwrap()
+}
+fn look(user: &Someone) -> serde_json::Value {
+    json!(user.views.views().settings.as_ref().unwrap().ui_look)
+}
+
+#[test]
+fn look_only_by_local_gesture_and_never_a_setting() {
+    use deckhand_protocol::{command::desk::SettingSet, settings::Setting};
+    let (mut d, mut user, mut worker, _) = active();
+    d.watch(&mut user, &[ViewName::Settings]);
+    let before = look(&user);
+    let mut browser = d.browser();
+    d.watch(&mut browser, &[ViewName::Settings]);
+    assert!(look(&browser).is_null());
+    let mut script = d.program(for_script());
+    let mut agent = d.agent(12, Level::Free);
+    let choice = select(json!({"layout":{"kind":"shipped"}}), 0);
+    for who in [&mut agent, &mut worker, &mut browser, &mut script] {
+        assert_eq!(ask(&mut d, who, choice.clone()), Err(ErrorCode::UserOnly));
+    }
+    for name in ["ui_look", "theme_source", "ui.look.set"] {
+        assert!(serde_json::from_value::<SettingSet>(json!({"setting":{"name":name,"value":before}})).is_err());
+    }
+    assert_eq!(ask(&mut d, &mut user, SettingSet { setting: Setting::Theme(line("plugin:sample/night")) }), Err(ErrorCode::BadArguments));
+    assert_eq!(look(&user), before);
+    ask(&mut d, &mut user, choice).unwrap();
+    assert_eq!(look(&user)["layout"]["kind"], "shipped");
+}
+
+#[test]
+fn look_is_opt_in_pinned_and_forgotten_after_removal_or_reset() {
+    let mut d = Desk::new();
+    let mut user = d.window();
+    d.watch(&mut user, &[ViewName::Settings]);
+    ask(&mut d, &mut user, PluginSetEnabled { on: true }).unwrap();
+    level(&mut d, &mut user, Level::Free);
+    let mut agent = d.agent(1, Level::Free);
+    let before = look(&user);
+    let candidate = ask(&mut d, &mut agent, PluginPropose { files: look_files(LOOK), ..propose(LOOK) }).unwrap();
+    assert_eq!(candidate.state, PluginState::WaitingForReview);
+    let hash = candidate.package;
+    let theme = |id: &str, package| json!({"theme":{"kind":"plugin","plugin":"sample","package":package,"id":id}});
+    let choice = select(theme("night", hash), 0);
+    assert_eq!(ask(&mut d, &mut user, choice.clone()), Err(ErrorCode::Stale));
+    ask(&mut d, &mut user, approve(hash)).unwrap();
+    assert_eq!(look(&user), before);
+    let adds = private(&d).about.adds.unwrap();
+    assert!(adds.panes.is_empty());
+    assert_eq!(adds.panel_overrides.unwrap()[0].panel, line("status_bar"));
+    for invalid in [theme("absent", hash), theme("night", Sha256([8; 32]))] {
+        assert_eq!(ask(&mut d, &mut user, select(invalid, 0)), Err(ErrorCode::Stale));
+    }
+    let layout = json!({"layout":{"kind":"plugin","plugin":"sample","package":hash,"id":"focus"}});
+    let panel = json!({"panel":{"panel":"status_bar","source":{"kind":"plugin","plugin":"sample","package":hash,"pane":"compact"}}});
+    for change in [theme("night", hash), layout, panel] {
+        ask(&mut d, &mut user, select(change, 0)).unwrap();
+    }
+    let chosen = look(&user);
+    assert_eq!(chosen["theme"]["package"], json!(hash));
+    assert_eq!(chosen["layout"]["id"], "focus");
+    assert_eq!(chosen["panels"]["status_bar"]["pane"], "compact");
+    ask(&mut d, &mut user, PluginPauseAll { paused: true }).unwrap();
+    assert_eq!(look(&user), before);
+    ask(&mut d, &mut user, PluginPauseAll { paused: false }).unwrap();
+    assert_eq!(look(&user), chosen);
+    let (fs, root) = disk(&d);
+    fs.delete(root.path());
+    reload(&mut d, &mut user);
+    for (name, text) in look_files(LOOK) { fs.put(root.path().join(name), text); }
+    reload(&mut d, &mut user);
+    assert!(current(d.model(), &id()).is_some());
+    assert_eq!(look(&user)["reset_epoch"], 1);
+    assert!(!look(&user).to_string().contains("sample"));
+    assert_eq!(ask(&mut d, &mut user, choice), Err(ErrorCode::Stale));
+    let again = select(theme("night", hash), 1);
+    ask(&mut d, &mut user, again.clone()).unwrap();
+    ask(&mut d, &mut user, select(json!({"emergency_reset":true}), 1)).unwrap();
+    d.restart(Ends::Killed);
+    let mut user = d.window();
+    d.watch(&mut user, &[ViewName::Settings]);
+    rests(&mut d);
+    assert_eq!(ask(&mut d, &mut user, again), Err(ErrorCode::Stale));
+    let reset = look(&user);
+    assert_eq!(reset["reset_epoch"], 2);
+    assert_eq!(reset["layout"]["kind"], "shipped");
+    assert_eq!(reset["theme"]["kind"], "shipped");
+    assert_eq!(reset["panels"]["status_bar"]["kind"], "shipped");
+}

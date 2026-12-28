@@ -3927,7 +3927,8 @@ fn ms_to_moment(ms: u64) -> Moment {
 }
 
 fn can_start_services(model: &Model) -> bool {
-    model[Terminals].holder_revision().is_some_and(|revision| revision >= SERVICE_RECEIPT_REVISION && revision >= SERVICE_LOG_WRITER_REVISION)
+    const _: () = assert!(SERVICE_LOG_WRITER_REVISION >= SERVICE_RECEIPT_REVISION);
+    model[Terminals].holder_revision().is_some_and(|revision| revision >= SERVICE_LOG_WRITER_REVISION)
 }
 
 fn current_facts(cx: &Cx<'_>) -> Facts {

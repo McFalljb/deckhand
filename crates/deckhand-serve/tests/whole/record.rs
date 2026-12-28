@@ -41,7 +41,7 @@ pub fn writer(root: &str, n: u64) {
     let handler: extern "C" fn(i32) = hung_up;
     // SAFETY: this process has no other thread, and the handler does only a write.
     unsafe {
-        libc::alarm(40);
+        libc::alarm(90);
         libc::signal(libc::SIGHUP, handler as libc::sighandler_t);
     }
     let mut input = io::stdin().lock();

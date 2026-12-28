@@ -4,8 +4,8 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::Read,
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
 };
 
 use deckhand_core::engine::io::Marked;
@@ -18,6 +18,7 @@ use deckhand_holder_wire::{
     record::Process,
 };
 use deckhand_os::framed::Framed;
+use rustix::fs::FlockOperation;
 use serde_json::json;
 
 use crate::{
@@ -31,6 +32,7 @@ pub struct All {
     instance: Instance,
     pub holder: rustix::process::Pid,
     children: BTreeMap<ChildKey, Record>,
+    service_log: PathBuf,
     late: Option<File>,
 }
 
@@ -38,19 +40,29 @@ fn key(n: u64) -> ChildKey {
     ChildKey::new(n).unwrap()
 }
 
-fn spawn(rig: &Rig, link: &mut Framed, n: u64) {
+fn service_dir(rig: &Rig, n: u64) -> PathBuf {
+    rig.data.join("services").join(n.to_string())
+}
+
+fn spawn(rig: &Rig, link: &mut Framed, n: u64) -> Option<File> {
     let dir = rig.root.path().join(n.to_string());
     fs::create_dir(&dir).unwrap();
-    let log = dir.join("current.log");
-    if n == LATE {
-        // Opening the log cannot complete until our reader comes. The holder reports Starting, not Running.
-        use rustix::fs::{CWD, FileType, Mode, mknodat};
-        mknodat(CWD, &log, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
-    }
+    let mut hold = None;
     let role = match n {
         FLOOD | QUIET => Role::Terminal(SIZE),
         AGENT => Role::Stdio,
-        _ => Role::Service(Service { log: log.display().to_string(), run_lock: dir.join("run.lock").display().to_string(), spec: "test".into() }),
+        _ => {
+            let log_dir = service_dir(rig, n);
+            fs::create_dir_all(&log_dir).unwrap();
+            fs::set_permissions(&log_dir, fs::Permissions::from_mode(0o700)).unwrap();
+            if n == LATE {
+                // Holding the service log directory lock keeps write-log in prepare(), so the holder reports Starting.
+                let lock = File::open(&log_dir).unwrap();
+                rustix::fs::flock(&lock, FlockOperation::LockExclusive).unwrap();
+                hold = Some(lock);
+            }
+            Role::Service(Service { log: log_dir.join("current.log").display().to_string(), run_lock: log_dir.join("run.lock").display().to_string(), spec: "test".into() })
+        }
     };
     let root = rig.root.path().display().to_string();
     let launch = Launch {
@@ -62,6 +74,7 @@ fn spawn(rig: &Rig, link: &mut Framed, n: u64) {
         confinement: Confinement,
     };
     say(link, &ToHolder::Spawn { key: key(n), launch });
+    hold
 }
 
 pub fn hear(link: &mut Framed, mut receive: impl FnMut(ToCore<'_>)) -> bool {
@@ -115,11 +128,12 @@ impl All {
         let children = (FLOOD..=SERVICE).map(|n| (key(n), Record::read(rig, key(n)))).collect();
         fs::write(rig.root.path().join("go"), "").unwrap();
         prompt(&mut link, 1);
+        let mut late = None;
         if during_start {
-            spawn(rig, &mut link, LATE);
+            late = spawn(rig, &mut link, LATE);
         }
         leave(rig, link);
-        let all = Self { instance: list.instance, holder: rustix::process::Pid::from_raw(list.holder.pid).unwrap(), children, late: None };
+        let all = Self { instance: list.instance, holder: rustix::process::Pid::from_raw(list.holder.pid).unwrap(), children, service_log: service_dir(rig, SERVICE).join("current.log"), late };
         rig.wait_until("the first prompt and all three streams", || {
             [FLOOD, QUIET, AGENT].iter().all(|n| all.children[&key(*n)].file("input") == b"1") && all.positions().iter().all(|pos| *pos > 6000)
         });
@@ -155,21 +169,27 @@ impl All {
     }
 
     pub fn starts(&mut self, rig: &Rig) {
-        let path = rig.root.path().join(format!("{LATE}/current.log"));
-        self.late = Some(File::options().read(true).custom_flags(libc::O_NONBLOCK).open(path).unwrap());
+        self.late = None;
         self.children.insert(key(LATE), Record::read(rig, key(LATE)));
     }
 
     pub fn positions(&self) -> [u64; 3] {
-        [self.children[&key(FLOOD)].position("output"), self.children[&key(AGENT)].position("output"), self.children[&key(SERVICE)].position("current.log")]
+        let service = self.service_log.metadata().map_or(0, |m| m.len());
+        [self.children[&key(FLOOD)].position("output"), self.children[&key(AGENT)].position("output"), service]
     }
 
     pub fn advanced(&self, before: [u64; 3]) -> bool {
         self.positions().into_iter().zip(before).all(|(now, then)| now > then)
     }
 
-    pub fn finish(mut self, rig: &Rig) {
+    pub fn finish(self, rig: &Rig) {
         rig.wait_until("the writers acknowledge the final marker and both cursor reports", || self.children.keys().all(|k| rig.root.path().join(format!("{}/done", k.get())).exists()));
+        rig.wait_until("the service log writers flush the final marker", || {
+            self.children.iter().filter(|(k, _)| k.get() >= SERVICE).all(|(k, child)| {
+                let want = format!("— started pid {}, spec test…\n", child.pid).len() + child.file("output").len();
+                service_dir(rig, k.get()).join("current.log").metadata().is_ok_and(|m| m.len() as usize >= want)
+            })
+        });
         crate::core::end(rig);
         let (mut link, list) = attach(&rig.run, None);
         self.check(&list, false);
@@ -179,15 +199,7 @@ impl All {
             assert_eq!(record.input.written, child.file("input").len() as u64, "{k:?}");
             assert_eq!(record.input.accepted, record.input.written);
             if *kind == Kind::Service {
-                let mut log = vec![];
-                if *k == key(LATE) {
-                    self.late.take().unwrap().take(4096).read_to_end(&mut log).unwrap_or_else(|err| {
-                        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
-                        log.len()
-                    });
-                } else {
-                    log = child.file("current.log");
-                }
+                let log = fs::read(service_dir(rig, k.get()).join("current.log")).unwrap();
                 child.verify(rig, self.instance, &log);
             } else {
                 streams.insert(*k, vec![]);

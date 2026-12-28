@@ -154,7 +154,7 @@ impl Switch<'_> {
     pub fn verified_stage(&self) -> io::Result<VerifiedStage<'_>> {
         let chosen = selected(self.places, &self.record.consent)?;
         let expected_name = format!("v2.partial-{}", self.generation());
-        VerifiedStage::verify(
+        let mut stage = VerifiedStage::verify(
             self.places,
             chosen,
             &self.v1,
@@ -166,7 +166,9 @@ impl Switch<'_> {
             Some(&self.staged_endpoints),
             Some(&self.installed_db),
             Some(&self.stage_tainted),
-        )
+        )?;
+        stage.writers = &self.record.writers;
+        Ok(stage)
     }
 }
 
@@ -181,6 +183,7 @@ pub struct VerifiedStage<'a> {
     places: &'a [Places; 2],
     chosen: &'a Places,
     v1: &'a V1,
+    pub(super) writers: &'a [Process],
     locks: Option<&'a Locks>,
     root: PathBuf,
     root_id: Id,
@@ -391,6 +394,7 @@ impl<'a> VerifiedStage<'a> {
             places,
             chosen,
             v1,
+            writers: &[],
             locks,
             root,
             root_id,

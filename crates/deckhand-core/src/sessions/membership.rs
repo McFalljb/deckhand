@@ -309,6 +309,7 @@ fn let_go(cx: &mut Cx<'_>, closes: &Closes) {
         start::let_go(cx, *tab);
         harness::installer_closed(cx, *tab);
         cx.model[Sessions].tabs.remove(tab);
+        cx.model[Sessions].dormant.remove(tab);
         cx.model[Sessions].exits.remove(tab);
         cx.tell(News::TabClosed(*tab));
     }

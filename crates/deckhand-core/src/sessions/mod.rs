@@ -43,6 +43,8 @@ mod membership;
 mod notice;
 mod panes;
 mod repair;
+mod restore;
+pub use restore::{Arrangement, Dormant, Navigation, PastChat, RestoredSession, RestoredTab, StoredDesk, brings_chat, brings_navigation, brings_session, offline_marks, stored_desk};
 mod shown;
 mod sidebar;
 mod sight;
@@ -108,6 +110,7 @@ state! {
     pub struct Sessions {
         sessions: Kept<SessionId, Session> = "sessions",
         tabs: Kept<TabId, Tab> = "tabs",
+        dormant: Kept<TabId, Dormant> = "dormant_tabs",
         /// Without an `Exit` nobody knows how.
         exits: Live<TabId, Option<Exit>>,
         /// What the window here has in front of it stands in the session's row, but for this.
@@ -582,7 +585,23 @@ pub fn tabs(see: &See<'_>) -> Table<TabId, TabRow> {
         let exit = sessions.exits.get(&id).copied();
         let state = if exit.is_some() { ShellState::Exited } else { ShellState::Running };
         let shell = || TabShows::Shell(ShellTab { state, folder: None, program: None, exit: exit.flatten() });
-        let shows = tab.agent.as_ref().map_or_else(shell, |its| TabShows::Agent(agents::shown(see, id, its)));
+        let shows = match sessions.dormant.get(&id) {
+            Some(Dormant::Document { path, view }) if let Some(path) = see.file_of(path) => TabShows::Doc(deckhand_protocol::view::DocTab { view: *view, path, doc: None, compared_with: None }),
+            Some(Dormant::Atlas { page }) => TabShows::Atlas(deckhand_protocol::view::AtlasTab { page: *page }),
+            Some(item) => TabShows::Shell(ShellTab {
+                state: ShellState::NotStarted,
+                folder: match item {
+                    Dormant::Shell { folder } | Dormant::Agent { folder, .. } => see.file_of(folder),
+                    _ => None,
+                },
+                program: match item {
+                    Dormant::Agent { harness, .. } => Some(Line::cleaned(harness.as_str())),
+                    _ => None,
+                },
+                exit: None,
+            }),
+            None => tab.agent.as_ref().map_or_else(shell, |its| TabShows::Agent(agents::shown(see, id, its))),
+        };
         TabRow {
             tab: id,
             session: tab.session,

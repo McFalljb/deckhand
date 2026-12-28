@@ -206,7 +206,9 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
     assert_eq!(report.settings.memory_links, 1);
 
     // Deferred items are explicitly enumerated rather than silently dropped.
-    assert!(report.workspace.deferred.iter().any(|d| d.contains("sidebar.pinned_projects")));
+    assert_eq!(report.sessions.pinned, 3);
+    assert!(report.sessions.current.is_some());
+    assert_eq!((report.sessions.sessions, report.sessions.tabs, report.sessions.chats), (10, 25, 5));
     assert_eq!((report.workspace.docks, report.workspace.recipes), (1, 1));
     assert!(report.settings.deferred.iter().any(|d| d.contains("agent_name")));
     assert_eq!((report.jobs.jobs, report.jobs.runs, report.jobs.retired), (5, 6, 2));
@@ -223,6 +225,11 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
     assert_eq!(report.library.choices, expected["project_harnesses"].as_array().unwrap().len());
     assert_eq!(report.library.seen as u64, expected["skill_uses_seen"].as_u64().unwrap());
     assert_eq!(report.library.changes as u64, expected["ledger_changes"].as_u64().unwrap());
+    use deckhand_core::sessions::{Dormant, stored_desk};
+    let desk = stored_desk(reopened.model());
+    assert!(desk.tabs.values().all(|tab| tab.agent.is_none() && tab.child.is_none()));
+    assert!(desk.dormant.values().any(|tab| matches!(tab, Dormant::Browser { address } if address.told().as_str()=="https://example.com/docs")));
+    assert!(desk.dormant.values().any(|tab| matches!(tab, Dormant::Agent { fork_from: Some(_), .. })));
     let docks = workspace::stored_docks(reopened.model());
     assert_eq!(docks.0[0].1.resources.len(), 4);
     assert_eq!(docks.0[0].1.identity(), None);
@@ -1618,5 +1625,31 @@ fn an_unfinished_undo_names_every_protected_member() {
     }
     for item in expected["expected"]["held"].as_object().unwrap().keys() {
         assert!(report.all_names().contains(item), "missing {item}");
+    }
+}
+
+#[test]
+fn a_recorded_writer_keeps_the_conversation_closed_even_after_reopening() {
+    for writer in [Some("busy"), None] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let project = root.join("home/work");
+        let places = write_workspace_pair(&root, json!({"v":1,"projects":[{"cwd":project}],"open_sessions":[{"pi_session_id":"busy","cwd":project,"tabs":[{"kind":"pi"}]}]}), None);
+        let mut world = QuietWorld;
+        let report = look::check(&places, &mut world).unwrap();
+        let mut sw = stop::stop(&places, &report, 16 << 20, &mut world).unwrap();
+        sw.record.writers.push(Process {
+            who: look::Identity { pid: 100, birth: 1, program: "stand-in".into(), user: 42 },
+            role: look::Role::KeeperChild,
+            group: 100,
+            conversation: writer.map(str::to_owned),
+        });
+        let stage = sw.verified_stage().unwrap();
+        let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else { panic!() };
+        assert!(report.settings.held.contains_key(&format!("conversation:{}", writer.unwrap_or("*"))));
+        let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
+        let allowed = |name| harness::may_resume(reopened.model(), &deckhand_protocol::id::ConversationId::named(name).unwrap());
+        assert!(!allowed("busy"));
+        assert_eq!(allowed("other"), writer.is_some());
     }
 }

@@ -42,7 +42,7 @@ use deckhand_protocol::{
         agents::{AgentExtension, AgentReloadLater, OfferKind},
         desk::Done,
     },
-    id::{AgentId, ChangeId, ProjectId},
+    id::{AgentId, ChangeId, ConversationId, ProjectId},
     number::Count,
     text::HarnessId,
     version::Release,
@@ -61,8 +61,8 @@ pub use manifest::Installs;
 pub use node::{Folder, Keeps};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, on as with_its_profile, pick};
 pub use start::{
-    AtlasLaunch, Begun, Chosen, EffectiveLaunch, LaunchInputs, Looks, McpFacts, Program, Saw, Sought, Talk, Wish, agreed, another_account, effective_launch, looks, restarts, restarts_prepared, start,
-    start_prepared, warns, warns_of,
+    AtlasLaunch, Begun, Chosen, EffectiveLaunch, LaunchInputs, Looks, McpFacts, Program, Saw, Sought, Talk, Wish, agreed, another_account, effective_launch, hold_resume, looks, may_resume, restarts,
+    restarts_prepared, resume_holds, start, start_prepared, warns, warns_of,
 };
 pub use started::{Started, begins, can, first_pending, has_run, last_delivery, next_delivery, set_first_pending, started, tell, tell_first, writers, writes};
 
@@ -80,6 +80,8 @@ use crate::{
 
 state! {
     pub struct Harnesses {
+        /// A potential external writer. None means its conversation is unknown.
+        resume_holds: Kept<Option<ConversationId>, ()> = "resume_holds",
         /// Last GivePrompt number issued to each agent, across all producers.
         deliveries: Kept<AgentId, Count> = "pi_deliveries",
         /// What each agent runs with, and what it is about to run with.

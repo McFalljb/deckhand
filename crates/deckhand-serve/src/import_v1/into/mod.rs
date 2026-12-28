@@ -7,6 +7,7 @@ pub mod notes;
 #[cfg(test)]
 mod notes_tests;
 pub(super) mod recovery;
+mod sessions;
 pub mod settings;
 #[cfg(test)]
 mod settings_tests;
@@ -47,6 +48,7 @@ pub struct WorkspaceSettingsReport {
     pub settings: SettingsImportReport,
     pub jobs: jobs::Report,
     pub library: library::Report,
+    pub sessions: sessions::Report,
     pub recovery: recovery::Report,
 }
 
@@ -101,6 +103,7 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
     let mut st_report = SettingsImportReport::default();
 
     let mut jobs = jobs::Report::default();
+    let mut sessions = sessions::Report::default();
     let mut library = library::Report::default();
     let unit = core
         .try_unit(|cx| {
@@ -115,6 +118,7 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
             stage_settings_in_unit(cx, v1, &mut st_report)?;
             jobs::stage(cx, v1, &mut st_report, &mut jobs)?;
             library::stage(cx, v1, &ws_report, &mut library)?;
+            sessions::stage(cx, stage, &mut ws_report, &mut st_report, &mut sessions)?;
             #[cfg(test)]
             maybe_inject_late_refusal(&ws_report)?;
             Ok(())
@@ -140,15 +144,28 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
     //    (keeping `image` byte-for-byte immutable).
     let reload_budget = budget.saturating_sub(image.len());
     let reload_store = Arc::new(Mutex::new(DraftStore::from_image(&image, &expected_file, reload_budget).map_err(io::Error::other)?));
-    let reopened = notes::open_offline_draft(places, Arc::clone(&reload_store))?;
+    let mut reopened = notes::open_offline_draft(places, Arc::clone(&reload_store))?;
     if reload_store.lock().map_err(|_| io::Error::other("reload store lock poisoned"))?.may_lack() {
         return Err(io::Error::other("serialized staging store failed file-identity verification"));
     }
+    reopened
+        .try_unit(|cx| {
+            deckhand_core::sessions::offline_marks(cx);
+            Ok(())
+        })
+        .map_err(|_| io::Error::other("offline marks failed"))?
+        .map_err(|_| io::Error::other("offline marks refused"))?;
     reopened.check();
     let actual = Snapshot::capture(&reopened);
     verify_snapshot(&expected, &actual, &ws_report, &st_report)?;
     jobs.verify(&actual.jobs)?;
     library.verify(&actual)?;
+    let desk = &actual.desk;
+    if (desk.sessions.len(), desk.tabs.len(), desk.dormant.len(), desk.chats(), desk.current(), desk.pinned(), desk.held.len())
+        != (sessions.sessions, sessions.tabs, sessions.tabs, sessions.chats, sessions.current, sessions.pinned, sessions.writer_holds)
+    {
+        return Err(io::Error::other("session count or writer fence mismatch"));
+    }
     let mut staged_endpoints = actual.staged_endpoints();
     let (recovery, copies) = recovery::prepare(reopened.model(), v1, &mut staged_endpoints)?;
     verify_staged_endpoints(places, v1, &staged_endpoints)?;
@@ -159,7 +176,7 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
     // 4. Write, fsync, hash-verify, recheck all invariants and staged endpoints, and install via strict native NOREPLACE rename.
     temp.install(&image, staged_endpoints, final_ownership, &copies)?;
 
-    Ok(WorkspaceSettingsOutcome::Imported(Box::new(WorkspaceSettingsReport { workspace: ws_report, settings: st_report, jobs, recovery, library })))
+    Ok(WorkspaceSettingsOutcome::Imported(Box::new(WorkspaceSettingsReport { workspace: ws_report, settings: st_report, jobs, recovery, library, sessions })))
 }
 
 #[cfg(test)]
@@ -179,6 +196,7 @@ fn maybe_inject_late_refusal(ws_report: &WorkspaceImportReport) -> Result<(), de
 #[derive(Debug, Clone, PartialEq)]
 struct Snapshot {
     projects: Vec<ProjectInfo>,
+    desk: deckhand_core::sessions::StoredDesk,
     docks: (Vec<(deckhand_protocol::id::DockId, core_workspace::Dock)>, Vec<deckhand_protocol::command::files::RecipeRow>),
     selected: Option<ProjectId>,
     recent_folders: Vec<String>,
@@ -215,6 +233,7 @@ impl Snapshot {
         let _ = (&model[Settings], &model[Policy]);
         Self {
             projects: core_workspace::stored_projects(model),
+            desk: deckhand_core::sessions::stored_desk(model),
             docks: core_workspace::stored_docks(model),
             selected: core_workspace::selected(model, &who),
             recent_folders,
@@ -242,6 +261,23 @@ impl Snapshot {
         let mut out = BTreeSet::new();
         for place in self.folders.values().flatten() {
             out.insert(place.told().into_string());
+        }
+        for session in self.desk.sessions.values() {
+            if let Some(at) = session.works_in() {
+                out.insert(at.folder.told().into_string());
+            }
+        }
+        for tab in self.desk.dormant.values() {
+            use deckhand_core::sessions::Dormant;
+            match tab {
+                Dormant::Agent { folder, .. } | Dormant::Shell { folder } => {
+                    out.insert(folder.told().into_string());
+                }
+                Dormant::Document { path, .. } => {
+                    out.insert(path.told().into_string());
+                }
+                _ => {}
+            }
         }
         for (_, dock) in &self.docks.0 {
             out.insert(dock.folder.told().into_string());

@@ -301,7 +301,7 @@ MAC = sys.platform == "darwin"
 LIBC = ctypes.CDLL(None, use_errno=True)
 
 
-def mac_process(pid):
+def mac_snapshot(pid):
     # PROC_PIDT_BSDINFOWITHUNIQID: proc_bsdinfo and proc_uniqidentifierinfo in one snapshot.
     info = (ctypes.c_uint32 * 48)()
     size = ctypes.sizeof(info)
@@ -311,7 +311,20 @@ def mac_process(pid):
     if info[3] != pid or info[5] != os.getuid():  # pbi_pid, pbi_uid
         raise ProcessLookupError(pid)
     sec, usec = (ctypes.c_uint64 * 2).from_buffer(info, 120)
-    return sec * 1_000_000 + usec, info[4], info[25], info[42]  # start, ppid, pgid, idversion
+    return (sec * 1_000_000 + usec, info[4], info[25], info[42]), info[1]  # start, ppid, pgid, idversion; pbi_status
+
+
+def mac_process(pid):
+    return mac_snapshot(pid)[0]
+
+
+def mac_still_running(pid, born, version):
+    # kill(pid, 0) also succeeds for a reused PID or a zombie awaiting collection by its new parent.
+    try:
+        (now, _, _, current), status = mac_snapshot(pid)
+    except ProcessLookupError:
+        return False
+    return (now, current) == (born, version) and status != 5  # Darwin SZOMB; stopped children still count
 
 
 def mac_signal(pid, version, sig):

@@ -239,15 +239,11 @@ sys.exit(1)'''
             script = self.tmp / 'scene.py'
             script.write_text('''import ctypes, json, os, signal, subprocess, sys
 from pathlib import Path
-from scenes import mac_process
+from scenes import mac_process, mac_still_running
 signal.alarm(4)
 pids = Path(__file__).with_name('pids')
 if pids.exists():
-    alive = []
-    for pid, born, version in json.loads(pids.read_text()):
-        try: os.kill(pid, 0)
-        except ProcessLookupError: continue
-        alive.append(pid)
+    alive = [pid for pid, born, version in json.loads(pids.read_text()) if mac_still_running(pid, born, version)]
     assert not alive, alive
     sys.exit(0)
 if len(sys.argv) == 1:
@@ -297,12 +293,27 @@ signal.pause()
                             scenes.mac_signal(pid, version, signal.SIGKILL)
             self.addCleanup(cleanup)
             result = self.run_scenes(shlex.join([sys.executable, '-B', str(script)]))['a']
-            self.assertEqual(result['result'], 'FLAKY', (self.tmp / 'a.log').read_text())
             expected = {(pid, born) for pid, born, _ in json.loads(identities.read_text())}
             self.assertEqual(len(expected), 3)
             record = json.loads((self.tmp / 'a.launch.json').read_text())
             self.assertLessEqual(expected, {(p['pid'], p['birth']) for p in record['processes']})
             self.assertIsNone(bystander.poll())
+            self.assertEqual(result['result'], 'FLAKY', (self.tmp / 'a.log').read_text())
+
+    def test_retry_distinguishes_a_surviving_child_from_a_recycled_pid_or_zombie(self):
+        def info(pid, flavor, arg, buf, size):
+            if pid in (106, 107):
+                ctypes.set_errno(errno.ESRCH if pid == 106 else errno.EPERM)
+                return 0
+            buf[1] = {102: 4, 103: 5}.get(pid, 2)  # stopped, zombie, running
+            buf[3], buf[5], buf[30], buf[42] = pid, os.getuid(), 2 if pid == 104 else 1, 7 if pid == 105 else 6
+            return size
+        with patch.object(scenes, 'LIBC', SimpleNamespace(proc_pidinfo=info)), patch.object(os, 'kill') as kill:
+            for pid in (101, 102, 103, 104, 105, 106):
+                self.assertEqual(scenes.mac_still_running(pid, 1_000_000, 6), pid in (101, 102), pid)
+            with self.assertRaises(PermissionError):
+                scenes.mac_still_running(107, 1_000_000, 6)
+            kill.assert_not_called()
 
     def test_recycled_pids_are_not_recorded_or_signalled(self):
         path = self.tmp / 'launch.json'

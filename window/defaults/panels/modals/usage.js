@@ -74,7 +74,7 @@ export class Usage {
     return frame(this.modal, "Usage", "report").child(
       page(
         cx,
-        header(
+        header(cx,
           { id: "usage", icon: "chart-pie", title: "Usage", about: "Accounts on this Mac", close: () => this.host.end("usage") },
           Button.new("usage-refresh").label("Refresh").icon("refresh-cw").variant("primary").loading(reading).on_click(() => void send({ type: "refresh_usage" })),
         ),
@@ -92,12 +92,12 @@ export class Usage {
             .align("stretch")
             .spacing("md")
             .children(
-              PERIODS.map(([id, label]) =>
+              PERIODS.map(([id, label], index) =>
                 Card.new()
                   .flex_1()
                   .spacing("xs")
-                  .child(note(label))
-                  .child(Text.new(totals[id] ? money(totals[id].cost) : "–").size("xl").weight("semibold"))
+                  .child(Text.new(label).size("sm").weight(index === this.period ? "semibold" : "normal").ink(index === this.period ? "accent" : "muted"))
+                  .child(Text.new(totals[id] ? money(totals[id].cost) : "–").size("xl").weight("semibold").mono())
                   .child(note(totals[id] ? words(`${amount(totals[id].tokens)} tokens`, `${totals[id].turns ?? 0} turns`) : "Not reported")),
               ),
             ),

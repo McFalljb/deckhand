@@ -968,7 +968,7 @@ export default class Settings extends View {
     const [, title, icon] = PAGES.find(([id]) => id === page);
     const drawn = sighted(this.sought, (cx) => this.set(cx, { sought: "" }), () => DRAW[page](this));
     return detail(
-      header(
+      header(this.cx,
         { id: "settings", icon, title, about: this.scopeOf(page), close: () => this.shell.close() },
         undo && button("undo", "Undo last change", (cx) => this.undo(cx), { variant: "subtle", icon: "undo-2", disabled: this.sending > 0 }),
         Boolean(back) && button("settings-return", `Return to ${back}`, () => this.shell.close(), { variant: "ghost", icon: "arrow-left" }),

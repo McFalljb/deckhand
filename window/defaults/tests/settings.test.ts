@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
+import { Background, all, load } from "./load";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const PANEL = `${ROOT}panels/settings`;
@@ -144,6 +144,7 @@ function hold(type: string) {
   return async (data?: any) => (answer(data), settle());
 }
 const cx: any = {
+  theme: () => ({ colors: { primary: "primary", surface: "surface" } }),
   notify: () => void notified++,
   spawn: (work: (cx: any) => Promise<void>) => void work(cx).catch((error) => failed.push(error)),
   sleep: () => new Promise((done) => setImmediate(done)),
@@ -197,7 +198,7 @@ async function command(request: any) {
 
 const made = (names: string[], make: (name: string, args: any[]) => any) => Object.fromEntries(names.map((name) => [name, { new: (...args: any[]) => make(name, args) }]));
 const WINDOW: Record<string, any> = {
-  "gpui-kit": { View: class {}, div: () => element("div", []) },
+  "gpui-kit": { Background, View: class {}, div: () => element("div", []) },
   "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) },
   deckhand: {
     command, setUi,

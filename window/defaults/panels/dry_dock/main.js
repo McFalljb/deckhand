@@ -304,7 +304,7 @@ export default class DryDocks extends View {
     );
   }
 
-  dockDetail(dock) {
+  dockDetail(cx, dock) {
     const { id, name, resources = [], root } = dock;
     const sessions = this.sessionsOf(dock);
     const [latest] = [...sessions].sort((a, b) => (b.shown_at ?? 0) - (a.shown_at ?? 0));
@@ -312,7 +312,7 @@ export default class DryDocks extends View {
     const whole = resources.length > 0 && resources.every((one) => one.source);
     const tool = (key, icon, label, act, off = false) => Button.new(`${key}-${id}`).label(label).icon(icon).size("sm").disabled(off).on_click((_, cx) => act(cx));
     return detail(
-      header(
+      header(cx,
         { id: "docks", icon: "dry-dock", title: name, about: root ?? "", close: (cx) => this.leave(cx, () => {}) },
         resources.some((one) => one.live_write) && Badge.new("Live").tone("warning"),
         Button.new(`open-${id}`).label("Open").icon("arrow-right").variant("primary").on_click((_, cx) => this.open(cx, dock, latest)),
@@ -464,17 +464,17 @@ export default class DryDocks extends View {
     return rows.filter(({ project, dock }) => project.cwd && !project.missing && !dock && !taken.has(project.cwd)).slice(0, OFFERED);
   }
 
-  form({ hint, problems }, denied) {
+  form(cx, { hint, problems }, denied) {
     const offers = this.offers();
     const full = this.folders.length >= MOST;
     const missing = this.asked ? "Answer Deckhand's question to create it." : denied ? "Docks are made at the host itself." : hint;
     return detail(
-      header(
+      header(cx,
         {
           id: "docks",
           icon: "dry-dock",
           title: "New Dry Dock",
-          about: "Work with folders from multiple projects in one session.",
+          about: "Multiple folders, one session",
           close: (cx) => this.leave(cx, () => {}),
         },
         Button.new("save-template")
@@ -511,7 +511,7 @@ export default class DryDocks extends View {
     );
   }
 
-  render() {
+  render(cx) {
     if (!this.modal.is_open()) return Stack.new();
     const docks = this.docks.value ?? [];
     const recipes = this.recipes.value ?? [];
@@ -536,7 +536,7 @@ export default class DryDocks extends View {
       .submitting(this.sending)
       .on_submit((cx) => this.create(cx)) // Enter in the form
       .on_close((_, cx) => this.closed(cx))
-      .child(list.detail(chosen ? this.dockDetail(chosen) : this.form(problems, denied)));
+      .child(list.detail(chosen ? this.dockDetail(cx, chosen) : this.form(cx, problems, denied)));
     return Area.new("dock")
       .child(modal)
       .child(

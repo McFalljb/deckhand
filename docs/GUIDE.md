@@ -57,6 +57,8 @@ Hover over a shortened session title to read it in full. In two-line rows, the s
 below the title so more of the name fits.
 Use the top icon or press **⌘B** again to expand it. New, Atlas, Quick switch, Projects,
 Fleet, Notifications and Settings stay within reach. Hover over an icon for its name.
+In the native window, navigation icons keep their individual colors. Dialog headers pick up the
+theme accent, while Dry Docks keeps its own color.
 Drag a column divider to resize it; double-click to reset its width.
 
 - **Sessions** lists **open sessions**, not all your projects. Select a card to switch.

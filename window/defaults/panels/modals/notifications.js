@@ -94,12 +94,16 @@ export class Notifications {
     const { items = [], count, approvals } = this.state.value;
     const waits = this.waits.value ?? [];
     const shown = this.unread ? items.filter((one) => !one.read) : items;
-    const none = this.unread && items.length > 0 ? ["Nothing unread", "You’ve read all your notifications."] : ["No notifications", "You’ll see updates here when agents or jobs finish or need your attention."];
+    const none = count > 0
+      ? ["Loading notifications…", "Waiting for unread updates."]
+      : this.unread && items.length > 0
+        ? ["Nothing unread", "You’ve read all your notifications."]
+        : ["No notifications", "You’ll see updates here when agents or jobs finish or need your attention."];
     return frame(this.modal, "Notifications", "feed").child(
       page(
         cx,
-        header(
-          { id: "notifications", icon: "bell", title: "Notifications", about: "What agents and jobs finish, and what they need.", count: count + approvals, close: () => this.host.end("notifications") },
+        header(cx,
+          { id: "notifications", icon: "bell", title: "Notifications", about: "Agent and job updates", count: count + approvals, close: () => this.host.end("notifications") },
           Button.new("notices-clear").label("Clear").variant("ghost").disabled(items.length === 0).on_click(() => void send({ type: "notifications_clear" })),
           Button.new("notices-read-all").label("Mark all read").icon("check").variant("primary").disabled(count === 0).on_click(() => void send({ type: "notifications_mark_read", all: true })),
         ),
@@ -115,7 +119,7 @@ export class Notifications {
           waits.length > 0 && group("Waiting messages", waits.length, waits.map((one) => this.waiting(one))),
           shown.length > 0 && group("", 0, shown.slice(0, this.limit).map((one) => this.row(one))),
           more("notices-more", shown.length - this.limit, () => (this.limit += PAGE)),
-          shown.length === 0 && empty("bell", none[0], none[1]),
+          shown.length === 0 && waits.length === 0 && empty("bell", none[0], none[1]),
         ]),
       ),
     );

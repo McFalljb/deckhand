@@ -250,7 +250,7 @@ export function libraryRail(v) {
 
 /** The bar at the top, with the way back from the last change. */
 const bar = (v, what, ...actions) =>
-  header(
+  header(v.cx,
     { id: "settings", ...what, close: () => v.shell.close() },
     v.undoable && IconButton.new("undo", "undo-2", "Undo last change").disabled(v.sending > 0).on_click((_, cx) => void v.undo(cx)),
     actions,

@@ -6,7 +6,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, load } from "./load";
+import { Background, all, load } from "./load";
 
 const [lib] = (await load({}, "lib/store.js")) as [typeof import("../lib/store.js")];
 const { applyViewDelta, applyViewFull, createDeckhandStore, store } = lib;
@@ -101,7 +101,7 @@ let answers: Record<string, any> = {};
 let tasks: Promise<unknown>[] = [];
 let timers: (() => void)[] = [];
 const cx: any = {
-  theme: () => ({ colors: { background: "the theme's" } }),
+  theme: () => ({ colors: { background: "the theme's", primary: "primary", surface: "surface" } }),
   notify() {},
   stop_propagation() {},
   sleep: async () => {},
@@ -163,7 +163,7 @@ const DECKHAND = {
 };
 
 const [{ messageTo, refusalOf, sessionRefusal, takersOf }, { default: Modals, FOCUS }, { WIDTHS }, { groupOf }, { spanOf, until }] = await load(
-  { "gpui-kit": { View: class {} }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
+  { "gpui-kit": { Background, View: class {} }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand: DECKHAND, "../../lib/store.js": lib },
   "panels/modals/agents.js", "panels/modals/main.js", "panels/modals/chrome.js", "panels/modals/fleet.js", "panels/modals/usage.js",
 );
 
@@ -786,6 +786,12 @@ describe("the machines", () => {
     }
   });
 
+  test("a pending machine list shows neither a blank page nor the first-machine form", async () => {
+    await opened("machines", (v) => (v.settings.machines = {}));
+    expect(named("EmptyState").map((one) => one.args[0])).toEqual(["Loading machines…"]);
+    expect(fields()).toHaveLength(0);
+  });
+
   test("without any the form is there, with nothing to cancel it for", async () => {
     await opened("machines", (v) => (v.settings.machines.items = []));
     expect([fields().length, page().target.focused, button("machines-cancel"), button("machines-add"), cards()]).toEqual([2, 1, undefined, undefined, ["Add your first machine"]]);
@@ -890,6 +896,11 @@ describe("the notifications", () => {
     await opened("notifications");
     click("Account · Error");
     expect([ran, sent]).toEqual([["settings"], []]);
+  });
+
+  test("the unread count can arrive before the notifications", () => {
+    change((v) => (v.notifications.items = []));
+    expect(named("EmptyState").map((one) => one.args[0])).toEqual(["Loading notifications…"]);
   });
 
   test("are marked as read, one or all, and cleared; it stays open", () => {

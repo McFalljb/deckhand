@@ -150,7 +150,7 @@ export class Machines {
       first ? "Add your first machine" : "Add a machine",
       0,
       inside(
-        first && note("Run agents on another Mac or a Linux computer, and work with them from here. Deckhand connects with your own ssh, and installs itself there if it has to.").wrap(),
+        first && note("Connect to a Mac or Linux computer using your SSH configuration. Deckhand installs itself there if needed.").wrap(),
         Row.new().align("start").spacing("md").flex_wrap().child(field("Address", this.target, "Or a name from ~/.ssh/config.")).child(field("Name", this.name, "Optional.")),
         problem && Text.new(problem).size("sm").ink("danger").wrap(),
         Row.new()
@@ -186,11 +186,15 @@ export class Machines {
       .child(
         page(
           cx,
-          header(
-            { id: "machines", icon: "server", title: "Machines", about: "Other computers you work on from here.", count: items.length, close: () => this.host.end("machines") },
+          header(cx,
+            { id: "machines", icon: "server", title: "Machines", about: "Remote workspaces over SSH", count: items.length, close: () => this.host.end("machines") },
             enabled === true && !form && Button.new("machines-add").label("Add machine").icon("plus").variant("primary").disabled(!this.may("machine_add")).on_click((_, cx) => (this.add(), cx.notify())),
           ),
-          body("machines-list", off ? this.off(items) : [form && this.addForm(first), items.length > 0 && group(form ? "Your machines" : "", 0, items.map((one) => this.machine(one, sessions.get(one.no) ?? 0)))]),
+          body("machines-list", off ? this.off(items) : [
+            !form && items.length === 0 && empty("server", "Loading machines…", "Waiting for the list of remote computers."),
+            form && this.addForm(first),
+            items.length > 0 && group(form ? "Your machines" : "", 0, items.map((one) => this.machine(one, sessions.get(one.no) ?? 0))),
+          ]),
         ),
       );
   }

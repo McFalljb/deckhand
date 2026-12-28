@@ -142,7 +142,7 @@ export class Projects {
     const agents = starts(project);
     const tool = (id, icon, label, act) => Button.new(`projects-${id}`).label(label).icon(icon).size("sm").on_click((_, cx) => act(cx));
     return detail(
-      header(
+      header(this.cx,
         { id: "projects", icon: dock ? "dry-dock" : "folder", title: name, about: project.cwd ?? project.label ?? "", close: this.close },
         !!machine && StatusPill.new(reachable ? "success" : "neutral", machine.name),
         Button.new("projects-new").label(project.machine ? "New pi session" : "New session…").icon("plus").variant("primary").disabled(!this.reachable(project)).on_click(() => this.start(project)),
@@ -213,7 +213,7 @@ export class Projects {
     list.detail(
       shown
         ? this.detail(shown)
-        : detail(header({ id: "projects", icon: "folder", title: "Projects", about: "Folders your agents work in.", close: this.close }), empty("folder", some ? "No matching projects" : "No projects yet", some ? "Change the search or scope to see more projects." : "Add a folder to start your first project.")),
+        : detail(header(this.cx, { id: "projects", icon: "folder", title: "Projects", about: "Folders your agents work in.", close: this.close }), empty("folder", some ? "No matching projects" : "No projects yet", some ? "Change the search or scope to see more projects." : "Add a folder to start your first project.")),
     );
     // Enter in the search starts in the one that is shown
     return frame(this.modal, "Projects", "split")

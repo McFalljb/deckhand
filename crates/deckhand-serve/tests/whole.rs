@@ -2,33 +2,29 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
 // The lifecycle executable plays many parts. Compile its modules here too, but register only the whole-system tests.
-#[path = "../lifecycle/core.rs"]
-pub mod core;
-#[path = "../lifecycle/gives_way.rs"]
-pub mod gives_way;
-#[path = "../lifecycle/installs.rs"]
-pub mod installs;
-#[cfg(target_os = "macos")]
-#[path = "../lifecycle/jobs.rs"]
-pub mod jobs;
-#[path = "../lifecycle/logs.rs"]
-pub mod logs;
-#[path = "../lifecycle/rig.rs"]
-mod rig;
-#[path = "../lifecycle/stand_in.rs"]
-pub mod stand_in;
-#[cfg(target_os = "linux")]
-#[path = "../lifecycle/steps.rs"]
-pub mod steps;
-#[path = "../lifecycle/trials.rs"]
-pub mod trials;
-#[cfg(target_os = "linux")]
-#[path = "../lifecycle/units.rs"]
-pub mod units;
+pub mod lifecycle {
+    pub mod core;
+    pub mod gives_way;
+    pub mod installs;
+    #[cfg(target_os = "macos")]
+    pub mod jobs;
+    pub mod logs;
+    pub(crate) mod rig;
+    pub mod stand_in;
+    #[cfg(target_os = "linux")]
+    pub mod steps;
+    pub mod trials;
+    #[cfg(target_os = "linux")]
+    pub mod units;
+}
+use lifecycle::*;
 
-mod everything;
-mod record;
-mod updates;
+mod whole {
+    pub mod everything;
+    pub mod record;
+    pub mod updates;
+}
+use whole::*;
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();

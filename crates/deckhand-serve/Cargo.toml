@@ -22,7 +22,7 @@ harness = false
 
 [[test]]
 name = "whole"
-path = "tests/whole/main.rs"
+path = "tests/whole.rs"
 harness = false
 
 [dependencies]

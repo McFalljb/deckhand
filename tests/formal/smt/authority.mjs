@@ -91,6 +91,8 @@ export async function authority(table = load('authority')) {
   }
   await p.never('a browser waits for a yes only where the plan says, and the window here can give it', the.ge(0), the.lt(commands.length),
     Not(is(ASKED_BY_A_BROWSER).eq(where((row) => [0, 1].some((i) => got(row, 'browser', i) === ASK) && got(row, 'here', 0) === ALLOW && row.users.browser === 'ask'))));
+  await p.never('a remote user never acts as a local plugin', is(['plugin.action']), gets('elsewhere'));
+  await p.sometimes('an approved plugin acts here', is(['plugin.action']), gets('plugin'));
   await p.never('nobody asks a machine for something on a third one', where((row) => got(row, 'elsewhere', 1) !== REFUSE));
 
   // ------------------------------------------------------------------------------------------------------ the model
@@ -161,7 +163,8 @@ export async function authority(table = load('authority')) {
     const fact = (name) => (FACTS[row.about].includes(name) ? t[name] : no);
     // (one certain agent is restarted only at its own machine)
     const one = off === 'one' ? no : And(row.about === 'restart' ? yes : no, Not(fact('several')), place === 'elsewhere' ? yes : far);
-    const there = And(Not(one), Or(Not(far), row.users.elsewhere === 'allow' ? yes : no));
+    // A forwarded action arrives as the approved plugin, never as the remote user.
+    const there = And(Not(one), Or(Not(far), row.users.elsewhere === 'allow' || row === table.commands['plugin.action'] ? yes : no));
     const windows = off === 'window' ? no : And(Or(...AT_THE_WINDOW.map(fact)), place === 'here' ? far : yes);
     const third = And(place === 'elsewhere' ? yes : no, far);
     const services = And(place === 'browser' && row.agents.capability === 'services' ? yes : no, far);
@@ -352,6 +355,7 @@ export async function flippedRows() {
     ['a browser may change what agents may', flip('policy.set', { users: { ...table.commands['policy.set'].users, browser: 'allow' } })],
     ['an agent may change what agents may', flip('policy.set', { agents: 'itself' })],
     ['a script installs an update', flip('update.install', { scripts: true })],
+    ['a remote user acts as a local plugin', flip('plugin.action', { most: { ...table.commands['plugin.action'].most, elsewhere: ['allow', 'refuse'] } })],
     ['a plugin approves plugins', flip('plugin.approve', { plugins: 'display' })],
     ['the program lets an agent change what agents may', flip('policy.set', { most: { here: ['allow', 'refuse'], atlas: ['ask', 'refuse'] } })],
     ['the program lets a browser pair browsers', flip('web.pair', { most: { here: ['allow', 'refuse'], browser: ['allow', 'refuse'] } })],

@@ -543,6 +543,7 @@ pub const NAMED: &[(&str, &[Who1], &str, &str, &str)] = &[
     // ---- less
     ("less", &[Browser], "", "setup.open", SETUP),
     ("less", &[Elsewhere], "@local", "setup.open", SETUP),
+    ("less", &[Elsewhere], "@local", "plugin.action", "then runs the action as `Caller::Plugin(plugin_id)` under that machine's rules"),
     ("less", &[Here], "@paired_machines", "setup.open", SETUP),
     ("less", &[Atlas], "@local", "service.save", TRUST_ROOT),
     ("less", &[Atlas], "@local", "service.logs", "Browsers, phones, agents, plugins and jobs stay refused"),

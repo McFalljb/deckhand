@@ -305,6 +305,7 @@ pub fn bell(see: &See<'_>) -> NotificationsView {
 pub const ABOVE: Above = Above {
     rights: above::Rights {
         stands: |model, agent| model[Probe].rights.get(agent).ok_or(None),
+        may_ask_here: |_, agent| agent.machine.is_none(),
         everywhere: |model| {
             static STRICTEST: std::sync::LazyLock<Policy> = std::sync::LazyLock::new(Policy::unread);
             model[Probe].everywhere.get(&()).unwrap_or(&STRICTEST)

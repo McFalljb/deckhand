@@ -170,12 +170,12 @@ fn each(what: &str, how: How, settings: &[Settings], mut cases: Vec<[usize; 4]>)
             };
             assert!(right, "{command}, {:?}, {}, {at:?}, {settings:?}: {end:?}, and right is {:?}", case.who, fact(&is), case.right(&v1, case.who));
             if end == End::Asked {
-                // Whoever could have done it themselves can say yes, and nobody else is told what that takes. (Where a place of the user's
+                // Another machine answers only its own requests, and only if it could have sent the command. (Where a place of the user's
                 // has less than in v1, as a browser has for a pinned note, it has that with any settings.)
                 let has_less = |who| named(who, command, &case.about, settings) == Some("less");
                 let may = |who: &Who| {
                     let who = ENDS[*who].0;
-                    !has_less(who) && matches!(case.right(&v1, who), Right::Just(Decision::Allow) | Right::AtMost(Decision::Allow))
+                    (who != Who1::Elsewhere || who == case.who) && !has_less(who) && matches!(case.right(&v1, who), Right::Just(Decision::Allow) | Right::AtMost(Decision::Allow))
                 };
                 room.is_answered(&commands[&command], &USERS.into_iter().filter(may).collect::<Vec<_>>());
             }

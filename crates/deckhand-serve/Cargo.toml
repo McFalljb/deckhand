@@ -53,6 +53,7 @@ zstd.workspace = true
 cc.workspace = true
 
 [dev-dependencies]
+deckhand-engine = { workspace = true, features = ["testing"] }
 proptest.workspace = true
 tempfile.workspace = true
 tokio-tungstenite.workspace = true

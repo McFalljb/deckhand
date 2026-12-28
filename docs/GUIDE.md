@@ -1564,11 +1564,12 @@ your previous tab.
     tab closes or moves away closes too, and the keyboard goes back to the pane you used last.
   - **To drag a tab** on the Mac or in a browser, press a tab in **Session** or **IDE** and move the
     pointer a few points. A click without moving still shows the tab. Watch the highlight:
-    - Drop on the left or right half of another tab to insert before or after it in that
-      tab’s pane. A line marks the position. Pinned tabs stay first.
+    - Drop on another tab in the strip to reorder tabs. Pinned tabs stay first.
     - Drop in the middle of another pane to move the tab there.
-    - Drop near the left, right, top or bottom edge of a pane to split it. The tinted half
-      shows where the tab will go. You can make the first split this way too.
+    - Drag into the content below a tab strip. Drop near the left, right, top or bottom
+      edge to split that pane. The tinted half shows where the existing tab will go;
+      no new shell opens. For example, split right, then drag another tab to the bottom
+      of the right pane to get a tall pane on the left and two stacked on the right.
     An edge stays unlit and does nothing if there isn’t room, a split would exceed eight
     panes, or you’re dragging a pane’s only tab beside itself. Moving a pane’s last tab
     elsewhere closes that pane. Tabs stay within their own set. In IDE, right-click a file

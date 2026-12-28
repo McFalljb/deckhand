@@ -25,6 +25,12 @@ dragnode tree/"b.md" pane-*/body-*
 eventually
 assert_state open_sessions.0.tabs.1.title b.md
 assert_state open_sessions.0.tabs.1.preview <missing>
+# Dragging the editor tab itself splits the IDE instead of dropping another file.
+dragnode strip-tab-$strip1 pane-*/body-* down
+waitstate 3000 open_sessions.0.ide.panes.# 2
+assert_state open_sessions.0.ide.panes.0.active_tab $strip0
+assert_state open_sessions.0.ide.panes.1.active_tab $strip1
+assert_state open_sessions.0.tabs.# 2
 ui_command {"type":"close_tab","tab_id":$strip1}
 assert_result ok true
 # nothing runs in it

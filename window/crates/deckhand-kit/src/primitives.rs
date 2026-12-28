@@ -13,7 +13,7 @@ use std::{
 
 pub use gpui_kit::component::{Icon, IconName, IndexPath, checkbox::Checkbox, switch::Switch, tooltip::Tooltip};
 use gpui_kit::{
-    AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, Entity, EntityId, FocusHandle, Focusable as _, Global, HighlightStyle, Hitbox, Hsla, IntoElement, Keystroke, ParentElement, Pixels,
+    AnyElement, App, Bounds, BoxShadow, ClickEvent, Div, ElementId, Entity, EntityId, FocusHandle, Focusable as _, Global, HighlightStyle, Hitbox, Hsla, IntoElement, Keystroke, ParentElement, Pixels,
     RenderOnce, ScrollHandle, SharedString, Styled, StyledText, Subscription, Window,
     base::{self as gc_base, TestSupportExt as _, TestTextExt as _},
     component::{
@@ -38,6 +38,51 @@ use crate::{
     },
     theme::{Color, KitThemeExt as _, StatusTokens},
 };
+
+/// The places a dragged tab can land in one pane. A refused edge is not a center drop.
+#[derive(Clone, Copy, Default)]
+pub struct PaneDrop {
+    pub center: bool,
+    pub horizontal: bool,
+    pub vertical: bool,
+}
+
+impl PaneDrop {
+    /// The outer quarters split, the middle joins. In a corner the proportionally nearer edge wins.
+    /// Painting and releasing both use the current pointer, not the last mouse-move event.
+    pub fn target(self, bounds: Bounds<Pixels>, at: gpui_kit::Point<Pixels>) -> Option<(&'static str, Bounds<Pixels>)> {
+        if bounds.is_empty() || !bounds.contains(&at) {
+            return None;
+        }
+        let x = (at.x - bounds.left()) / bounds.size.width;
+        let y = (at.y - bounds.top()) / bounds.size.height;
+        let (dx, dy) = (x.min(1. - x), y.min(1. - y));
+        let mut half = bounds;
+        if dx.min(dy) > 0.25 {
+            self.center.then_some(("center", bounds))
+        } else if dx <= dy {
+            half.size.width = bounds.size.width * 0.5;
+            if x > 0.5 {
+                half.origin.x = bounds.center().x;
+            }
+            self.horizontal.then_some((if x > 0.5 { "right" } else { "left" }, half))
+        } else {
+            half.size.height = bounds.size.height * 0.5;
+            if y > 0.5 {
+                half.origin.y = bounds.center().y;
+            }
+            self.vertical.then_some((if y > 0.5 { "down" } else { "up" }, half))
+        }
+    }
+
+    pub fn paint(self, bounds: Bounds<Pixels>, window: &mut Window, cx: &App) {
+        let Some((_, area)) = self.target(bounds, window.mouse_position()) else { return };
+        let kit = cx.kit();
+        let accent = kit.palette().accent.primary.hsla();
+        let mark = gpui_kit::fill(area.dilate(-px(kit.spacing().xs)), accent.opacity(0.18)).corner_radii(kit.radius_md()).border_widths(px(kit.spacing().xxs)).border_color(accent.opacity(0.85));
+        window.paint_quad(mark);
+    }
+}
 
 /// Whether a scene's script plays in this process: only then is anything noted for it to find.
 static SCRIPTED: AtomicBool = AtomicBool::new(false);

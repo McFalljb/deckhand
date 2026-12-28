@@ -442,6 +442,12 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             vec![text("id")],
             vec![
                 files_dropped(),
+                method("on_tab_drop", "For internal tab drags: tab IDs allowed to join the center, split left/right, or split up/down. Only an allowed destination is highlighted and runs the handler.", vec![
+                    Arg::new("handler", ArgumentSchema::Callback("(tab: number, zone: 'center' | 'left' | 'right' | 'up' | 'down', cx: Context) => void")),
+                    Arg::new("center", ArgumentSchema::Array(Box::new(ArgumentSchema::Number))),
+                    Arg::new("horizontal", ArgumentSchema::Array(Box::new(ArgumentSchema::Number))),
+                    Arg::new("vertical", ArgumentSchema::Array(Box::new(ArgumentSchema::Number))),
+                ]),
                 handler("on_outside", "(folders: string[], files: string[], cx: Context) => void", "Instead of `on_drop`: runs when what the Finder has is dropped on it. The window's own rows and tabs are not for it."),
             ],
             |mut built| {
@@ -451,7 +457,7 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                     return built.finish(div().child("DropArea takes on_drop or on_outside, not both"));
                 }
                 let tint = built.themed(|_, cx| drop_tint(cx).opacity(0.5))?;
-                let over = takes_files(div().id(built.arg_text(0)).absolute().inset_0(), dropped, tint, |_| true);
+                let over = takes_files(div().id(built.arg_text(0)).absolute().inset_0(), dropped, TabDrops::from_panel(&built)?, tint, |_| true);
                 let over = takes_from_outside(over, outside, tint);
                 let children = built.request.take_children()?;
                 built.finish(div().relative().size_full().children(children).child(over))
@@ -490,7 +496,7 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                 }
                 let tint = built.themed(|_, cx| drop_tint(cx))?;
                 let scroll = slot.scroll.clone(); // (a row says by itself that it takes them)
-                let this = this.dress(move |this| takes_files(this, dropped, tint, move |window| scroll.is_under_rows(window.mouse_position(), count))).children(built.request.take_children()?);
+                let this = this.dress(move |this| takes_files(this, dropped, None, tint, move |window| scroll.is_under_rows(window.mouse_position(), count))).children(built.request.take_children()?);
                 built.finish(div().flex_1().min_h_0().w_full().child(this))
             },
         ),
@@ -552,7 +558,7 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
                     let this = this
                         .when_some(click, |this, click| this.on_click(move |event, window, cx| click.invoke(event, window, cx)))
                         .when_some(dragged, |this, dragged| this.on_drag(dragged, |paths, from, _, cx| cx.new(|_| DraggedPathsPreview::new(paths, from))));
-                    takes_files(this, dropped, tint, |_| true)
+                    takes_files(this, dropped, None, tint, |_| true)
                 }))
             },
         ),

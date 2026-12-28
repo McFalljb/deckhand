@@ -295,9 +295,63 @@ fn files_dropped() -> MethodDescriptor {
     )
 }
 
-/// Has `element` take files, and show that it does while they are over it, where `shows` says so.
-fn takes_files(element: Stateful<Div>, handler: Option<Handler>, tint: Hsla, shows: impl Fn(&Window) -> bool + Clone + 'static) -> Stateful<Div> {
-    let Some(handler) = handler else { return element };
+/// The Work strip's internal drag convention (work/model.js). Never interpret a Finder path as a tab.
+fn dragged_tab(dragged: &DraggedPaths) -> Option<u64> {
+    let [path] = dragged.paths() else { return None };
+    path.to_str()?.strip_prefix("/deckhand-tab/")?.split_once('/')?.0.parse().ok()
+}
+
+struct TabDrops {
+    handler: Handler,
+    allowed: std::collections::HashMap<u64, deckhand_kit::PaneDrop>,
+    bounds: std::cell::Cell<gpui_kit::Bounds<Pixels>>,
+    hover: std::cell::Cell<Option<deckhand_kit::PaneDrop>>,
+}
+
+impl TabDrops {
+    fn from_panel(built: &Built) -> anyhow::Result<Option<Self>> {
+        let Some(handler) = built.handler("on_tab_drop")? else { return Ok(None) };
+        let mut allowed = std::collections::HashMap::<u64, deckhand_kit::PaneDrop>::new();
+        for (i, group) in built.call("on_tab_drop").unwrap().iter().skip(1).enumerate() {
+            let ComponentArgument::Array(ids) = group else { continue };
+            for id in ids {
+                let ComponentArgument::Number(id) = id else { continue };
+                let zones = allowed.entry(*id as u64).or_default();
+                match i {
+                    0 => zones.center = true,
+                    1 => zones.horizontal = true,
+                    _ => zones.vertical = true,
+                }
+            }
+        }
+        Ok(Some(Self { handler, allowed, bounds: Default::default(), hover: Default::default() }))
+    }
+}
+
+/// Files and internal tabs share one GPUI drag type and must have a single drop listener.
+fn takes_files(mut element: Stateful<Div>, handler: Option<Handler>, tabs: Option<TabDrops>, tint: Hsla, shows: impl Fn(&Window) -> bool + Clone + 'static) -> Stateful<Div> {
+    if handler.is_none() && tabs.is_none() {
+        return element;
+    }
+    let tabs = tabs.map(std::rc::Rc::new);
+    if let Some(target) = tabs.clone() {
+        element = element.child(
+            gpui_kit::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, cx| {
+                    target.bounds.set(bounds);
+                    // Only the hovered frame sets this. Leaving or cancelling a drag clears the tint.
+                    if let Some(zones) = target.hover.take() {
+                        zones.paint(bounds, window, cx);
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
+        );
+    }
+    let hover = tabs.clone();
     let outside = handler.clone();
     let tell = |handler: &Handler, paths: &[std::path::PathBuf], copy: bool, window: &mut Window, cx: &mut App| {
         // (the box the rows are in would hear of it too)
@@ -307,11 +361,35 @@ fn takes_files(element: Stateful<Div>, handler: Option<Handler>, tint: Hsla, sho
     };
     let tinted = move |style: StyleRefinement, window: &Window| if shows(window) { style.bg(tint) } else { style };
     let same = tinted.clone();
+    if let Some(outside) = outside {
+        element =
+            element.drag_over::<ExternalPaths>(move |style, _, window, _| same(style, window)).on_drop(move |dragged: &ExternalPaths, window, cx| tell(&outside, dragged.paths(), true, window, cx));
+    }
+    let files = handler.is_some();
     element
-        .drag_over::<DraggedPaths>(move |style, _, window, _| tinted(style, window))
-        .drag_over::<ExternalPaths>(move |style, _, window, _| same(style, window))
-        .on_drop(move |dragged: &DraggedPaths, window, cx| tell(&handler, dragged.paths(), window.modifiers().alt, window, cx))
-        .on_drop(move |dragged: &ExternalPaths, window, cx| tell(&outside, dragged.paths(), true, window, cx))
+        .drag_over::<DraggedPaths>(move |style, dragged, window, _| {
+            if let Some(target) = &hover
+                && let Some(id) = dragged_tab(dragged)
+            {
+                target.hover.set(target.allowed.get(&id).copied());
+                return style;
+            }
+            if files { tinted(style, window) } else { style }
+        })
+        .on_drop(move |dragged: &DraggedPaths, window, cx| {
+            if let Some(target) = &tabs
+                && let Some(id) = dragged_tab(dragged)
+            {
+                cx.stop_propagation();
+                if let Some(zones) = target.allowed.get(&id)
+                    && let Some((zone, _)) = zones.target(target.bounds.get(), window.mouse_position())
+                {
+                    target.handler.call(&[ComponentCallbackArgument::Number(id as f64), ComponentCallbackArgument::String(zone.into())], window, cx);
+                }
+            } else if let Some(handler) = &handler {
+                tell(handler, dragged.paths(), window.modifiers().alt, window, cx);
+            }
+        })
 }
 
 /// Has `element` take what is dragged in from outside of the window, and show that it does.

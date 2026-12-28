@@ -761,15 +761,20 @@ describe("what can be done with a tab", () => {
   test("a tab is dragged to a place in a strip and to another pane", () => {
     putPanes(SPLIT);
     const drag = (id: number) => last(box(`strip-tab-${id}`), "drag_paths");
-    const drop = (id: string, paths: string[]) => (id.startsWith("drop-") ? last(named("DropArea", id)[0], "on_drop")(paths, false, cx) : last(box(id), "on_drop")({ paths }, cx), took());
+    const drop = (id: string, paths: string[]) => (last(box(id), "on_drop")({ paths }, cx), took());
+    const center = (pane: number, tab: number) => {
+      const [move, allowed] = named("DropArea", `drop-${pane}`)[0].calls.find(({ name }) => name === "on_tab_drop")!.args;
+      if (allowed.includes(tab)) move(tab, "center", cx);
+      return took();
+    };
     putTab(71, { title: "src/zsh" });
     expect(drag(71)[0].split("/").at(-1)).toBe("src∕zsh"); // what is seen under the pointer
     expect(drop("strip-tab-70", drag(71))).toEqual([{ type: "move_tab", tab_id: 71, pane: 1, index: 0 }]);
     expect(drop("strip-tab-72", drag(71))).toEqual([{ type: "move_tab", tab_id: 71, pane: 2, index: 0 }]);
     expect(drop("tabs-3", drag(71))).toEqual([{ type: "move_tab", tab_id: 71, pane: 3 }]);
-    expect(drop("drop-2", drag(71))).toEqual([{ type: "move_tab", tab_id: 71, pane: 2 }]);
+    expect(center(2, 71)).toEqual([{ type: "move_tab", tab_id: 71, pane: 2 }]);
     // on itself, where it is, one that is gone, and a file from the desktop
-    expect([drop("strip-tab-71", drag(71)), drop("drop-1", drag(71)), drop("tabs-1", ["/deckhand-tab/999/x"]), drop("tabs-1", ["/Users/me/71/a.txt"])]).toEqual([[], [], [], []]);
+    expect([drop("strip-tab-71", drag(71)), center(1, 71), drop("tabs-1", ["/deckhand-tab/999/x"]), drop("tabs-1", ["/Users/me/71/a.txt"])]).toEqual([[], [], [], []]);
   });
 });
 

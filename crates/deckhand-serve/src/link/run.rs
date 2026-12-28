@@ -53,7 +53,8 @@ fn wait(links: &Links, holder: Option<&holder::Link>, most: Option<Duration>) ->
 ///
 /// In each round everybody has a share: each client a message, the workers' jobs their ends, the session holder its time.
 pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<Ending, String> {
-    let turn = |core: &mut Core, event| core.turn(event).map_err(|Broken| "a part of Deckhand broke off, and the next core goes on from what is stored".to_string());
+    let broken = |Broken| "a part of Deckhand broke off, and the next core goes on from what is stored".to_string();
+    let turn = |core: &mut Core, event| core.turn(event).map_err(broken);
     let holder = around.holder.as_ref();
     let mut has_more = false;
     loop {
@@ -69,6 +70,7 @@ pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<Endin
         }
         if let Some(edge) = &mut around.edge {
             edge.sync(core.model());
+            links.fence_machines(core, edge).map_err(broken)?;
         }
         let ControlFlow::Continue(next) = around.gives_way.as_mut().map_or(ControlFlow::Continue(None), |way| way.looks(core)) else { return Ok(Ending::Successor) };
         let edge_due = around.edge.as_ref().and_then(crate::edge::machine::Runner::retry_after);
@@ -77,9 +79,12 @@ pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<Endin
         // (what is there now came before it, so it is heard before it)
         let is_due = |core: &Core| core.next_deadline().is_some_and(|at| at <= (around.now)());
         let was_due = is_due(core);
+        if let Some(edge) = &around.edge {
+            links.incoming(core.model(), edge.incoming());
+        }
         links.hear(was_due);
         while let Some(event) = links.next() {
-            turn(core, event)?;
+            links.dispatch(core, event).map_err(broken)?;
         }
         if let Some(holder) = holder {
             holder.hear(was_due);

@@ -1,9 +1,8 @@
 //! Production machine edge: owns the local Ed25519 identity, derives candidate endpoints,
 //! runs the lazy R2 QUIC/TCP listener only while enabled and reachable with authorized peers,
-//! and provides cancellation- and deadline-aware pinned direct probes for R7 pairing.
+//! and pumps authenticated control frames to the writer alongside R7 pairing probes.
 
 use std::{
-    collections::BTreeMap,
     fs::File,
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -19,11 +18,17 @@ use std::{
 #[cfg(test)]
 use std::sync::atomic::AtomicU32;
 
-use deckhand_core::{machines as records, model::Model};
+use deckhand_core::{engine::inbox::Said, limits::HELLO_WAIT, machines as records, model::Model};
 use deckhand_os::wake::Waker;
-use tokio::{sync::watch, task::JoinSet};
+use deckhand_protocol::id::MachineId;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::{mpsc, watch},
+    task::JoinSet,
+};
 
 use super::quic::{self, Dialer, Identity, Incoming, Link, Origin, PublicKey, Server};
+use crate::link::Reading;
 
 /// Default UDP and TCP port for direct machine links (beside web access on 7433).
 pub const DEFAULT_PORT: u16 = 7434;
@@ -34,8 +39,9 @@ pub const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSP
 pub const MAX_START_RETRIES: u32 = 8;
 
 const MAX_HANDSHAKES: usize = 64;
+const CONTROL_CHUNK: usize = 64 << 10;
 const CANCEL_POLL: Duration = Duration::from_millis(20);
-const REAP_POLL: Duration = Duration::from_millis(250);
+const CONTROL_DRAIN: Duration = Duration::from_millis(250);
 const PROBE_BACKOFF_MIN: Duration = Duration::from_millis(50);
 const PROBE_BACKOFF_MAX: Duration = Duration::from_millis(250);
 const BIND_RETRY_MIN: Duration = Duration::from_millis(100);
@@ -76,6 +82,132 @@ impl AuthSnapshot {
     }
 }
 
+/// One pair of queues per authenticated R2 generation. Neither end can be rebound to a successor.
+/// Backpressure stops only this pump: one complete input and one bounded output chunk can wait.
+pub(crate) struct Mailbox {
+    key: PublicKey,
+    accepted: AuthSnapshot,
+    pub(crate) input: mpsc::Receiver<Said>,
+    output: Option<mpsc::Sender<Vec<u8>>>,
+}
+
+impl Mailbox {
+    fn pair(key: PublicKey, accepted: AuthSnapshot) -> (Self, mpsc::Sender<Said>, mpsc::Receiver<Vec<u8>>) {
+        let (from, input) = mpsc::channel(1);
+        let (output, to) = mpsc::channel(1);
+        (Self { key, accepted, input, output: Some(output) }, from, to)
+    }
+
+    pub(crate) fn write(&self, bytes: &[u8]) -> io::Result<usize> {
+        let room = self.output.as_ref().expect("output still open").try_reserve().map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => io::ErrorKind::WouldBlock,
+            mpsc::error::TrySendError::Closed(_) => io::ErrorKind::BrokenPipe,
+        })?;
+        let bytes = &bytes[..bytes.len().min(CONTROL_CHUNK)];
+        room.send(bytes.to_vec());
+        Ok(bytes.len())
+    }
+
+    pub(crate) fn finish(&mut self) {
+        self.output = None; // The pump receives EOF after the final queued chunk.
+    }
+
+    pub(crate) fn current(&self, model: &Model, runner: &Runner, machine: MachineId) -> bool {
+        runner.last.still_valid(&self.accepted, &self.key) && records::machine_for_key(model, records::PublicKey(self.key)) == Some(machine)
+    }
+
+    /// The writer checks the committed model, not the last watch update: another command
+    /// in this same round may have removed and re-paired even the very same key.
+    pub(crate) fn machine(&self, model: &Model) -> Option<MachineId> {
+        let machine = records::machine_for_key(model, records::PublicKey(self.key))?;
+        let now = AuthSnapshot::from_core(records::authorized_peers(model));
+        (now.still_valid(&self.accepted, &self.key) && !self.input.is_closed()).then_some(machine)
+    }
+}
+
+struct Pump {
+    link: Link,
+    input: mpsc::Sender<Said>,
+    output: mpsc::Receiver<Vec<u8>>,
+    waker: Option<Waker>,
+}
+
+impl Pump {
+    async fn run(mut self, accepted: AuthSnapshot, auth: watch::Receiver<AuthSnapshot>) {
+        let key = self.link.peer();
+        let (read_half, write_half) = tokio::io::split(self.link.take_control().expect("new R2 link"));
+        let wake = || {
+            if let Some(waker) = &self.waker {
+                waker.wake();
+            }
+        };
+        // Drop both pipe halves with these futures before waiting for the driver.
+        // Late input must not fill a buffer the writer no longer consumes.
+        let incoming = async {
+            let mut read = read_half;
+            let mut frames = Reading::default();
+            frames.begins(0); // No line mode on a machine link.
+            let mut buf = vec![0; CONTROL_CHUNK];
+            let mut first = true;
+            // Reserve before decoding: a stalled writer never costs another full frame.
+            while let Ok(room) = self.input.reserve().await {
+                loop {
+                    match frames.next() {
+                        Ok(Some(said)) => {
+                            first = false;
+                            room.send(said);
+                            wake();
+                            break;
+                        }
+                        Ok(None) => {}
+                        Err(_) => return false,
+                    }
+                    let Ok(n @ 1..) = read.read(&mut buf).await else { return first };
+                    frames.came(&buf[..n]);
+                }
+            }
+            false
+        };
+        let outgoing = async {
+            let mut write = write_half;
+            // Nothing is sent until the engine answers the first bounded message.
+            let Ok(Some(mut bytes)) = tokio::time::timeout(HELLO_WAIT, self.output.recv()).await else { return false };
+            loop {
+                wake(); // room for the writer again, even if this write stalls
+                if self.input.is_closed() || !auth.borrow().still_valid(&accepted, &key) || write.write_all(&bytes).await.is_err() {
+                    return false;
+                }
+                let Some(next) = self.output.recv().await else { return write.shutdown().await.is_ok() };
+                bytes = next;
+            }
+        };
+        let mut changes = auth.clone();
+        let until_closed = async {
+            let probe = tokio::select! {
+                biased;
+                probe = incoming => if probe { true } else { return },
+                _ = self.input.closed() => return,
+                finished = outgoing => if finished { false } else { return },
+            };
+            // A probe already half-closed. Replacement may retire its provisional mailbox,
+            // but must not abort its FIN. Revocation cancels either drain immediately.
+            if probe {
+                let _ = tokio::time::timeout(CONTROL_DRAIN, self.link.wait_peer_closed()).await;
+            } else {
+                tokio::select! {
+                    _ = self.input.closed() => {}
+                    _ = tokio::time::timeout(CONTROL_DRAIN, self.link.finish_control()) => {}
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = changes.wait_for(|now| !now.still_valid(&accepted, &key)) => {}
+            _ = until_closed => {}
+        }
+    }
+}
+
 struct EdgeState {
     bound: Option<SocketAddr>,
     worker: Option<thread::JoinHandle<()>>,
@@ -83,6 +215,7 @@ struct EdgeState {
     running: bool,
     shutting_down: bool,
     accepted: u64,
+    incoming: Vec<Mailbox>,
     start_failures: u32,
     next_start_retry: Option<Instant>,
     retry_min: Duration,
@@ -137,6 +270,7 @@ impl MachineEdge {
                 running: false,
                 shutting_down: false,
                 accepted: 0,
+                incoming: vec![],
                 start_failures: 0,
                 next_start_retry: None,
                 retry_min: START_RETRY_MIN,
@@ -319,6 +453,7 @@ impl MachineEdge {
         let worker = {
             let mut state = self.state.lock().unwrap();
             state.shutting_down = true;
+            state.incoming.clear();
             state.next_start_retry = None;
             let global_epoch = self.authorized.borrow().global_epoch.saturating_add(1);
             self.authorized.send_replace(AuthSnapshot { global_epoch, peers: Arc::from([]) });
@@ -421,7 +556,7 @@ impl MachineEdge {
                     continue;
                 }
             };
-            let mut active: BTreeMap<PublicKey, Link> = BTreeMap::new();
+            let mut pumps = JoinSet::new();
             let mut handshakes: JoinSet<(AuthSnapshot, io::Result<Incoming>)> = JoinSet::new();
             loop {
                 tokio::select! {
@@ -430,29 +565,29 @@ impl MachineEdge {
                         let next = rx.borrow_and_update().clone();
                         if changed.is_err() || next.is_empty() || self.stopped.load(Ordering::Acquire) {
                             handshakes.abort_all();
-                            active.clear();
                             drop(server);
                             tokio::task::yield_now().await;
                             break;
                         }
-                        let global_revoked = next.global_epoch != current.global_epoch;
                         let any_revoked = next.has_revocation_since(&current);
                         let keys = next.keys();
                         if server.refresh(&self.identity, &keys).is_err() {
                             handshakes.abort_all();
-                            active.clear();
                             drop(server);
                             tokio::task::yield_now().await;
                             break;
                         }
-                        if global_revoked {
-                            active.clear();
-                            handshakes.abort_all();
-                        } else if any_revoked {
-                            active.retain(|key, _| next.still_valid(&current, key));
+                        if any_revoked {
                             handshakes.abort_all();
                         }
                         current = next;
+                    }
+                    _ = pumps.join_next(), if !pumps.is_empty() => {
+                        let mut state = self.state.lock().unwrap();
+                        state.incoming.retain(|mailbox| !mailbox.input.is_closed());
+                        if let Some(waker) = &state.waker {
+                            waker.wake();
+                        }
                     }
                     done = handshakes.join_next(), if !handshakes.is_empty() => {
                         if let Some(Ok((accepted_auth, Ok(incoming)))) = done {
@@ -463,13 +598,18 @@ impl MachineEdge {
                                     // even if authorization was quickly restored to the same key set.
                                     let peer = link.peer();
                                     if !self.stopped.load(Ordering::Acquire) && latest.still_valid(&accepted_auth, &peer) {
-                                        // R3 seam: once live link delivery is wired, hand `link` to core instead of holding it idle here.
-                                        active.insert(peer, link);
-                                        let count = {
+                                        let (mailbox, input, output) = Mailbox::pair(peer, accepted_auth.clone());
+                                        let (count, waker) = {
                                             let mut state = self.state.lock().unwrap();
+                                            if state.shutting_down || state.incoming.len() >= MAX_HANDSHAKES {
+                                                continue;
+                                            }
+                                            state.incoming.push(mailbox);
                                             state.accepted += 1;
-                                            state.accepted
+                                            (state.accepted, state.waker.clone())
                                         };
+                                        let pump = Pump { link, input, output, waker };
+                                        pumps.spawn(pump.run(accepted_auth, rx.clone()));
                                         self.accepted_tx.send_replace(count);
                                         self.notify.notify_all();
                                     } else {
@@ -497,19 +637,21 @@ impl MachineEdge {
                             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                             Err(_) => {
                                 handshakes.abort_all();
-                                active.clear();
                                 drop(server);
                                 tokio::task::yield_now().await;
                                 break;
                             }
                         }
                     }
-                    _ = tokio::time::sleep(REAP_POLL), if !active.is_empty() => {
-                        active.retain(|_, link| link.is_alive());
-                    }
                 }
             }
-            self.state.lock().unwrap().bound = None;
+            pumps.shutdown().await;
+            let mut state = self.state.lock().unwrap();
+            state.incoming.clear();
+            state.bound = None;
+            if let Some(waker) = &state.waker {
+                waker.wake();
+            }
             self.notify.notify_all();
         }
     }
@@ -644,6 +786,11 @@ impl Runner {
         } else if !self.last.is_empty() {
             self.edge.maybe_retry_start();
         }
+    }
+
+    /// Keep transport acceptance order, even when a later hello finishes first.
+    pub(crate) fn incoming(&self) -> Vec<Mailbox> {
+        std::mem::take(&mut self.edge.state.lock().unwrap().incoming)
     }
 
     /// Next bounded start retry deadline if a transient thread/runtime startup failure is pending.
@@ -859,6 +1006,233 @@ mod tests {
         runner.sync(core.model());
         assert!(edge.wait_listening(Duration::from_secs(2)).is_some());
         (tmp, core, edge, runner, peer_a, peer_b, id_a, id_b)
+    }
+
+    use crate::link::Links;
+    use deckhand_core::engine::io::{Event, MessageBus, Sent};
+    use deckhand_protocol::{
+        frame::Frame,
+        hello::{Client, Hello, MachineHello, write_hello},
+        message::{ClientMessage, Ping, ViewSubscribe, write},
+        version::PROTOCOL,
+        view::{Selector, TheMirror},
+    };
+
+    fn hello(machine: MachineId) -> Vec<u8> {
+        write_hello(&Hello { protocol: PROTOCOL, client: Client::Machine(MachineHello { machine, name: Line::cleaned("peer") }), run: None, version: None })
+    }
+
+    #[test]
+    fn writer_fences_idle_and_queued_links_without_waiting_for_the_pump() {
+        use crate::link::{Around, live};
+        use deckhand_holder_wire::Moment;
+        use std::cell::Cell;
+
+        let (_tmp, mut core, _edge, runner, a, b, id_a, id_b) = setup_edge_with_peers();
+        let mut links = Links::new().unwrap();
+        let peer = |key, machine| {
+            let (mailbox, tx, rx) = Mailbox::pair(key, runner.last.clone());
+            links.incoming(core.model(), vec![mailbox]);
+            tx.try_send(Said::Message(hello(machine))).unwrap();
+            (tx, rx)
+        };
+        let (first, _rx) = peer(a.public(), id_a);
+        let (second, mut output) = peer(b.public(), id_b);
+        links.hear(false);
+        while let Some(event) = links.next() {
+            links.dispatch(&mut core, event).unwrap();
+        }
+        let ids: Vec<_> = core.model().engine.links().map(|(id, _)| *id).collect();
+        assert_eq!(ids.len(), 2);
+        let ping = || Said::Message(write(&ClientMessage::Ping(Ping { n: Default::default() })));
+        first.try_send(ping()).unwrap();
+        for _ in 0..8 {
+            second.try_send(ping()).unwrap();
+            links.hear(false);
+            first.try_send(ping()).unwrap(); // flood: another message already waits
+            for id in &ids {
+                let event = links.next().unwrap();
+                assert!(matches!(event, Event::Said { link, .. } if link == *id));
+                links.dispatch(&mut core, event).unwrap();
+            }
+            assert!(links.next().is_none(), "one turn each");
+        }
+        let stop = Cell::new(false);
+        let mut around = Around {
+            now: || Moment(deckhand_os::machine::awake()),
+            ended: Box::new(|| None),
+            is_told_to_end: Box::new(move || stop.replace(!stop.get())), // one round per live() call
+            gives_way: None,
+            holder: None,
+            machines: None,
+            edge: Some(runner),
+        };
+        // Clear the last input: neither a new event nor a pump disconnect can do the fencing.
+        links.hear(false);
+        links.dispatch(&mut core, links.next().unwrap()).unwrap();
+        for enabled in [false, true] {
+            core.try_unit(|cx| records::set_machine_enabled(cx, id_a, enabled)).unwrap().unwrap();
+        }
+        links.waker().wake();
+        live(&mut core, &links, &mut around).unwrap();
+        assert!(first.is_closed() && !second.is_closed(), "the idle revoked link alone must go");
+        assert_eq!(core.model().engine.links().count(), 1);
+        assert_eq!(links.send(ids[1], b"queued".to_vec()), Sent::Yes);
+        for on in [false, true] {
+            core.try_unit(|cx| MachineSetEnabled { on }.run(cx).map(drop)).unwrap().unwrap();
+        }
+        links.waker().wake();
+        live(&mut core, &links, &mut around).unwrap();
+        assert!(second.is_closed() && output.try_recv().is_err());
+        assert_eq!(core.model().engine.links().count(), 0);
+    }
+
+    #[test]
+    fn pump_wakes_for_every_chunk_and_delivers_the_last_frame_before_eof() {
+        let (_tmp, mut core, edge, runner, a, _b, id_a, _id_b) = setup_edge_with_peers();
+        let mut links = Links::new().unwrap();
+        runner.set_waker(links.waker());
+        let addr = edge.bound_addr().unwrap();
+        let payload = vec![b'x'; 6 * CONTROL_CHUNK + 1];
+        let mut expected = vec![];
+        Frame::Message(&payload).write(&mut expected);
+        Frame::Message(b"last").write(&mut expected);
+        for via in [Transport::Tcp, Transport::Quic] {
+            thread::scope(|scope| {
+                let peer = scope.spawn(|| {
+                    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+                        let dial = Dialer::new(loopback_zero(), &a, edge.public(), addr, addr).unwrap();
+                        let mut link = dial.connect(via).await.unwrap();
+                        let mut pipe = link.take_control().unwrap();
+                        let mut bytes = vec![];
+                        Frame::Message(&hello(id_a)).write(&mut bytes);
+                        let ping = write(&ClientMessage::Ping(Ping { n: Default::default() }));
+                        Frame::Message(&ping).write(&mut bytes);
+                        pipe.write_all(&bytes).await.unwrap();
+                        let mut got = vec![0; expected.len()];
+                        tokio::time::timeout(Duration::from_secs(1), async {
+                            let (first, rest) = got.split_at_mut(CONTROL_CHUNK);
+                            pipe.read_exact(first).await.unwrap();
+                            // The writer has ended this link; race another frame against its drain.
+                            bytes.clear();
+                            Frame::Message(&ping).write(&mut bytes);
+                            pipe.write_all(&bytes).await.unwrap();
+                            pipe.read_exact(rest).await.unwrap();
+                            assert_eq!(got, expected);
+                            assert_eq!(pipe.read(&mut [0]).await.unwrap(), 0);
+                        })
+                        .await
+                        .expect("the final bytes and EOF must not wait for LAST_WORDS");
+                    });
+                });
+                let until = Instant::now() + Duration::from_secs(2);
+                let mut sent = false;
+                while !sent || links.count() != 0 {
+                    let left = until.saturating_duration_since(Instant::now());
+                    assert!(!left.is_zero(), "the pump must wake the writer");
+                    links.wait(Some(left), None).unwrap();
+                    links.incoming(core.model(), runner.incoming());
+                    links.hear(false);
+                    while let Some(event) = links.next() {
+                        assert!(!sent || matches!(event, Event::Closed { .. }), "no dispatch after end_link");
+                        links.dispatch(&mut core, event).unwrap();
+                        if let Some((&id, _)) = core.model().engine.links().next() {
+                            assert!(!sent);
+                            assert_eq!(links.send(id, payload.clone()), Sent::Yes);
+                            links.end_link(id, b"last".to_vec());
+                            sent = true;
+                        }
+                    }
+                }
+                peer.join().unwrap();
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn a_half_closed_probe_drains_despite_replacement_but_not_revocation() {
+        let (a, b) = (quic_id(), quic_id());
+        let server = Server::bind(loopback_zero(), &b, &[a.public()]).await.unwrap();
+        let dial = Dialer::new(loopback_zero(), &a, b.public(), server.addr(), server.addr()).unwrap();
+        for via in [Transport::Tcp, Transport::Quic] {
+            let (mut client, incoming) = tokio::try_join!(dial.connect(via), async { server.accept().await?.finish().await }).unwrap();
+            let Incoming::Machine(link) = incoming else { panic!() };
+            let auth = AuthSnapshot { global_epoch: 1, peers: Arc::from([(a.public(), 1)]) };
+            let (mut mailbox, input, output) = Mailbox::pair(a.public(), auth.clone());
+            let (revoke, changes) = watch::channel(auth.clone());
+            let mut pump = Box::pin(Pump { link, input, output, waker: None }.run(auth, changes));
+            // Half-close without a hello, but hold the transport open after receiving FIN.
+            let mut control = client.take_control().unwrap();
+            control.shutdown().await.unwrap();
+            assert_eq!(tokio::time::timeout(Duration::from_secs(1), control.read(&mut [0])).await.unwrap().unwrap(), 0);
+            for replaced in [false, true] {
+                if replaced {
+                    mailbox.input.close();
+                }
+                tokio::select! {
+                    biased;
+                    () = &mut pump => panic!("probe drain was cut short (replaced={replaced})"),
+                    () = std::future::ready(()) => {}
+                }
+            }
+            revoke.send_replace(AuthSnapshot { global_epoch: 2, ..Default::default() });
+            tokio::select! {
+                biased;
+                () = &mut pump => {}
+                () = std::future::ready(()) => panic!("revocation must not wait for a drain"),
+            }
+        }
+    }
+
+    #[test]
+    fn buffered_machine_inputs_are_fenced_at_the_writer_even_before_edge_sync() {
+        let (_tmp, mut core, edge, _runner, a, b, id_a, id_b) = setup_edge_with_peers();
+        let mut links = Links::new().unwrap();
+        let peer = |key, machine| {
+            let accepted = AuthSnapshot::from_core(records::authorized_peers(core.model()));
+            let (mailbox, tx, mut rx) = Mailbox::pair(key, accepted);
+            let large = vec![0; 1 << 20];
+            let n = mailbox.write(&large).unwrap();
+            assert!(n > 0 && n <= 64 << 10, "one chunk, not a whole large message");
+            assert_eq!(mailbox.write(&large).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(rx.try_recv().unwrap().len(), n);
+            links.incoming(core.model(), vec![mailbox]);
+            tx.try_send(Said::Message(hello(machine))).unwrap();
+            assert!(matches!(tx.try_send(Said::Message(vec![])), Err(mpsc::error::TrySendError::Full(_))));
+            (tx, rx)
+        };
+        let (first, _rx) = peer(a.public(), id_a);
+        let (second, mut replies) = peer(b.public(), id_b);
+        links.hear(false); // Both hellos are already in the Inbox. No edge synchronization follows.
+        core.try_unit(|cx| MachineRemove { machine: id_a }.run(cx).map(drop)).unwrap().unwrap();
+        commit_peer(&mut core, CoreKey(edge.public()), id_a, CoreKey(a.public()), "peer-a", 9);
+        let stale = links.next().unwrap();
+        assert!(matches!(stale, Event::Said { .. }));
+        links.dispatch(&mut core, stale).unwrap();
+        assert!(first.is_closed() && core.model().engine.links().next().is_none());
+        while let Some(event) = links.next() {
+            links.dispatch(&mut core, event).unwrap();
+        }
+        let (&id, accepted) = core.model().engine.links().next().expect("unrelated peer was admitted");
+        assert_eq!(accepted.peer, deckhand_core::engine::io::Peer::Machine { machine: id_b });
+        let subscribe = ClientMessage::ViewSubscribe(ViewSubscribe { views: vec![Selector::Mirror(TheMirror {})] });
+        second.try_send(Said::Message(write(&subscribe))).unwrap();
+        links.hear(false);
+        assert_eq!(links.send(id, b"queued".to_vec()), Sent::Yes);
+        for on in [false, true] {
+            core.try_unit(|cx| MachineSetEnabled { on }.run(cx).map(drop)).unwrap().unwrap();
+        }
+        let buffered = links.next().unwrap();
+        assert!(matches!(buffered, Event::Said { link, .. } if link == id));
+        links.dispatch(&mut core, buffered).unwrap();
+        assert!(core.model().engine.links().all(|(_, link)| link.views.is_empty()));
+        assert!(second.is_closed());
+        let closed = links.next().unwrap();
+        assert!(matches!(closed, Event::Closed { link, .. } if link == id));
+        links.dispatch(&mut core, closed).unwrap();
+        links.wait(Some(Duration::ZERO), None).unwrap();
+        assert!(replies.try_recv().is_err() && core.model().engine.links().next().is_none());
+        links.check();
     }
 
     #[test]

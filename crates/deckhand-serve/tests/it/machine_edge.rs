@@ -29,15 +29,16 @@ use deckhand_files::{credentials::Places, system::Trash};
 use deckhand_holder_wire::Moment;
 use deckhand_os::{machine, places, sock, wake};
 use deckhand_protocol::{
+    caller::Caller,
     command::{
         Command,
         desk::{ConfirmAccept, MachineRemove, MachineSetEnabled, MachineSetReachable, Quit},
     },
     frame::{Channel, Frame},
-    hello::{Client as HelloClient, ClientRun, Hello, WindowHello, write_hello},
+    hello::{Client as HelloClient, ClientRun, Hello, MachineHello, WindowHello, write_hello},
     id::{ClientId, MachineId, RequestId, StoreEpoch},
     limits::FRAME_BYTES_MAX,
-    message::{ClientMessage, CoreMessage, Final, FromCore, Request, Said, read_core, write as write_client},
+    message::{ClientMessage, CoreMessage, Final, FromCore, Ping, Request, Said, read_core, write as write_client},
     number::Count,
     text::{Line, Secret, Sha256},
     version::PROTOCOL,
@@ -54,7 +55,7 @@ use deckhand_serve::{
     machines::{Edge, Failure, Hub, Identity, Service, pair, ssh::Ssh},
 };
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 struct Nobody;
 impl MessageBus for Nobody {
@@ -200,7 +201,7 @@ async fn assert_link_closed(control: &mut deckhand_serve::edge::quic::Pipe, cont
     assert_peer_closed(res, context);
 }
 
-/// Connect and asynchronously await server admission into `active` via `MachineEdge`'s watch notification (zero polling sleeps).
+/// Connect and asynchronously await server transport admission via `MachineEdge`'s watch notification (zero polling sleeps).
 async fn connect_admitted(edge: &MachineEdge, dial: &Dialer, via: Transport) -> deckhand_serve::edge::quic::Link {
     let target = edge.accepted_count() + 1;
     let link = dial.connect(via).await.unwrap();
@@ -537,7 +538,7 @@ fn lazy_listener_exposure_refresh_revocation_rapid_restore_and_clean_shutdown() 
     });
     drop((control_a, live_a, control_b, live_b));
 
-    // Reconnect both peers, wait until both are admitted into `active`, then test rapid per-peer
+    // Reconnect both peers, wait until both have been authenticated, then test rapid per-peer
     // disable -> enable BEFORE sync (Peer A fenced, admitted Peer B stays alive).
     let (mut live_a, mut live_b) = rt.block_on(async {
         let dial_a = Dialer::new(loopback_zero(), &peer_a, edge.public(), addr, addr).unwrap();
@@ -771,6 +772,28 @@ fn direct_probe_rejects_raw_sockets_wrong_keys_cancellation_and_proves_forced_qu
     real_handle.join().unwrap();
 }
 
+fn machine_hello(machine: MachineId) -> Vec<u8> {
+    write_hello(&Hello { protocol: PROTOCOL, client: HelloClient::Machine(MachineHello { machine, name: Line::cleaned("peer") }), run: None, version: None })
+}
+
+async fn exchange(control: &mut deckhand_serve::edge::quic::Pipe, message: &[u8]) -> CoreMessage {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let mut frame = vec![];
+        Frame::Message(message).write(&mut frame);
+        control.write_all(&frame).await.unwrap();
+        frame.clear();
+        loop {
+            if let Some((Frame::Message(reply), _)) = Frame::split(&frame, FRAME_BYTES_MAX).unwrap() {
+                let FromCore::Message(message) = read_core(reply).unwrap() else { panic!("unexpected reply") };
+                return message;
+            }
+            assert_ne!(control.read_buf(&mut frame).await.unwrap(), 0);
+        }
+    })
+    .await
+    .expect("the writer must wake up and answer")
+}
+
 #[test]
 fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
     let tmp = tempfile::tempdir().unwrap();
@@ -785,7 +808,9 @@ fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
 
     // Reserve a fixture-injected loopback listen address (never 0.0.0.0:7434 in tests).
     let listen = SocketAddr::from(([127, 0, 0, 1], TcpListener::bind(loopback_zero()).unwrap().local_addr().unwrap().port()));
-    let peer_a = quic_id();
+    let peer_home = tempfile::tempdir().unwrap();
+    let peer_a = QuicIdentity::load_or_create(peer_home.path()).unwrap();
+    let probe = MachineEdge::open(peer_home.path(), loopback_zero(), false).unwrap();
     let peer_c = quic_id();
     let id_a = MachineId([31; 8]);
 
@@ -838,12 +863,13 @@ fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
     let (edge_tx, edge_rx) = mpsc::sync_channel(1);
     let (live_tx, live_rx) = mpsc::sync_channel(1);
     let (sys1, run1, data1) = (system.clone(), run.clone(), data.clone());
+    let (stop_tx, stop_rx) = mpsc::channel();
     let server_thread = thread::spawn(move || {
         let lock = the_lock(&data1, Duration::from_secs(1)).unwrap().unwrap();
         let edge = MachineEdge::open_with_lock(&places::data_v2(&data1), &lock, listen, false).unwrap();
         edge_tx.send(edge.clone()).unwrap();
         link_serve(&run1, lock, |links| {
-            door_tx.send(links.door()).unwrap();
+            door_tx.send((links.door(), links.waker())).unwrap();
             let runner = Runner::new(edge.clone());
             runner.set_waker(links.waker());
             let service = Service::new(sys1.clone(), &data1, &run1, links.waker(), Some(edge.clone()));
@@ -864,7 +890,7 @@ fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
                         if let Some(tx) = notify_live.lock().unwrap().take() {
                             let _ = tx.send(());
                         }
-                        false
+                        stop_rx.try_recv().is_ok()
                     }),
                     gives_way: None,
                     holder: None,
@@ -880,7 +906,18 @@ fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
     });
 
     let edge = edge_rx.recv().unwrap();
-    let door = door_rx.recv().unwrap();
+    struct Stop(mpsc::Sender<()>, wake::Waker, Option<thread::JoinHandle<Result<End, String>>>);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            if let Some(server) = self.2.take() {
+                let _ = self.0.send(());
+                self.1.wake();
+                let _ = server.join();
+            }
+        }
+    }
+    let (door, waker) = door_rx.recv().unwrap();
+    let mut stop = Stop(stop_tx, waker, Some(server_thread));
     let mut win = WindowClient::open(&door, &run, &live_rx);
     assert!(places::run_v2(&run).join("pair.sock").exists(), "Service::prepare must open pair.sock");
     assert!(!edge.is_listening() && TcpStream::connect(listen).is_err(), "listener must stay closed while reachable=false");
@@ -889,16 +926,39 @@ fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
     win.run_ok(MachineSetReachable { on: true });
     assert_eq!(edge.wait_listening(Duration::from_secs(2)), Some(listen));
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let mut live_a = rt.block_on(async {
-        let dial_a = Dialer::new(loopback_zero(), &peer_a, own_pub.0, listen, listen).unwrap();
-        let q = connect_admitted(&edge, &dial_a, Transport::Quic).await;
-        drop(q);
-        let t = connect_admitted(&edge, &dial_a, Transport::Tcp).await;
+    let (old, mut first, remote) = rt.block_on(async {
+        let dial = Dialer::new(loopback_zero(), &peer_a, own_pub.0, listen, listen).unwrap();
+        let mut link = connect_admitted(&edge, &dial, Transport::Quic).await;
+        let mut control = link.take_control().unwrap();
+        let CoreMessage::Welcome(welcome) = exchange(&mut control, &machine_hello(id_a)).await else { panic!("QUIC hello refused") };
+        assert_eq!(welcome.caller, Caller::UserElsewhere { machine: id_a });
+        (link, control, welcome.core.machine)
+    });
+    assert!(probe.direct(Identity { machine: remote, key: own_pub }, &[listen], Instant::now() + Duration::from_secs(2), &|| false));
+    let (live_a, mut control_a) = rt.block_on(async {
+        let dial = Dialer::new(loopback_zero(), &peer_a, own_pub.0, listen, listen).unwrap();
+        let mut slow = connect_admitted(&edge, &dial, Transport::Tcp).await;
+        let mut late = slow.take_control().unwrap();
+        for via in [Transport::Tcp, Transport::Quic] {
+            let mut bad = connect_admitted(&edge, &dial, via).await;
+            let mut refused = bad.take_control().unwrap();
+            assert!(matches!(exchange(&mut refused, &machine_hello(remote)).await, CoreMessage::Refused(_)));
+            assert_link_closed(&mut refused, "the complete refusal must be followed promptly by EOF").await;
+        }
+        let ping = write_client(&ClientMessage::Ping(Ping { n: Count::default() }));
+        assert!(matches!(exchange(&mut first, &ping).await, CoreMessage::Pong(_)), "probe, silent link and refused hello left QUIC live");
+        let mut t = connect_admitted(&edge, &dial, Transport::Tcp).await;
+        let mut control = t.take_control().unwrap();
+        let CoreMessage::Welcome(welcome) = exchange(&mut control, &machine_hello(id_a)).await else { panic!("TCP hello refused") };
+        assert_eq!(welcome.caller, Caller::UserElsewhere { machine: id_a });
+        assert_link_closed(&mut first, "admitted TCP replaces QUIC").await;
+        assert_link_closed(&mut late, "an older provisional connection cannot take over later").await;
+        drop((old, slow));
+        assert!(matches!(exchange(&mut control, &ping).await, CoreMessage::Pong(_)), "old close cannot end the new link");
         let dial_c = Dialer::new(loopback_zero(), &peer_c, own_pub.0, listen, listen).unwrap();
         assert!(dial_c.connect(Transport::Tcp).await.is_err(), "unknown peer must be refused");
-        t
+        (t, control)
     });
-    let mut control_a = live_a.take_control().unwrap();
 
     // 2. Toggle machines_on=false via live Window command -> `live()` loop syncs -> closes link & port!
     win.run_ok(MachineSetEnabled { on: false });
@@ -911,12 +971,17 @@ fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
 
     // 3. Re-enable machines_on=true -> `live()` loop re-binds port & Peer A reconnects!
     win.run_ok(MachineSetEnabled { on: true });
-    assert_eq!(edge.wait_listening(Duration::from_secs(2)), Some(listen));
-    let mut live_a = rt.block_on(async {
-        let dial_a = Dialer::new(loopback_zero(), &peer_a, own_pub.0, listen, listen).unwrap();
-        connect_admitted(&edge, &dial_a, Transport::Tcp).await
-    });
-    let mut control_a = live_a.take_control().unwrap();
+    let reconnect = || {
+        assert_eq!(edge.wait_listening(Duration::from_secs(2)), Some(listen));
+        rt.block_on(async {
+            let dial = Dialer::new(loopback_zero(), &peer_a, own_pub.0, listen, listen).unwrap();
+            let mut link = connect_admitted(&edge, &dial, Transport::Tcp).await;
+            let mut control = link.take_control().unwrap();
+            assert!(matches!(exchange(&mut control, &machine_hello(id_a)).await, CoreMessage::Welcome(_)));
+            (link, control)
+        })
+    };
+    let (live_a, mut control_a) = reconnect();
 
     // 4. Rapid disable -> enable through real live() loop still fences Peer A's active link!
     win.run_ok(MachineSetEnabled { on: false });
@@ -925,12 +990,13 @@ fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
         assert_link_closed(&mut control_a, "live() loop rapid disable/enable must close old active link").await;
     });
     drop((control_a, live_a));
-    assert_eq!(edge.wait_listening(Duration::from_secs(2)), Some(listen));
+    let (_live, mut control) = reconnect();
 
-    // 5. Quit cleanly with reachable=true + peer_a persisted on disk.
+    // 5. Quit with an admitted link and a persistent peer.
     win.run_ok(Quit { stop_sessions: None, unsaved: None });
     drop(win);
-    assert_eq!(server_thread.join().unwrap().unwrap(), End::Over);
+    assert_eq!(stop.2.take().unwrap().join().unwrap().unwrap(), End::Over);
+    rt.block_on(assert_link_closed(&mut control, "Quit must reap an admitted transport"));
     assert!(!edge.is_listening() && !edge.has_worker());
     assert!(TcpStream::connect(listen).is_err());
 

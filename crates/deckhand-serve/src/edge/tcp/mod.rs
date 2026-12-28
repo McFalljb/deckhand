@@ -71,6 +71,9 @@ impl Mux {
         });
         Self { open, incoming: Mutex::new(incoming), closed, driver }
     }
+    pub(super) async fn wait_closed(&mut self) {
+        let _ = (&mut self.driver).await;
+    }
     pub(super) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }

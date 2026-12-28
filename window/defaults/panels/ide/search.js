@@ -171,6 +171,7 @@ export class Search {
   }
 
   open(id, aside) {
+    if (this.stale) return; // as for Enter: the visible rows still belong to the previous search
     const [, past] = /^past:(\d+)$/.exec(id) ?? [];
     const hit = this.hits.get(id);
     if (hit) {
@@ -212,6 +213,7 @@ export class Search {
 
   /** A button of a row, or its key: `id` is a place's or a file's. */
   act(id, button) {
+    if (this.stale) return;
     if (button === "replace") return this.replace(id);
     const off = button === "leave";
     const rel = id.startsWith("/") ? id.slice(1) : id.replace(/:\d+:\d+$/, "");
@@ -320,10 +322,10 @@ export class Search {
   replaceBar() {
     const { running } = this;
     const { places, files } = this.todo();
-    const label = running ? `Replacing in ${grouped(running.done)} of ${filesOf(running.of)}` : places > 0 ? `Replace ${grouped(places)} in ${filesOf(files)}` : "Replace";
+    const label = running ? `Replacing ${grouped(running.done)}/${filesOf(running.of)}` : places > 0 ? `Replace ${grouped(places)} in ${filesOf(files)}` : "Replace";
     const all = Button.new("search-replace-all").label(label).size("sm").variant("primary").loading(running !== null).disabled(!this.ready()).on_click(() => this.replace());
     return Row.new()
-      .spacing("xs")
+      .spacing("xs").flex_wrap()
       .child(all)
       .when(running !== null, (row) => row.child(Button.new("search-stop").label("Stop").size("sm").on_click(() => void replace({ stop: true }))))
       .child(Row.new().flex_1())
@@ -357,12 +359,12 @@ export class Search {
             .child(toggle("regex", "asterisk", "Regular expression"))
             .child(toggle("files", "ellipsis", "Which files").selected(on.files || narrowed))
             .child(toggle("replace", "replace", "Replace, ⇧⌘H"))
-            .child(Text.new(this.summary()).size("xs").ink("muted").flex_1().min_w_0().wrap().text_right())
-            .when(hits.size > 0, (row) =>
-              row
+            .when(hits.size > 0, (row) => row.child(
+              Row.new().spacing("xxs").flex_1().flex_basis(136).min_w_0()
+                .child(Text.new(this.summary()).size("xs").ink("muted").flex_1().min_w_0().wrap().text_right())
                 .child(button("fold", this.folded ? "chevron-right" : "chevron-down", this.folded ? "Unfold all files" : "Fold all files").on_click(() => this.fold(!this.folded)))
                 .child(button("again", "refresh-cw", "Search again").loading(this.looking !== null).on_click(() => this.start())),
-            ),
+            )),
         )
         .when(on.files, (stack) =>
           stack

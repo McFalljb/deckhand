@@ -6,7 +6,7 @@ import { SearchInput, Select, Text } from "deckhand-ui";
 import { run, toast } from "deckhand";
 import { openFile } from "./files.js";
 import { HARNESSES, TABS, facts, harnessName, nameOf, plural, titled } from "./model.js";
-import { beside, button, group, line, note, paged, pill, row, said, spot, wide } from "./parts.js";
+import { beside, button, group, lead, line, note, paged, pill, row, said, spot, wide } from "./parts.js";
 import { setups } from "./setups.js";
 import { isThere, projectFields, projectsIn } from "./sharing.js";
 import { setting } from "./switches.js";
@@ -196,7 +196,7 @@ function verified(v, scoped, id, skill) {
   return [
     note(facts(found.lint_ok ? "It is well formed" : "It is not well formed", titled(found.status), absent.length > 0 && `Commands that are not here: ${absent.join(", ")}`), found.lint_ok ? "muted" : "danger"),
     checks.length > 0 && note(`Its checks: ${checks.join("; ")}`),
-    checks.length > 0 && !root && note("Choose a project above to run them in a copy of it."),
+    checks.length > 0 && !root && note(v.page === "library" ? "To run these checks, open Add and edit tools → Skills & prompts. Choose a project and check this skill again." : "Choose a project above to run them in a copy of it."),
     checks.length > 0 && root && [note(`They run as you, in a copy of ${root}, and can reach your files and the network.`, "warning"), line(button(`${id}-run`, "Run the checks", (cx) => verify(v, cx, skill, root, { run_checks: true, confirm_digest: found.checks_digest })))],
   ];
 }
@@ -386,7 +386,7 @@ function mcp(v, now) {
           `mcp-${harness}-how`,
           "Add or remove one",
           "In a terminal. Fill in the name and the command.",
-          beside(MCP[harness].map((command, i) => button(`mcp-${harness}-${i ? "remove" : "add"}`, i ? "Copy remove command" : "Copy add command", (cx) => cx.write_to_clipboard(command), { variant: "ghost" }))),
+          line(MCP[harness].map((command, i) => button(`mcp-${harness}-${i ? "remove" : "add"}`, i ? "Copy remove command" : "Copy add command", (cx) => cx.write_to_clipboard(command), { variant: "ghost" }))),
         )),
     );
   });
@@ -634,20 +634,44 @@ const MOD_STATE = {
 const approval = ({ status, waiting_approval }) =>
   waiting_approval || status === "pending_approval" ? "Deckhand asks you itself before this version runs." : status === "disabled" || status === "disabled_blame" ? "It runs again after you approve it in Deckhand's own prompt." : "";
 
+/** As on the Mods page, an answer is for the candidate and approved version that were shown. */
+function askMod(v, cx, mod, action) {
+  const label = titled(action);
+  const name = mod.name || mod.id;
+  const revert = action === "revert";
+  const effect = revert
+    ? "The previous version replaces its files and the mod turns off. Running it again requires your approval in Deckhand's own prompt."
+    : action === "reject" ? "The mod won't run. Deckhand won't ask about it again. Its files stay where they are."
+    : "The mod stops immediately, including its panes, actions and commands. Turning it back on requires your approval in Deckhand's own prompt.";
+  v.confirm(cx, {
+    title: `${label} ${name}?`,
+    message: `${facts(`Mod: ${mod.id}`, mod.version && `Version ${mod.version}`)}\n${effect}`,
+    label,
+    command: { type: revert ? "mod_revert" : "mod_disable", id: mod.id },
+    check: () => {
+      if (!v.manages) return "Mods can no longer be changed from here.";
+      const now = v.mods.value?.items?.find((one) => one.id === mod.id);
+      const same = now && ["hash", "approved_hash", "name", "version", "status", "hold", "waiting_approval", "has_previous", "archived"].every((key) => now[key] === mod[key]);
+      return same ? "" : `${name} changed meanwhile. Look at it again.`;
+    },
+  });
+}
+
 function modRow(v, mod, i) {
   const id = `mod-${i}`;
   const waits = approval(mod);
+  const reject = (mod.waiting_approval || mod.status === "pending_approval") && !mod.approved_hash;
   const caps = (mod.waiting_approval ? mod.pending_caps : mod.caps) ?? [];
   return row(
     id,
     mod.name || mod.id,
     facts(mod.version, mod.description, caps.length > 0 && `May use: ${caps.join(", ")}`, waits),
-    beside(
+    line(
       pill(MOD_STATE[mod.waiting_approval && mod.status === "loaded" ? "pending_approval" : mod.status] ?? ["neutral", titled(mod.status)]),
       waits && button(`${id}-page`, "Show in Mods", () => (v.leave(), run("show_mods"))),
       v.manages && [
-        !["disabled", "disabled_blame"].includes(mod.status) && button(`${id}-off`, "Turn off", (cx) => v.do(cx, { type: "mod_disable", id: mod.id })),
-        mod.has_previous && button(`${id}-revert`, "Go back a version", (cx) => v.do(cx, { type: "mod_revert", id: mod.id }), { variant: "ghost" }),
+        !["disabled", "disabled_blame"].includes(mod.status) && button(`${id}-off`, reject ? "Reject…" : "Turn off…", (cx) => askMod(v, cx, mod, reject ? "reject" : "disable")),
+        mod.has_previous && button(`${id}-revert`, "Go back a version…", (cx) => askMod(v, cx, mod, "revert"), { variant: "ghost" }),
       ],
     ),
   );
@@ -668,7 +692,7 @@ function mods(v) {
         "mods-care",
         "Reload and check",
         "A check finds mods that changed outside Deckhand.",
-        beside(
+        line(
           button("mods-reload", "Reload all", send({ type: "mod_reload" }), { disabled: !v.manages }),
           button("mods-check", "Check", send({ type: "mod_check" }, ({ checked, out_of_band }, cx) => v.set(cx, { checked: facts(`${checked ?? 0} checked`, `${out_of_band?.length ?? 0} changed outside Deckhand`) }))),
           button("mods-safe", "Restart without mods…", (cx) => v.confirm(cx, { title: "Restart without mods?", message: "Every mod stops now and stays paused until you resume it.", label: "Restart without mods", command: { type: "restart_without_mods" } }), { variant: "ghost" }),
@@ -694,8 +718,10 @@ function bar(v, now) {
     "",
     wide(
       line(
-        Text.new("For").size("sm").ink("muted"),
-        Select.new(v.scope).label("The project to make, copy and check them for").w(200).on_change((_, cx) => void v.turn(cx, {})),
+        !v.globalTools && [
+          Text.new(lists ? "Create, copy and check for" : "Project").size("sm").ink("muted"),
+          Select.new(v.scope).label(lists ? "The project to make, copy and check them for" : "Project for this setup").w(200).on_change((_, cx) => void v.turn(cx, {})),
+        ],
         lists && filters(v),
         lists && now.filtered && button("tools-clear", "Clear filters", (cx) => clear(v, cx), { variant: "ghost" }),
       ),
@@ -707,7 +733,7 @@ function bar(v, now) {
 export function tools(v) {
   const now = reading(v);
   return [
-    v.tab !== 4 && bar(v, now), // mods are not a project's
+    v.tab !== 4 && lead(bar(v, now)),
     [skills, mcp, plugins, subagents, mods, setups][v.tab](v, now),
   ];
 }

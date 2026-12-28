@@ -4,11 +4,11 @@
 //
 // MCP servers and plugins are their agent's own, the same in every place, and are only shown.
 
-import { Button, EmptyState, Icon, IconButton, Row, SearchInput, SegmentedControl, Stack, StatusPill, Tabs, Text } from "deckhand-ui";
+import { Button, EmptyState, Icon, IconButton, Row, SearchInput, SegmentedControl, Stack, StatusPill, Text } from "deckhand-ui";
 import { body, detail, header, railRow, split, toolbar } from "../modals/chrome.js";
 import { openFile } from "./files.js";
 import { facts, harnessName, plural, titled } from "./model.js";
-import { beside, button, group, line, note, paged, present, row, said, sighted, spot, toggle, wide } from "./parts.js";
+import { beside, button, group, line, note, paged, present, row, said, sighted, spot, tabs, toggle, wide } from "./parts.js";
 import { EXTENSIONS, MCP, editProfile, profileDetails, shareSkill, skillDetails } from "./tools.js";
 
 /** The kinds of tools: the catalog's name for each, ours, and an icon. The last two are in lists of the settings' own. */
@@ -269,8 +269,8 @@ function entryRow({ icon = "", name, about = "", label = name, go = null, open =
       Stack.new()
         .flex_1()
         .min_w_0()
-        .child(Text.new(name).weight(open ? "medium" : "normal"))
-        .children(about ? [Text.new(about).size("xs").ink("muted")] : []),
+        .child(Text.new(name).weight(open ? "medium" : "normal").wrap())
+        .children(about ? [Text.new(about).size("xs").ink("muted").wrap()] : []),
     );
   return Row.new().spacing("sm").inset("md", "xxs").child(words).children(present(controls));
 }
@@ -364,10 +364,8 @@ function toolPage(v, kind, entry) {
   return detail(
     bar(v, { icon: KINDS[kind][2], title: entry.name, about: entry.about }, IconButton.new("tool-more", "ellipsis", "Edit, and why it is on or off").selected(open).on_click((_, cx) => void v.unfold("about", cx))),
     toolbar(
-      Text.new(reading ? READING : facts(`On in ${on} of ${places.length}`, unread > 0 && `${unread} could not be read`)).weight("medium").flex_1(),
-      own.length > 0 && bulk("inherit", `Back to default (${own.length})`),
-      bulk("on", "On everywhere"),
-      bulk("off", "Off everywhere"),
+      Text.new(reading ? READING : facts(`On in ${on} of ${places.length}`, unread > 0 && `${unread} could not be read`)).weight("medium").wrap().flex_1().flex_basis(140).min_w_0(),
+      line(own.length > 0 && bulk("inherit", `Back to default (${own.length})`), bulk("on", "On everywhere"), bulk("off", "Off everywhere")),
     ),
     body(
       `library-${v.visits}`,
@@ -394,7 +392,7 @@ function outsidePage(v, kind, { id, name, about, server, plugin }) {
         "",
         "",
         server
-          ? row(id, `${agent}'s own`, `${agent} has it in every project, and only it changes that.`, beside(server.origin?.startsWith("/") && button(`${id}-open`, "Open its file", (cx) => openFile(v, cx, server.origin)), remove && button(`${id}-remove`, "Copy remove command", (cx) => cx.write_to_clipboard(remove.replace("<name>", name)), { variant: "ghost" })))
+          ? row(id, `${agent}'s own`, `${agent} has it in every project, and only it changes that.`, line(server.origin?.startsWith("/") && button(`${id}-open`, "Open its file", (cx) => openFile(v, cx, server.origin)), remove && button(`${id}-remove`, "Copy remove command", (cx) => cx.write_to_clipboard(remove.replace("<name>", name)), { variant: "ghost" })))
           : row(id, `${plugin.enabled ? "On" : "Off"} in ${agent}`, plugin.harness === "claude" ? "The same in every project. Change it with /plugin in a Claude Code tab." : `The same in every project. Change it in ${agent}'s own settings.`, beside()),
       ),
     ]),
@@ -473,7 +471,7 @@ function placePage(v, place, title, kind, turn, ...actions) {
   return detail(
     bar(v, { icon: place.icon, title, about: place.id === 0 ? "What every project starts with." : counted(v).said }, actions),
     toolbar(
-      Tabs.new("place-kinds", KINDS.map(([, name], one) => `${name} ${count(one)}`)).index(kind).on_select((index, cx) => void turn(index, cx)),
+      tabs("place-kinds", KINDS.map(([, name], one) => `${name} ${count(one)}`), kind, turn, v.compact),
       SearchInput.new(v.finder).label("Find a tool").flex_1().min_w(180),
     ),
     body(

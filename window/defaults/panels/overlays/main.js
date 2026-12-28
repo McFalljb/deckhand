@@ -114,6 +114,7 @@ export default class Overlays extends View {
     this.harness = ""; // "": the default
     this.folder = InputState.new("~/code/project");
     this.addingPath = false;
+    this.adding = null;
     this.title = InputState.new("Named by the agent");
     this.prompt = TextAreaState.new("What should the agent do?");
     this.address = InputState.new("localhost:3000");
@@ -159,7 +160,7 @@ export default class Overlays extends View {
       if (wanted && !this.shown[name]) {
         this.shown[name] = true;
         state.open();
-        if (name === "new_menu_open") this.title.focus(); // in a field Enter starts what is shown
+        if (name === "new_menu_open") this.focusField();
       } else if (!wanted && this.shown[name]) {
         // a palette closes by the user alone, and a draft asks them first: until then it is still open
         const asks = !("close" in state) || (name === "new_menu_open" && this.isDraft());
@@ -180,6 +181,7 @@ export default class Overlays extends View {
         if (text) setUi({ quick_open_text: null });
       }
     }
+    if (this.adding?.id) this.selectAdded();
     void this.readPlan();
   }
 
@@ -293,7 +295,19 @@ export default class Overlays extends View {
     return this.harness || defaultHarness(this.settings.value);
   }
 
+  enteringPath() {
+    return this.addingPath || this.folder.value() !== "" || !this.project.value();
+  }
+
+  focusField() {
+    if (this.enteringPath()) this.folder.focus();
+    else if (this.picked() === "browser") this.address.focus();
+    else if (canTell(this.picked())) this.title.focus();
+    // Shell and Antigravity have no text field. The modal keeps the keyboard.
+  }
+
   request() {
+    if (this.enteringPath() || this.adding) return null;
     return launch(store.getState(), Number(this.project.value()), this.picked(), this.address.value().trim());
   }
 
@@ -304,13 +318,34 @@ export default class Overlays extends View {
   }
 
   async addFolder() {
-    const id = await this.add(this.folder.value().trim());
-    if (!id) return;
-    this.folder.set_value("");
-    this.addingPath = false;
+    const path = this.folder.value().trim();
+    if (!path || this.adding || this.sending) return;
+    const pending = { id: 0 };
+    this.adding = pending;
+    this.edited(this.cx);
+    const id = await this.add(path);
+    if (this.adding !== pending) return; // closed in the meantime
+    if (id) {
+      pending.id = id;
+      this.selectAdded();
+    } else {
+      this.adding = null;
+      this.folder.focus();
+      this.cx.notify();
+    }
+  }
+
+  /** The project list can arrive after the command's answer. Keep Start unavailable until both agree. */
+  selectAdded() {
+    const value = String(this.adding.id);
+    if (!this.projects.value?.some((item) => item.value === value)) return;
     this.offer("new_menu_open", this.layers.new_menu_open);
-    this.project.set_value(String(id));
-    this.cx.notify();
+    this.project.set_value(value);
+    this.adding = null;
+    this.addingPath = false;
+    this.folder.set_value("");
+    this.focusField();
+    this.edited(this.cx);
   }
 
   async start() {
@@ -373,6 +408,7 @@ export default class Overlays extends View {
       .disabled(word === "Missing")
       .on_click((_, cx) => {
         this.harness = id;
+        this.focusField();
         cx.notify();
       })
       .child(Icon.new(icon).ink(picked ? "accent" : "secondary"))
@@ -384,42 +420,48 @@ export default class Overlays extends View {
     const harness = this.picked();
     const [, name] = HARNESSES.find(([id]) => id === harness);
     const request = this.request();
-    const why = !this.project.value() ? "Choose or add a project folder first." : isTab(harness) ? "Start an agent session in this project before opening a tab." : `${name} is not installed.`;
-    const path = !this.project.value() || this.addingPath || this.folder.value() !== "";
+    const why = isTab(harness) ? "Start an agent session in this project before opening a tab." : `${name} is not installed.`;
+    const path = this.enteringPath();
+    const busy = this.adding !== null || this.sending;
     const project = Row.new()
       .spacing("sm")
-      .child(Select.new(this.project).label("Project").placeholder("No project yet").flex_1().min_w_0().on_change((_, cx) => cx.notify()))
+      .child(path
+        ? Input.new(this.folder).label("Folder to add").disabled(busy).flex_1().min_w_0()
+        : Select.new(this.project).label("Project").flex_1().min_w_0().on_change((_, cx) => cx.notify()))
       .child(
         browseButton("new-browse", (path) => {
-          if (!this.layers.new_menu_open.is_open()) return;
+          if (!this.layers.new_menu_open.is_open() || this.adding || this.sending) return;
           this.folder.set_value(path);
           void this.addFolder();
-        }),
+        }).disabled(busy),
       )
-      .when(!path, (row) => row.child(Button.new("new-path").label("Add by path").variant("ghost").on_click((_, cx) => {
-        this.addingPath = true;
-        this.folder.focus();
-        cx.notify();
+      .when(!!this.project.value(), (row) => row.child(Button.new("new-path").label(path ? "Use existing" : "Add by path").variant("ghost").disabled(busy).on_click((_, cx) => {
+        this.addingPath = !path;
+        this.folder.set_value("");
+        this.focusField();
+        this.edited(cx);
       })));
-    const add = Row.new().spacing("sm")
-      .child(Input.new(this.folder).label("Folder to add").flex_1().min_w_0())
-      .child(Button.new("new-add").label("Add folder").icon("plus").disabled(this.folder.value().trim() === "").on_click(() => void this.addFolder()));
-    return FormModal.new(this.layers.new_menu_open, "New session")
-      .description("Choose a project and how to start.")
+    const form = FormModal.new(this.layers.new_menu_open, "New session")
       .width(560)
-      .submit_label(isTab(harness) ? `Open ${name}` : `Start ${name}`)
-      .submit_disabled(!request)
-      .submitting(this.sending)
-      .on_submit(() => void this.start())
+      .submit_label(path ? "Add folder" : isTab(harness) ? `Open ${name}` : `Start ${name}`)
+      .submit_disabled(path ? !this.folder.value().trim() : !request)
+      .submitting(busy)
+      .on_submit(() => void (path ? this.addFolder() : this.start()))
       .on_close((_, cx) => {
         for (const state of [this.folder, this.title, this.prompt, this.address]) state.set_value("");
         this.harness = "";
         this.addingPath = false;
+        this.adding = null;
         this.closed("new_menu_open");
         cx.notify();
-      })
-      .child(field("Project", project, path ? add : undefined))
-      .child(field("Start with", Row.new().spacing("xs").flex_wrap().children(HARNESSES.map((one) => this.harnessRow(one)))))
+      });
+    if (path) return form.child(field("Project folder", project, hint("Press Enter to add the folder, then choose how to start.")));
+    return form
+      .child(
+        Stack.new().spacing("sm")
+          .child(field("Project", project))
+          .child(field("Start with", Row.new().spacing("xs").flex_wrap().children(HARNESSES.map((one) => this.harnessRow(one))))),
+      )
       .when(this.elsewhere !== "", (form) => form.child(hint(this.elsewhere, "warning")))
       .when(!request, (form) => form.child(hint(why, "warning")))
       .when(harness === "browser", (form) => form.child(field("Address", Input.new(this.address).label("Address"), hint("Empty: a blank tab."))))
@@ -518,6 +560,7 @@ export default class Overlays extends View {
       .submit_disabled(path === "" && home === "")
       .on_submit(() => void this.finish(home, path))
       .held(this.installs())
+      .when(this.installs(), (form) => form.description("Setup stays open during installation. Press Control-C in the terminal below to stop."))
       .on_close((_, cx) => {
         this.closed("welcome");
         cx.notify();

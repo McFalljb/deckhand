@@ -11,7 +11,7 @@ export const PAGES = [
   ["layout", "Inspector & Layout", "panel-right", "sidebar columns width reset edit ui kit gallery panels problems", "Workspace"],
   ["sessions", "Sessions & Files", "folder", "folders chats config repair setup", "Workspace"],
   ["editor", "Editor", "pencil", "code file save autosave wrap indent tabs spaces editorconfig", "Workspace"],
-  ["alerts", "Notifications, Keys & Updates", "bell", "bell sound macos dock keyboard version download", "Workspace"],
+  ["alerts", "Notifications, Keys & Updates", "bell", "alerts bell sound macos dock keyboard version download", "Workspace"],
   ["harnesses", "Harnesses", "terminal", "agents pi claude code codex antigravity copilot accounts", "Agents"],
   ["instructions", "Instructions", "book-open", "agents.md claude.md rules prompt", "Agents"],
   ["library", "Tool Library", "wrench", "tools skills prompts subagents crew mcp servers plugins extensions assign projects chats on off default compare", "Agents"],

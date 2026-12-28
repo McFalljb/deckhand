@@ -42,9 +42,9 @@ function askAccount(v, cx, harness) {
     submit: "Add account",
     fields: [
       { key: "dir", label: "Profile folder", hint: "One that is there. Leave it empty to make a new profile.", optional: true, folder: true },
+      { key: "method", label: "Sign in with", kind: "choice", value: METHODS[0][0], options: METHODS },
       { key: "name", label: "New profile", hint: "Lower-case letters, digits and -.", optional: true },
       { key: "label", label: "Name", hint: "As it is shown in lists.", optional: true },
-      { key: "method", label: "Sign in with", kind: "choice", value: METHODS[0][0], options: METHODS },
       { key: "gcp_project", label: "Google Cloud project", hint: "For Google Workspace.", optional: true },
       { key: "gcp_location", label: "Google Cloud location", hint: "For Google Workspace.", optional: true },
     ],
@@ -220,7 +220,7 @@ function askProject(v, cx, h, project) {
   const gone = account !== "" && !all.some(({ id }) => id === account);
   v.ask(cx, {
     title: `${harnessName(harness)} in ${project.name}`,
-    description: "What a project sets goes before the choices for every project. For new tabs.",
+    description: "New tabs use these choices instead of the global defaults. Leave a field empty to inherit its default.",
     submit: "Save",
     fields: [
       ...(HARNESSES[harness].accounts
@@ -255,8 +255,8 @@ export function projectChoices(v, h, project, id, label) {
     wide(
       fieldsOf(h.id).map(([field, name, none]) =>
         line(
-          dim(name).w(120).flex_none(),
-          Text.new(valueOf(project, field, none)).size("sm").flex_1().min_w_0(),
+          dim(name).w(104).flex_none(),
+          Text.new(valueOf(project, field, none)).size("sm").wrap().flex_1().flex_basis(104).min_w_0(),
           pill([isOwn(project, field) ? "info" : "neutral", SOURCE[project[`${field}_source`]] ?? "Not set"]),
           isOwn(project, field) && button(`${id}-${field}-default`, "Use default", (cx) => v.do(cx, choose(project.project_id, h.id, field)), quiet),
         ),

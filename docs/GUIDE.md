@@ -1157,7 +1157,9 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
 - **To start a session**, choose **New… › New session…** or press ⇧⌘N. The dialog highlights
   the selected or current project. Press Enter to start with the defaults, even with only one harness.
   In the native dialog, **Browse…** adds a folder from the Mac's chooser. **Add by path** reveals
-  the path field and **Add folder** button; with no project selected the field is already visible.
+  the path field; with no project selected it is already visible. Here Enter or **Add folder**
+  adds and selects that folder without starting anything. **Use existing** returns to the project
+  list. Browser focuses **Address**; agents that accept a title focus **Title**.
   Search by project, path, branch or machine. **+ Add project…** is the last row of the list in
   **New session** and **Projects**, even when you have no projects or no matches. Use **Clear filters**
   to see everything again. Check the highlighted folder and machine, then pick
@@ -2601,6 +2603,9 @@ guide).
 
 ## The Files tab
 
+When space is tight, the native IDE shows icons for Explorer, Changes, History and Search.
+Hover over an icon for its name. Search results that no longer match the query cannot be replaced.
+
 Choose **IDE** (⇧⌘E, View › Files) to browse the active session's project, or the selected
 project when no session is open. Use **Session** to go back.
 
@@ -3802,6 +3807,9 @@ disabled across restarts. If an overlay removal couldn't be saved, **Disable** a
 retry it. Restore write access and retry **Enable** to run that mod again.
 
 ### The Mods page
+
+Settings also asks before you disable a mod or go back a version. If the mod changes
+while the question is open, review the new version before trying again.
 
 Click **Mods** in the Bridge, or choose **Show mods** in the palette (`set_left_tab` `mods`). The mods
 are in a list on the left, and the chosen one's details beside it. In a narrow work area,

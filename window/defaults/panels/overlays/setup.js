@@ -16,7 +16,7 @@ const TERMINAL = 220;
 
 /** The terminal of the install, or of the last one until it is closed. */
 function running(view, { term_id, status, code }) {
-  const said = { running: "Running. Setup stays open until it ends: answer it here, or press Control-C to stop it.", done: "Finished." }[status] ?? `It failed${code ? ` with exit code ${code}` : ""}. The output says why.`;
+  const said = { running: "Running. Answer any prompts in the terminal above.", done: "Finished." }[status] ?? `It failed${code ? ` with exit code ${code}` : ""}. The output says why.`;
   return Stack.new()
     .spacing("xs")
     .child(div().h(TERMINAL).w_full().child(Surface.new(`install-${term_id}`, { kind: "terminal", tab: term_id })))

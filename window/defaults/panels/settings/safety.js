@@ -241,6 +241,6 @@ const token = (v) =>
   group("Scripts", "", row("control_token", "Copy a control token", "For scripts that use deckhand --ctl. It goes to the clipboard and is not shown.", button("control-token-copy", "Copy token", (cx) => v.do(cx, { type: "copy_control_token" }, () => toast("Copied", "success")))));
 
 export const safety = (v) => [
-  parts("safety-kinds", TABS.safety, v.tab, (tab, cx) => v.turn(cx, { tab })),
+  parts("safety-kinds", TABS.safety, v.tab, (tab, cx) => v.turn(cx, { tab }), v.compact),
   [(v) => [permissions(v), token(v)], confirmations, access, (v) => [history(v)]][v.tab](v),
 ];

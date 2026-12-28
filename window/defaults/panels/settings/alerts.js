@@ -3,7 +3,7 @@
 import { Kbd, Row, Select, Stack, Text } from "deckhand-ui";
 import { run } from "deckhand";
 import { TABS, facts, when } from "./model.js";
-import { beside, button, columns, dim, group, hero, parts, pill, row, said, slim, spot, toggle } from "./parts.js";
+import { beside, button, columns, dim, group, hero, line, note, parts, pill, row, said, slim, spot, toggle, wide } from "./parts.js";
 import { CHANGE_KEYS, EDITOR_KEYS, LIST_KEYS, SHORTCUTS } from "./shortcuts.js";
 import { setting } from "./switches.js";
 
@@ -67,19 +67,23 @@ function updates(v) {
       "",
       hero(
         "update-now",
-        { icon: "deckhand", title: `Deckhand ${u.current || "development build"}`, about: facts(u.latest && `Latest: ${u.latest}, ${u.signed ? "signed" : "no signature seen"}`, u.last_ok && `Checked ${when(u.last_ok)}`), state },
+        { icon: "deckhand", title: `Deckhand ${u.current || "development build"}`, about: facts(!offered && u.phase !== "ready" && u.latest && `Latest: ${u.latest}, ${u.signed ? "signed" : "no signature seen"}`, u.last_ok && `Checked ${when(u.last_ok)}`), state },
         button("update-check", "Check for Updates", send("update_check"), { disabled: busy, loading: u.phase === "checking" }),
       ),
       u.phase === "failed" && u.message && said(u.message, "danger"),
       u.cannot && said(u.cannot),
-      offered &&
-        row(
-          "update-offer",
-          `Deckhand ${u.latest}`,
-          "",
-          beside(pill(seal), button("update-skip", "Skip this version", send("update_skip"), { variant: "ghost" }), button("update-later", "Later", send("update_later"), { variant: "ghost" }), button("update-download", "Download", send("update_download"), { variant: "primary" })),
+      (offered || u.phase === "ready") && spot(
+        offered ? "update-offer" : "update-ready",
+        wide(
+          line(Text.new(`Deckhand ${u.latest}${offered ? "" : " is ready"}`).wrap(), pill(seal)),
+          !offered && u.effects && note(u.effects),
+          line(
+            offered && button("update-skip", "Skip this version", send("update_skip"), { variant: "ghost" }),
+            offered && button("update-later", "Later", send("update_later"), { variant: "ghost" }),
+            offered ? button("update-download", "Download", send("update_download"), { variant: "primary" }) : button("update-install", "Restart to Update", send("update_install"), { variant: "primary", disabled: !u.can_install }),
+          ),
         ),
-      u.phase === "ready" && row("update-ready", `Deckhand ${u.latest} is ready`, u.effects, beside(pill(seal), button("update-install", "Restart to Update", send("update_install"), { variant: "primary", disabled: !u.can_install }))),
+      ),
       setting(v, "update_checks"),
     ),
   ];

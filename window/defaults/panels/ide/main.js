@@ -54,7 +54,7 @@ export default class Ide extends View {
   init(_, cx) {
     this.cx = cx; // good across an `await`, which a handler's is not
     this.at = watch(checkout, shallow);
-    this.compact = watch((s) => Number(s.ui.ide_width ?? 300) < 300);
+    this.compact = Number(store.getState().ui.ide_width ?? 300) < 300; // until the first layout
     this.tab = watch((s) => Math.max(0, TABS.indexOf(String(s.ui.ide_tab))));
     this.files = watch((s) => s.files);
     this.branch = new Git(cx, { send, root: () => this.at.value.root, moved: () => this.moved() });
@@ -461,9 +461,9 @@ export default class Ide extends View {
       .child(Stack.new().w(LETTER).flex_none().align("center").child(Badge.new(letter).tone(tone)))
       .child(
         Tooltip.new(path).flex_1().min_w_0().child(
-          (this.compact.value ? Stack.new().spacing("none") : Row.new().spacing("xs")).min_w_0()
+          (this.compact ? Stack.new().spacing("none") : Row.new().spacing("xs")).min_w_0()
             .child(Text.new(name).size("sm").weight(selected ? "semibold" : "medium").min_w_0().truncate())
-            .child(Row.new().spacing("xs").when(!this.compact.value, (line) => line.flex_1().flex_basis(0))
+            .child(Row.new().spacing("xs").when(!this.compact, (line) => line.flex_1().flex_basis(0))
               .when(!!folder, (line) => line.child(Text.new(folder).size("xs").ink("muted").flex_1().min_w_0().truncate()))
               .when(file.added > 0 && !file.binary, (line) => line.child(Text.new(`+${file.added}`).size("xs").ink("success").mono()))
               .when(file.removed > 0 && !file.binary, (line) => line.child(Text.new(`-${file.removed}`).size("xs").ink("danger").mono()))),
@@ -635,7 +635,7 @@ export default class Ide extends View {
   navigation(tab, count) {
     const labels = ["Explorer", count > 0 ? `Changes ${count}` : "Changes", "History", "Search"];
     const select = (index) => setUi({ ide_tab: TABS[index] });
-    if (!this.compact.value) return Stack.new().flex_none().inset("sm", "none").child(Tabs.new("ide-tabs", labels).index(tab).on_select(select));
+    if (!this.compact) return Stack.new().flex_none().inset("sm", "none").child(Tabs.new("ide-tabs", labels).index(tab).on_select(select));
     // A scrolling text strip hid Search and most of History at the drawer's minimum width.
     const icons = ["files", "file-diff", "git-commit-horizontal", "search"];
     return Row.new().flex_none().inset("sm", "xs").justify("between")
@@ -655,14 +655,15 @@ export default class Ide extends View {
     const tab = this.tab.value;
     const count = this.changes().files.length;
     const branchChars = Array.from(branch);
-    const limit = this.compact.value ? 19 : 35;
+    const actions = this.branch.bar();
+    const limit = actions.length ? (this.compact ? 14 : 20) : this.compact ? 19 : 35;
     const branchLabel = branchChars.length > limit ? `…${branchChars.slice(1 - limit).join("")}` : branch;
     this.follow();
     const none = EmptyState.new("No project is open")
       .icon("folder")
       .description("Open a project to browse files, search code and review changes.")
       .action(Button.new("ide-add").label("Open a project").variant("primary").on_click(() => setUi({ new_menu_open: true })));
-    return Panel.new()
+    const panel = Panel.new()
       .child(
         Row.new()
           .flex_none()
@@ -684,7 +685,7 @@ export default class Ide extends View {
               Row.new().flex_1().flex_basis(128).min_w_0().overflow_hidden()
                 .child(Button.new("ide-checkout").label(branchLabel).icon("worktree").tooltip(`${branch} · Branches and checkouts`).size("sm").variant("ghost").on_click(() => void this.checkouts.open(root, name))),
             )
-            .children(this.branch.bar()),
+            .when(actions.length > 0, (row) => row.child(Row.new().spacing("xs").flex_wrap().children(actions))),
         ),
       )
       .child(this.navigation(tab, count))
@@ -694,5 +695,12 @@ export default class Ide extends View {
       .children(this.checkouts.render())
       .children(this.explorer.layers())
       .children(this.branch.layers());
+    // The work area keeps its minimum even when that squeezes the drawer below its saved width.
+    return div().id("ide-area").size_full().on_size_change(({ width }, cx) => {
+      const compact = width < 300;
+      if (compact === this.compact) return;
+      this.compact = compact;
+      cx.notify();
+    }).child(panel);
   }
 }

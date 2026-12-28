@@ -906,10 +906,43 @@ describe("the pages", () => {
     check("a form over a page");
   });
 
+  test("compact Settings keeps every destination and its selection when the detail is resized", async () => {
+    const fit = (width: number) => last(draw().find((one) => last(one, "on_size_change"))!, "on_size_change")({ width }, cx);
+    const enter = async (text: string) => {
+      expect(mounted(draw())).toContain(view.search);
+      view.search.set_value(text);
+      view.search.fire("submit");
+      await settle();
+    };
+    fit(360);
+    await enter("Updates");
+    expect(ids()).toContain("update-download");
+    await enter("Project setups");
+    expect(ids()).toContain("setup-save");
+    await card("Tool Library");
+    await card("All settings");
+    await enter("Undo history");
+    expect(ids()).toContain("history-open");
+    await press("safety-kinds-2");
+    expect(view.tab).toBe(2);
+    await press("safety-kinds-3");
+    expect(ids()).toContain("history-open");
+    await enter("Project Tools");
+    for (const [i, [, name]] of KINDS.entries()) {
+      const id = `place-kinds-${i}`;
+      await press(id);
+      const choice = named("Button", id)[0];
+      expect([last(choice, "label"), last(choice, "selected"), view.tab]).toEqual([expect.stringMatching(new RegExp(`^${name} [0-9]+$`)), true, i]);
+    }
+    fit(820);
+    expect(last(named("Tabs", "place-kinds")[0], "index")).toBe(5);
+    expect(changes()).toEqual([]);
+  });
+
   test("the search takes Enter to the first thing it finds, and stays with nothing to find", async () => {
     const enter = async () => (view.search.fire("submit"), await settle());
     // a label is found by its letters in order, as the list finds it, and the words as they are
-    for (const [query, page] of [["pair", "web"], ["harnss", "harnesses"], ["job limits", "atlas"], ["zzzq", "atlas"]]) {
+    for (const [query, page] of [["alerts", "alerts"], ["pair", "web"], ["harnss", "harnesses"], ["job limits", "atlas"], ["zzzq", "atlas"]]) {
       view.search.set_value(query);
       await enter();
       expect([query, view.page, view.search.value(), view.shell.is_open()]).toEqual([query, page, "", true]);
@@ -1114,6 +1147,12 @@ describe("what is changed", () => {
     await press("project-harness-claude-set");
     field("account").set_value("lost");
     expect(view.missing()).toContain("folder is gone");
+    const form = named("FormModal", view.dialog)[0];
+    expect(all(last(form, "footer_action")).map((one) => one.args[0])).toContain(view.missing());
+    await fill({});
+    expect(changes()).toHaveLength(3);
+    field("account").set_value("claude-work");
+    expect(last(named("FormModal", view.dialog)[0], "footer_action")).toBeUndefined();
   });
 
   test("an agent lists the projects that differ, each with the way to its settings", async () => {
@@ -1266,6 +1305,28 @@ describe("what is changed", () => {
     expect(named("Text", "None that the filters leave.").length).toBeGreaterThan(0);
     await press("tools-clear");
     expect(shown()).toHaveLength(4);
+  });
+
+  test("a library check points to the project picker in Skills & prompts, not to a missing picker above it", async () => {
+    await open("library");
+    await card("skill:review, on in 2 of 3");
+    await press("tool-more");
+    await press("skill-0-verify");
+    expect(changes()).toEqual([{ type: "skill_verify", name: "review" }]);
+    expect(named("Text").map(({ args }) => args[0]).join(" ")).toContain("Add and edit tools → Skills & prompts");
+    expect(ids()).not.toContain("skill-0-run");
+  });
+
+  test("global tool pages have no project selector and keep the chosen project for checks and setups", async () => {
+    await open("tools");
+    await scope("2");
+    for (const tab of [1, 2, 4, 5, 0, 3]) {
+      await card(TABS.tools[tab]);
+      const global = [1, 2, 4].includes(tab);
+      expect(named("Select", view.scope)).toHaveLength(global ? 0 : 1);
+      if (global) expect(named("Text", "Global · All projects on this Mac")).toHaveLength(1);
+      expect(view.scope.value()).toBe("2");
+    }
   });
 
   test("what a check of a skill says is of the project it was asked for, and of no other", async () => {
@@ -1683,6 +1744,47 @@ describe("what is changed", () => {
       }
     }
     for (const id of ["default-on", "place-1-on", `place-${CHATS}-inherit`, "everywhere-on", "everywhere-inherit", "tool-1-add", "tools-policy-on", "tools-policy-inherit"]) expect([id, off.has(id)]).toEqual([id, true]);
+  });
+
+  test("disabling, rejecting and reverting a mod ask about that revision, not the current row", async () => {
+    const [pending, running] = CORE.atlas.mods.items;
+    const show = (...items: any[]) => update({ atlas: { ...CORE.atlas, mods: { items } } });
+    await open("tools/Mods");
+    for (const [mod, action, verb, type] of [[running, "off", "Disable", "mod_disable"], [{ ...pending, approved_hash: "running" }, "off", "Disable", "mod_disable"], [pending, "off", "Reject", "mod_disable"], [pending, "revert", "Revert", "mod_revert"]] as const) {
+      const ask = async () => {
+        show(mod);
+        await press(`mod-0-${action}`);
+        expect(changes()).toEqual([]);
+        expect(named("ConfirmModal")[0].args[1]).toBe(`${verb} ${mod.name}?`);
+      };
+      sent = [];
+      await ask();
+      view.sure.close();
+      await settle();
+      expect(changes()).toEqual([]);
+      for (const changed of [[], [{ ...mod, hash: "other" }], [{ ...mod, approved_hash: "other" }], [{ ...mod, version: "2.0" }]]) {
+        await ask();
+        show(...changed);
+        await sure();
+        expect(changes()).toEqual([]);
+        expect(toasts.at(-1)?.[0]).toContain("changed");
+      }
+      await ask();
+      show({ id: "another" }, { ...mod, use_count: 42 });
+      await sure();
+      expect(changes()).toEqual([{ type, id: mod.id }]);
+    }
+  });
+
+  test("turning off Agent memory disables recall without clearing the saved preference", async () => {
+    await open("atlas/Memory");
+    for (const learns of [false, true]) {
+      update({ settings: { ...settings, safety: { ...settings.safety, atlas_learns: learns } } });
+      const recall = named("Switch", "prompt_recall_enabled-switch")[0];
+      expect([last(recall, "checked"), last(recall, "disabled"), changes()]).toEqual([true, !learns, []]);
+    }
+    await flip("prompt_recall_enabled-switch", false);
+    expect(changes()).toEqual([{ type: "set_prompt_recall", on: false }]);
   });
 
   test("a mod is approved in Deckhand's own prompt: here it says so, and shows the way", async () => {
@@ -2816,8 +2918,12 @@ describe("a library with much in it", () => {
     const cost = async (place: string, size: number) => {
       await start();
       load(size);
-      await open(place);
-      await scopeTo(place);
+      // Pick a project before entering a global tool page: those pages have no project picker.
+      if (place.startsWith("tools")) {
+        await open("tools");
+        await scope("1");
+        if (place.includes("/")) await card(place.split("/")[1]);
+      } else await open(place);
       let asked = 0;
       for (const one of [view.finder, view.projectSearch, view.scope, view.filters.state, view.filters.harness]) {
         const { value } = one;
@@ -2828,7 +2934,6 @@ describe("a library with much in it", () => {
       const took = Array.from({ length: 5 }, () => { const from = Bun.nanoseconds(); view.render(cx); return (Bun.nanoseconds() - from) / 1e6; });
       return { reads, ms: Math.min(...took) };
     };
-    const scopeTo = async (place: string) => { if (place.startsWith("tools")) await scope("1"); };
     for (const place of PLACES) {
       const [one, ten] = [await cost(place, 1), await cost(place, 10)];
       expect([place, ten.reads]).toEqual([place, one.reads]);

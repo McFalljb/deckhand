@@ -33,7 +33,7 @@ import { web } from "./web.js";
 /** @typedef {Record<string, string>} Values */
 /** A field of a form. `folder`: its text is a folder of this Mac, which can be chosen too. Of `many`, several of `options` can be ticked: its value is theirs, a line to each. @typedef {{ key: string, label: string, hint?: string, value?: string, kind?: "text" | "choice" | "area" | "many", options?: string[][], optional?: boolean, folder?: boolean, when?: (values: Values) => boolean }} Field */
 /** @typedef {{ title: string, description?: string, submit: string, fields: Field[], run: (values: Values) => Command | Command[], check?: (values: Values) => string, warn?: (values: Values) => string, then?: (data: any, cx: any) => void }} Form */
-/** @typedef {{ title: string, message: string, label: string, command: Command | Command[], then?: (data: any, cx: any) => void }} Question */
+/** @typedef {{ title: string, message: string, label: string, command: Command | Command[], check?: () => string, then?: (data: any, cx: any) => void }} Question */
 
 /** @type {Record<string, (v: any) => any[]>} */
 const DRAW = { appearance, layout, sessions, editor, alerts, harnesses, instructions, tools, project, atlas, safety, web };
@@ -157,6 +157,7 @@ export default class Settings extends View {
     this.session = shown((s) => s.sessions?.current);
     this.origin = shown(origin);
 
+    this.compact = false;
     this.page = PAGES[0][0];
     this.search = InputState.new("Search settings");
     this.search.on("change", (_, cx) => cx.notify());
@@ -270,6 +271,11 @@ export default class Settings extends View {
 
   set tab(tab) {
     this.tabs = { ...this.tabs, [this.page]: tab };
+  }
+
+  /** MCP servers, extensions and plugins, and mods are the same in every project. */
+  get globalTools() {
+    return this.page === "tools" && [1, 2, 4].includes(this.tab);
   }
 
   /** The project the tools are shown for, listed, made, copied and checked in; 0 is the library. */
@@ -854,6 +860,9 @@ export default class Settings extends View {
     const { form, question } = this;
     const missing = form ? this.missing() : "";
     const warning = form?.warn?.(this.values()) ?? "";
+    // The footer stays in view when the user scrolls a long form. Keep long core errors scrollable.
+    const longError = this.problem.length > 100;
+    const feedback = longError ? "See the error above the fields." : this.problem || (missing && this.changed() ? missing : "");
     return [
       form &&
         FormModal.new(this.dialog, form.title)
@@ -865,14 +874,18 @@ export default class Settings extends View {
           .on_submit((cx) => void this.submit(cx))
           .on_close((_, cx) => void this.set(cx, { form: null, problem: "", busy: false, formGen: this.formGen + 1 }))
           .when(warning !== "", (it) => it.child(Text.new(warning).size("sm").ink("warning").wrap()))
+          .when(longError, (it) => it.child(Text.new(this.problem).ink("danger").wrap()))
           .children(this.asked().map((field) => this.field(field)))
-          .when(missing !== "" && this.changed(), (it) => it.child(Text.new(missing).size("sm").ink("muted").wrap()))
-          .when(this.problem !== "", (it) => it.child(Text.new(this.problem).ink("danger").wrap())),
+          .when(Boolean(feedback), (it) => it.footer_action(Text.new(feedback).size("sm").ink("danger").wrap().flex_1().min_w_0())),
       question &&
         ConfirmModal.new(this.sure, question.title, question.message)
           .confirm_label(question.label)
           .danger()
-          .on_confirm((cx) => void this.do(cx, question.command, question.then)),
+          .on_confirm((cx) => {
+            const problem = question.check?.();
+            if (problem) toast(problem, "warning");
+            else this.do(cx, question.command, question.then);
+          }),
     ].filter(Boolean);
   }
 
@@ -955,6 +968,7 @@ export default class Settings extends View {
 
   /** What the page applies to. */
   scopeOf(page) {
+    if (this.globalTools) return "Global · All projects on this Mac";
     if (page !== "project") return SCOPE[page];
     const { id, name } = this.planTarget;
     return id ? `Project · ${name || id} only` : "Select a project to edit its settings";
@@ -981,11 +995,16 @@ export default class Settings extends View {
 
   render() {
     if (!this.shell.is_open()) return div().hidden();
+    // The rail can be resized independently of the window.
+    const pane = div().id("settings-detail").size_full().on_size_change(({ width }, cx) => {
+      const compact = width < 660;
+      if (this.compact !== compact) this.set(cx, { compact });
+    }).child(this.detail());
     return Stack.new()
       .child(
         frame(this.shell, "Settings", "settings")
           .on_close(() => void this.closed())
-          .child(this.list().detail(this.detail())),
+          .child(this.list().detail(pane)),
       )
       .children(this.overlays());
   }

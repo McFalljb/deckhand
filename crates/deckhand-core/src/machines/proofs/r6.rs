@@ -380,3 +380,21 @@ fn bad_terminal_stream_ends_alone() {
         assert!(other.is_current(w.a.model()));
     }
 }
+
+#[test]
+fn viewer_attachment_is_routed_once_for_a_window_and_browser() {
+    use crate::machines::{LinkEffect, take_pending_effects};
+    use deckhand_protocol::message::TerminalAttach;
+    let mut w = pair();
+    let browser = w.a.browser();
+    let tab = TabId::on(w.id_b, 1);
+    let ask = TerminalAttach { tab, attach: Default::default(), formats: vec![PictureFormat::Vt], have: None };
+    for who in [&w.win_a, &browser] {
+        w.a.says(who, &ClientMessage::TerminalAttach(ask.clone()));
+    }
+    let batch = w.a.tries(|cx| Ok(take_pending_effects(cx, w.id_b))).unwrap();
+    let [LinkEffect::Send { messages, .. }] = &batch[..] else { panic!("one subscription for two viewers: {batch:?}") };
+    let [ClientMessage::TerminalAttach(remote)] = &messages[..] else { panic!() };
+    assert_eq!(remote.tab, TabId::here(1));
+    assert_ne!(remote.attach, ask.attach);
+}

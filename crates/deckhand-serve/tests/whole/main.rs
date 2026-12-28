@@ -14,7 +14,7 @@ pub mod jobs;
 #[path = "../lifecycle/logs.rs"]
 pub mod logs;
 #[path = "../lifecycle/rig.rs"]
-pub mod rig;
+mod rig;
 #[path = "../lifecycle/stand_in.rs"]
 pub mod stand_in;
 #[cfg(target_os = "linux")]

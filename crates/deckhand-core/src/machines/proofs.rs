@@ -129,6 +129,12 @@ impl TwoCores {
 
     /// Two-sided pairing commit between A (initiator) and B (responder).
     pub fn pair_both(&mut self) {
+        // Keys are live, not part of the restored store. Stand in for Service::prepare after a restart.
+        for (desk, key) in [(&mut self.a, self.key_a), (&mut self.b, self.key_b)] {
+            if super::local_public_key(desk.model()).is_none() {
+                desk.does(|cx| set_local_public_key(cx, key));
+            }
+        }
         let (handle_a, offer) = self
             .a
             .tries(|cx| begin_pair_with_identity(cx, self.id_b, self.key_b, "Linux-B", PairedHow::Ssh { target: line("me@linux-b.local") }, &[line("100.64.0.2:7434")]))

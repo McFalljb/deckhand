@@ -25,6 +25,8 @@ pub(crate) enum After {
     Launch { dir: String, claude: bool },
     /// The epoch this protected reset compared against.
     Reset(deckhand_protocol::number::Count),
+    /// Only the protected chooser may leave recovery, after this exact state arrives.
+    Look(Box<(deckhand_protocol::settings::UiLook, deckhand_shell::LookOption)>),
     /// The user answered in protected chrome.
     Decision { ticket: Ticket, text: Option<String> },
     /// A notification answer stays here for Copy Reply until delivery is known.
@@ -192,6 +194,11 @@ impl DeckhandApp {
                     Some(why) => self.reply_failed(text, &why, cx),
                     None => self.toast(Tone::Success, if working { "Reply queued for the end of the turn" } else { "Reply sent" }, cx),
                 };
+            }
+            After::Look(expected) => {
+                if matches!(end, End::Done { .. } | End::AlreadyDone) {
+                    self.finish_look(*expected, cx);
+                }
             }
             After::Reset(sent) => {
                 if matches!(end, End::NotRun(WhyNot::TooMany)) {

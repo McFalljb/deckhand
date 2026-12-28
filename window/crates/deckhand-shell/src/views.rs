@@ -43,7 +43,7 @@ pub(crate) fn mods_slice<'a>(mods: impl Iterator<Item = &'a PluginBundle>) -> Va
     let pane =
         |pane: &deckhand_protocol::plugin::ManifestPane| json!({ "id": pane.id, "title": pane.title, "kind": if pane.kind == PaneKind::Panel { "panel" } else { "terminal" }, "entry": pane.entry });
     let items = mods.map(|one| {
-        let panes: Vec<Value> = one.manifest.panes.iter().flatten().map(pane).collect();
+        let panes: Vec<Value> = one.manifest.panes.iter().flatten().filter(|p| !one.manifest.panel_overrides.iter().flatten().any(|s| s.pane == p.id)).map(pane).collect();
         json!({ "id": one.plugin, "hash": one.package, "caps": one.capabilities, "contributes": { "panes": panes } })
     });
     json!({ "items": items.collect::<Vec<_>>() })

@@ -174,9 +174,17 @@ function capabilities(title, far, caps = [], none = "", isNew = (_) => false) {
 
 const linkText = ({ action, pane }) => (action ? `Runs its action ${action}` : `Opens its pane ${pane}`);
 
+/** A replacement is never a pane to open on the Mods page. @param {Adds} adds */
+const looks = (adds) => [
+  ...(adds.themes ?? []).map(({ title }) => KeyValueRow.new("Theme", title)),
+  ...(adds.layouts ?? []).map(({ title }) => KeyValueRow.new("Layout", title)),
+  ...(adds.panel_overrides ?? []).map(({ panel, title }) => Text.new(`Override ${panel}: ${title}`).ink("warning").wrap()),
+];
+
 /** In words alone: what a version that does not run would add. @param {Adds} adds */
 const plain = (adds) => [
   Text.new("It would add").weight("medium"),
+  ...looks(adds),
   ...adds.actions.map((one) => KeyValueRow.new("Action", one.title || one.id)),
   ...adds.panes.map((one) => KeyValueRow.new("Pane", one.kind === "terminal" ? `${one.title}: ${commandLine(one) || badCommand(one)}` : one.title)),
   ...adds.link_handlers.map((one) => KeyValueRow.new("Links", one.pattern).mono()),
@@ -207,6 +215,7 @@ function added(view, mod, adds, on) {
         )
         .child(run(id, title)),
     ),
+    ...group("Choose in Settings → Appearance", looks(adds), (row) => row),
     ...group("Panes", adds.panes, (pane) => (pane.kind === "terminal" ? commandPane(view, mod, pane, why) : ownPane(view, mod, pane))),
     ...group("Links", adds.link_handlers, (one) => card(KeyValueRow.new("Matches", one.pattern).mono(), note(linkText(one)))),
     ...group("Events", adds.events, ({ event }) => Row.new().child(Text.new(event).mono())),

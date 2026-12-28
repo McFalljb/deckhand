@@ -80,6 +80,8 @@ pub(crate) struct Link {
     pub ui: RefCell<Map<String, Value>>,
     /// The mods' panes that are scripts, by mod and pane.
     pub panes: RefCell<HashMap<(String, String), Pane>>,
+    /// The presentation root is never also an ordinary ModSlot destination.
+    pub placed: RefCell<Option<(String, String)>>,
     /// The package of each mod that runs: what the core is told of who asks.
     pub packages: RefCell<HashMap<String, (Sha256, Count)>>,
     pub marks: Marks,
@@ -118,6 +120,7 @@ impl Link {
             window: Cell::default(),
             ui: RefCell::default(),
             panes: RefCell::default(),
+            placed: RefCell::default(),
             packages: RefCell::default(),
             marks: Marks::default(),
             work: Cell::default(),
@@ -356,7 +359,7 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
             Ok(HostValue::Array(vec![id.to_string().into(), application]))
         })
         .function("failed", move |args| {
-            let application = application_named(args.string(0)?);
+            let application = gpui_shell::current_application().or(application_named(args.string(0)?));
             let (origin, message, roots) = (origin.clone(), args.string(1)?.to_string(), roots.clone());
             to.tell(move |shell, cx| shell.script_failed(origin, root_of(&roots, application), message, cx));
             Ok(HostValue::Null)
@@ -517,18 +520,26 @@ fn host_module(trust: &Trust, link: &Rc<Link>, gone: &Rc<RefCell<Vec<String>>>, 
 /// A mod's pane, marked as the mod's wherever a panel puts it.
 fn mod_slot(link: &Rc<Link>, args: &ComponentArgs, window: &mut Window, cx: &mut App) -> AnyElement {
     let (mod_id, pane_id) = (prop(args, "mod").to_string(), prop(args, "pane").to_string());
-    let origin = Origin::Mod(mod_id.clone());
-    let pane = link.panes.borrow().get(&(mod_id.clone(), pane_id.clone())).cloned();
-    let key = SharedString::from(format!("mod:{mod_id}:{pane_id}"));
+    let pair = (mod_id, pane_id);
+    if link.placed.borrow().as_ref() == Some(&pair) {
+        return gpui_kit::Empty.into_any_element();
+    }
+    let (mod_id, pane_id) = &pair;
+    let pane = link.panes.borrow().get(&pair).cloned();
     let child = match pane {
         Some(Pane::View(view)) => view.into_any_element(),
         Some(Pane::Failed(why)) => components::problem(format!("The mod {mod_id} stopped"), why),
         None => {
-            let kind = SurfaceKind::ModSlot { mod_id, pane_id };
-            link.api.mount_surface(SurfaceMount { id: args.id().to_string().into(), kind, origin: origin.clone(), props: json_of(args.props()) }, window, cx)
+            let kind = SurfaceKind::ModSlot { mod_id: mod_id.clone(), pane_id: pane_id.clone() };
+            link.api.mount_surface(SurfaceMount { id: args.id().to_string().into(), kind, origin: Origin::Mod(mod_id.clone()), props: json_of(args.props()) }, window, cx)
         }
     };
-    Marked { link: link.clone(), key, origin, child }.into_any_element()
+    marked_pane(link, &pair, child)
+}
+
+pub(crate) fn marked_pane(link: &Rc<Link>, (id, pane): &(String, String), child: AnyElement) -> AnyElement {
+    let key = SharedString::from(format!("mod:{id}:{pane}"));
+    Marked { link: link.clone(), key, origin: Origin::Mod(id.clone()), child }.into_any_element()
 }
 
 impl Provider {

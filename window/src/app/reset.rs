@@ -10,6 +10,8 @@ use deckhand_protocol::{
 };
 
 use super::*;
+use crate::protected::{LookPicker, Wants};
+use deckhand_shell::LookOption;
 
 impl DeckhandApp {
     fn ui_look<'a>(&self, cx: &'a App) -> Option<&'a UiLook> {
@@ -65,4 +67,69 @@ fn shipped(look: &UiLook) -> bool {
     matches!(look.theme, ThemeSource::Shipped(_))
         && matches!(look.layout, LayoutSource::Shipped(_))
         && ELIGIBLE_REPLACEMENT_SLOTS.iter().all(|slot| matches!(look.panels.get(&Line::cleaned(slot)), Some(PanelSource::Shipped(_))))
+}
+
+impl DeckhandApp {
+    fn picker(&self, cx: &App) -> LookPicker {
+        let shell = self.shell.read(cx);
+        let recovery = shell.recovering();
+        let current = self
+            .ui_look(cx)
+            .filter(|look| {
+                let acknowledged = self.reset.is_some_and(|m| !m.pending && look.reset_epoch == m.epoch && shipped(look));
+                self.is_live() && !self.reset_dirty && (!recovery || acknowledged)
+            })
+            .cloned();
+        let options = if current.is_some() { shell.look_options() } else { Vec::new() };
+        let mut labels = vec!["Keep the current look".to_owned(), "Reset to shipped UI".to_owned()];
+        labels.extend(options.iter().map(|o| o.label.clone()));
+        LookPicker { current, recovery, options, rows: Wants::OneOf(labels) }
+    }
+
+    pub(crate) fn choose_ui(&mut self, cx: &mut Context<Self>) {
+        self.in_window(cx, |this, window, cx| {
+            let prompt = Prompt::Look(Box::new(this.picker(cx)));
+            let _ = this.layer.update(cx, |layer, cx| layer.open(prompt, window, cx));
+            this.follow_deciding(cx);
+        });
+    }
+
+    pub(super) fn picked(&mut self, picker: &LookPicker, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        let Choice::Item(index) = choice else { return };
+        if index == 1 {
+            return self.reset_to_shipped(window, cx);
+        }
+        let Some(option) = index.checked_sub(2).and_then(|i| picker.options.get(i)) else { return };
+        let Some(mut expected) = picker.current.clone() else { return };
+        let now = self.picker(cx);
+        if now.current != picker.current || now.recovery != picker.recovery || !now.options.contains(option) {
+            return self.toast(Tone::Warning, "That version or look changed. Choose again.", cx);
+        }
+        match &option.change {
+            LookChange::Theme(theme) => expected.theme = theme.clone(),
+            LookChange::Layout(layout) => expected.layout = layout.clone(),
+            LookChange::Panel(p) => {
+                expected.panels.insert(p.panel.clone(), p.source.clone());
+            }
+            LookChange::EmergencyReset(_) => return,
+        }
+        let command = UiLookSet { reset_epoch: expected.reset_epoch, change: option.change.clone() };
+        let after = if picker.recovery { After::Look(Box::new((expected, option.clone()))) } else { After::Nothing };
+        self.command(command, after, cx);
+    }
+
+    pub(super) fn finish_look(&mut self, (expected, option): (UiLook, LookOption), cx: &mut Context<Self>) {
+        self.in_window(cx, move |this, window, cx| {
+            let Some(marker) = this.reset.filter(|m| !m.pending && m.epoch == expected.reset_epoch) else { return };
+            if !this.is_live() || this.reset_dirty || this.ui_look(cx) != Some(&expected) || !this.shell.read(cx).acknowledges(&option) {
+                return this.toast(Tone::Warning, "The look could not be verified. Recovery is still on.", cx);
+            }
+            let Some(data) = this.data_dir.as_deref() else { return };
+            if let Err(error) = marker.release(data) {
+                return this.toast(Tone::Danger, format!("Recovery is still on: {error}"), cx);
+            }
+            this.reset = None;
+            this.shell.update(cx, |shell, cx| shell.leave_recovery(window, cx));
+        });
+    }
 }

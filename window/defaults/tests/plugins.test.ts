@@ -316,6 +316,12 @@ describe("a mod", () => {
     expect(said()).toContain("the version you approved goes on running");
     expect(named("StatusPill").filter((one) => one.args[1] === "New")).toHaveLength(1); // send_text; it has display already
     expect(button("mod-reject")).toBeUndefined();
+    await open({ plugins: seen({ ...UPDATE,
+      adds: { ...NOTHING, themes: [{ id: "sea", title: "Ocean", file: "ui/sea.json" }] },
+      would_add: { ...NOTHING, layouts: [{ id: "tiny", title: "Minimal", file: "ui/tiny.json" }], panel_overrides: [{ panel: "status_bar", pane: "bar", title: "Compact" }] },
+    }) });
+    for (const text of ["Ocean", "Minimal", "status_bar", "Compact"]) expect(said()).toContain(text);
+    expect(named("ModSlot")).toEqual([]);
   });
 
   test("an edit changes nothing of what runs until it is approved", async () => {

@@ -59,6 +59,7 @@ export let old: any[] = [];
 /** The subset of trust.rs's WINDOWS_OWN used by Settings. Until the native review prompt lands,
  * host.rs answers with Unsupported, not approval. */
 export const WINDOW_ANSWERS = {
+  choose_ui: { end: "ok", reply: {} },
   set_editor: { end: "not_run", why: "not_allowed" },
   review_remote_panel: { end: "refused", refusal: { code: "unsupported", message: "This part of Deckhand can't talk to the new background core yet" } },
 };

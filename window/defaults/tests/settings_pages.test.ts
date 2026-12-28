@@ -43,6 +43,8 @@ const does = async (page: string, act: () => Promise<unknown>, ...commands: obje
 
 describe("what is changed", () => {
   test("the look", async () => {
+    await does("appearance", () => press("choose-ui"));
+    expect(old).toEqual([{ type: "choose_ui" }]);
     await does("appearance", () => card("Warm theme"), set("theme", "warm"));
     await does("appearance", () => choose("appearance-mode", "Light"), set("appearance", "light"));
     await does("appearance", () => choose("appearance-mode", "Dark")); // it is that already

@@ -106,6 +106,10 @@ impl HostApi for Host {
                     Err(why) => self.in_app(cx, move |app, cx| app.ends(id, Refusal::new(ErrorCode::BadArguments, why.to_string()), cx)),
                 }
             }
+            Request::OfTheWindow { command, origin: Origin::Bundled } if command["type"] == deckhand_shell::CHOOSE_UI => self.in_app(cx, move |app, cx| {
+                app.choose_ui(cx);
+                app.ends(id, End::Ok(json!({})), cx);
+            }),
             Request::OfTheWindow { command, .. } if command["type"] == deckhand_shell::REVIEW_MOD => self.in_app(cx, move |app, cx| app.review(id, &command["id"], cx)),
             Request::OfTheWindow { .. } => self.in_app(cx, move |app, cx| app.ends(id, Refusal::new(ErrorCode::Unsupported, NOT_YET), cx)),
         }

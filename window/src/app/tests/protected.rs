@@ -349,3 +349,125 @@ fn a_full_queue_retries_reset_when_a_request_ends() {
     assert_eq!(desk.settle(), [json!({"type":"ui.look.set","reset_epoch":4,"change":{"emergency_reset":true}})]);
     assert_eq!(desk.toasts(), before);
 }
+
+#[test]
+fn the_appearance_picker_needs_a_fresh_host_selection_and_acknowledgment() {
+    let data = tempfile::tempdir().unwrap();
+    let marker = data.path().join("ui-reset.json");
+    let defaults = defaults_with(|_| false);
+    fixture_panel(defaults.path(), "settings", "work", &asking(json!({"type":"choose_ui","change":{"emergency_reset":true}})));
+    std::fs::write(&marker, r#"{"epoch":4,"pending":false}"#).unwrap();
+    let app = open_with_data(defaults.path(), Launch::None, None, WINDOW_MIN, Some(data.path().to_owned()));
+    let mut desk = Desk::from_window(json!([]), tempfile::tempdir().unwrap(), app);
+    let look = json!({"theme":{"kind":"shipped"},"layout":{"kind":"shipped"},"panels":{"status_bar":{"kind":"shipped"}},"reset_epoch":4});
+    let mut current = of(settings(json!([])), json!({"ui_look":look,"plugins_on":true}));
+    let hash = "a".repeat(64);
+    let layouts = json!([{"id":"minimal","title":"Minimal","file":"ui/minimal.json"}]);
+    let row = json!({"about":{"plugin":"tidy","name":"Tidy","version":"1","state":"running","package":hash,"approved":hash,"generation":1,"capabilities":["display"],"errors":0,"adds":{"panes":[],"layouts":layouts,"actions":[],"events":[],"link_handlers":[],"services":[]}},"shown":{"bars":[],"styles":[],"actions":[]},"data":{}});
+    let source = r#"{"name":"tiny","root":{"slot":"status_bar"}}"#;
+    let bundle = |generation: u64| {
+        deckhand_shell::ModCode { bundle: serde_json::from_value(json!({"plugin":"tidy","package":hash,"generation":generation,"local":true,"capabilities":["display"],"files":[{"path":"minimal.json","code":{"channel":1,"bytes":source.len(),"hash":"440709a2708485a97d77a48b866ef3c660682a8c6230574da7b0fe66e68af9fd"}}],"manifest":{"id":"tidy","name":"Tidy","version":"1","api":1,"capabilities":["display"],"layouts":layouts}})).unwrap(),code:vec![source.into()] }
+    };
+    let show = |desk: &mut Desk, generation| {
+        let mut row = row.clone();
+        row["about"]["generation"] = json!(generation);
+        desk.views(json!({"settings":current,"plugins":{"tidy":row}}));
+        desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.shell.update(cx, |shell, cx| shell.run_mods(vec![bundle(generation)], cx))));
+    };
+    show(&mut desk, 1);
+    let open = |desk: &mut Desk| {
+        click(&mut desk.cx, desk.handle, middle());
+        assert!(desk.settle().is_empty());
+        assert!(prompt(&desk.cx, &desk.view).is_some());
+    };
+    open(&mut desk);
+    answer(&mut desk.cx, desk.handle, &desk.view, Choice::Cancel);
+    assert!(desk.settle().is_empty() && marker.exists());
+    open(&mut desk);
+    show(&mut desk, 2);
+    let choose = |desk: &mut Desk| {
+        draw(&mut desk.cx, desk.handle);
+        desk.cx.advance_clock(crate::protected::ARM_DELAY);
+        draw(&mut desk.cx, desk.handle);
+        desk.cx.read_entity(&layer(&desk.cx, &desk.view), |layer, _| {
+            let Some(Prompt::Look(p)) = layer.current() else { panic!("the host chooser") };
+            assert!(p.options.last().is_some_and(|o| o.label.contains("Minimal")), "{p:?}");
+        });
+        assert!(desk.press("end").is_empty());
+        let key = Keystroke::parse("enter").unwrap();
+        desk.cx.update_window(desk.handle, |_, w, cx| w.dispatch_keystroke(key, cx)).unwrap();
+    };
+    choose(&mut desk);
+    assert!(desk.settle().is_empty() && marker.exists());
+    open(&mut desk);
+    let target = json!({"kind":"plugin","plugin":"tidy","package":hash,"id":"minimal"});
+    choose(&mut desk);
+    assert_eq!(desk.settle(), [json!({"type":"ui.look.set","reset_epoch":4,"change":{"layout":target}})]);
+    assert!(marker.exists(), "an answer without the requested look is insufficient");
+    open(&mut desk);
+    choose(&mut desk);
+    let sent = desk.hears().into_iter().find(|m| m["type"] == "command").unwrap();
+    current["ui_look"]["layout"] = target;
+    desk.shown["settings"] = current;
+    desk.core.shows(&desk.shown);
+    desk.hears();
+    assert!(marker.exists());
+    desk.core.ends(&sent, json!({"end":"ok","reply":{}}));
+    desk.settle();
+    assert!(!marker.exists());
+    desk.cx.read_entity(&desk.view, |app, cx| assert_eq!(app.shell.read(cx).state()["layout"], "tiny"));
+    // A reset chosen from the menu still latches locally before the core acknowledges it.
+    desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.run_menu(MenuCommand::ChooseUi, cx)));
+    answer(&mut desk.cx, desk.handle, &desk.view, Choice::Item(1));
+    assert_eq!(desk.settle(), [json!({"type":"ui.look.set","reset_epoch":4,"change":{"emergency_reset":true}})]);
+    assert!(marker.exists());
+    desk.cx.read_entity(&desk.view, |app, cx| assert_eq!(app.shell.read(cx).state()["layout"], "main"));
+}
+
+#[test]
+fn a_selected_status_waits_for_its_descriptor_even_when_the_header_precedes_the_reply() {
+    let data = tempfile::tempdir().unwrap();
+    let marker = data.path().join("ui-reset.json");
+    std::fs::write(&marker, r#"{"epoch":4,"pending":false}"#).unwrap();
+    let app = open_with_data(defaults_with(|_| false).path(), Launch::None, None, WINDOW_MIN, Some(data.path().to_owned()));
+    let mut desk = Desk::from_window(json!([]), tempfile::tempdir().unwrap(), app);
+    let hash = "a".repeat(64);
+    let overrides = json!([{"panel":"status_bar","pane":"bar","title":"Compact"}]);
+    let caps = json!(["display", "ui_override"]);
+    let row = json!({"about":{"plugin":"tidy","name":"Tidy","version":"1","state":"running","package":hash,"approved":hash,"generation":5,"capabilities":caps,"errors":0,
+        "adds":{"panes":[],"panel_overrides":overrides,"actions":[],"events":[],"link_handlers":[],"services":[]}},"shown":{"bars":[],"styles":[],"actions":[]},"data":{}});
+    let look = json!({"theme":{"kind":"shipped"},"layout":{"kind":"shipped"},"panels":{"status_bar":{"kind":"shipped"}},"reset_epoch":4});
+    let current = of(settings(json!([])), json!({"ui_look":look,"plugins_on":true}));
+    desk.views(json!({"settings":current,"plugins":{"tidy":row}}));
+    let source = "throw Error('bad entry');";
+    let mut one = deckhand_shell::ModCode {
+        bundle: serde_json::from_value(json!({"plugin":"tidy","package":hash,"generation":5,"local":true,"capabilities":caps,
+        "files":[{"path":"bar.js","code":{"channel":1,"bytes":source.len(),"hash":"8c51a493b0b522f66ae674294b559c5329f9bfb79822bee621607ac8fbf038f1"}}],
+        "manifest":{"id":"tidy","name":"Tidy","version":"1","api":1,"capabilities":caps,"panel_overrides":overrides}}))
+        .unwrap(),
+        code: vec![source.into()],
+    };
+    let shell = desk.cx.read_entity(&desk.view, |v, _| v.shell.clone());
+    desk.cx.update(|cx| shell.update(cx, |s, cx| s.run_mods(vec![one.clone()], cx)));
+    desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.run_menu(MenuCommand::ChooseUi, cx)));
+    draw(&mut desk.cx, desk.handle);
+    desk.cx.advance_clock(crate::protected::ARM_DELAY);
+    draw(&mut desk.cx, desk.handle);
+    assert!(desk.press("end").is_empty());
+    desk.cx.update_window(desk.handle, |_, w, cx| w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx)).unwrap();
+    let sent = desk.hears().into_iter().find(|m| m["type"] == "command").unwrap();
+    let target = json!({"kind":"plugin","plugin":"tidy","package":hash,"pane":"bar"});
+    assert_eq!(sent["command"], json!({"type":"ui.look.set","reset_epoch":4,"change":{"panel":{"panel":"status_bar","source":target}}}));
+    desk.shown["settings"]["ui_look"]["panels"]["status_bar"] = target;
+    desk.core.shows(&desk.shown);
+    desk.cx.update(|cx| shell.update(cx, |s, cx| s.forget_mods(Some(one.bundle.plugin.clone()), cx)));
+    desk.core.ends(&sent, json!({"end":"ok","reply":{}}));
+    assert!(desk.settle().is_empty());
+    assert!(!marker.exists());
+    one.bundle.manifest.panes = Some(serde_json::from_value(json!([{"id":"bar","kind":"panel","entry":"ui/bar.js","title":"Compact"}])).unwrap());
+    desk.cx.update(|cx| shell.update(cx, |s, cx| s.run_mods(vec![one], cx)));
+    let [report]: [Value; 1] = desk.settle().try_into().unwrap();
+    assert_eq!(report["type"], "plugin.report");
+    assert_eq!(report["panel"], json!({"plugin":"tidy","package":hash,"generation":5,"pane":"bar"}));
+    assert_eq!(report["ended"]["during"], "panel");
+}

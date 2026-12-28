@@ -5624,7 +5624,10 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 |---|---|---|
 | Deckhand user guide |  | this guide, in a Markdown tab (Atlas's copy in the data dir) |
 | Keyboard shortcuts | ⌘/ | the shortcuts sheet (in an editor: toggle comment) |
-| Emergency UI Reset (⌃⌥⇧Esc) | ⌃⌥⇧Esc | back to the shipped layout and shortcuts, when a change to them left the window unusable ([Change the window](#change-the-window)) |
+| Appearance & UI… | | choose a window theme, layout or status bar, or reset the window |
+| Emergency UI Reset (⌃⌥⇧Esc) | ⌃⌥⇧Esc | restore the shipped theme, layout, panels and shortcuts, even offline ([Change the window](#change-the-window)) |
+
+Approving a local mod doesn’t change the window. In **Settings → Appearance** or **Help → Appearance & UI…**, choose the exact version to use for each change. If it stops running, the window falls back without deleting your files or drafts. Emergency reset stays on across restarts. Once Deckhand reconnects and confirms the reset, make a new choice in the picker to leave recovery. Restart to load your personal UI files again.
 
 **Terminal**
 

@@ -1,7 +1,7 @@
 // Appearance: the look, the text, and what moves. Inspector & Layout: the columns, and the window's own files.
 
 import { Badge, Card, Icon, Kbd, Select, Stack, Text } from "deckhand-ui";
-import { perfSnapshot, setUi, toast } from "deckhand";
+import { command, perfSnapshot, setUi, toast } from "deckhand";
 import { editorOf } from "./editor.js";
 import { LOOKS, facts, lacking, stepText, titled, valueOf } from "./model.js";
 import { beside, block, button, columns, dim, group, line, note, option, pick, row, said, slim, spot, toggle } from "./parts.js";
@@ -56,10 +56,18 @@ function themes(v, now) {
 /** @param {Settings} v */
 export function appearance(v) {
   const [theme, mode, size, text] = [read(v, "theme"), read(v, "appearance"), read(v, "text_size"), read(v, "terminal_text_size")];
+  const look = v.views.settings?.ui_look;
+  const chosen = [look?.theme, look?.layout, look?.panels.status_bar].flatMap((source) =>
+    source?.kind === "plugin" ? [`${source.plugin} / ${"pane" in source ? source.pane : source.id}`] : [],
+  );
   const pt = text.now ?? 0;
   const resize = (/** @type {number} */ by) => (/** @type {Context} */ cx) => change(v, cx, { name: "terminal_text_size", value: by === 0 ? 0 : stepText(pt, by) });
   return [
-    block("Theme", theme.lacks || "The window, terminals and editor follow it.", spot("look", themes(v, theme.now))),
+    block("Theme", theme.lacks || "The shipped palette for terminals and the window unless you choose another window theme.", spot("look", themes(v, theme.now))),
+    group("Appearance & UI", "", row("window-look", "Theme, layout and status bar", chosen.length ? `Selected: ${chosen.join(" · ")}` : "Choose an approved local version or reset to the shipped UI. Approval alone changes nothing.", button("choose-ui", "Choose…", () => {
+      const ask = /** @type {(request: { type: "choose_ui" }) => Promise<import("../../lib/store.js").Ended>} */ (/** @type {unknown} */ (command));
+      void ask({ type: "choose_ui" });
+    }))),
     group("", "", row("appearance", "Mode", "System follows macOS.", mode.lacks ? dim(mode.lacks) : pick("appearance-mode", MODES, mode.now, (value, cx) => change(v, cx, { name: "appearance", value })))),
     group(
       "Typography",

@@ -116,7 +116,7 @@ const CAPABILITIES = {
   harness_rules: ["Can change the rules your agents follow", true],
   exec: ["Can run any command on this Mac", true],
   service: ["Can keep a program running on this Mac", true],
-  ui_override: ["Can place panes in approved built-in slots on this Mac", true],
+  ui_override: ["Can replace the status_bar on this Mac if you select it", true],
 };
 
 /** A capability this window does not know is a newer core's: it warns. `far`: the name of the other machine it is on. @param {string} name @returns {[string, boolean]} */
@@ -132,7 +132,7 @@ export function addsOf({ adds, actions = [] }) {
   return adds && { ...adds, actions: [...adds.actions, ...actions.filter(({ id }) => !adds.actions.some((one) => one.id === id))] };
 }
 
-export const isEmpty = (/** @type {Adds} */ adds) => [adds.actions, adds.events, adds.panes, adds.link_handlers, adds.services].every((list) => list.length === 0);
+export const isEmpty = (/** @type {Adds} */ adds) => [adds.actions, adds.events, adds.panes, adds.link_handlers, adds.services, adds.themes, adds.layouts, adds.panel_overrides].every((list) => !list?.length);
 
 /** What Open does, in Deckhand's words: "" when that is to show what is on screen already. @param {Mod} mod */
 export function opensOf({ open = "details", adds }) {

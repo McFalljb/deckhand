@@ -260,3 +260,130 @@ fn management_is_drawn_once_above_a_layout_without_work_or_layers() {
         }
     }
 }
+
+fn status(id: &str, source: &str) -> ModCode {
+    let mut one = a_mod(id, "v1", &[("main.js", source)]);
+    one.bundle.capabilities.push(deckhand_protocol::plugin::PluginCapability::UiOverride);
+    one.bundle.manifest.capabilities.clone_from(&one.bundle.capabilities);
+    one.bundle.manifest.panel_overrides = Some(serde_json::from_value(json!([{"panel":"status_bar","pane":"bar","title":"Status"}])).unwrap());
+    let panes = one.bundle.manifest.panes.as_mut().unwrap();
+    panes.push(serde_json::from_value(json!({"id":"bar","kind":"panel","title":"Status","entry":"ui/main.js"})).unwrap());
+    one
+}
+
+fn use_status(one: &ModCode) -> Value {
+    json!({"settings":{"ui_look":{"theme":{"kind":"shipped"},"layout":{"kind":"auto"},"panels":{"status_bar":{"kind":"plugin","plugin":one.bundle.plugin,"package":one.bundle.package,"pane":"bar"}},"reset_epoch":3}}})
+}
+
+#[test]
+fn status_placement_changes_neither_authority_nor_provenance() {
+    let source =
+        panel("this.all = watch(s => s.views);", "ui.Button.new('go').label(JSON.stringify([this.all.value, typeof deckhand.Surface, typeof deckhand.ModSlot])).on_click(() => action('refresh'))");
+    let one = status("tidy", &source);
+    let mut offered = one.clone();
+    offered.bundle.manifest.panes.as_mut().unwrap().pop();
+    let slot = panel("", "deckhand.ModSlot.new('slot', {mod:'tidy',pane:'main'})");
+    let mut rig = Rig::new(&[in_slot("work", "work", &slot), in_slot("status_bar", "status_bar", &panel("", "ui.Text.new('shipped')"))].concat(), &[]);
+    rig.inspect(true);
+    rig.mods(vec![offered]);
+    let ordinary = |rig: &mut Rig| {
+        rig.update(|shell, _, _| match shell.pane("tidy", "main") {
+            Some(Pane::View(view)) => view.entity_id(),
+            _ => panic!("ordinary pane"),
+        })
+    };
+    let before = ordinary(&mut rig);
+    rig.delta(1, use_status(&one));
+    assert_eq!(rig.pane("tidy", "bar"), "none", "selection alone is not code");
+    assert!(rig.host.mounted.borrow().iter().all(|s| matches!(&s.kind,SurfaceKind::ModSlot {mod_id,pane_id} if mod_id=="tidy" && pane_id=="main")));
+    rig.host.mounted.borrow_mut().clear(); // the ordinary slot had no package on first draw
+    rig.mods(vec![one.clone()]);
+    assert_eq!(ordinary(&mut rig), before, "placing the bar must not reload the ordinary pane");
+    let buttons = |rig: &mut Rig| rig.nodes().into_iter().filter(|n| n.role == "button" && n.provider == "mod:tidy").collect::<Vec<_>>();
+    let both = buttons(&mut rig);
+    assert_eq!(both.len(), 2, "{:?}", rig.problems());
+    assert!(!rig.nodes().iter().any(|n| n.visible == "shipped"));
+    for node in both {
+        assert_eq!(serde_json::from_str::<Value>(&node.label).unwrap(), json!([{"plugins":{"tidy":{"data":{"tick":0,"own":"store-tidy"}}}},"undefined","undefined"]));
+        let at = node.bounds.center();
+        rig.press(f32::from(at.x), f32::from(at.y));
+    }
+    let call = json!({"type":"plugin.action","plugin":"tidy","package":one.bundle.package,"generation":1,"action":"refresh"});
+    assert_eq!(rig.sent(), [call.clone(), call]);
+    assert!(rig.host.mounted.borrow().is_empty());
+    let mut stale = one.clone();
+    stale.bundle.generation = 2.into();
+    rig.update(|s, _, cx| s.run_mods(vec![stale], cx));
+    assert!(buttons(&mut rig).is_empty(), "the old grant cannot start a new generation");
+    rig.mods(vec![one.clone()]);
+    assert_eq!(buttons(&mut rig).len(), 2);
+    rig.update(Shell::reset_to_shipped);
+    assert_eq!(buttons(&mut rig).len(), 1);
+    rig.mods(vec![one.clone()]);
+    assert_eq!(buttons(&mut rig).len(), 1);
+    rig.mods(vec![]);
+    assert!(buttons(&mut rig).is_empty());
+}
+
+#[test]
+fn status_strikes_follow_the_exact_root_and_successful_rebuilds_only() {
+    let source = panel(
+        "this.bar = props.pane === 'bar'; this.n = watch(s => s.views.plugins.tidy.data.tick);",
+        "(() => { if (this.bar && this.n.value && this.n.value !== 3) throw Error('broken'); return ui.Text.new(this.bar ? 'placed' : 'ordinary') })()",
+    );
+    let one = status("tidy", &source);
+    let mut rig = Rig::new(
+        &[in_slot("work", "work", &panel("", "deckhand.ModSlot.new('slot', {mod:'tidy',pane:'main'})")), in_slot("status_bar", "status_bar", &panel("", "ui.Text.new('shipped')"))].concat(),
+        &in_slot("status_bar", "status_bar", &panel("", "ui.Text.new('personal')")),
+    );
+    rig.inspect(true);
+    rig.delta(1, use_status(&one));
+    rig.mods(vec![one.clone()]);
+    assert!(rig.nodes().iter().any(|n| n.visible == "placed"));
+    for rev in 1..=6 {
+        rig.tick(rev);
+    }
+    assert!(rig.nodes().iter().any(|n| n.visible == "shipped"));
+    assert!(rig.nodes().iter().any(|n| n.visible == "ordinary"));
+    assert!(!rig.nodes().iter().any(|n| n.visible == "personal"));
+    let reports = rig.events.borrow().iter().filter_map(|e| if let ShellEvent::PanelReport(r) = e { Some(json!(r)) } else { None }).collect::<Vec<_>>();
+    assert_eq!(reports.iter().map(|r| r["ended"]["how"].as_str().unwrap()).collect::<Vec<_>>(), ["failed", "failed", "well", "failed", "failed", "failed"]);
+    for r in reports {
+        assert_eq!(r["panel"], json!({"plugin":"tidy","package":one.bundle.package,"generation":1,"pane":"bar"}));
+    }
+    let mut renewed = one.clone();
+    renewed.bundle.generation = 2.into();
+    rig.mods(vec![renewed.clone()]);
+    assert!(rig.nodes().iter().any(|n| n.visible == "placed"));
+    renewed.code[0].push(' ');
+    rig.mods(vec![renewed]);
+    assert!(!rig.nodes().iter().any(|n| n.visible == "placed"));
+    assert!(rig.nodes().iter().any(|n| n.visible == "shipped"), "a bad digest falls back to the same immutable presentation as a load failure");
+}
+
+#[test]
+fn a_status_load_failure_falls_back_only_for_that_slot_and_is_reported_once() {
+    let source = panel("if (props.pane === 'bar') throw new Error('bad mount');", "text('ordinary')");
+    let one = status("tidy", &source);
+    let mut rig = Rig::new(&in_slot("status_bar", "status_bar", &panel("", "ui.Text.new('shipped')")), &in_slot("status_bar", "status_bar", &panel("", "ui.Text.new('personal')")));
+    rig.inspect(true);
+    rig.mods(vec![one.clone()]);
+    assert!(rig.nodes().iter().any(|n| n.visible == "personal"));
+    rig.delta(1, use_status(&one));
+    assert_eq!(rig.pane("tidy", "bar"), "none", "a descriptor sent before selection must not be cached as an activation");
+    rig.mods(vec![one.clone()]);
+    assert!(rig.nodes().iter().any(|n| n.visible == "shipped"));
+    assert!(rig.pane("tidy", "main").contains("ordinary"));
+    assert!(rig.problems()["mod:tidy"].as_str().unwrap().contains("bad mount"));
+    rig.mods(vec![one.clone()]);
+    let failures = rig.events.borrow().iter().filter_map(|event| if let ShellEvent::PanelReport(r) = event { Some(json!(r)) } else { None }).collect::<Vec<_>>();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0]["panel"], json!({"plugin":"tidy","package":one.bundle.package,"generation":1,"pane":"bar"}));
+    assert_eq!(failures[0]["ended"]["during"], "panel");
+    let mut look = use_status(&one);
+    for (source, expected) in [("user", "personal"), ("shipped", "shipped")] {
+        look["settings"]["ui_look"]["panels"]["status_bar"] = json!({"kind":source});
+        rig.delta(2, look.clone());
+        assert!(rig.nodes().iter().any(|n| n.visible == expected));
+    }
+}

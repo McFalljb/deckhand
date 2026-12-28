@@ -450,10 +450,11 @@ impl DeckhandApp {
                 }
                 ShellEvent::WorkResized => this.tell_panes(cx),
                 ShellEvent::UiChanged => this.tell_facts(cx),
+                ShellEvent::PanelReport(report) => this.command((**report).clone(), After::Nothing, cx),
                 ShellEvent::ScriptFailed(why) => {
                     eprintln!("Deckhand: {}: {}", why.name.as_deref().unwrap_or("a panel"), why.message);
                     // (its draft may be there still, but nobody knows of its dialog, which holds the keyboard)
-                    if why.name.as_deref() == Some("jobs") {
+                    if why.origin == Origin::Bundled && why.name.as_deref() == Some("jobs") {
                         this.change_job_form(|was| was.replacen("new", "edit", 1), cx);
                     }
                 }
@@ -962,6 +963,7 @@ impl DeckhandApp {
     fn run_menu(&mut self, command: MenuCommand, cx: &mut Context<Self>) {
         match command {
             MenuCommand::Run(action) => self.run_action(action, None, cx),
+            MenuCommand::ChooseUi => self.choose_ui(cx),
             MenuCommand::EmergencyReset => {
                 let _ = self.layer.update(cx, |layer, cx| layer.emergency_reset(cx));
             }
@@ -1395,6 +1397,7 @@ impl DeckhandApp {
     fn answered(&mut self, answer: &Answer, window: &mut Window, cx: &mut Context<Self>) {
         let yes = answer.choice() == Choice::Approve;
         match answer.prompt() {
+            Prompt::Look(picker) => self.picked(picker, answer.choice(), window, cx),
             Prompt::Quit(notice) if notice.then.is_some() => {
                 let Some((command, after, by)) = self.ending.take() else { return };
                 if yes {

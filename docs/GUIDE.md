@@ -64,7 +64,8 @@ or press **⌘B** again to expand it. New, Atlas, Quick switch, Projects, Fleet,
 and Settings stay within reach. Hover over an icon for its name or a shortened session title
 to read it in full. In two-line rows, the status appears below the title so more of the name fits.
 In the native window, the theme tint runs across the top bar and down both sidebars. Navigation icons keep their
-individual colors. Dialog headers pick up the theme accent, while Dry Docks keeps its own color.
+individual colors. In Ghostty, Atlas has a teal mark and casts a soft glow onto the header and
+sidebars, outside the work area. Dialog headers pick up the theme accent, while Dry Docks keeps its own color.
 Drag a column divider to resize it; double-click to reset its width.
 
 - **Sessions** lists **open sessions**, not all your projects. Select a card to switch.

@@ -75,7 +75,7 @@
       "on_danger": "#ffffff"
     },
     "area": {
-      "atlas": { "accent": "#dcc1ff", "band": "#262233", "selected": "#372f49", "line": "#52466e" },
+      "atlas": { "accent": "#71e4d2", "band": "#272838", "selected": "#1e3b40", "line": "#3c4350" },
       "dock": { "accent": "#a5ecd9", "band": "#172728", "selected": "#203b39", "line": "#335652" }
     },
     "selection": {
@@ -153,7 +153,7 @@
       "on_danger": "#ffffff"
     },
     "area": {
-      "atlas": { "accent": "#553777", "band": "#f7f3fb", "selected": "#ece4f7", "line": "#cbbbe0" },
+      "atlas": { "accent": "#00504b", "band": "#e7e8f5", "selected": "#d6eeeb", "line": "#dbdfea" },
       "dock": { "accent": "#06514a", "band": "#edfaf7", "selected": "#d1f0ea", "line": "#9acdc5" }
     },
     "selection": {

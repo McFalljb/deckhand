@@ -292,6 +292,36 @@ fn only_a_column_that_is_open_has_an_edge() {
     assert_eq!((rig.update(|shell, _, _| shell.state())["ui"]["ide_width"].as_f64(), rig.sent().len()), (Some(400.), 0));
 }
 
+/// A divider reserves one point even above the resize grip. It must not cut a dark
+/// slit in the Atlas header, or leave its tint behind when the session changes.
+#[cfg(target_os = "macos")]
+#[test]
+fn atlas_light_crosses_the_two_header_seams() {
+    let cx = HeadlessAppContext::with_platform(Arc::new(NoopTextSystem::new()), Arc::new(DeckhandAssets), gpui_kit::platform::current_headless_renderer);
+    let fill = panel("", "div().size_full()");
+    let panels = ["sidebar", "work", "ide", "inspector", "overlays"].map(|name| in_slot(name, name, &fill)).concat();
+    let mut rig = Rig::on(cx, &panels, &[], Watch::Nothing);
+    let mut views = desk(true, true, 280, 320);
+    views["settings"] = json!({"theme":"ghostty", "appearance":"dark"});
+    rig.full(views);
+    rig.update(Shell::integrate_titlebar);
+    let sample = |rig: &mut Rig| {
+        let image = rig.cx.capture_screenshot(rig.window).unwrap();
+        let scale = image.width() as f32 / 1200.;
+        [280.5, 879.5].map(|x: f32| [42., 90.].map(|y: f32| image.get_pixel((x * scale) as u32, (y * scale) as u32).0))
+    };
+    let plain = sample(&mut rig);
+    let home = |open| json!({"desk":{"home_open":open,"left_open":true,"right_open":true,"left_width":280,"right_width":320}});
+    rig.delta(2, home(true));
+    let atlas = sample(&mut rig);
+    for (normal, lit) in plain.into_iter().zip(atlas) {
+        assert!(lit[0][1] > normal[0][1] + 20, "no light at the join: {normal:?} -> {lit:?}");
+        assert_eq!(normal[1], lit[1], "the divider below the header is unchanged");
+    }
+    rig.delta(3, home(false));
+    assert_eq!(sample(&mut rig), plain);
+}
+
 /// What an edge looks like, in each look.
 #[cfg(target_os = "macos")]
 #[test]

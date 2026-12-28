@@ -10,7 +10,7 @@ use std::{
 };
 
 use deckhand_kit::Toast;
-use gpui_kit::{AnyElement, AnyWindowHandle, App, AppContext as _, Entity, EntityId, IntoElement as _, Pixels, SharedString, Size, WeakEntity, Window};
+use gpui_kit::{AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Entity, EntityId, IntoElement as _, Pixels, SharedString, WeakEntity, Window};
 use gpui_shell::{
     Capabilities, ComponentArgs, EmbedOptions, HostError, HostModule, HostResult, HostValue, ScopePhase, ScriptBudgets, ScriptError, ScriptView, ShellRuntime,
     anyhow::{self, Context as _},
@@ -92,7 +92,7 @@ pub(crate) struct Link {
     pub panes: RefCell<HashMap<(String, String), Pane>>,
     pub marks: Marks,
     /// The size of the panel `work`, once it is drawn.
-    pub work: Cell<Option<Size<Pixels>>>,
+    pub work: Cell<Option<Bounds<Pixels>>>,
     /// Commands without their result yet.
     waiting: RefCell<HashMap<u64, Waiting>>,
     next: Cell<u64>,

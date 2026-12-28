@@ -279,11 +279,11 @@ fn one_that_never_ran_doesnt_hold_up_the_end() {
     let mut rig = Rig::waiting(&[("end", 10_000)]);
     let mut core = Core::new(&mut rig);
     let role = service(&rig, "hangs");
-    let owner = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
-    rustix::fs::mknodat(rustix::fs::CWD, rig.path("data/services/hangs/current.log"), rustix::fs::FileType::Fifo, owner, 0).unwrap();
+    let dir = std::fs::File::open(rig.path("data/services/hangs")).unwrap();
+    rustix::fs::flock(&dir, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
     core.spawn(1, shell(role, "echo never"));
     core.ping();
-    rig.wait_until("it is being started", |rig| rig.children().len() == 1);
+    rig.wait_until("it and the writer are being started", |rig| rig.children().len() == 2);
     let start = Instant::now();
     process::signal(Pid::from_raw(rig.pid()).unwrap(), libc::SIGTERM).unwrap();
     rig.wait_until("it ends", Rig::has_ended);

@@ -47,7 +47,7 @@ pub use crate::end::Over;
 pub use crate::habits::{Bounds, Waits};
 
 /// Rises with every change of the holder's code. An upgrade never goes to a lower one.
-pub const REVISION: u32 = 3;
+pub const REVISION: u32 = 4;
 
 /// Where a holder lives. It takes that along through its upgrades.
 #[derive(Clone, Debug, PartialEq, Eq)]

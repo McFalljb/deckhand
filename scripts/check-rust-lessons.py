@@ -21,13 +21,15 @@ OURS, ALL = "crates/*/src", "crates/*/src window/src window/crates/*/src"
 CORE = " ".join(f"crates/{it}/src" for it in ("deckhand-core", *rust_source.packages()))
 # name, where, what, what to do instead, and which files have how many
 RULES = [
-    # Service setup reads one 8-byte birth from a private pipe (start.rs) and fixed-size regular-file records (receipt.rs).
+    # Service setup reads the 8-byte birth and 4-byte writer acknowledgement from private pipes (start.rs)
+    # and fixed-size regular-file records (receipt.rs). The writer reads only its service pipe: go, EOF check, output.
     ("raw-read", OURS, r"\brustix::io::readv?\b|\brustix::net::recv\w*|\blibc::(?:read|recv|recvfrom|recvmsg)\b|\bUnixStream\b",
      "On a Mac a plain read of a Unix socket takes in open files that the other side sent with it. Use `deckhand_os::sock::receive`. "
      "If this is a pipe, a terminal or a file, add it to the list.", """
 1 crates/deckhand-holder/src/world/cores.rs
 1 crates/deckhand-holder/src/world/kids.rs
-2 crates/deckhand-holder/src/world/start.rs
+3 crates/deckhand-holder/src/world/service_log.rs
+3 crates/deckhand-holder/src/world/start.rs
 1 crates/deckhand-os/src/receipt.rs
 1 crates/deckhand-os/src/sock.rs
 1 crates/deckhand-os/src/wake.rs
@@ -64,7 +66,7 @@ RULES = [
      "over by a rename.", ""),
     ("log-append", OURS, r"\.append\(true\)|\bOFlags::APPEND\b|\bO_APPEND\b",
      "Whoever is killed while writing leaves half a line, and the next one is written behind it. Use `deckhand_os::log::Log`.", """
-1 crates/deckhand-holder/src/world/start.rs
+1 crates/deckhand-holder/src/world/service_log.rs
 1 crates/deckhand-os/src/places.rs"""),
     ("drive-flush", OURS, r"\bsync_all\b|\bsync_data\b|\bfsync\b|\bfcntl_fullfsync\b|\bF_FULLFSYNC\b",
      "On a Mac this flushes the whole drive, and every program waits for it. One operation has one of them at most: give "
@@ -77,7 +79,6 @@ RULES = [
      "A process that goes on after this ends without a word at the first closed pipe: call `ignore_broken_pipes()` next. Only what becomes "
      "another program is on the list.", """
 1 crates/deckhand-holder/src/world/cores.rs
-1 crates/deckhand-holder/src/world/start.rs
 1 crates/deckhand-os/src/process.rs"""),
     # (Clippy knows the functions that say it by name: clippy.toml beside the core's manifest)
     ("zoned-parse", CORE, r"\bparse\s*::\s*<[^;()]*\bZonedDateTime\b|\bZonedDateTime\s*(?:>\s*)?::\s*from_str\b|\bZonedDateTime\s+as\b[^;>]*FromStr",

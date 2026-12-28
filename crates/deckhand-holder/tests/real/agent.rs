@@ -12,6 +12,28 @@ pub fn main(words: &[&str]) -> ! {
     unsafe { libc::alarm(crate::rig::ALARM) };
     match *words {
         ["about"] => about(),
+        ["log-after", gate] => {
+            let out = rustix::fs::fstat(std::io::stdout()).unwrap();
+            let err = rustix::fs::fstat(std::io::stderr()).unwrap();
+            assert_eq!(rustix::fs::FileType::from_raw_mode(out.st_mode), rustix::fs::FileType::Fifo);
+            assert_eq!((out.st_dev, out.st_ino), (err.st_dev, err.st_ino));
+            let child = deckhand_os::process::fork(gate.to_owned(), |gate| {
+                // SAFETY: the alarm ends this stand-in even after a test crash. Rust owns neither service lock.
+                unsafe {
+                    libc::alarm(5);
+                    libc::close(100);
+                    libc::close(101);
+                }
+                std::fs::write(format!("{gate}-ready"), "").unwrap();
+                while !std::path::Path::new(&gate).exists() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                eprintln!("tail");
+                exit(0);
+            })
+            .unwrap();
+            println!("child={}", child.as_raw_nonzero());
+        }
         ["close-locks", directory] => {
             about();
             // SAFETY: these are this fixture's two inherited locks, not owned by Rust.

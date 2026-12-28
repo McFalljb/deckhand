@@ -52,7 +52,7 @@ pub fn copy_signed(from: &Path, to: &Path, name: &str) -> PathBuf {
 }
 
 pub fn folder() -> tempfile::TempDir {
-    let place = if cfg!(target_os = "macos") { "/tmp".into() } else { std::env::temp_dir() }; // a socket's path is short there
+    let place = if cfg!(target_os = "macos") { "/private/tmp".into() } else { std::env::temp_dir() }; // a socket's path is short there
     let folder = tempfile::Builder::new().prefix("dh").tempdir_in(place).unwrap();
     for name in ["run", "data"] {
         std::fs::create_dir(folder.path().join(name)).unwrap();
@@ -239,6 +239,7 @@ fn program(role: Role, argv: Vec<String>) -> Launch {
 pub fn service(rig: &Rig, name: &str) -> Role {
     let place = rig.path("data/services").join(name);
     std::fs::create_dir_all(&place).unwrap();
+    std::fs::set_permissions(&place, PermissionsExt::from_mode(0o700)).unwrap();
     let file = |name: &str| place.join(name).to_str().unwrap().to_owned();
     Role::Service(Service { log: file("current.log"), run_lock: file("run.lock"), spec: "abc123".into() })
 }

@@ -108,7 +108,7 @@ impl Default for Scripted {
     fn default() -> Self {
         Self {
             instance: 1,
-            revision: deckhand_holder_wire::launch::SERVICE_RECEIPT_REVISION,
+            revision: deckhand_holder_wire::launch::SERVICE_LOG_WRITER_REVISION,
             linked: false,
             now: 0,
             full: false,

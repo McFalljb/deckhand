@@ -1282,7 +1282,7 @@ fn unused_preflight_does_not_accumulate_under_backpressure_or_stop() {
 }
 
 #[test]
-fn receipts_are_required_on_the_current_attachment() {
+fn receipts_and_log_writer_are_required_on_the_current_attachment() {
     let (mut desk, mut window) = a_desk();
     let id = save(&mut desk, &mut window, NO_PROBE_SPEC, None, None).unwrap().service;
     send(&mut desk, &mut window, ServiceStart { service: id.clone() }).unwrap();
@@ -1291,16 +1291,29 @@ fn receipts_are_required_on_the_current_attachment() {
     assert!(desk.is_at_work("PreSpawnWork"));
     desk.cuts(0);
     assert!(desk.model()[crate::terminal::Terminals].holder_revision().is_none());
-    desk.there.0.borrow_mut().holder.revision = deckhand_holder_wire::launch::SERVICE_RECEIPT_REVISION - 1;
-    desk.attaches();
-    assert!(pump_and_start_child(&mut desk).is_none());
-    assert!(desk.there.0.borrow().holder.ran.is_empty());
-    desk.cuts(0);
-    desk.there.0.borrow_mut().holder.revision += 1;
+    let receipt = deckhand_holder_wire::launch::SERVICE_RECEIPT_REVISION;
+    for revision in [receipt - 1, receipt] {
+        desk.there.0.borrow_mut().holder.revision = revision;
+        desk.attaches();
+        assert!(pump_and_start_child(&mut desk).is_none(), "holder revision {revision}");
+        assert!(desk.there.0.borrow().holder.ran.is_empty());
+        assert!(desk.there.0.borrow().services.attempts.is_empty());
+        desk.cuts(0);
+    }
+    desk.there.0.borrow_mut().holder.revision = deckhand_holder_wire::launch::SERVICE_LOG_WRITER_REVISION;
     desk.attaches();
     let key = pump_and_start_child(&mut desk).unwrap();
     assert_eq!(desk.model()[Services].lives.get(&id).unwrap().child, Some(key));
     assert!(matches!(desk.there.0.borrow().holder.ran[0].launch.role, deckhand_holder_wire::launch::Role::ReceiptedService(..)));
+    let proof = desk.model()[Services].lives.get(&id).unwrap().receipt.clone().unwrap();
+    desk.cuts(0);
+    desk.there.0.borrow_mut().holder.revision = receipt;
+    desk.attaches();
+    assert!(pump_and_start_child(&mut desk).is_none());
+    let life = desk.model()[Services].lives.get(&id).unwrap();
+    assert_eq!((life.child, life.receipt.as_ref()), (Some(key), Some(&proof)));
+    assert_eq!(desk.there.0.borrow().holder.ran.len(), 1);
+    assert!(desk.there.0.borrow().services.signals.is_empty());
 }
 
 #[test]

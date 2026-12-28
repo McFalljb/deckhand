@@ -68,6 +68,8 @@ pub enum Role {
 
 /// Require at least this holder revision before submitting `Role::ReceiptedService`. Never retry without its constraint.
 pub const SERVICE_RECEIPT_REVISION: u32 = 3;
+/// New service starts also require the independent log writer. Older running services remain attached.
+pub const SERVICE_LOG_WRITER_REVISION: u32 = 4;
 
 /// A private, never-reused directory created before submitting a service start.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +84,7 @@ pub struct Attempt {
 /// A service's files. The holder opens both without following a link.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Service {
-    /// Its output is appended here.
+    /// Where the dedicated writer appends its output.
     pub log: String,
     /// Locked for as long as the service or anything it started holds it. Locked already: it isn't started.
     pub run_lock: String,

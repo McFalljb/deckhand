@@ -72,7 +72,7 @@ pub(super) fn read_with_evidence(data: &Path, skills: Result<PathBuf, Not>, stor
         skills: skills.and_then(|folder| self::skills(&folder, stores)),
         plugins: defined(&data.join("mods"), "mod.toml"),
         services: defined(&data.join("services"), "service.toml"),
-        adoptions: each_folder(&data.join("adoption-backups"), adoption),
+        adoptions: adoptions(data),
         skill_uses,
         skill_uses_seen,
         done_once: markers(data),
@@ -140,7 +140,7 @@ fn is_skill(name: &str) -> bool {
     !name.is_empty() && !name.starts_with(['-', '_']) && name.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
 }
 
-fn skills(folder: &Path, stores: &Stores) -> Found<Folder<Skill>> {
+pub(super) fn skills(folder: &Path, stores: &Stores) -> Found<Folder<Skill>> {
     let uses = |folder: &Path| stores.skill_uses.as_ref().ok()?.it.get(folder.file_name()?.to_str()?);
     in_folder(folder, each_own(folder, is_skill, |folder, at| skill(folder, uses(folder), at)))
 }
@@ -214,6 +214,9 @@ stored! {
     }
 }
 
+pub(super) fn adoptions(data: &Path) -> Found<Vec<Entry<Adoption>>> {
+    each_folder(&data.join("adoption-backups"), adoption)
+}
 fn adoption(folder: &Path, at: &mut At) -> Result<Adoption, Not> {
     let mut it: Adoption = json_at(&folder.join("manifest.json"), KIND, at)?;
     if it.id.is_empty() {

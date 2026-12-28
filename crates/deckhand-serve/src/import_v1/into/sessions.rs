@@ -86,7 +86,7 @@ fn tab(model: &Model, source: &Source<'_>, item: &old::Tab) -> Option<RestoredTa
             let atlas = source.atlas.filter(|_| item.place == 0);
             let directory = if source.dir.is_empty() { None } else { Some(Place::new(source.dir).ok()?) };
             let fork_from = atlas.and_then(|a| a.from.as_deref()).and_then(|p| valid_place(p).ok());
-            (harness.as_str().to_owned(), Dormant::Agent { harness, conversation, folder: folder(cwd)?, account, chosen: chosen(atlas.map_or("", |a| &a.model), args), directory, fork_from })
+            (harness.as_str().to_owned(), Dormant::Agent { harness, conversation, folder: folder(cwd)?, account, chosen: Box::new(chosen(atlas.map_or("", |a| &a.model), args)), directory, fork_from })
         }
         TabKind::Editor { path } | TabKind::Markdown { path, .. } => {
             let path = place(path)?;

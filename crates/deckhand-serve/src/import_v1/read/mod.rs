@@ -410,7 +410,12 @@ impl V1 {
             return Err(io::Error::other("skill usage changed while staging"));
         }
         let stores = stores::read(data);
-        if stores.docks != self.stores.docks
+        let skills = part_of_main_folder(&self.workspace, "skills", None).and_then(|dir| library::skills(&dir, &stores));
+        if skills != self.library.skills
+            || library::adoptions(data) != self.library.adoptions
+            || stores.proposals != self.stores.proposals
+            || stores.rejections != self.stores.rejections
+            || stores.docks != self.stores.docks
             || stores.tools != self.stores.tools
             || stores.instructions_applied != self.stores.instructions_applied
             || stores.overlays != self.stores.overlays

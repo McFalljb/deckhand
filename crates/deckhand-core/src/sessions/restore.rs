@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Dormant {
-    Agent { harness: HarnessId, conversation: Option<ConversationId>, folder: Place, account: Option<Place>, chosen: Chosen, directory: Option<Place>, fork_from: Option<Place> },
+    Agent { harness: HarnessId, conversation: Option<ConversationId>, folder: Place, account: Option<Place>, chosen: Box<Chosen>, directory: Option<Place>, fork_from: Option<Place> },
     Shell { folder: Place },
     Document { path: Place, view: DocView },
     Browser { address: Words },

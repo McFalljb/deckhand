@@ -217,6 +217,23 @@ pub(super) fn stage(cx: &mut Cx<'_>, v1: &V1, ws: &WorkspaceImportReport, report
     }
     let mut lost = Vec::new();
     v1.library.skills.unread("skills", &mut lost);
+    v1.library.adoptions.unread("adoption-backups/*/manifest.json", &mut lost);
+    // A manifest is not a restore receipt; a proposed change is not an approval.
+    for entry in v1.library.adoptions.iter().flat_map(|entries| &entries.it) {
+        report.hold(&format!("adoption:{}", clean(&entry.name).as_str()), "adoption-backups");
+    }
+    let pending = "metrics/pending-proposals.json";
+    if let Some(items) = report.inspect(&v1.stores.proposals, pending) {
+        for item in &items.proposals {
+            report.hold(&format!("pending:{}", clean(&item.id).as_str()), pending);
+        }
+    }
+    let rejected = "metrics/rejected-proposals.json";
+    if let Some(items) = report.inspect(&v1.stores.rejections, rejected) {
+        for item in &items.entries {
+            report.hold(&format!("rejected:{}", clean(&item.id).as_str()), rejected);
+        }
+    }
     for item in lost {
         let file = item.what.split(": ").next().unwrap_or("skills").to_string();
         push_unique(&mut report.unreadable, file.clone());

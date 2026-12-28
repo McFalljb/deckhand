@@ -6,7 +6,7 @@
 #   scripts/check-holder-rev.sh [BASE]   compare HEAD with its merge base with BASE (default
 #                                        origin/main; CI passes the PR's base, or the push's before)
 #
-# The holder's code: what links into deckhand-core, src/holder, src/holderwire and src/trust,
+# Guard both holders until v1 is removed. Its code: src/holder, src/holderwire and src/trust,
 # tests (*_test.odin) aside. Also checks the app's copy of the number (src/core/holder_install.odin)
 # is the same as the holder's (src/holder/holder.odin).
 set -eu
@@ -33,23 +33,38 @@ if [ -z "$mb" ]; then echo "check-holder-rev: no merge base with $base"; exit 1;
 # A file counts only if a line other than a comment or a blank changed: a comment edit (a moved
 # file's path, say) builds the same holder, and a bump would re-exec every running one for nothing.
 # The holder runs on macOS and Linux (M6-L3): a change for either OS counts.
-changed=
-for f in $(git diff --name-only "$mb" HEAD -- src/holder src/holderwire src/trust | grep -v '_test\.odin$' || true); do
-  if git diff -U0 "$mb" HEAD -- "$f" | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ' |
-    grep -qvE '^[-+][[:space:]]*(//.*)?$'; then
-    changed="$changed$f
+check_rev() { # NAME NEW OLD WHERE FILES...
+  name=$1 new=$2 old=$3 where=$4; shift 4
+  [ -n "$new" ] || { echo "check-holder-rev: no $name in $where"; exit 1; }
+  changed=
+  for f in $(git diff --no-renames --name-only "$mb" HEAD -- "$@"); do
+    if git diff --no-renames -U0 "$mb" HEAD -- "$f" | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ' |
+      grep -qvE '^[-+][[:space:]]*(//.*)?$'; then
+      changed="$changed$f
 "
+    fi
+  done
+  if [ -z "$changed" ]; then echo "check-holder-rev: holder code unchanged since $mb ($name $new)"; return; fi
+  if [ -z "$old" ]; then echo "check-holder-rev: no holder at $mb: $name $new is the first"; return; fi
+  if [ "$new" -le "$old" ]; then
+    echo "check-holder-rev: the holder's code changed since $mb but $name is still $new (was $old). Bump it in"
+    echo "$where. Changed:"
+    printf %s "$changed" | sed 's/^/  /'
+    exit 1
   fi
-done
-changed=$(printf '%s' "$changed")
-if [ -z "$changed" ]; then echo "check-holder-rev: holder code unchanged since $mb (holder_rev $new)"; exit 0; fi
+  echo "check-holder-rev: $name $old -> $new"
+}
 
 old=$(git show "$mb:src/holder/holder.odin" 2>/dev/null | rev_of || true)
-if [ -z "$old" ]; then echo "check-holder-rev: no holder at $mb: holder_rev $new is the first"; exit 0; fi
-if [ "$new" -le "$old" ]; then
-  echo "check-holder-rev: the holder's code changed since $mb but HOLDER_REV is still $new (was $old). Bump it in"
-  echo "src/holder/holder.odin and src/core/holder_install.odin. Changed:"
-  echo "$changed" | sed 's/^/  /'
-  exit 1
-fi
-echo "check-holder-rev: holder_rev $old -> $new ($(echo "$changed" | wc -l | tr -d ' ') holder files changed)"
+check_rev HOLDER_REV "$new" "$old" 'src/holder/holder.odin and src/core/holder_install.odin' \
+  src/holder src/holderwire src/trust ':!*_test.odin'
+
+rust=crates/deckhand-holder/src/lib.rs
+revision() { sed -n 's/^pub const REVISION: u32 = \([0-9][0-9]*\);$/\1/p'; }
+old=$(git show "$mb:$rust" 2>/dev/null | revision || true)
+# The holder uses all OS modules except start (it starts its own children), and
+# the trust crate except the window client. Integration tests aren't linked in.
+check_rev REVISION "$(revision < "$rust")" "$old" "$rust" \
+  crates/deckhand-holder/src crates/deckhand-holder-wire/src crates/deckhand-os/src crates/deckhand-trust/src \
+  crates/deckhand-holder/Cargo.toml crates/deckhand-holder-wire/Cargo.toml crates/deckhand-os/Cargo.toml crates/deckhand-trust/Cargo.toml \
+  ':!crates/deckhand-os/src/start.rs' ':!crates/deckhand-trust/src/window.rs' ':!*/tests.rs'

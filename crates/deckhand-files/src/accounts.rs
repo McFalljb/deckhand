@@ -39,10 +39,7 @@ impl std::error::Error for AccountsError {}
 
 /// What is in the file, at most `most` bytes. Nothing, if there is none.
 pub fn read(file: &Path, most: usize) -> Result<Map<String, Value>, AccountsError> {
-    let text = read_own(file, most).map_err(AccountsError::Read)?.unwrap_or_default();
-    if text.trim_ascii().is_empty() {
-        return Ok(Map::new());
-    }
+    let Some(text) = read_own(file, most).map_err(AccountsError::Read)? else { return Ok(Map::new()) };
     serde_json::from_slice(&text).map_err(|_| AccountsError::NotAnObject)
 }
 

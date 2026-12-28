@@ -50,9 +50,33 @@ impl Drop for Reap {
 
 #[test]
 fn codex_survives_core_death_and_bad_peers_end_alone() {
+    exercise("stdio_agents::codex_survives_core_death_and_bad_peers_end_alone", SERVER, CODEX, false);
+}
+
+mod antigravity;
+const CODEX: &str = r##"#!/usr/bin/python3
+import json, signal, sys
+signal.alarm(8)
+lines=open('lines').read().splitlines()
+def read(): return json.loads(sys.stdin.readline())
+def send(s): print(s,flush=True)
+assert read()['method']=='initialize'
+if sys.argv[0].endswith('broken'): send('{'); sys.stdin.readline(); sys.exit()
+if sys.argv[0].endswith('early'): send(lines[-1]); sys.stdin.readline(); sys.exit()
+if sys.argv[0].endswith('large'): send('x'*(16<<20)); sys.stdin.readline(); sys.exit()
+send(lines[0]); assert read()['method']=='initialized'; assert read()['method']=='account/read'
+send(lines[1]); assert read()['method']=='thread/start'
+send(lines[2]); assert read()['method']=='turn/start'
+for s in lines[3:5]: send(s)
+send(json.dumps(dict(id=4,method='item/commandExecution/requestApproval',params=dict(threadId=json.loads(lines[2])['result']['thread']['id'],turnId='one',itemId='a',command='pwd'))))
+assert read()==dict(id=4,result=dict(decision='decline'))
+for s in lines[5:]: send(s)
+assert not sys.stdin.readline()
+"##;
+fn exercise(name: &str, stream: &str, script: &str, agy: bool) {
     // Execute this same test in a throwaway working directory as a core. No user environment, shell or real agent.
     if let Some(mode) = std::env::args().find_map(|s| s.strip_prefix("--skip=as-core-").map(str::to_owned)) {
-        return run(&std::env::current_dir().unwrap(), &mode);
+        return run(&std::env::current_dir().unwrap(), &mode, agy);
     }
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
@@ -62,7 +86,7 @@ fn codex_survives_core_death_and_bad_peers_end_alone() {
     for dir in ["run", "data"] {
         fs::set_permissions(root.join(dir), fs::Permissions::from_mode(0o700)).unwrap();
     }
-    fs::write(root.join("lines"), SERVER.replace("/test-home", root.join("home/.codex").to_str().unwrap())).unwrap();
+    fs::write(root.join("lines"), stream.replace("/test-home", root.join("home/.codex").to_str().unwrap())).unwrap();
     // As well as the guard below, an alarm for each program in case the test itself is killed.
     let command = |program: &Path| {
         let mut cmd = Command::new("/usr/bin/python3");
@@ -86,41 +110,13 @@ fn codex_survives_core_death_and_bad_peers_end_alone() {
     let _holder = Reap(command(&holder).arg("hold").arg("--run").arg(root.join("run")).arg("--data").arg(root.join("data")).spawn().expect("build deckhand-holder first"));
     heard.recv_timeout(TIME).unwrap();
     let program = root.join("stand-in");
-    fs::write(
-        &program,
-        r##"#!/usr/bin/python3
-import json, signal, sys
-signal.alarm(8)
-lines=open('lines').read().splitlines()
-def read(): return json.loads(sys.stdin.readline())
-def send(s): print(s,flush=True)
-assert read()['method']=='initialize'
-if sys.argv[0].endswith('broken'): send('{'); sys.stdin.readline(); sys.exit()
-if sys.argv[0].endswith('early'): send(lines[-1]); sys.stdin.readline(); sys.exit()
-if sys.argv[0].endswith('large'): send('x'*(16<<20)); sys.stdin.readline(); sys.exit()
-send(lines[0]); assert read()['method']=='initialized'; assert read()['method']=='account/read'
-send(lines[1]); assert read()['method']=='thread/start'
-send(lines[2]); assert read()['method']=='turn/start'
-for s in lines[3:5]: send(s)
-send(json.dumps(dict(id=4,method='item/commandExecution/requestApproval',params=dict(threadId=json.loads(lines[2])['result']['thread']['id'],turnId='one',itemId='a',command='pwd'))))
-assert read()==dict(id=4,result=dict(decision='decline'))
-for s in lines[5:]: send(s)
-assert not sys.stdin.readline()
-"##,
-    )
-    .unwrap();
+    fs::write(&program, script).unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
     for name in ["broken", "early", "large"] {
         fs::copy(&program, root.join(name)).unwrap();
     }
     for mode in ["first", "again"] {
-        let mut core = Reap(
-            command(&std::env::current_exe().unwrap())
-                .args(["--exact", "stdio_agents::codex_survives_core_death_and_bad_peers_end_alone", "--nocapture"])
-                .arg(format!("--skip=as-core-{mode}"))
-                .spawn()
-                .unwrap(),
-        );
+        let mut core = Reap(command(&std::env::current_exe().unwrap()).args(["--exact", name, "--nocapture"]).arg(format!("--skip=as-core-{mode}")).spawn().unwrap());
         let status = core.0.wait().unwrap();
         if mode == "first" {
             assert_eq!(status.signal(), Some(libc::SIGKILL));
@@ -130,7 +126,7 @@ assert not sys.stdin.readline()
     }
 }
 
-fn run(root: &Path, mode: &str) {
+fn run(root: &Path, mode: &str, agy: bool) {
     let home = root.join("home");
     let run = root.join("run");
     let data = root.join("data");
@@ -171,22 +167,42 @@ fn run(root: &Path, mode: &str) {
     let agent = AgentId::here(1);
     let mut started = mode == "again";
     let mut sent = started;
+    if agy && !started {
+        core.try_unit(|cx| {
+            launch::users_environment(cx, [("HOME".into(), home.to_str().unwrap().into()), ("PATH".into(), root.to_str().unwrap().into())].into());
+            harness::looks_anew(cx);
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+    }
     let until = Instant::now() + TIME;
     loop {
         while let Some(event) = link.next() {
             core.turn(Event::Holder(event)).unwrap();
         }
+        if agy {
+            while let Some(event) = workers.take() {
+                core.turn(event).unwrap();
+            }
+        }
         let done = core
             .try_unit(|cx| {
                 if !started {
-                    launch::users_environment(cx, [("HOME".into(), home.to_str().unwrap().into()), ("PATH".into(), root.to_str().unwrap().into())].into());
+                    if agy {
+                        if harness::account_for(cx.model, &"antigravity".parse().unwrap(), None, None).is_none() {
+                            return Ok(false);
+                        }
+                    } else {
+                        launch::users_environment(cx, [("HOME".into(), home.to_str().unwrap().into()), ("PATH".into(), root.to_str().unwrap().into())].into());
+                    }
                     for (n, bin) in [(1, "stand-in"), (2, "broken"), (3, "early"), (4, "large")] {
                         let agent = AgentId::here(n);
                         let wish = Wish {
                             agent,
                             owner: Owner::Agent(agent),
                             session: None,
-                            harness: "codex".parse().unwrap(),
+                            harness: if agy { "antigravity" } else { "codex" }.parse().unwrap(),
                             by: StartedBy::User { role: AgentRole::TabAgent, asked: None },
                             by_hand: true,
                             gives_flags: false,
@@ -207,10 +223,14 @@ fn run(root: &Path, mode: &str) {
                             size: None,
                         };
                         let path = root.join(bin);
-                        let program = Sought::There(Program { at: at(&path), is: (&fs::metadata(path).unwrap()).into(), version: Some(Release { major: 0, minor: 167, patch: 2 }) });
+                        let program = Sought::There(Program {
+                            at: at(&path),
+                            is: (&fs::metadata(path).unwrap()).into(),
+                            version: Some(if agy { Release { major: 1, minor: 5, patch: 18 } } else { Release { major: 0, minor: 167, patch: 2 } }),
+                        });
                         let saw = Saw {
                             prepared: None,
-                            resolved_home: Some(at(&home.join(".codex"))),
+                            resolved_home: (!agy).then(|| at(&home.join(".codex"))),
                             looked: harness::looks(cx, &wish)?,
                             program,
                             conversation: None,
@@ -227,6 +247,9 @@ fn run(root: &Path, mode: &str) {
                 }
                 let channel = |n| acp::channel_of_agent(cx.model, AgentId::here(n)).unwrap();
                 let main = channel(1);
+                if agy {
+                    return antigravity::observed(cx, mode);
+                }
                 if let Some(ask) = main.server_requests.values().find_map(acp::PendingServerRequest::ask) {
                     if mode == "first" {
                         if (2..=4).all(|n| channel(n).error().is_some()) {

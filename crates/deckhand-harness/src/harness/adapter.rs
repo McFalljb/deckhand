@@ -15,6 +15,7 @@
 
 use std::{collections::BTreeMap, fmt, time::Duration};
 
+use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     activity::Reporter,
     agent::Confinement,
@@ -25,6 +26,7 @@ use deckhand_protocol::{
     version::Release,
     view::ExtensionRow,
 };
+use serde::{Deserialize, Serialize};
 
 use super::{Accounts, Applied, Flags, Has, Installs, Models, Program, Tools, Wish};
 use crate::{
@@ -35,6 +37,25 @@ use crate::{
     },
     model::{Model, place::Place},
 };
+
+/// Evidence of the last complete answer of a conversation kept by a native channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retained {
+    pub owner: AgentId,
+    pub writer: ChildKey,
+    pub revision: u64,
+    pub answer: [u8; 32],
+    pub folder: Place,
+    pub account: Place,
+}
+
+/// Evidence for the native channel, from the same checked request that launched the child.
+pub struct Opening<'a> {
+    pub talk: &'a super::Talk,
+    pub parent: Option<&'a Retained>,
+    pub resolved_home: Option<&'a Place>,
+    pub one_shot: bool,
+}
 
 pub trait Harness: Sync {
     fn facts(&self) -> &'static Facts;
@@ -53,12 +74,8 @@ pub trait Harness: Sync {
         Ok(())
     }
     /// Reserve any native channel in the launch unit, before output can arrive.
-    fn open(&self, _cx: &mut Cx<'_>, _agent: AgentId, _it: &super::Started) -> Result<(), Refusal> {
+    fn open_for(&self, _cx: &mut Cx<'_>, _agent: AgentId, _it: &super::Started, _opening: Opening<'_>) -> Result<(), Refusal> {
         Ok(())
-    }
-    /// A native launch can depend on the home resolved by the file worker and whether it owes a single result.
-    fn open_for(&self, cx: &mut Cx<'_>, agent: AgentId, it: &super::Started, _resolved_home: Option<&Place>, _one_shot: bool) -> Result<(), Refusal> {
-        self.open(cx, agent, it)
     }
     /// Pin the program's account variable to the folder checked by the launch worker.
     fn pins_home(&self, _way: &Way) -> bool {
@@ -67,6 +84,10 @@ pub trait Harness: Sync {
     /// Only inherited flags may be omitted, and only when the adapter can say why this is safe.
     fn skip_saved_flags(&self, _way: &Way, _flags: &[String]) -> Option<&'static str> {
         None
+    }
+    /// None for disk discovery; an error if this adapter requires a retained record and lacks one.
+    fn retained(&self, _model: &Model, _wish: &Wish, _home: &Place) -> Result<Option<Retained>, Refusal> {
+        Ok(None)
     }
     /// A native handshake can hold the first prompt even after the program starts.
     fn ready(&self, _model: &Model, _agent: AgentId, _what: &Do) -> Can {

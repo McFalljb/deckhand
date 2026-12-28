@@ -25,8 +25,8 @@ use serde_json::Value;
 
 pub use channel::{
     ActiveTurn, Channel, ChannelState, ClientRequestKind, FrameGuard, HandshakeState, OutgoingRequest, QueuedFrame, SendGuard, answer_elicitation, approve_permission, can_auto_continue, cancel_turn,
-    channel, channel_of_agent, close, decline_permission, in_confirmations, open, send_authenticate, send_custom_request, send_initialize, send_prompt, send_session_fork, send_session_new,
-    send_session_resume, send_set_config_option, send_set_mode, set_policy,
+    channel, channel_of_agent, close, continue_session, decline_permission, fail, in_confirmations, open, send_authenticate, send_custom_request, send_initialize, send_prompt, send_session_fork,
+    send_session_new, send_session_resume, send_set_config_option, send_set_mode, set_policy,
 };
 pub(crate) use channel::{NativeOp, NativeRun, cancel_native, open_native, send_native_prompt};
 pub use chat::{ChatLog, StreamRedactor, StreamSuppress, chat};
@@ -59,10 +59,53 @@ pub use wire::{
 use crate::{
     activity,
     engine::{Cx, Now},
-    launch,
-    model::{self, Domain, Model, rows::state},
+    harness, launch,
+    model::{self, Domain, Model, place::Place, rows::state},
     terminal,
 };
+
+/// The choices of a native Antigravity start stay with its pipe, not with the current settings.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Antigravity {
+    pub home: Place,
+    pub profile: harness::SharedAccount,
+    pub cli: Place,
+    pub parent: Option<(String, harness::Retained)>,
+    pub fork: bool,
+    pub model: Option<String>,
+    pub bound: bool,
+    pub last_answer: Option<[u8; 32]>,
+}
+
+impl Antigravity {
+    /// A late acceptance from an old program or its previous turn cannot satisfy another wait.
+    pub fn receipt(child: ChildKey, turn: u64, interrupt: bool) -> String {
+        format!("antigravity:{}:{turn}:{interrupt}", child.get())
+    }
+}
+
+/// Unknown records must not be mistaken for an absent previous writer.
+pub fn native_channels(model: &Model) -> Result<impl Iterator<Item = &Channel>, Refusal> {
+    let all = &model[Acp].channels;
+    if all.has_unread() {
+        return Err(Refusal::new(deckhand_protocol::error::ErrorCode::CoreOutdated, "Deckhand can't read all native conversation records."));
+    }
+    Ok(all.iter().map(|(_, ch)| ch))
+}
+
+pub fn select(cx: &mut Cx<'_>, child: ChildKey, selection: Antigravity) {
+    let ch = cx.model[Acp].channels.change(&child).expect("opened this child");
+    assert!(ch.antigravity.is_none() && ch.handshake == HandshakeState::Idle);
+    ch.antigravity = Some(selection);
+}
+
+pub fn confirmed(cx: &mut Cx<'_>, child: ChildKey, model: String) {
+    let ch = cx.model[Acp].channels.change(&child).expect("opened this child");
+    let sel = ch.antigravity.as_mut().expect("Antigravity session");
+    assert!(ch.session_id.is_some() && !sel.bound);
+    sel.bound = true;
+    sel.model = Some(model);
+}
 
 state! {
     pub struct Acp {

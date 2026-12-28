@@ -635,7 +635,17 @@ fn a_list_that_somebody_else_has_just_now_stays_theirs() {
     files(&desk).put(LIST, r#"{"accounts":[{"name":"a","dir":"/home/ada/other"}]}"#);
     assert_eq!([renames(&mut desk, &mut window, "shares", "a", "Mine"), removes(&mut desk, &mut window, "shares", "a")], [Some(ErrorCode::Stale); 2]);
     assert_eq!(list(&desk), serde_json::json!({ "accounts": [{ "name": "a", "dir": "/home/ada/other" }] }));
-    for bad in ["[1]", "{ not JSON", &" x".repeat(ACCOUNTS_BYTES_MAX)] {
+    for bad in [
+        "",
+        "  ",
+        r#"{"accounts":[null]}"#,
+        r#"{"accounts":[{"name":"a","dir":7}]}"#,
+        r#"{"accounts":[{"name":"a"},{"name":"a"}]}"#,
+        r#"{"defaultAccount":"gone"}"#,
+        "[1]",
+        "{ not JSON",
+        &" x".repeat(ACCOUNTS_BYTES_MAX),
+    ] {
         files(&desk).put(LIST, bad);
         looks_at_all(&mut desk);
         let it = Wish { harness: "shares".parse().unwrap(), ..by_hand(1) };
@@ -684,4 +694,39 @@ fn an_agent_that_starts_one_on_another_account_is_known_to() {
     renames(&mut desk, &mut window, "scripted", "Work", "Old");
     assert_eq!([is(&mut desk, Some("old")), is(&mut desk, Some("work"))], [false, false], "a name that isn't there starts nothing");
     ends(&mut desk, child);
+}
+
+#[test]
+fn removal_and_project_selection_exclude_each_other_until_the_worker_is_gone() {
+    for late in [false, true] {
+        let (mut desk, mut window) = a_project();
+        let choose = |desk: &mut Desk, name| desk.tries(|cx| sets("shares", here(), account(name)).run(cx).map(drop));
+        let remove = || AgentAccountRemove { harness: "shares".parse().unwrap(), account: name("work") };
+        files(&desk).put(LIST, r#"{"accounts":[{"name":"work","label":"Office","storage":"file"}]}"#);
+        looks_at_all(&mut desk);
+        choose(&mut desk, Some("Office")).unwrap();
+        assert_eq!(code(&does(&mut desk, &mut window, remove())), Some(ErrorCode::NotNow));
+        choose(&mut desk, None).unwrap();
+        let before = list(&desk);
+        desk.asks(&mut window, remove());
+        assert!(desk.is_at_work("Edits"));
+        assert_eq!(code(&choose(&mut desk, Some("Office"))), Some(ErrorCode::Busy));
+        if late {
+            desk.later(Duration::from_secs(16));
+            assert_eq!(code(&choose(&mut desk, Some("work"))), Some(ErrorCode::Busy));
+        } else {
+            files(&desk).put(format!("{LIST}.lock"), "{}");
+        }
+        desk.works("Edits");
+        desk.later(Duration::from_secs(1));
+        login::goes_on(&mut desk);
+        assert_eq!(list(&desk), before);
+        if !late {
+            files(&desk).delete(format!("{LIST}.lock"));
+        }
+        choose(&mut desk, Some("work")).unwrap();
+        choose(&mut desk, None).unwrap();
+        assert_eq!(code(&does(&mut desk, &mut window, remove())), None);
+        assert_eq!(code(&choose(&mut desk, Some("Office"))), Some(ErrorCode::NotFound));
+    }
 }

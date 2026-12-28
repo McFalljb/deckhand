@@ -49,8 +49,8 @@ use deckhand_protocol::{
     view::{SettingsView, StartView, StatusView, ToolsView, ViewName, Views},
 };
 
-pub use accounts::{ANTIGRAVITY as ANTIGRAVITYS_ACCOUNTS, Accounts, CLAUDE as CLAUDES_ACCOUNTS, CODEX as CODEXS_ACCOUNTS, From};
-pub use adapter::{AllAbove, Can, Cans, Conversation, Do, Facts, Found, Harness, Lists, Own, Preparation, Prepared, Ready, Types, Way, Which, of};
+pub use accounts::{ANTIGRAVITY as ANTIGRAVITYS_ACCOUNTS, Accounts, CLAUDE as CLAUDES_ACCOUNTS, CODEX as CODEXS_ACCOUNTS, From, SharedAccount, shared_account};
+pub use adapter::{AllAbove, Can, Cans, Conversation, Do, Facts, Found, Harness, Lists, Opening, Own, Preparation, Prepared, Ready, Retained, Types, Way, Which, of};
 pub use choices::{Applied, account_for, asks_for, is_another_account};
 pub use composer::{Give, HeldId, How, What, drop_all, give, in_tab, line_is_free, may as may_give, send_first, take_back, until_taken, words as words_for};
 pub use find::{Installed, installed};
@@ -101,6 +101,8 @@ state! {
         replaced: Kept<ChangeId, choices::Replaced> = "harness_choices_replaced",
         /// What they said of the folder of an account.
         accounts: Kept<(HarnessId, Place), accounts::Listed> = "harness_accounts",
+        /// While a shared profile is being removed, no project can choose it. A late worker keeps its fence.
+        removing: Live<(HarnessId, Place), (crate::engine::UnitNo, Option<Moment>)>,
         /// What they started last: in a project, and anywhere under `None`.
         last: Kept<(Option<ProjectId>, HarnessId), accounts::Used> = "harness_last",
         /// The accounts' folders as a worker saw them.
@@ -158,11 +160,12 @@ impl Domain for Harnesses {
         login::start(cx);
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
-        [composer::next(model, now), find::next(model)].into_iter().flatten().min()
+        [composer::next(model, now), find::next(model), model[Harnesses].removing.iter().filter_map(|(_, (_, at))| *at).min()].into_iter().flatten().min()
     }
     fn due(cx: &mut Cx<'_>) {
         composer::due(cx);
         find::due(cx);
+        accounts::reconcile(cx);
     }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         composer::hear(cx, news);

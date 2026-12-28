@@ -122,6 +122,7 @@ fn looked(wish: &Wish) -> Looks {
         sure: None,
         source: None,
         preparation: None,
+        retained: None,
         conversation,
         folder: wish.folder.clone(),
         or_new: matches!(wish.talk, Talk::GoesOn { or_new: true, .. }),

@@ -238,6 +238,8 @@ impl NativeOp {
 /// Stored native-channel record (`Kept<ChildKey, Channel>`): one per holder child.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Channel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antigravity: Option<super::Antigravity>,
     pub child: ChildKey,
     pub agent: AgentId,
     /// Monotonic channel creation order (never rely on random `ChildKey` for chronological precedence).
@@ -353,6 +355,7 @@ impl Channel {
             wire,
             native: None,
             state: ChannelState::Open,
+            antigravity: None,
             handshake: HandshakeState::Idle,
             session_id: None,
             session_cwd: None,
@@ -775,6 +778,12 @@ pub fn send_session_fork(cx: &mut Cx<'_>, child: ChildKey, session_id: &str, cwd
     send_client_request(cx, child, ClientRequestKind::SessionFork { cwd: cwd.to_owned() }, json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": [] }))
 }
 
+/// Resume and fork mount exactly the same native servers as session/new.
+pub fn continue_session(cx: &mut Cx<'_>, child: ChildKey, session_id: &str, cwd: &str, fork: bool, servers: Value) -> Result<u64, Refusal> {
+    let kind = if fork { ClientRequestKind::SessionFork { cwd: cwd.into() } } else { ClientRequestKind::SessionResume { session_id: session_id.into(), cwd: cwd.into() } };
+    send_client_request(cx, child, kind, json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": servers }))
+}
+
 /// Sends `session/set_mode`.
 pub fn send_set_mode(cx: &mut Cx<'_>, child: ChildKey, mode_id: &str) -> Result<u64, Refusal> {
     let ch = open_channel(cx.model, child)?;
@@ -846,6 +855,9 @@ pub(crate) fn send_native_prompt(cx: &mut Cx<'_>, child: ChildKey, prompt: &str,
         return Err(Refusal::new(ErrorCode::QueueFull, "The ACP child's write queue is full."));
     }
 
+    if let Some(agy) = &mut ch.antigravity {
+        agy.last_answer = None;
+    }
     ch.last_turn_user_refused = false;
     ch.turn = Some(ActiveTurn {
         seq: turn_seq,
@@ -1125,6 +1137,14 @@ pub(super) fn answer_ask(cx: &mut Cx<'_>, ask: AskId, chosen: Vec<u32>, text: Op
                 Err(_) => Some(answer_elicitation(cx, ask, ElicitationAnswer::Decline)),
             }
         }
+    }
+}
+
+/// An adapter could not confirm this session. No more input may reach it.
+pub fn fail(cx: &mut Cx<'_>, child: ChildKey, error: ChannelError) {
+    if let Ok(ch) = open_channel(cx.model, child) {
+        end_channel_with(cx, ch, Some(error));
+        launch::end(cx, child);
     }
 }
 
@@ -1455,6 +1475,13 @@ pub(super) fn on_stdio_record(cx: &mut Cx<'_>, child: ChildKey, record: &ChildRe
     let mut fx = SideEffects::default();
 
     // 1. Advance durable `stdin_accepted` and complete fully accepted server replies (recording ApprovedOnce ONLY now!).
+    if ch.antigravity.is_some() {
+        for frame in ch.outbox.iter().take_while(|f| f.end() <= record.input.accepted) {
+            if let Some(FrameGuard::Prompt { turn, .. }) = frame.guard {
+                cx.end_of(&super::Antigravity::receipt(child, turn, false), &Ok(()));
+            }
+        }
+    }
     let completed = ch.drop_accepted_outbox(record.input.accepted);
     for rid in completed {
         if let Some(req) = ch.server_requests.remove(&rid)
@@ -3056,6 +3083,9 @@ fn apply_notification(cx: &mut Cx<'_>, ch: &mut Channel, method: &str, params: &
         return Ok(());
     }
 
+    if ch.antigravity.is_some() && (param_sid.is_none() || param_sid != ch.session_id.as_deref()) {
+        return Err(ChannelError::ProtocolViolation { detail: "Antigravity updated an unbound session.".into() });
+    }
     if let (Some(bound), Some(sid)) = (&ch.session_id, param_sid)
         && bound != sid
     {
@@ -3162,6 +3192,9 @@ fn apply_server_request(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, method: &s
                 return Err(ChannelError::ProtocolViolation { detail: "session/request_permission params must be an object".into() });
             };
             let param_sid = obj.get("sessionId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            if ch.antigravity.is_some() && (param_sid.is_none() || param_sid != ch.session_id.as_deref()) {
+                return Err(ChannelError::ProtocolViolation { detail: "Antigravity updated an unbound session.".into() });
+            }
             if let (Some(bound), Some(sid)) = (&ch.session_id, param_sid)
                 && bound != sid
             {
@@ -3205,6 +3238,9 @@ fn apply_server_request(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, method: &s
         }
         "session/elicitation" => {
             let param_sid = params.get("sessionId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            if ch.antigravity.is_some() && (param_sid.is_none() || param_sid != ch.session_id.as_deref()) {
+                return Err(ChannelError::ProtocolViolation { detail: "Antigravity updated an unbound session.".into() });
+            }
             if let (Some(bound), Some(sid)) = (&ch.session_id, param_sid)
                 && bound != sid
             {
@@ -3297,17 +3333,47 @@ fn apply_response(cx: &mut Cx<'_>, ch: &mut Channel, id: RpcId, outcome: Result<
                 Ok(())
             }
             ClientRequestKind::SessionResume { session_id, cwd } => {
+                if ch.antigravity.is_some() && result.get("sessionId").is_some_and(|id| id != &session_id) {
+                    return Err(ChannelError::ProtocolViolation { detail: "Antigravity didn't confirm the resumed session id.".into() });
+                }
                 let sid = result.get("sessionId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&session_id).to_owned();
                 bind_session(ch, sid, (!cwd.trim().is_empty()).then_some(cwd), &result, fx);
                 Ok(())
             }
             ClientRequestKind::SetMode { mode_id } => {
+                if ch.antigravity.is_some() {
+                    if !result.is_object() || result.get("currentModeId").is_some_and(|id| id != &mode_id) {
+                        return Err(ChannelError::ProtocolViolation { detail: "Antigravity didn't confirm the selected mode.".into() });
+                    }
+                    fx.news.push(News::Response { child: ch.child, agent: ch.agent, method: "session/set_mode".into(), result });
+                }
                 ch.session_config.apply_mode_update(&mode_id);
                 Ok(())
             }
             ClientRequestKind::SetConfigOption { config_id, value } => {
                 if let Some(opts) = result.get("configOptions").and_then(Value::as_array) {
                     ch.session_config.apply_config_options(opts);
+                    if let Some(selection) = &ch.antigravity {
+                        // Mode is confirmed before binding the conversation; only then can we select its model.
+                        let cfg = &ch.session_config;
+                        let (category, active) = if selection.bound { ("model", &cfg.current_model) } else { ("mode", &cfg.current_mode) };
+                        let confirmed = cfg.options.get(&config_id).is_some_and(|opt| opt.category.as_deref().unwrap_or(&config_id) == category && opt.current_value.as_ref() == Some(&value));
+                        if !confirmed || active.as_ref() != Some(&value) {
+                            return Err(ChannelError::ProtocolViolation { detail: format!("Antigravity selected a different {category}.") });
+                        }
+                        if !selection.bound {
+                            fx.news.push(News::Response { child: ch.child, agent: ch.agent, method: "session/set_config_option".into(), result });
+                            return Ok(());
+                        }
+                        let model = Line::new(&value).map_err(|_| ChannelError::ProtocolViolation { detail: "Invalid model name.".into() })?;
+                        fx.seen.push((
+                            ch.agent,
+                            ch.child,
+                            Seen { began: None, conversation: None, facts: vec![Fact::Model(deckhand_protocol::agent::ModelFact { model, provider: None, thinking: None })] },
+                        ));
+                    }
+                } else if ch.antigravity.is_some() {
+                    return Err(ChannelError::ProtocolViolation { detail: "Antigravity didn't confirm the selected option.".into() });
                 } else {
                     ch.session_config.apply_single_config_value(&config_id, &value);
                 }
@@ -3348,6 +3414,10 @@ fn finish_turn(cx: &mut Cx<'_>, ch: &mut Channel, turn_seq: u64, how: TurnEnd, e
     let home = launch::users_have(cx.model, "HOME").map(str::to_owned);
     cancel_all_open_server_requests(cx, ch, now, DecisionSource::TurnEnded, "turn ended", home.as_deref(), fx)?;
     let result_text = active.as_ref().filter(|_| how == TurnEnd::Finished).map(|t| t.last_agent_text.trim()).filter(|s| !s.is_empty()).map(permissions::text);
+    if let Some(agy) = &mut ch.antigravity {
+        use sha2::{Digest, Sha256};
+        agy.last_answer = result_text.as_ref().filter(|_| !ch.last_turn_user_refused).map(|text| Sha256::digest(text.as_str().as_bytes()).into());
+    }
     let message = error_msg.as_deref().map(|m| Line::cleaned(&secrets::hidden(m)));
     if let Some(err) = &error_msg {
         ch.chat.push_note(now, err);
@@ -3405,6 +3475,7 @@ fn end_channel_with(cx: &mut Cx<'_>, mut ch: Channel, error: Option<ChannelError
     if let Some(err) = &error {
         ch.chat.push_note(now, &format!("ACP channel ended: {err:?}"));
     }
+    let antigravity = ch.antigravity.is_some();
     ch.state = ChannelState::Ended { error: error.clone() };
     cx.model[Acp].channels.insert(child, ch);
     cx.model[Acp].stdout_partials.remove(&child);
@@ -3420,6 +3491,11 @@ fn end_channel_with(cx: &mut Cx<'_>, mut ch: Channel, error: Option<ChannelError
         activity::answered(cx, agent, ask);
     }
     if let Some(turn) = had_turn {
+        if antigravity {
+            for interrupt in [true, false] {
+                cx.end_of::<()>(&super::Antigravity::receipt(child, turn.seq, interrupt), &Err(Refusal::new(ErrorCode::Interrupted, "Antigravity stopped.")));
+            }
+        }
         let how = if turn.cancelling { TurnEnd::Interrupted } else { TurnEnd::Failed };
         let msg = error.as_ref().map(|e| Line::cleaned(&format!("{e:?}")));
         let _ = activity::saw(cx, agent, child, Seen { began: None, conversation: None, facts: vec![Fact::TurnEnded(TurnEndedFact { how: Some(how), message: msg, result: None })] });
@@ -3464,6 +3540,18 @@ fn flush_outbox(cx: &mut Cx<'_>, child: ChildKey) {
         return;
     }
 
+    if let Some(selection) = &ch.antigravity
+        && ch.outbox.iter().any(|f| matches!(f.guard, Some(FrameGuard::Prompt { .. })))
+    {
+        let matches = crate::harness::started(cx.model, ch.agent).is_some_and(|it| {
+            it.child == ch.child && it.account.as_ref().is_some_and(|a| a.folder == selection.home) && it.conversation.as_ref().map(|id| id.local.as_str()) == ch.session_id.as_deref()
+        });
+        if !matches {
+            end_channel_with(cx, ch, Some(ChannelError::ProtocolViolation { detail: "Antigravity's account or conversation changed before delivery.".into() }));
+            launch::end(cx, child);
+            return;
+        }
+    }
     let mut told = cx.model[Acp].stdin_told.get(&child).copied().unwrap_or(ch.stdin_accepted).max(ch.stdin_accepted);
 
     // Revalidate any unaccepted (`frame.offset >= told && !prefix_confirmed`) guarded prompts right before offering byte 0.
@@ -3587,6 +3675,11 @@ pub(super) fn check(model: &Model) {
 
     for (key, ch) in acp.channels.iter() {
         assert_eq!(ch.child, *key, "channel key matches stored child");
+        if let Some(sel) = &ch.antigravity {
+            assert_eq!(ch.wire, WireMode::JsonRpc2);
+            assert!(!sel.bound || ch.session_id.is_some() && sel.model.is_some());
+            assert!(sel.last_answer.is_none() || sel.bound && ch.turn.is_none());
+        }
         assert!(ch.server_requests.len() <= ACP_PENDING_REQUESTS_MAX, "server_requests exceeds ACP_PENDING_REQUESTS_MAX");
         assert!(ch.client_requests.len() <= ACP_PENDING_REQUESTS_MAX, "client_requests exceeds ACP_PENDING_REQUESTS_MAX");
         assert!(ch.tool_calls.len() <= ACP_TOOL_CALLS_MAX, "tool_calls exceeds ACP_TOOL_CALLS_MAX");

@@ -164,10 +164,10 @@ impl Harness for Codex {
     fn find(&self, outside: &mut dyn Outside, home: &Place, which: Which<'_>) -> Found {
         chats::find(outside, home, which)
     }
-    fn open_for(&self, cx: &mut Cx<'_>, agent: AgentId, it: &Started, resolved_home: Option<&Place>, one_shot: bool) -> Result<(), Refusal> {
+    fn open_for(&self, cx: &mut Cx<'_>, agent: AgentId, it: &Started, opening: harness::Opening<'_>) -> Result<(), Refusal> {
         if !it.terminal {
-            let home = resolved_home.ok_or_else(|| Refusal::new(ErrorCode::NotReadable, "The selected Codex home could not be resolved."))?;
-            server::open(cx, agent, it, home, one_shot)?;
+            let home = opening.resolved_home.ok_or_else(|| Refusal::new(ErrorCode::NotReadable, "The selected Codex home could not be resolved."))?;
+            server::open(cx, agent, it, home, opening.one_shot)?;
         }
         Ok(())
     }

@@ -232,6 +232,7 @@ pub struct Looks {
     pub(super) sure: Option<Sure>,
     pub(super) preparation: Option<super::Preparation>,
     pub(super) conversation: Option<ConversationId>,
+    pub(super) retained: Option<adapter::Retained>,
     pub(super) source: Option<Place>,
     pub(super) folder: Place,
     /// As in the wish. If it has talked since, this was looked for as something else.
@@ -261,6 +262,7 @@ impl Looks {
             harness: *adapter,
             data: setup.data.clone(),
             installed: setup.installed.clone(),
+            retained: adapter.retained(model, wish, &home)?,
             home,
             resolve_home: account.is_some() && ways(adapter.facts(), wish.size.is_some()).any(|way| adapter.pins_home(way)),
             sure,
@@ -298,6 +300,9 @@ impl Work for Looks {
             self.harness.check_installation(outside.files(), &self.data, self.installed.as_ref().map(Line::as_str))?;
         }
         let conversation = self.conversation.as_ref().map(|it| {
+            if let Some(kept) = &self.retained {
+                return Found { them: vec![adapter::Conversation { conversation: it.clone(), folder: Some(kept.folder.clone()), began: None, file: None }], whole: Ok(()) };
+            }
             let Some(path) = &self.source else { return self.harness.find(outside, &self.home, Which::One(it)) };
             match outside.files().at(path, Last::Itself) {
                 Ok(found) => {
@@ -414,7 +419,8 @@ pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> 
     if its.terminal {
         composer::is_new(cx, agent, child, &its.harness);
     }
-    adapter.open_for(cx, agent, &its, saw.resolved_home.as_ref(), wish.tab().is_none())?;
+    let opening = adapter::Opening { talk: &wish.talk, parent: saw.looked.retained.as_ref(), resolved_home: saw.resolved_home.as_ref(), one_shot: wish.tab().is_none() };
+    adapter.open_for(cx, agent, &its, opening)?;
     let runs = started::started(cx.model, agent).cloned();
     let version = its.program.version;
     cx.model[Harnesses].started.insert(agent, Row { runs, begins: Some(its) });
@@ -610,7 +616,7 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
         applied: &applied,
         way,
         program,
-        account: asked.settled.account.as_ref().map(|it| &it.account),
+        account: asked.settled.account.as_ref().map(accounts::Picked::for_program).as_ref(),
         prompt,
         conversation_file,
         confine,

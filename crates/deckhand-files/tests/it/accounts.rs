@@ -215,14 +215,24 @@ fn the_file_is_private_and_changed_only_when_it_can_be_read() {
     assert!(matches!(update(&file, MOST, now, |accounts| add(accounts, deep.clone())), Err(AccountsError::Write(WriteError::Unreadable(_)))));
     assert_eq!(fs::read_to_string(&file).unwrap(), text);
 
-    for text in ["[]", "{", "\"a\""] {
+    for text in ["", " \n", "[]", "{", "\"a\""] {
         fs::write(&file, text).unwrap();
         assert!(matches!(update(&file, MOST, now, |_| panic!("it can't be read")), Err(AccountsError::NotAnObject)), "{text}");
         assert_eq!(fs::read_to_string(&file).unwrap(), text);
     }
     fs::write(&file, " ".repeat(MOST + 1)).unwrap();
     assert!(matches!(update(&file, MOST, now, |_| true), Err(AccountsError::Read(_))));
-    fs::write(&file, " \n").unwrap();
-    update(&file, MOST, now, |accounts| add(accounts, json!({}))).unwrap();
+    // The lock changed hands while the caller considered the change.
+    fs::write(&file, &text).unwrap();
+    let lock = root.join("accounts.json.lock");
+    let lost = update(&file, MOST, now, |accounts| {
+        fs::remove_file(&lock).unwrap();
+        fs::write(&lock, "{}").unwrap();
+        add(accounts, json!({"name":"lost"}))
+    });
+    assert!(matches!(lost, Err(AccountsError::Lock(LockError::Held(_)))));
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    assert_eq!(fs::read_to_string(&lock).unwrap(), "{}");
+    fs::remove_file(lock).unwrap();
     assert!(!root.join("accounts.json.lock").exists());
 }

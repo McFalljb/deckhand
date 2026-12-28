@@ -74,7 +74,7 @@ struct Stdio {
 state! {
     pub struct Terminals {
         /// The holder that there is a link to.
-        holder: Live<(), Instance>,
+        holder: Live<(), (Instance, u32)>,
         /// Per link: Child may arrive before the last Output and Errors frames.
         stdio: Live<ChildKey, Stdio>,
         /// The terminals that the holder was asked to start, until their programs run.
@@ -248,7 +248,7 @@ pub fn says_whether_to_keep(cx: &mut Cx<'_>) {
 }
 
 pub fn attached(cx: &mut Cx<'_>, it: Attached) {
-    cx.model[Terminals].holder.insert((), it.instance);
+    cx.model[Terminals].holder.insert((), (it.instance, it.holder.revision));
     says_whether_to_keep(cx);
     cx.tell(News::Attached { holder: it.instance, children: it.children });
 }
@@ -488,7 +488,11 @@ impl Terminals {
     }
     /// The holder that there is a link to.
     pub fn holder(&self) -> Option<Instance> {
-        self.holder.get(&()).copied()
+        self.holder.get(&()).map(|&(instance, _)| instance)
+    }
+    /// Revision advertised by the currently attached holder only.
+    pub fn holder_revision(&self) -> Option<u32> {
+        self.holder.get(&()).map(|&(_, revision)| revision)
     }
     /// Those that have ended, as the holder said it last, and how: also if some of the output never came.
     pub fn ended(&self) -> impl Iterator<Item = (ChildKey, Option<Exit>)> {

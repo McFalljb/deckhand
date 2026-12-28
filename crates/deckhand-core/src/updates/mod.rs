@@ -47,6 +47,7 @@ use crate::{
         place::{Place, Words},
         rows::state,
     },
+    services,
     terminal::Terminals,
     views::See,
 };
@@ -170,6 +171,9 @@ impl Domain for Updates {
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         if let Some(docs::News::Saved { doc, rev, .. }) = news.of() {
             quit::text_saved(cx, *doc, rev.clone().map(drop));
+        }
+        if matches!(news.of(), Some(services::News::AllStopped)) {
+            quit::services_stopped(cx);
         }
         match news.of() {
             Some(links::News::Came(link)) if is_ours(cx).is_ok() => app::came(cx, *link),

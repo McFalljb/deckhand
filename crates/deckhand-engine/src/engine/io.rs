@@ -3,6 +3,7 @@
 pub mod files;
 pub mod git;
 mod programs;
+pub mod service;
 
 use std::{any::Any, collections::BTreeSet, fmt::Debug, sync::Arc, time::Duration};
 
@@ -19,6 +20,7 @@ use deckhand_protocol::{
 use serde_json::{Map, Value};
 
 pub use self::programs::{BeganWith, Look, Looked, Run, UsersGit, UsersOwn};
+pub use self::service::{LockOccupancy, ObservedProc, PortBusy, RUN_LOCK_FD, ServiceControl, ServiceProcess, ServiceReceipt, ServiceSignal, eligible_for_signal, owns_service_port};
 use self::{
     files::Files,
     git::{Git, Ran},
@@ -455,6 +457,21 @@ pub trait Outside {
     fn end(&mut self, program: ProcessId) -> Result<(), Refusal>;
     /// Every process that lives, in one look. An error: one of them can't be looked at at all, so nobody knows whose it is.
     fn processes(&mut self) -> Result<Vec<Lives>, Refusal>;
+    /// Probes `127.0.0.1:port` (falling back to `[::1]:port`) for TCP reachability within `timeout`.
+    fn tcp_probe(&mut self, port: u16, timeout: Duration) -> bool;
+    /// Checks whether a local TCP `port` is currently held by a listening process (reported, never reclaimed).
+    fn port_owner(&mut self, port: u16) -> PortBusy;
+    /// Checks whether any declared `port` is currently listened on by a process belonging to this service
+    /// (its own process group or a proven inheritor of both locks), never an unrelated program.
+    fn service_port_held(&mut self, lock: &Place, leader: Option<ProcessId>, receipt: &ServiceReceipt, ports: &[u16]) -> bool;
+    /// Inspects a service's `run.lock` and recorded leader without sending any signal.
+    fn service_inspect(&mut self, lock: &Place, leader: Option<ProcessId>) -> Result<ServiceProcess, Refusal>;
+    /// Creates a fresh, private launch gate. Never reopens an existing attempt for another start.
+    fn service_attempt(&mut self, directory: &Place, attempt: u64) -> Result<deckhand_holder_wire::launch::Attempt, Refusal>;
+    /// Removes a pristine preflight only when its start was never submitted.
+    fn discard_service_attempt(&mut self, attempt: &deckhand_holder_wire::launch::Attempt) -> Result<(), Refusal>;
+    /// Verifies the committed launch gate before any generation-bound inspection, signal or retirement.
+    fn service_control(&mut self, lock: &Place, leader: Option<ProcessId>, receipt: &ServiceReceipt, action: ServiceControl) -> Result<ServiceProcess, Refusal>;
     /// When the day began that this moment is in, where the user is. (Their time zone can change, and a day can have 23 hours or 25.)
     fn midnight(&self, at: Wall) -> Wall;
     /// Whether it should end: ask often.

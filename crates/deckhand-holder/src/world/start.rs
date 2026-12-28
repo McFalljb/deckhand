@@ -19,17 +19,16 @@ use std::io;
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 
+use deckhand_holder_wire::ChildKey;
 use deckhand_holder_wire::launch::{Launch, Role, Service, Size};
 use deckhand_holder_wire::record::{File, Step};
+use deckhand_os::receipt::{Attempt, RUN_FD, WITNESS_FD};
 use deckhand_os::{fd, process, pty};
 use rustix::fs::{FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::process::{Pid, Resource, Rlimit, getrlimit};
 
 use super::given::Given;
-
-/// Where a service has its lock, so that anybody can tell its processes from one that only reads the file.
-pub(super) const LOCK_AT: RawFd = 100;
 
 /// The longest thing it says: ABOUT, whether the file is known, and its device and number.
 pub(super) const WORDS_MOST: usize = 24;
@@ -64,6 +63,7 @@ pub(super) fn came(words: &[u8]) -> Came {
 #[derive(Debug)]
 pub(super) struct Begun {
     pub pid: Pid,
+    pub born: u64,
     pub words: OwnedFd,
     pub streams: Streams,
 }
@@ -77,14 +77,34 @@ pub(super) struct Streams {
 }
 
 /// An error is the system's: no descriptor or process is left, or there was a second thread, which would be our mistake.
-pub(super) fn begin(launch: &Launch, given: Given) -> io::Result<Begun> {
+pub(super) fn begin(key: ChildKey, launch: &Launch, given: Given) -> io::Result<Begun> {
     let (words, its_words) = fd::pipe()?;
     let (streams, connection) = connect(&launch.role)?;
-    let plan =
-        Plan { argv: Strings::new(&launch.argv)?, env: Strings::new(&launch.env)?, folder: if launch.cwd.is_empty() { None } else { Some(text(&launch.cwd)?) }, connection, words: its_words, given };
+    let (gate, birth) = if let Role::ReceiptedService(_, a) = &launch.role {
+        let (read, write) = fd::pipe()?;
+        fd::may_wait(&read)?;
+        let attempt = Attempt { directory: text(&a.directory)?, device: a.device, inode: a.inode, attempt: a.attempt };
+        (Some(Gate { attempt, key, read }), Some(write))
+    } else {
+        (None, None)
+    };
+    let plan = Plan {
+        gate,
+        argv: Strings::new(&launch.argv)?,
+        env: Strings::new(&launch.env)?,
+        folder: if launch.cwd.is_empty() { None } else { Some(text(&launch.cwd)?) },
+        connection,
+        words: its_words,
+        given,
+    };
     // The parent's copies of the child's ends are closed by this, too: they are in the plan
     let pid = process::fork(plan, child)?;
-    Ok(Begun { pid, words, streams })
+    let born = process::born(pid).unwrap_or(0);
+    if let Some(write) = birth {
+        // A failed write, a lost holder or a zero birth all close the gate. Never wait on the child.
+        let _ = rustix::io::write(write, &born.to_ne_bytes());
+    }
+    Ok(Begun { pid, born, words, streams })
 }
 
 pub(super) fn size(size: Size) -> pty::Size {
@@ -135,7 +155,7 @@ fn connect(role: &Role) -> io::Result<(Streams, Connection)> {
             }
             (Streams { terminal: None, input: Some(input), output: Some(output), errors: Some(errors) }, Connection::Pipes([its_input, its_output, its_errors]))
         }
-        Role::Service(Service { log, run_lock, spec }) => {
+        Role::Service(Service { log, run_lock, spec }) | Role::ReceiptedService(Service { log, run_lock, spec }, _) => {
             let null = rustix::fs::open(c"/dev/null", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())?;
             let spec = format!(", spec {spec}…\n");
             let line = |text: &str| {
@@ -168,7 +188,14 @@ impl Strings {
 // SAFETY: the pointers are to its own strings, whose bytes don't move when it does, and nothing changes them.
 unsafe impl Send for Strings {}
 
+struct Gate {
+    attempt: Attempt,
+    key: ChildKey,
+    read: OwnedFd,
+}
+
 struct Plan {
+    gate: Option<Gate>,
     argv: Strings,
     env: Strings,
     folder: Option<CString>,
@@ -183,7 +210,7 @@ fn child(plan: Plan) -> ! {
     // Its descriptors are closed below by their numbers, so nothing of it may be dropped
     let mut plan = ManuallyDrop::new(plan);
     // A service has its lock where these could be
-    let moved = if matches!(plan.connection, Connection::Service(_)) { rustix::io::fcntl_dupfd_cloexec(&plan.words, LOCK_AT + 1).map(Some) } else { Ok(None) };
+    let moved = if matches!(plan.connection, Connection::Service(_)) { rustix::io::fcntl_dupfd_cloexec(&plan.words, WITNESS_FD + 1).map(Some) } else { Ok(None) };
     match moved.map(ManuallyDrop::new) {
         Ok(moved) => {
             let words = moved.as_ref().unwrap_or(&plan.words).as_raw_fd();
@@ -249,9 +276,9 @@ fn become_it(plan: &mut Plan, words: BorrowedFd<'_>) -> Result<Infallible, (Step
     }
     // SAFETY: what owns them is in the plan, which is never dropped, and in the holder's frames, to which this copy never
     // returns.
-    unsafe { fd::close_all_but(&[words.as_raw_fd()]) };
+    unsafe { fd::close_all_but(&[words.as_raw_fd(), plan.gate.as_ref().map_or(-1, |gate| gate.read.as_raw_fd())]) };
     if let Connection::Service(files) = &mut plan.connection {
-        open_files(files)?;
+        open_files(files, plan.gate.take())?;
         raise_files();
         plan.given.give_mask_back();
     } else {
@@ -274,17 +301,39 @@ fn become_it(plan: &mut Plan, words: BorrowedFd<'_>) -> Result<Infallible, (Step
     Err((Step::Program, error))
 }
 
+// The writer in the child's own copy was closed by close_all_but. Consume the reader before reusing either slot.
+fn birth(read: OwnedFd) -> Result<u64, Errno> {
+    let mut bytes = [0; 8];
+    if rustix::io::read(read, &mut bytes)? != 8 || bytes == [0; 8] {
+        return Err(Errno::IO);
+    }
+    Ok(u64::from_ne_bytes(bytes))
+}
+
 /// Its output goes to the log, and it has the lock for as long as it or anything it starts lives. If it can't have it, the log
 /// says why.
-fn open_files(files: &mut Files) -> Result<(), (Step, Errno)> {
+fn open_files(files: &mut Files, gate: Option<Gate>) -> Result<(), (Step, Errno)> {
     let new = Mode::RUSR | Mode::WUSR;
     // through no link: whoever can put one there could have anything overwritten
     let flags = OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let open_run = || rustix::fs::open(files.lock.as_c_str(), OFlags::RDWR | flags, new);
+    // Publish the exact file we will lock. Until we win, even brief contention or a log line can hurt a replacement.
+    let run = if let Some(Gate { attempt, key, read }) = gate {
+        let attempt = ManuallyDrop::new(attempt);
+        let prepare = |error| (Step::Prepare, error);
+        let born = birth(read).map_err(prepare)?;
+        let run = open_run().map_err(|error| (Step::Lock, error))?;
+        let witness = attempt.prepare(key.get(), born, run.as_fd()).map_err(prepare)?;
+        inherit(&witness, WITNESS_FD).map_err(prepare)?;
+        Some(run)
+    } else {
+        None
+    };
     let no_log = |error| (Step::Log, error);
     let log = ManuallyDrop::new(rustix::fs::open(files.log.as_c_str(), OFlags::WRONLY | OFlags::APPEND | flags, new).map_err(no_log)?);
     rustix::stdio::dup2_stdout(&*log).map_err(no_log)?;
     rustix::stdio::dup2_stderr(&*log).map_err(no_log)?;
-    take_lock(&files.lock, flags, new).map_err(|error| {
+    run.map_or_else(open_run, Ok).and_then(take_lock).map_err(|error| {
         if error == Errno::WOULDBLOCK {
             let _ = rustix::io::write(rustix::stdio::stdout(), "— already running: another one of this service has its run lock\n".as_bytes());
         } else {
@@ -294,12 +343,14 @@ fn open_files(files: &mut Files) -> Result<(), (Step, Errno)> {
     })
 }
 
-fn take_lock(path: &CStr, flags: OFlags, new: Mode) -> Result<(), Errno> {
-    let lock = ManuallyDrop::new(rustix::fs::open(path, OFlags::RDWR | flags, new)?);
-    rustix::fs::flock(&*lock, FlockOperation::NonBlockingLockExclusive)?;
-    // SAFETY: only numbers. All above the standard ones were closed, so nobody has that one, and the copy isn't closed when
-    // the program starts.
-    if unsafe { libc::dup2(lock.as_raw_fd(), LOCK_AT) } == -1 {
+fn take_lock(lock: OwnedFd) -> Result<(), Errno> {
+    rustix::fs::flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+    inherit(&lock, RUN_FD)
+}
+
+fn inherit(file: &OwnedFd, at: RawFd) -> Result<(), Errno> {
+    // SAFETY: words is above both slots. The birth pipe was consumed, and the files were opened in the free low slots.
+    if unsafe { libc::dup2(file.as_raw_fd(), at) } == -1 {
         return Err(Errno::from_io_error(&io::Error::last_os_error()).unwrap_or(Errno::BADF));
     }
     Ok(())
@@ -338,6 +389,19 @@ fn push_number(line: &mut Vec<u8>, mut number: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receipt_birth_requires_the_holders_complete_nonzero_word() {
+        for n in 0..=8 {
+            let (read, write) = fd::pipe().unwrap();
+            let word = 42_u64.to_ne_bytes();
+            rustix::io::write(write, &word[..n]).unwrap();
+            assert_eq!(birth(read), if n == 8 { Ok(42) } else { Err(Errno::IO) });
+        }
+        let (read, write) = fd::pipe().unwrap();
+        rustix::io::write(write, &[0; 8]).unwrap();
+        assert_eq!(birth(read), Err(Errno::IO));
+    }
 
     #[test]
     fn it_never_ran_only_if_that_is_certain() {

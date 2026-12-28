@@ -2,7 +2,7 @@
 //! first release on the frozen part of that file never changes, and the rest only grows.
 
 use deckhand_holder_wire::frame::{Frame, TYPES, Type};
-use deckhand_holder_wire::launch::{Confinement, Kind, Launch, Role, SANDBOX_HELPER, Service, Size};
+use deckhand_holder_wire::launch::{Attempt, Confinement, Kind, Launch, Role, SANDBOX_HELPER, Service, Size};
 use deckhand_holder_wire::limits::*;
 use deckhand_holder_wire::message::*;
 use deckhand_holder_wire::record::*;
@@ -163,7 +163,8 @@ fn messages() -> Vec<Value> {
         ToHolder::Upgrade { wire, program: "/new" },
         ToHolder::Stored { mark: b"mark" },
         ToHolder::Spawn { key, launch: launch(Role::Terminal(size)) },
-        ToHolder::Spawn { key, launch: launch(Role::Service(service)) },
+        ToHolder::Spawn { key, launch: launch(Role::Service(service.clone())) },
+        ToHolder::Spawn { key, launch: launch(Role::ReceiptedService(service, Attempt { directory: "/run/try".into(), device: 2, inode: 3, attempt: 4 })) },
         ToHolder::Spawn { key, launch: launch(Role::Stdio) },
         ToHolder::Confirm { key, offset: 258 },
         ToHolder::Input { key, piece },

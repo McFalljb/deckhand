@@ -381,3 +381,34 @@ fn records_of_newer_and_older_holders_are_read() {
     assert_eq!(spawn(3, &newer), spawn(3, STDIO), "a field that limits nothing is ignored");
     assert_eq!(spawn(3, &newer.replace("{}", r#"{"files":"none"}"#)).unwrap_err().0, Code::Confinement);
 }
+
+#[test]
+fn a_service_receipt_is_required_even_on_an_older_holder() {
+    let files = r#""service":{"log":"/log","run_lock":"/lock","spec":"abc"}"#;
+    let attempt = r#"{"directory":"/try","device":2,"inode":3,"attempt":4}"#;
+    let message = |limit: &str| STDIO.replace(r#""confinement":{}"#, &format!(r#"{files},"confinement":{{{limit}}}"#));
+    let receipt = format!(r#""service_receipt":{attempt}"#);
+    let text = message(&receipt);
+    assert!(spawn(2, &text.replace(&format!("{{{receipt}}}"), &format!("[{attempt}]"))).is_err());
+    let launch = spawn(2, &text).unwrap();
+    let mut bytes = Vec::new();
+    launch.put(&mut bytes).unwrap();
+    let data: serde_json::Value = serde_json::from_slice(parsed(&bytes).data).unwrap();
+    // This is the old reader's gate: it refuses anything but an empty object here.
+    assert!(!data["confinement"].as_object().unwrap().is_empty());
+    assert_eq!(data["confinement"]["service_receipt"], serde_json::from_str::<serde_json::Value>(attempt).unwrap());
+    for kind in [1, 3] {
+        assert_eq!(spawn(kind, &text).unwrap_err().0, Code::Confinement);
+    }
+    for wrong in [
+        format!(r#"{receipt},"new_limit":1"#),
+        receipt.replace("/try", "relative"),
+        receipt.replace("4}", "0}"),
+        receipt.replace("4}", r#"4,"new":1}"#),
+        receipt.replace(attempt, "null"),
+        format!("{receipt},{receipt}"),
+        receipt.replace(attempt, r#"["/try",2,3,4]"#),
+    ] {
+        assert_eq!(spawn(2, &message(&wrong)).unwrap_err().0, Code::Confinement);
+    }
+}

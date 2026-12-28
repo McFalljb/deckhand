@@ -15,7 +15,7 @@ use deckhand_protocol::{
     caller::{Caller, Placement},
     command::{
         CommandName,
-        automation::{ServiceHealth, ServiceList, ServiceListReply, ServiceReply, ServiceRow, ServiceSave, ServiceStatus, ServiceText},
+        automation::{ServiceList, ServiceListReply, ServiceReply, ServiceRow, ServiceSave, ServiceText},
         library::LedgerKind,
     },
     error::{ErrorCode, Refusal},
@@ -357,9 +357,16 @@ pub fn check(model: &Model) {
     for (id, _) in model[Services].draining.iter() {
         assert!(saving.get(id).is_some(), "draining reservation {id} missing from saving");
     }
+    for (id, _) in model[Services].deleting_drain.iter() {
+        assert!(model[Services].deleting.get(id).is_some(), "deleting_drain reservation {id} missing from deleting");
+    }
     for (id, _) in model[Services].observed.iter() {
         assert!(services.get(id).is_some(), "observed state for unknown service {id}");
     }
+}
+
+pub(super) fn is_deleting(model: &Model, id: &ServiceId) -> bool {
+    model[Services].deleting.get(id).is_some() || model[Services].runtime.get(id).is_some_and(|rt| rt.machine.deleted || rt.machine.desired == super::run::DesiredAction::Delete)
 }
 
 fn in_flight_creates(model: &Model) -> usize {
@@ -578,6 +585,9 @@ pub fn approve_plugin_service(cx: &mut Cx<'_>, plugin: PluginId, slug: &str, tom
     if cx.model[Services].saving.get(&id).is_some() {
         return Err(Refusal::new(ErrorCode::Busy, format!("Service {id} is already being saved. Try again.")));
     }
+    if is_deleting(cx.model, &id) {
+        return Err(Refusal::new(ErrorCode::Busy, format!("Service {id} is being deleted.")));
+    }
     let existing = lookup(cx.model, &id)?;
     if existing.is_none() && total_count(cx.model) + in_flight_creates(cx.model) >= SERVICES_MAX {
         return Err(Refusal::new(ErrorCode::NoRoom, format!("At most {SERVICES_MAX} services.")));
@@ -628,11 +638,11 @@ pub fn row_for(see: &See<'_>, id: &ServiceId, rec: &Record) -> ServiceRow {
     let secrets = Secrets::from_pass_env(see.model, &parsed.pass_env);
     let obs = see.model[Services].observed.get(id);
     let changed = obs.is_some_and(|it| it.changed);
-    let status = if changed { ServiceStatus::WaitingForReview } else { ServiceStatus::Stopped };
-    let health = if parsed.health_port.is_some() { ServiceHealth::Unknown } else { ServiceHealth::None };
+    let overlay = super::run::row_overlay(see.model, id, rec, changed);
     let name = secrets.line(parsed.name.as_str());
     let description = parsed.description.as_ref().map(|d| see.line(&Words::new(&secrets.hide(d.as_str()))));
-    let note = obs.and_then(|it| it.note.as_ref()).map(|words| see.line(&Words::new(&secrets.hide(words.told())))).or_else(|| changed.then(|| Line::cleaned("changed: review")));
+    let note =
+        overlay.note.or_else(|| obs.and_then(|it| it.note.as_ref())).map(|words| see.line(&Words::new(&secrets.hide(words.told())))).or_else(|| changed.then(|| Line::cleaned("changed: review")));
     let ports = (!parsed.ports.is_empty()).then_some(parsed.ports);
     let plugin = match &rec.owner {
         Owner::Plugin { plugin } => Some(plugin.clone()),
@@ -641,8 +651,8 @@ pub fn row_for(see: &See<'_>, id: &ServiceId, rec: &Record) -> ServiceRow {
     ServiceRow {
         service: id.clone(),
         name,
-        status,
-        health,
+        status: overlay.status,
+        health: overlay.health,
         restarts: rec.restarts,
         stopped_by_user: rec.stopped_by_user,
         changed,
@@ -652,14 +662,14 @@ pub fn row_for(see: &See<'_>, id: &ServiceId, rec: &Record) -> ServiceRow {
         placement: rec.placement,
         description,
         ports,
-        since: None,
-        pid: None,
-        last_exit: None,
-        exit: None,
+        since: overlay.since,
+        pid: overlay.pid,
+        last_exit: overlay.last_exit,
+        exit: overlay.exit,
         note,
         open: parsed.open,
         plugin,
-        every_interface: None,
+        every_interface: overlay.every_interface,
     }
 }
 
@@ -785,6 +795,9 @@ fn validate_save_target(model: &Model, service: Option<&ServiceId>, expected_has
             if model[Services].saving.get(id).is_some() {
                 return Err(Refusal::new(ErrorCode::Busy, format!("Service {id} is already being saved. Try again.")));
             }
+            if is_deleting(model, id) {
+                return Err(Refusal::new(ErrorCode::Busy, format!("Service {id} is being deleted.")));
+            }
             let rec = lookup(model, id)?.ok_or_else(|| not_found(id))?;
             if !matches!(rec.owner, Owner::User) {
                 return Err(Refusal::new(ErrorCode::WrongKind, format!("Service {id} belongs to a plugin and is approved with its plugin.")));
@@ -812,7 +825,8 @@ fn known_user_slugs(model: &Model) -> BTreeSet<String> {
     let readable = services.iter().filter(|&(_, rec)| matches!(rec.owner, Owner::User)).map(|(_, rec)| rec.slug.clone());
     let unread = services.unread().filter_map(|id| id.local.as_str().strip_prefix("u/").map(str::to_owned));
     let saving = model[Services].saving.iter().filter_map(|(id, _)| id.local.as_str().strip_prefix("u/").map(str::to_owned));
-    readable.chain(unread).chain(saving).collect()
+    let deleting = model[Services].deleting.iter().filter_map(|(id, _)| id.local.as_str().strip_prefix("u/").map(str::to_owned));
+    readable.chain(unread).chain(saving).chain(deleting).collect()
 }
 
 fn missing_program_message(command: &CommandLine) -> String {

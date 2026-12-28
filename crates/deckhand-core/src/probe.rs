@@ -48,6 +48,7 @@ impl Domain for Owners {
                             if crate::harness::started(model, *agent).is_some_and(|it| !it.terminal && it.child == *child))
                 }
                 Owner::Run(run) => crate::jobs::owns_child(model, run),
+                Owner::Service(service) => crate::services::lookup(model, service).ok().flatten().is_some(),
                 _ => false,
             };
             launched(cx, news, has_owner);

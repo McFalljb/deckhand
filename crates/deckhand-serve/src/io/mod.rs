@@ -5,6 +5,7 @@ pub mod files;
 pub mod logs;
 pub mod memory;
 pub mod programs;
+pub mod service;
 pub mod store;
 pub mod watch;
 pub mod workers;

@@ -50,7 +50,7 @@ impl Size {
     }
 }
 
-/// What limits the child. Nothing can yet. A field that isn't known here refuses the start, or a child would run
+/// What limits the child. A service can require a receipt through its role. A field that isn't known here refuses the start, or a child would run
 /// without a limit that the core believes it has. **So whatever limits a child goes in here:** anywhere else in a
 /// launch, an older holder ignores what it doesn't know.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -61,7 +61,22 @@ pub struct Confinement;
 pub enum Role {
     Terminal(Size),
     Service(Service),
+    /// The program may only run after publishing who it is. Still `Kind::Service`.
+    ReceiptedService(Service, Attempt),
     Stdio,
+}
+
+/// Require at least this holder revision before submitting `Role::ReceiptedService`. Never retry without its constraint.
+pub const SERVICE_RECEIPT_REVISION: u32 = 3;
+
+/// A private, never-reused directory created before submitting a service start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Attempt {
+    pub directory: String,
+    pub device: u64,
+    pub inode: u64,
+    pub attempt: u64,
 }
 
 /// A service's files. The holder opens both without following a link.
@@ -108,14 +123,50 @@ struct Written {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     service: Option<Service>,
     /// Always there, so that a misspelled one is missing and not ignored.
-    confinement: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default, deserialize_with = "object")]
+    confinement: Limits,
+}
+
+// Never put the receipt in `service`: an older holder would silently ignore it there.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Limits {
+    #[default]
+    Missing,
+    Receipt {
+        #[serde(deserialize_with = "object")]
+        service_receipt: Attempt,
+    },
+    Other(serde_json::Map<String, serde_json::Value>),
+}
+
+// Serde also accepts a struct as a positional array. Here the field names are part of the safety check.
+fn object<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(de: D) -> Result<T, D::Error> {
+    use serde::de::{
+        MapAccess, Visitor,
+        value::{MapAccessDeserializer, UnitDeserializer},
+    };
+    struct Object<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("named limits")
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<T, E> {
+            T::deserialize(UnitDeserializer::new())
+        }
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+    de.deserialize_any(Object(std::marker::PhantomData))
 }
 
 impl Launch {
     pub fn kind(&self) -> Kind {
         match self.role {
             Role::Terminal(_) => Kind::Terminal,
-            Role::Service(_) => Kind::Service,
+            Role::Service(_) | Role::ReceiptedService(..) => Kind::Service,
             Role::Stdio => Kind::Stdio,
         }
     }
@@ -123,12 +174,17 @@ impl Launch {
     pub(crate) fn write(&self) -> Result<Vec<u8>, Fault> {
         self.check()?;
         let Self { argv, env, cwd, label, role, confinement: Confinement } = self.clone();
+        let mut limits = Limits::Other(serde_json::Map::new());
         let (size, service) = match role {
             Role::Terminal(size) => (Some(size), None),
             Role::Service(service) => (None, Some(service)),
+            Role::ReceiptedService(service, service_receipt) => {
+                limits = Limits::Receipt { service_receipt };
+                (None, Some(service))
+            }
             Role::Stdio => (None, None),
         };
-        let written = Written { argv, env, cwd, label, size, service, confinement: Some(serde_json::Map::new()) };
+        let written = Written { argv, env, cwd, label, size, service, confinement: limits };
         let data = serde_json::to_vec(&written).map_err(|_| bad("a launch that can't be written"))?;
         if data.len() > DATA_MAX { Err(bad("the arguments and the environment are too long")) } else { Ok(data) }
     }
@@ -136,12 +192,20 @@ impl Launch {
     pub(crate) fn read(kind: u64, data: &[u8]) -> Result<Self, Fault> {
         let kind = Kind::of(kind)?; // first: of a kind it doesn't know it can't judge the rest
         let w: Written = serde_json::from_slice(data).map_err(|_| bad("a launch that can't be read"))?;
-        if w.confinement.is_none_or(|c| !c.is_empty()) {
-            return Err(Fault(Code::Confinement, "a limit this holder doesn't know, or none stated"));
-        }
+        let attempt = match w.confinement {
+            Limits::Other(c) if c.is_empty() => None,
+            Limits::Receipt { service_receipt } if kind == Kind::Service => Some(service_receipt),
+            _ => return Err(Fault(Code::Confinement, "a limit this holder doesn't know, or none stated")),
+        };
         let role = match kind {
             Kind::Terminal => Role::Terminal(w.size.ok_or(bad("a terminal without a size"))?),
-            Kind::Service => Role::Service(w.service.ok_or(bad("a service without its files"))?),
+            Kind::Service => {
+                let service = w.service.ok_or(bad("a service without its files"))?;
+                match attempt {
+                    Some(attempt) => Role::ReceiptedService(service, attempt),
+                    None => Role::Service(service),
+                }
+            }
             Kind::Stdio => Role::Stdio,
         };
         let launch = Self { argv: w.argv, env: w.env, cwd: w.cwd, label: w.label, role, confinement: Confinement };
@@ -168,8 +232,9 @@ impl Launch {
         }
         match &self.role {
             Role::Terminal(size) if !size.fits() => Err(bad("a size no terminal has")),
-            Role::Service(s) if !is_path(&s.log) || !is_path(&s.run_lock) => Err(bad("a service's file isn't an absolute path")),
-            Role::Service(s) if s.spec.len() > LABEL_MAX || s.spec.contains(['\n', '\0']) => Err(bad("a service's spec that doesn't fit its line")),
+            Role::ReceiptedService(_, a) if !is_path(&a.directory) || a.attempt == 0 || a.inode == 0 => Err(Fault(Code::Confinement, "invalid service receipt directory or attempt")),
+            Role::Service(s) | Role::ReceiptedService(s, _) if !is_path(&s.log) || !is_path(&s.run_lock) => Err(bad("a service's file isn't an absolute path")),
+            Role::Service(s) | Role::ReceiptedService(s, _) if s.spec.len() > LABEL_MAX || s.spec.contains(['\n', '\0']) => Err(bad("a service's spec that doesn't fit its line")),
             _ => Ok(()),
         }
     }

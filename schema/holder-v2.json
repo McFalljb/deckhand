@@ -209,6 +209,11 @@
       "says": "Spawn { key: ChildKey(5), launch: Launch { argv: [\"/bin/sh\", \"-l\"], env: [\"A=1\"], cwd: \"/tmp\", label: \"a\", role: Service(Service { log: \"/run/a.log\", run_lock: \"/run/a.lock\", spec: \"1f\" }), confinement: Confinement } }"
     },
     {
+      "bytes": "f100000021050000000000000002000000000000007b2261726776223a5b222f62696e2f7368222c222d6c225d2c22656e76223a5b22413d31225d2c22637764223a222f746d70222c226c6162656c223a2261222c2273657276696365223a7b226c6f67223a222f72756e2f612e6c6f67222c2272756e5f6c6f636b223a222f72756e2f612e6c6f636b222c2273706563223a223166227d2c22636f6e66696e656d656e74223a7b22736572766963655f72656365697074223a7b226469726563746f7279223a222f72756e2f747279222c22646576696365223a322c22696e6f6465223a332c22617474656d7074223a347d7d7d",
+      "from": "core",
+      "says": "Spawn { key: ChildKey(5), launch: Launch { argv: [\"/bin/sh\", \"-l\"], env: [\"A=1\"], cwd: \"/tmp\", label: \"a\", role: ReceiptedService(Service { log: \"/run/a.log\", run_lock: \"/run/a.lock\", spec: \"1f\" }, Attempt { directory: \"/run/try\", device: 2, inode: 3, attempt: 4 }), confinement: Confinement } }"
+    },
+    {
       "bytes": "6200000021050000000000000003000000000000007b2261726776223a5b222f62696e2f7368222c222d6c225d2c22656e76223a5b22413d31225d2c22637764223a222f746d70222c226c6162656c223a2261222c22636f6e66696e656d656e74223a7b7d7d",
       "from": "core",
       "says": "Spawn { key: ChildKey(5), launch: Launch { argv: [\"/bin/sh\", \"-l\"], env: [\"A=1\"], cwd: \"/tmp\", label: \"a\", role: Stdio, confinement: Confinement } }"

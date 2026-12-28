@@ -368,6 +368,47 @@ pub fn program(process: Pid) -> Option<(u64, u64)> {
     Some((file.dev(), file.ino()))
 }
 
+/// Whether `process` currently holds the exact file `(dev, ino)` open at descriptor number `fd`.
+pub fn has_fd_file(process: Pid, fd: i32, dev: u64, ino: u64) -> bool {
+    fd_file(process, fd) == Some((dev, ino))
+}
+
+/// Whether `process` currently holds a writable exclusive `flock(LOCK_EX)` on the exact file `(dev, ino)` at `fd`.
+/// This proves occupancy, not service identity. An unlocked fd opener or a shared (`LOCK_SH`) flock holder on an
+/// `O_RDWR` descriptor returns `false`.
+pub fn has_fd_flock(process: Pid, fd: i32, lock_path: &std::path::Path, dev: u64, ino: u64) -> bool {
+    fd_has_flock(process, fd, lock_path, dev, ino)
+}
+
+/// Sends `signal` to `process` (or its process group when `group` is true) ONLY if the kernel still binds
+/// that exact process identity (`born`), closing the PID-reuse window (`pidfd_send_signal` on Linux,
+/// `proc_signal_with_audittoken` on macOS). Never falls back to numeric `kill(-pgid, sig)`.
+pub fn signal_verified(process: Pid, born: u64, signal: i32, group: bool) -> io::Result<()> {
+    if process == Pid::INIT || born == 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    send_signal_verified(process, born, signal, group)
+}
+
+/// Sends `signal` to `process` ONLY if its identity (`born`) matches AND it holds an inherited exclusive `flock`
+/// on `lock_path` `(dev, ino)` at `fd`, bound atomically to the process identity (`pidfd` on Linux, `audit_token_t` on macOS).
+pub fn signal_fd_flock_holder(process: Pid, born: u64, fd: i32, lock_path: &std::path::Path, dev: u64, ino: u64, signal: i32) -> io::Result<()> {
+    if process == Pid::INIT || born == 0 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    send_signal_fd_flock_holder(process, born, fd, lock_path, dev, ino, signal)
+}
+
+/// Local TCP listening `(port, every_interface)` pairs currently held by `process`.
+pub fn tcp_listen_ports(process: Pid) -> Vec<(u16, bool)> {
+    process_tcp_listen_ports(process)
+}
+
+/// Short display name of a running process (executable basename or comm), if accessible.
+pub fn process_name(process: Pid) -> Option<String> {
+    short_name(process)
+}
+
 struct About {
     born: u64,
     /// 0: it has none.
@@ -412,6 +453,175 @@ mod linux {
     pub fn program_path(process: Pid) -> Option<String> {
         // what it runs even if the file was replaced: following this link needs no path
         Some(format!("/proc/{process}/exe"))
+    }
+
+    pub fn fd_file(process: Pid, fd: i32) -> Option<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(format!("/proc/{}/fd/{fd}", process.as_raw_nonzero().get())).ok()?;
+        Some((meta.dev(), meta.ino()))
+    }
+
+    fn fdinfo_has_flock(fdinfo: &str, ino: u64) -> bool {
+        // FLOCK WRITE says exclusive, even for a read-only opener. Check the descriptor's own flags too.
+        let flags = fdinfo.lines().find_map(|line| u32::from_str_radix(line.strip_prefix("flags:")?.trim(), 8).ok());
+        if !flags.is_some_and(|flags| matches!(flags as i32 & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR)) {
+            return false;
+        }
+        // The lock names the superblock's device, which need not be st_dev (Btrfs subvolumes, OverlayFS).
+        // Check the descriptor's full (st_dev, st_ino) on both sides of this read instead.
+        fdinfo.lines().any(|line| {
+            // lock: 1: FLOCK ADVISORY WRITE <pid> <maj>:<min>:<ino> 0 EOF
+            let mut cols = line.split_ascii_whitespace();
+            if cols.next() != Some("lock:") || cols.nth(1) != Some("FLOCK") || cols.nth(1) != Some("WRITE") {
+                return false;
+            }
+            let Some(file) = cols.nth(1) else { return false };
+            let mut parts = file.split(':');
+            let mut device_part = || parts.next().and_then(|n| u32::from_str_radix(n, 16).ok());
+            device_part().is_some() && device_part().is_some() && parts.next().and_then(|n| n.parse().ok()) == Some(ino) && parts.next().is_none()
+        })
+    }
+
+    pub fn fd_has_flock(process: Pid, fd: i32, _lock_path: &std::path::Path, dev: u64, ino: u64) -> bool {
+        use std::io::Read;
+        let same = || fd_file(process, fd) == Some((dev, ino));
+        if !same() {
+            return false;
+        }
+        let Ok(file) = std::fs::File::open(format!("/proc/{}/fdinfo/{fd}", process.as_raw_nonzero().get())) else {
+            return false;
+        };
+        let mut info = String::new();
+        const LIMIT: u64 = 4096;
+        file.take(LIMIT).read_to_string(&mut info).is_ok_and(|n| n < LIMIT as usize) && fdinfo_has_flock(&info, ino) && same()
+    }
+
+    #[test]
+    fn fdinfo_reports_the_superblock_not_the_subvolume_device() {
+        let info = "flags:\t0100002\nlock:\t1: FLOCK ADVISORY WRITE 17 00:22:781 0 EOF\n";
+        assert!(fdinfo_has_flock(info, 781));
+        assert!(fdinfo_has_flock(&info.replace("00:22", "ff:123"), 781));
+        assert!(!fdinfo_has_flock(&info.replace("00:22", "bad-device"), 781));
+        assert!(!fdinfo_has_flock(info, 81));
+        assert!(!fdinfo_has_flock(&info.replace("WRITE", "READ"), 781));
+    }
+
+    fn pidfd_send(pidfd: &OwnedFd, sig: i32, flags: u32) -> io::Result<()> {
+        // SAFETY: `pidfd` is an open pidfd, no siginfo is passed, and the syscall returns 0 or -1 with errno.
+        let sent = unsafe { libc::syscall(libc::SYS_pidfd_send_signal, pidfd.as_raw_fd(), sig, std::ptr::null::<libc::siginfo_t>(), flags) };
+        if sent == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+
+    /// Fallback for Linux < 6.9 (where `PIDFD_SIGNAL_PROCESS_GROUP` returns `EINVAL`): signals every
+    /// individually identity-verified group member through its own `pidfd`, then signals the leader via `pidfd`.
+    /// Never uses numeric `kill(-pgid, sig)`.
+    pub(super) fn pidfd_signal_group_individually(leader_pidfd: &OwnedFd, leader: Pid, born: u64, sig: i32) -> io::Result<()> {
+        let leader_raw = leader.as_raw_nonzero().get() as u32;
+        if let Ok(procs) = all() {
+            for p in procs {
+                if p.pid <= 1 || p.pid == leader_raw || p.group != leader_raw || p.born == 0 || p.born < born {
+                    continue;
+                }
+                let Some(mpid) = i32::try_from(p.pid).ok().and_then(Pid::from_raw) else {
+                    continue;
+                };
+                let Ok(mpidfd) = rustix::process::pidfd_open(mpid, rustix::process::PidfdFlags::empty()) else {
+                    continue;
+                };
+                // Re-verify member identity, group membership, and leader identity AFTER opening `mpidfd`.
+                if rustix::process::getpgid(Some(mpid)).ok() == Some(leader) && life(mpid, p.born) == Life::Runs && life(leader, born) == Life::Runs && pidfd_send(leader_pidfd, 0, 0).is_ok() {
+                    let _ = pidfd_send(&mpidfd, sig, 0);
+                }
+            }
+        }
+        pidfd_send(leader_pidfd, sig, 0)
+    }
+
+    pub fn send_signal_verified(process: Pid, born: u64, sig: i32, group: bool) -> io::Result<()> {
+        let pidfd = rustix::process::pidfd_open(process, rustix::process::PidfdFlags::empty())?;
+        // Verify birth time AFTER opening `pidfd` so the kernel handle is guaranteed bound to `(process, born)`.
+        if life(process, born) != Life::Runs {
+            return Err(io::Error::from_raw_os_error(libc::ESRCH));
+        }
+        if !group || rustix::process::getpgid(Some(process)).ok() != Some(process) {
+            return pidfd_send(&pidfd, sig, 0);
+        }
+        const TO_THE_GROUP: u32 = 1 << 2; // PIDFD_SIGNAL_PROCESS_GROUP (Linux 6.9+)
+        match pidfd_send(&pidfd, sig, TO_THE_GROUP) {
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => pidfd_signal_group_individually(&pidfd, process, born, sig),
+            res => res,
+        }
+    }
+
+    pub fn send_signal_fd_flock_holder(process: Pid, born: u64, fd: i32, lock_path: &std::path::Path, dev: u64, ino: u64, sig: i32) -> io::Result<()> {
+        let pidfd = rustix::process::pidfd_open(process, rustix::process::PidfdFlags::empty())?;
+        if life(process, born) != Life::Runs || !fd_has_flock(process, fd, lock_path, dev, ino) || life(process, born) != Life::Runs {
+            return Err(io::Error::from_raw_os_error(libc::ESRCH));
+        }
+        pidfd_send(&pidfd, sig, 0)
+    }
+
+    pub fn process_tcp_listen_ports(process: Pid) -> Vec<(u16, bool)> {
+        let mut by_inode: std::collections::BTreeMap<u64, (u16, bool)> = std::collections::BTreeMap::new();
+        for (path, is_v6) in [("/proc/net/tcp", false), ("/proc/net/tcp6", true)] {
+            let Ok(text) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            for line in text.lines().skip(1) {
+                let cols: Vec<&str> = line.split_ascii_whitespace().collect();
+                if cols.len() < 10 || cols[3] != "0A" {
+                    continue;
+                }
+                let Some((addr_hex, port_hex)) = cols[1].split_once(':') else {
+                    continue;
+                };
+                let Ok(port) = u16::from_str_radix(port_hex, 16) else {
+                    continue;
+                };
+                let Ok(inode) = cols[9].parse::<u64>() else {
+                    continue;
+                };
+                if port == 0 || inode == 0 {
+                    continue;
+                }
+                let every_interface = if is_v6 { addr_hex == "00000000000000000000000000000000" } else { addr_hex == "00000000" };
+                by_inode.insert(inode, (port, every_interface));
+            }
+        }
+        if by_inode.is_empty() {
+            return Vec::new();
+        }
+        let Ok(fds) = std::fs::read_dir(format!("/proc/{}/fd", process.as_raw_nonzero().get())) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in fds.flatten() {
+            let Ok(target) = std::fs::read_link(entry.path()) else {
+                continue;
+            };
+            let Some(s) = target.to_str() else {
+                continue;
+            };
+            if let Some(inode) = s.strip_prefix("socket:[").and_then(|r| r.strip_suffix(']')).and_then(|n| n.parse::<u64>().ok())
+                && let Some(&found) = by_inode.get(&inode)
+                && !out.contains(&found)
+            {
+                out.push(found);
+            }
+        }
+        out
+    }
+
+    pub fn short_name(process: Pid) -> Option<String> {
+        let pid = process.as_raw_nonzero().get();
+        if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+            let trimmed = comm.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+        let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+        exe.file_name()?.to_str().map(str::to_owned)
     }
 
     pub fn about(process: Pid) -> io::Result<About> {
@@ -500,6 +710,7 @@ mod macos {
 
     unsafe extern "C" {
         fn mach_timebase_info(tick: *mut [u32; 2]) -> c_int;
+        fn proc_signal_with_audittoken(audittoken: *mut [u32; 8], sig: c_int) -> c_int;
     }
 
     /// One of `proc_pidinfo`'s answers about a process.
@@ -529,6 +740,217 @@ mod macos {
         let n = unsafe { libc::proc_pidpath(process.as_raw_nonzero().get(), path.as_mut_ptr().cast(), path.len() as u32) };
         path.truncate(usize::try_from(n).ok().filter(|n| *n > 0)?);
         Some(std::ffi::OsString::from_vec(path).into())
+    }
+
+    fn fd_vnode(process: Pid, fd: i32) -> Option<(u64, u64, u32)> {
+        const PROC_PIDFDVNODEINFO: c_int = 1;
+        #[repr(C)]
+        struct ProcFileInfo {
+            fi_openflags: u32,
+            fi_status: u32,
+            fi_offset: libc::off_t,
+            fi_type: i32,
+            fi_guardflags: u32,
+        }
+        #[repr(C)]
+        struct VnodeFdInfo {
+            pfi: ProcFileInfo,
+            pvi: libc::vnode_info,
+        }
+        const _: () = assert!(size_of::<VnodeFdInfo>() == 176);
+        // SAFETY: `VnodeFdInfo` matches Darwin's `struct vnode_fdinfo` (176 bytes, plain data) and `proc_pidfdinfo` writes at most `size` bytes.
+        let mut info: VnodeFdInfo = unsafe { std::mem::zeroed() };
+        let size = size_of::<VnodeFdInfo>() as c_int;
+        let n = unsafe { libc::proc_pidfdinfo(process.as_raw_nonzero().get(), fd, PROC_PIDFDVNODEINFO, (&raw mut info).cast(), size) };
+        if n != size {
+            return None;
+        }
+        let stat = info.pvi.vi_stat;
+        Some((u64::from(stat.vst_dev), stat.vst_ino, info.pfi.fi_openflags))
+    }
+
+    pub fn fd_file(process: Pid, fd: i32) -> Option<(u64, u64)> {
+        let (dev, ino, _) = fd_vnode(process, fd)?;
+        Some((dev, ino))
+    }
+
+    /// Proves that an EXCLUSIVE `flock(LOCK_EX)` is currently held on `lock_path` matching `(dev, ino)`.
+    /// A shared (`LOCK_SH`) flock allows `NonBlockingLockShared` to succeed and therefore returns `false`.
+    /// Because `LOCK_EX` is mutually exclusive with every other `flock` (`LOCK_SH` or `LOCK_EX`) on `(dev, ino)`,
+    /// when this returns `true`, NO open file description on `(dev, ino)` can simultaneously hold a `LOCK_SH`.
+    fn lock_path_has_exclusive_flock(lock_path: &std::path::Path, dev: u64, ino: u64) -> bool {
+        use rustix::{
+            fs::{FlockOperation, Mode, OFlags, flock, fstat, open},
+            io::Errno,
+        };
+        let Ok(probe) = open(lock_path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK, Mode::empty()) else {
+            return false;
+        };
+        let Ok(st) = fstat(&probe) else {
+            return false;
+        };
+        if u64::from(st.st_dev.cast_unsigned()) != dev || st.st_ino != ino {
+            return false;
+        }
+        match flock(&probe, FlockOperation::NonBlockingLockShared) {
+            Err(Errno::WOULDBLOCK) => true,
+            Ok(()) => {
+                let _ = flock(&probe, FlockOperation::Unlock);
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub fn fd_has_flock(process: Pid, fd: i32, lock_path: &std::path::Path, dev: u64, ino: u64) -> bool {
+        // XNU `bsd/sys/fcntl.h`: `FHASLOCK` (0x4000) is set on any flocked open file description (shared OR exclusive).
+        // Bracket the check with `lock_path_has_exclusive_flock` (`LOCK_SH | LOCK_NB -> EWOULDBLOCK`) so a shared
+        // (`LOCK_SH`) flock holder on an `O_RDWR` descriptor NEVER passes as an exclusive lock holder.
+        const FHASLOCK: u32 = 0x4000;
+        const FWRITE: u32 = 0x2;
+        if !lock_path_has_exclusive_flock(lock_path, dev, ino) {
+            return false;
+        }
+        let Some((d, i, openflags)) = fd_vnode(process, fd) else {
+            return false;
+        };
+        d == dev && i == ino && (openflags & FHASLOCK) != 0 && (openflags & FWRITE) != 0 && lock_path_has_exclusive_flock(lock_path, dev, ino)
+    }
+
+    fn idversion(process: Pid) -> io::Result<i32> {
+        const PROC_PIDUNIQIDENTIFIERINFO: c_int = 17;
+        #[repr(C)]
+        struct ProcUniqId {
+            p_uuid: [u8; 16],
+            p_uniqueid: u64,
+            p_puniqueid: u64,
+            p_idversion: i32,
+            p_reserve2: u32,
+            p_reserve3: u64,
+            p_reserve4: u64,
+        }
+        const _: () = assert!(size_of::<ProcUniqId>() == 56);
+        // SAFETY: `ProcUniqId` matches XNU's `struct proc_uniqidentifierinfo` (56 bytes, plain data).
+        let info: ProcUniqId = unsafe { ask(process.as_raw_nonzero().get(), PROC_PIDUNIQIDENTIFIERINFO, 0) }?;
+        Ok(info.p_idversion)
+    }
+
+    fn signal_audittoken(process: Pid, pidversion: i32, sig: i32) -> io::Result<()> {
+        // SAFETY: `getuid`/`getgid` take no pointers and always succeed.
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        let mut token: [u32; 8] = [uid, uid, gid, uid, gid, process.as_raw_nonzero().get() as u32, 0, pidversion as u32];
+        // SAFETY: `token` is a valid 8x u32 `audit_token_t` (pid + pidversion checked atomically in XNU).
+        let err = unsafe { proc_signal_with_audittoken(&mut token, sig) };
+        if err == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(err)) }
+    }
+
+    pub fn send_signal_verified(process: Pid, born: u64, sig: i32, group: bool) -> io::Result<()> {
+        let ver1 = idversion(process)?;
+        if life(process, born) != Life::Runs || idversion(process).ok() != Some(ver1) {
+            return Err(io::Error::from_raw_os_error(libc::ESRCH));
+        }
+        if !group || rustix::process::getpgid(Some(process)).ok() != Some(process) {
+            return signal_audittoken(process, ver1, sig);
+        }
+        if let Ok(group_members) = members(process) {
+            for mpid in group_members {
+                if mpid == process || mpid == Pid::INIT {
+                    continue;
+                }
+                if let Ok(mver) = idversion(mpid)
+                    && rustix::process::getpgid(Some(mpid)).ok() == Some(process)
+                    && life(process, born) == Life::Runs
+                    && idversion(mpid).ok() == Some(mver)
+                {
+                    let _ = signal_audittoken(mpid, mver, sig);
+                }
+            }
+        }
+        signal_audittoken(process, ver1, sig)
+    }
+
+    pub fn send_signal_fd_flock_holder(process: Pid, born: u64, fd: i32, lock_path: &std::path::Path, dev: u64, ino: u64, sig: i32) -> io::Result<()> {
+        let ver1 = idversion(process)?;
+        if life(process, born) != Life::Runs || !fd_has_flock(process, fd, lock_path, dev, ino) || idversion(process).ok() != Some(ver1) {
+            return Err(io::Error::from_raw_os_error(libc::ESRCH));
+        }
+        signal_audittoken(process, ver1, sig)
+    }
+
+    pub fn process_tcp_listen_ports(process: Pid) -> Vec<(u16, bool)> {
+        const PROC_PIDLISTFDS: c_int = 1;
+        const PROC_PIDFDSOCKETINFO: c_int = 3;
+        const PROX_FDTYPE_SOCKET: u32 = 2;
+        const SOCKINFO_TCP: c_int = 2;
+        const TSI_S_LISTEN: c_int = 1;
+        const INI_IPV4: u8 = 0x1;
+        const INI_IPV6: u8 = 0x2;
+        // Exact macOS `<sys/proc_info.h>` `struct socket_fdinfo` layout (xnu ABI):
+        // sizeof = 792, psi.soi_kind = 256, insi_lport = 268, insi_vflag = 288,
+        // insi_laddr = 312 (16 bytes; IPv4 s_addr at 324), tcpsi_state = 344.
+        const SOCKET_FDINFO_SIZE: usize = 792;
+        const OFF_SOI_KIND: usize = 256;
+        const OFF_INSI_LPORT: usize = 268;
+        const OFF_INSI_VFLAG: usize = 288;
+        const OFF_INSI_LADDR_V6: usize = 312;
+        const OFF_INSI_LADDR_V4: usize = 324;
+        const OFF_TCPSI_STATE: usize = 344;
+
+        let read_i32 = |buf: &[u8; SOCKET_FDINFO_SIZE], off: usize| -> i32 { i32::from_ne_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) };
+
+        let raw_pid = process.as_raw_nonzero().get();
+        // SAFETY: querying buffer size with null pointer is documented libproc usage.
+        let need = unsafe { libc::proc_pidinfo(raw_pid, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+        if need <= 0 {
+            return Vec::new();
+        }
+        let count = (need as usize) / size_of::<libc::proc_fdinfo>() + 8;
+        let mut fds: Vec<libc::proc_fdinfo> = vec![unsafe { std::mem::zeroed() }; count];
+        let bytes = (fds.len() * size_of::<libc::proc_fdinfo>()) as c_int;
+        // SAFETY: `fds` is writable for `bytes`.
+        let got = unsafe { libc::proc_pidinfo(raw_pid, PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), bytes) };
+        if got <= 0 {
+            return Vec::new();
+        }
+        let got_count = (got as usize) / size_of::<libc::proc_fdinfo>();
+        let mut out = Vec::new();
+        for entry in &fds[..got_count] {
+            if entry.proc_fdtype != PROX_FDTYPE_SOCKET {
+                continue;
+            }
+            let mut sinfo = [0_u8; SOCKET_FDINFO_SIZE];
+            let size = SOCKET_FDINFO_SIZE as c_int;
+            // SAFETY: `sinfo` is a 792-byte buffer matching `struct socket_fdinfo`; `proc_pidfdinfo` writes at most `size`.
+            let n = unsafe { libc::proc_pidfdinfo(raw_pid, entry.proc_fd, PROC_PIDFDSOCKETINFO, sinfo.as_mut_ptr().cast(), size) };
+            if n != size || read_i32(&sinfo, OFF_SOI_KIND) != SOCKINFO_TCP {
+                continue;
+            }
+            if read_i32(&sinfo, OFF_TCPSI_STATE) != TSI_S_LISTEN {
+                continue;
+            }
+            let port = u16::from_be(read_i32(&sinfo, OFF_INSI_LPORT) as u16);
+            if port == 0 {
+                continue;
+            }
+            let vflag = sinfo[OFF_INSI_VFLAG];
+            let every_interface = if (vflag & INI_IPV6) != 0 {
+                sinfo[OFF_INSI_LADDR_V6..OFF_INSI_LADDR_V6 + 16] == [0_u8; 16]
+            } else if (vflag & INI_IPV4) != 0 {
+                sinfo[OFF_INSI_LADDR_V4..OFF_INSI_LADDR_V4 + 4] == [0_u8; 4]
+            } else {
+                false
+            };
+            let item = (port, every_interface);
+            if !out.contains(&item) {
+                out.push(item);
+            }
+        }
+        out
+    }
+
+    pub fn short_name(process: Pid) -> Option<String> {
+        let path = program_path(process)?;
+        path.file_name()?.to_str().map(str::to_owned)
     }
 
     pub fn about(process: Pid) -> io::Result<About> {
@@ -611,6 +1033,63 @@ fn a_list_that_cant_be_had_isnt_an_empty_one() {
     assert!(macos::pids(|_, _| -1).is_err() && macos::pids(|_, _| 0).unwrap().is_empty());
 }
 
+#[cfg(test)]
+#[test]
+fn has_fd_file_and_flock_distinguish_locked_vs_unlocked_and_verified_signal_guards_identity() {
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+    use std::process::Command;
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let meta = file.as_file().metadata().unwrap();
+    let me = Pid::from_raw(std::process::id() as i32).unwrap();
+    let locked_fd = file.as_file().as_raw_fd();
+    let unlocked = std::fs::File::open(file.path()).unwrap();
+    let unlocked_fd = unlocked.as_raw_fd();
+
+    assert!(has_fd_file(me, locked_fd, meta.dev(), meta.ino()));
+    assert!(has_fd_file(me, unlocked_fd, meta.dev(), meta.ino()));
+    assert!(!has_fd_file(me, locked_fd, meta.dev(), meta.ino().wrapping_add(1)));
+    assert!(!has_fd_file(me, locked_fd + 200, meta.dev(), meta.ino()));
+    assert!(!has_fd_flock(me, locked_fd, file.path(), meta.dev(), meta.ino()));
+    assert!(!has_fd_flock(me, unlocked_fd, file.path(), meta.dev(), meta.ino()));
+
+    // Shared flock (`LOCK_SH`) on an `O_RDWR` descriptor MUST return `false` (not exclusive!).
+    rustix::fs::flock(file.as_file(), rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
+    assert!(!has_fd_flock(me, locked_fd, file.path(), meta.dev(), meta.ino()), "LOCK_SH on O_RDWR fd must report has_fd_flock=false");
+    rustix::fs::flock(file.as_file(), rustix::fs::FlockOperation::Unlock).unwrap();
+
+    // Exclusive flock (`LOCK_EX`) returns `true` for the locked fd and `false` for the unlocked fd on the same inode.
+    rustix::fs::flock(file.as_file(), rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    assert!(has_fd_flock(me, locked_fd, file.path(), meta.dev(), meta.ino()), "locked fd must report has_fd_flock=true");
+    assert!(!has_fd_flock(me, unlocked_fd, file.path(), meta.dev(), meta.ino()), "unlocked fd on same inode must report has_fd_flock=false");
+    assert!(process_name(me).is_some());
+
+    // tcp_listen_ports finds our own listener on loopback.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    assert!(tcp_listen_ports(me).contains(&(port, false)), "tcp_listen_ports must detect own loopback listener");
+    drop(listener);
+
+    // signal_verified rejects mismatched `born` (simulated PID reuse) and signals matching child cleanly.
+    struct Guard(std::process::Child);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut child = Guard(Command::new("/bin/sleep").arg("15").spawn().unwrap());
+    let cpid = Pid::from_raw(child.0.id() as i32).unwrap();
+    let cborn = born(cpid).expect("child has born timestamp");
+    let wrong = signal_verified(cpid, cborn.wrapping_add(1), libc::SIGKILL, false);
+    assert!(wrong.is_err(), "signal_verified must refuse mismatched born");
+    assert!(child.0.try_wait().unwrap().is_none(), "child must survive mismatched-born signal");
+    signal_verified(cpid, cborn, libc::SIGKILL, false).expect("signal_verified succeeds on matching born");
+    let _ = child.0.wait();
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -640,4 +1119,21 @@ mod tests {
             assert!(linux::parse(bad.as_bytes()).is_none(), "{bad:?}");
         }
     }
+}
+
+#[test]
+fn read_only_reacquisition_is_not_an_inherited_writable_lock() {
+    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let reopened = std::fs::File::open(file.path()).unwrap();
+    let meta = reopened.metadata().unwrap();
+    rustix::fs::flock(&reopened, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    let me = rustix::process::getpid();
+    assert!(!has_fd_flock(me, reopened.as_raw_fd(), file.path(), meta.dev(), meta.ino()));
+    drop(reopened);
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    let fd = file.as_raw_fd();
+    assert!(has_fd_flock(me, fd, file.path(), meta.dev(), meta.ino()));
+    assert!(!has_fd_flock(me, fd, file.path(), meta.dev() ^ 1, meta.ino()));
+    assert!(!has_fd_flock(me, fd, file.path(), meta.dev(), meta.ino() ^ 1));
 }

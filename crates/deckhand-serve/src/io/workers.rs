@@ -16,7 +16,7 @@ use std::{
 
 use deckhand_core::{
     engine::io::{
-        Event, Guarded, Job, Lives, Outside, PluginHost, Pool, ProcessId, Slot,
+        Event, Guarded, Job, Lives, Outside, PluginHost, Pool, PortBusy, ProcessId, ServiceControl, ServiceProcess, ServiceReceipt, Slot,
         files::Files,
         git::{Git, Ran},
     },
@@ -307,6 +307,27 @@ impl Outside for Worker {
     }
     fn processes(&mut self) -> Result<Vec<Lives>, Refusal> {
         programs::all()
+    }
+    fn tcp_probe(&mut self, port: u16, timeout: Duration) -> bool {
+        super::service::tcp_probe(port, timeout)
+    }
+    fn port_owner(&mut self, port: u16) -> PortBusy {
+        super::service::port_owner(port)
+    }
+    fn service_port_held(&mut self, lock: &Place, leader: Option<ProcessId>, receipt: &ServiceReceipt, ports: &[u16]) -> bool {
+        super::service::service_port_held(lock.path(), leader, receipt, ports)
+    }
+    fn service_inspect(&mut self, lock: &Place, leader: Option<ProcessId>) -> Result<ServiceProcess, Refusal> {
+        super::service::inspect(lock.path(), leader)
+    }
+    fn service_attempt(&mut self, directory: &Place, attempt: u64) -> Result<deckhand_holder_wire::launch::Attempt, Refusal> {
+        super::service::create_attempt(directory.path(), attempt)
+    }
+    fn discard_service_attempt(&mut self, attempt: &deckhand_holder_wire::launch::Attempt) -> Result<(), Refusal> {
+        super::service::discard_attempt(self.files(), attempt)
+    }
+    fn service_control(&mut self, lock: &Place, leader: Option<ProcessId>, receipt: &ServiceReceipt, action: ServiceControl) -> Result<ServiceProcess, Refusal> {
+        super::service::control(self.files(), lock.path(), leader, receipt, action)
     }
     fn midnight(&self, at: Wall) -> Wall {
         midnight(TimeZone::system(), at)

@@ -545,9 +545,15 @@ fn registry_atlas_reviews_only_the_selected_proposal_and_scope() {
     ] {
         let select = |desk: &mut Desk, value| desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.set_ui("atlas_proposal", value, cx)));
         select(&mut desk, Value::Null);
+        assert_eq!(desk.enabled(&[id]), [false]);
         assert!(desk.run(id).is_empty());
         assert!(prompt(&desk.cx, &desk.view).is_none());
         select(&mut desk, json!({"proposal": "prop_2", "scope": {"harnesses": ["claude"]}}));
+        assert_eq!(desk.enabled(&[id]), [true]);
+        desk.views(json!({ "actions": {"can": []} }));
+        assert_eq!(desk.enabled(&[id]), [false]);
+        desk.views(json!({ "actions": {"can": ["proposal.approve", "proposal.dismiss"]} }));
+        assert_eq!(desk.enabled(&[id]), [true]);
         script_runs(&mut desk, id);
         assert!(prompt(&desk.cx, &desk.view).is_none());
         assert!(desk.run(id).is_empty());

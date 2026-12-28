@@ -456,7 +456,10 @@ impl DeckhandApp {
                     }
                 }
                 ShellEvent::WorkResized => this.tell_panes(cx),
-                ShellEvent::UiChanged => this.tell_facts(cx),
+                ShellEvent::UiChanged => {
+                    this.tell_facts(cx);
+                    this.update_menus(cx);
+                }
                 ShellEvent::PanelReport(report) => this.command((**report).clone(), After::Nothing, cx),
                 ShellEvent::ScriptFailed(why) => {
                     eprintln!("Deckhand: {}: {}", why.name.as_deref().unwrap_or("a panel"), why.message);
@@ -1019,7 +1022,7 @@ impl DeckhandApp {
                 return (self.is_live() && (shown || now.may(CommandName::ViewLayout)) && now.can_answer()).then_some(Does::AnswerItem);
             }
             "atlas_inbox_approve" | "atlas_inbox_dismiss" | "atlas_inbox_dismiss_once" => {
-                let selected: ProposalApprove = serde_json::from_value(self.shell.read(cx).state()["ui"]["atlas_proposal"].clone()).ok()?;
+                let selected: ProposalApprove = serde_json::from_value(self.shell.read(cx).ui("atlas_proposal")?).ok()?;
                 let command = if id == "atlas_inbox_approve" {
                     Command::ProposalApprove(selected)
                 } else {
@@ -1737,7 +1740,7 @@ impl DeckhandApp {
         // (what an action is made from)
         if moved(|it| {
             let places = it.desk.is_some() || it.navigation.is_some() || it.sessions.is_some() || it.tabs.is_some() || it.panes.is_some() || it.projects.is_some() || it.atlas.is_some();
-            places || it.settings.is_some() || it.status.is_some() || it.file_tree.is_some() || it.recoverable.is_some()
+            places || it.actions.is_some() || it.workspaces.is_some() || it.settings.is_some() || it.status.is_some() || it.file_tree.is_some() || it.recoverable.is_some()
         }) {
             self.update_menus(cx);
         }

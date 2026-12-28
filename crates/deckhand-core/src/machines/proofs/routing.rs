@@ -298,6 +298,36 @@ fn only_the_native_window_reviews_a_named_remote_package_service_or_log() {
 }
 
 #[test]
+fn mirrored_plugin_data_stays_out_of_browser_snapshots_and_deltas() {
+    let mut c = connected();
+    let mut browser = c.a.browser();
+    c.a.watch(&mut c.win_a, &[ViewName::Plugins]);
+    for n in [1, 2] {
+        let canary = format!("store-only-{n}");
+        let name = format!("Remote {n}");
+        let plugins = serde_json::from_value(serde_json::json!({"sample": {
+            "about":{"plugin":"sample", "name":name, "version":"1", "package":"ab".repeat(32), "state":"running", "capabilities":["display"], "errors":0},
+            "shown":{"bars":[],"styles":[],"actions":[]}, "data":{"private":canary}
+        }}))
+        .unwrap();
+        show(&mut c, n, Views { plugins: Some(plugins), ..Views::default() });
+        if n == 1 {
+            c.a.watch(&mut browser, &[ViewName::Plugins]);
+        } else {
+            c.a.hears(&mut browser);
+        }
+        let window = &c.win_a.views.views().plugins.as_ref().unwrap().0;
+        let (id, row) = window.first_key_value().unwrap();
+        assert_eq!(id.machine, Some(c.id_b));
+        assert_eq!(serde_json::json!(row.data.0["private"]), canary);
+        let page = &browser.views.views().plugins.as_ref().unwrap().0[id];
+        assert_eq!(page.about.name.as_str(), name);
+        assert_eq!(page.shown, row.shown);
+        assert!(page.data.0.is_empty());
+    }
+}
+
+#[test]
 fn an_unapproved_plugin_action_is_never_a_user_command() {
     use deckhand_protocol::{id::PluginId, plugin::PluginCall, text::Sha256};
     let mut c = connected();

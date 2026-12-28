@@ -158,6 +158,7 @@ prompt. Nothing was found that isn't worth keeping. Each family has its line in 
 | U1 size | in W1-D | answered, plan §9 |
 
 ## Interfaces between lanes
+- **Open, W4-I G6:** A forwarded `PluginCommand` arrives as `Caller::Plugin` without a local worker credential. It cannot pass `worker::caller` and must not be run as the user or issued a local token. Remote actions and pane activation need an approved machine/id/hash delegation with live-run revalidation and revocation. A window's generation stamp is only for local calls; omitting it on the remote envelope grants nothing.
 - **Decided on 2026-12-25, for every lane:**
   - *Nobody may less than in v1 unless a sentence of the plan says it.* One command that stands for several of v1's lets each caller do what the freest of them let that caller do. What isn't settled so goes to the user, and is built as v1 had it until they answer.
   - *What couldn't be looked at isn't gone.* Whatever a worker brings says of each thing *here*, *gone* or *unknown*, when it began to look, and for whom. Only *gone* takes anything away.

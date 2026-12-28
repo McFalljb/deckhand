@@ -957,6 +957,10 @@ fn bundles_are_local_immutable_ordered_and_revocable() {
     };
     let mut first = bundle(&mut d, &mut user);
     assert!(first.manifest.panes.as_ref().unwrap().is_empty());
+    d.watch(&mut user, &[ViewName::Settings]);
+    d.watch(&mut user, &[ViewName::Plugins]);
+    rests(&mut d);
+    assert_eq!(bundle(&mut d, &mut user).generation, first.generation);
     first.local = false;
     assert!(serde_json::from_value::<PluginBundle>(json!(first)).is_err());
     let choose = select(json!({"panel":{"panel":"status_bar","source":{"kind":"plugin","plugin":"sample","package":hash,"pane":"compact"}}}), 0);
@@ -966,4 +970,27 @@ fn bundles_are_local_immutable_ordered_and_revocable() {
     d.asks(&mut user, disable());
     assert!(d.hears(&mut user).iter().any(|m| matches!(m, CoreMessage::PluginBundles(delta) if delta.removed == [id()] && delta.plugins.is_empty())));
     assert!(d.hears(&mut browser).is_empty());
+}
+
+#[test]
+fn transient_bundle_read_retries_but_damaged_copy_explains_its_hold() {
+    let (mut d, mut user, _) = running();
+    let hash = ask(&mut d, &mut user, PluginPropose { files: look_files(LOOK), ..propose(LOOK) }).unwrap().package;
+    ask(&mut d, &mut user, approve(hash)).unwrap();
+    let run = current(d.model(), &id()).unwrap();
+    d.watch(&mut user, &[ViewName::Plugins]);
+    d.later(Duration::ZERO);
+    assert!(d.is_at_work("ReadBundle"));
+    refuse_job(&mut d, Refusal::new(ErrorCode::Timeout, "busy"));
+    d.later(Duration::ZERO);
+    assert_eq!(current(d.model(), &id()), Some(run));
+    assert!(!d.is_at_work("ReadBundle"));
+    d.later(Duration::from_secs(5));
+    let at = package::copy(d.model().engine.data(), &id(), hash).unwrap();
+    disk(&d).0.put(at.path().join("ui/theme.json"), "changed");
+    d.works("ReadBundle");
+    let about = private(&d).about;
+    assert_eq!(about.state, PluginState::Broken);
+    assert!(about.last_error.is_some());
+    assert!(current(d.model(), &id()).is_none());
 }

@@ -181,7 +181,7 @@ impl Step for Runs {
         cx.model[Plugins].starting.remove(id);
         let (host, source) = match came {
             Ok(launched) => launched,
-            Err(why) if matches!(why.code(), ErrorCode::NotFound | ErrorCode::BadArguments | ErrorCode::TooLarge | ErrorCode::Stale) => {
+            Err(why) if package::damaged(&why) => {
                 failed(cx, &run);
                 return Ok(Done {}.into());
             }

@@ -42,6 +42,10 @@ pub(super) fn copy(data: &Place, id: &PluginId, hash: Sha256) -> Result<Place, R
     source(data, id)?;
     data.inside(&format!("v2/packages/{id}/{hash}")).ok_or_else(large)
 }
+/// A busy worker or a temporary read failure says nothing about the approved copy.
+pub(super) fn damaged(why: &Refusal) -> bool {
+    matches!(why.code(), ErrorCode::NotFound | ErrorCode::BadArguments | ErrorCode::TooLarge | ErrorCode::Stale)
+}
 fn large() -> Refusal {
     Refusal::new(ErrorCode::TooLarge, "Plugin package exceeds a size, depth or file count limit.")
 }

@@ -4,11 +4,12 @@ use crate::{
     engine::{
         Cx, GivenUp, LinkId, Outcome, Step, Unasked,
         io::{Effect, Outside, Pool, Work},
-        on,
+        links, on,
     },
     model::{Model, place::Place},
     settings::Settings,
 };
+use deckhand_holder_wire::Moment;
 use deckhand_protocol::{
     command::desk::Done,
     error::Refusal,
@@ -49,16 +50,38 @@ fn wanted(model: &Model, link: LinkId, id: &PluginId) -> Option<Delivery> {
     }
     Some(Delivery { link, run, selected })
 }
-pub(super) fn next(model: &Model) -> Option<Delivery> {
+pub(super) fn hear(cx: &mut Cx<'_>, news: &crate::model::News) {
+    if let Some(links::News::Shows(link) | links::News::Went(link)) = news.of()
+        && window(cx.model) != Some(*link)
+    {
+        cx.model[Plugins].deliveries.remove_each(|_, (job, _)| job.link == *link);
+    }
+}
+
+pub(super) fn next(model: &Model, now: Moment) -> Option<(Moment, Delivery)> {
     let state = &model[Plugins];
     if !state.sending.is_empty() {
         return None;
     }
     let link = window(model)?;
-    state.records.iter().filter_map(|(id, _)| wanted(model, link, id)).find(|job| state.delivered.get(&job.run.plugin) != Some(job))
+    state
+        .records
+        .iter()
+        .filter_map(|(id, _)| {
+            let job = wanted(model, link, id)?;
+            let at = match state.deliveries.get(id) {
+                Some((same, retry)) if *same == job => (*retry)?,
+                _ => now,
+            };
+            Some((at, job))
+        })
+        .min_by_key(|(at, _)| *at)
 }
 pub(super) fn due(cx: &mut Cx<'_>) {
-    if let Some(job) = next(cx.model) {
+    let now = cx.now().mono;
+    if let Some((at, job)) = next(cx.model, now)
+        && at <= now
+    {
         let read = ReadBundle(cx.model.engine.data().clone(), job.run.clone());
         if cx.begin(on::work(read), job.clone()).is_ok() {
             cx.model[Plugins].sending.insert((), job);
@@ -66,7 +89,7 @@ pub(super) fn due(cx: &mut Cx<'_>) {
     }
 }
 pub(super) fn stopped(cx: &mut Cx<'_>, run: &Run) {
-    if let Some(sent) = cx.model[Plugins].delivered.remove(&run.plugin)
+    if let Some((sent, _)) = cx.model[Plugins].deliveries.remove(&run.plugin)
         && Some(sent.link) == cx.model.engine.window()
     {
         cx.send(sent.link, CoreMessage::PluginBundles(PluginBundles { plugins: vec![], removed: vec![run.plugin.clone()] }));
@@ -115,9 +138,14 @@ impl Step for Delivery {
         if !self.still(cx) {
             return Ok(Done {}.into());
         }
-        let Ok(Resources { mut spec, files }) = came else {
-            super::holds::hold(cx, &self.run.plugin, super::Hold::Damaged);
-            return Ok(Done {}.into());
+        let Resources { mut spec, files } = match came {
+            Ok(resources) => resources,
+            Err(why) if package::damaged(&why) => {
+                super::holds::hold(cx, &self.run.plugin, super::Hold::Damaged);
+                cx.model[Plugins].records.change(&self.run.plugin).unwrap().problem = Some(Line::cleaned("The approved copy is missing or changed."));
+                return Ok(Done {}.into());
+            }
+            Err(why) => return Err(why),
         };
         if let Some(panes) = &mut spec.panes {
             panes.retain(|p| self.selected.contains(&p.id) || !spec.panel_overrides.iter().flatten().any(|s| s.pane == p.id));
@@ -133,10 +161,14 @@ impl Step for Delivery {
             files,
         };
         cx.send(self.link, CoreMessage::PluginBundles(PluginBundles { plugins: vec![bundle], removed: vec![] }));
-        cx.model[Plugins].delivered.insert(self.run.plugin.clone(), self);
+        cx.model[Plugins].deliveries.insert(self.run.plugin.clone(), (self, None));
         Ok(Done {}.into())
     }
     fn given_up(self, cx: &mut Cx<'_>, _: GivenUp, _: &Refusal) {
         cx.model[Plugins].sending.remove(&());
+        if self.still(cx) {
+            let retry = cx.now().mono.after(Duration::from_secs(5));
+            cx.model[Plugins].deliveries.insert(self.run.plugin.clone(), (self, Some(retry)));
+        }
     }
 }

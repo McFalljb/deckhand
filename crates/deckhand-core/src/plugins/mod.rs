@@ -62,7 +62,8 @@ state! {
         actions: Live<Run, Vec<ManifestAction>>,
         gestures: Live<Run, Moment>,
         sending: Live<(), bundles::Delivery>,
-        delivered: Live<PluginId, bundles::Delivery>,
+        /// A window subscription's last delivery: None for success, otherwise when to retry.
+        deliveries: Live<PluginId, (bundles::Delivery, Option<Moment>)>,
         failures: Live<(Run, deckhand_protocol::text::Line), u32>,
         prompt: Live<(), actions::Prompt>,
         surfaces: Live<surfaces::Owner, surfaces::Surface>,
@@ -98,6 +99,7 @@ impl Domain for Plugins {
     }
     fn hear(cx: &mut Cx<'_>, news: &crate::model::News) {
         actions::hear(cx, news);
+        bundles::hear(cx, news);
         surfaces::hear(cx, news);
         if let Some(News::Stopped(run)) = news.of() {
             bundles::stopped(cx, run);
@@ -118,10 +120,7 @@ impl Domain for Plugins {
         }
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
-        if bundles::next(model).is_some() {
-            return Some(now.mono);
-        }
-        worker::next(model, now).into_iter().chain(exec::next(model, now.mono)).min()
+        worker::next(model, now).into_iter().chain(exec::next(model, now.mono)).chain(bundles::next(model, now.mono).map(|(at, _)| at)).min()
     }
     fn due(cx: &mut Cx<'_>) {
         worker::due(cx);

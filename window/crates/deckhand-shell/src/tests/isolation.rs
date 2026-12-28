@@ -637,6 +637,14 @@ fn a_mod_runs_the_bytes_the_core_sent_and_no_others() {
     rig.mods(vec![a_mod("tidy", "h2", &[("main.js", &source)])]);
     let same = |a: &Option<Pane>, b: &Option<Pane>| matches!((a, b), (Some(Pane::View(a)), Some(Pane::View(b))) if a == b);
     assert!(same(&before, &rig.update(|shell, _, _| shell.pane("tidy", "main"))), "the same version runs on");
+    // Selection and reset change the pane set, not the approval or run.
+    let mut inactive = a_mod("tidy", "h2", &[("main.js", &source)]);
+    inactive.bundle.manifest.panes = Some(vec![]);
+    rig.mods(vec![inactive]);
+    assert_eq!(rig.pane("tidy", "main"), "none");
+    rig.mods(vec![a_mod("tidy", "h2", &[("main.js", &source)])]);
+    assert!(rig.pane("tidy", "main").contains("approved"));
+    assert!(!same(&before, &rig.update(|shell, _, _| shell.pane("tidy", "main"))));
     // a version that is no longer approved stops, whatever the new one does
     rig.mods(vec![a_mod("tidy", "h3", &[("main.js", "syntax error here")])]);
     assert!(rig.pane("tidy", "main").starts_with("failed: "), "never the old bytes");

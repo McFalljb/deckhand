@@ -11,7 +11,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{ConversationId, MachineId, ProjectId, SessionId},
     policy::Reach,
-    view::{DeskView, SessionRow, TabShows, ViewName, Views},
+    view::{DeskView, PluginView, SessionRow, TabShows, ViewName, Views},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -153,7 +153,16 @@ pub fn fill(view: ViewName, see: &See<'_>, into: &mut Views) {
             ViewName::Tabs => rows!(tabs, |(id, row)| **id == row.tab && !row.pinned && !matches!(row.shows, TabShows::Atlas(_)) && session(v, row.session).is_some_and(|s| s.tabs.contains(id))),
             ViewName::Agents => rows!(agents, |(id, row)| **id == row.agent && row.session.is_some_and(|s| session(v, s).is_some())),
             ViewName::History => rows!(history, |(id, row)| **id == row.conversation),
-            ViewName::Plugins if see.who.is_user() => rows!(plugins, |(id, row)| **id == row.about.plugin),
+            ViewName::Plugins if see.who.is_user() => {
+                if let Some(table) = &v.plugins {
+                    let target = into.plugins.get_or_insert_with(Default::default);
+                    for (id, row) in table.0.iter().filter(|(id, row)| **id == row.about.plugin) {
+                        // The mirror is for a window. A browser sees only the host-drawn parts.
+                        let data = if matches!(see.who, Caller::UserInBrowser { .. }) { Default::default() } else { row.data.clone() };
+                        target.0.insert(id.clone(), PluginView { about: row.about.clone(), shown: row.shown.clone(), data });
+                    }
+                }
+            }
             ViewName::Services => rows!(services, |(id, row)| **id == row.service),
             ViewName::Jobs => {
                 if let (Some(jobs), Some(other)) = (&mut into.jobs, &v.jobs) {

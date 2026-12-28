@@ -48,6 +48,7 @@ const FACTS: Facts = Facts {
     name: "Antigravity",
     program: "agy",
     home: ".gemini",
+    home_var: None,
     installs: &Installs { folders: &[Folder { var: None, at: &[".local/bin"], inside: "", keeps: Keeps::Programs }], npm: None, called: &["agy", "antigravity-cli"], versions: None },
     accounts: Some(&harness::ANTIGRAVITYS_ACCOUNTS),
     flags: &harness::ANTIGRAVITYS_FLAGS,

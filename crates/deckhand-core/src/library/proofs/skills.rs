@@ -807,7 +807,15 @@ fn skill_remove_reversible_native_guards_and_purge_irreversible() {
 
     // Refuses removing from a read-only harness root (`can_change: false`).
     let mut folders = the_folders();
-    folders.own.push(Own { harness: harness("copilot"), account: None, skills: vec![place(&format!("{HOME}/.copilot/skills"))], profiles: vec![], can_change: false });
+    folders.own.push(Own {
+        harness: harness("copilot"),
+        account: None,
+        is_default: true,
+        shared_skills: None,
+        skills: vec![place(&format!("{HOME}/.copilot/skills"))],
+        profiles: vec![],
+        can_change: false,
+    });
     desk.does(|cx| reads_from(cx, folders));
     files(&desk).put(format!("{HOME}/.copilot/skills/ro-skill/SKILL.md"), a_skill("ro-skill", ""));
     let ro_err =

@@ -51,6 +51,7 @@ const FACTS: Facts = Facts {
     name: "Codex",
     program: "codex",
     home: ".codex",
+    home_var: None,
     installs: &Installs {
         folders: &[Folder { var: None, at: &[".local/bin"], inside: "", keeps: Keeps::Programs }],
         npm: Some("@openai/codex"),

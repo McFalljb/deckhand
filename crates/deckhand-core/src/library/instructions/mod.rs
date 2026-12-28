@@ -133,6 +133,7 @@ struct Native {
     at: Place,
     harness: HarnessId,
     account: Option<Line>,
+    for_preview: bool,
     can_archive: bool,
 }
 /// Derive candidates only from registered accounts. Only a caller with full access can enumerate other accounts.
@@ -141,7 +142,7 @@ fn natives(cx: &Cx<'_>) -> Result<Vec<Native>, Refusal> {
     let all_accounts = skill::is_user_or_core(cx.caller) || skill::is_local_atlas(cx.model, cx.caller);
     let own = if let Caller::Agent { agent, .. } = cx.caller { activity::harness_of(cx.model, *agent) } else { None };
     for root in cx.model[Library].folders.iter().flat_map(|(_, f)| &f.own) {
-        if !all_accounts && !own.as_ref().is_some_and(|(h, a)| h == &root.harness && a == &root.account) {
+        if !all_accounts && !own.as_ref().is_some_and(|(h, a)| h == &root.harness && activity::Account::same(a.as_ref(), root.account.as_ref())) {
             continue;
         }
         let Ok(h) = harness(root.harness.as_str()) else { continue };
@@ -152,11 +153,11 @@ fn natives(cx: &Cx<'_>) -> Result<Vec<Native>, Refusal> {
             "copilot" => &["copilot-instructions.md"],
             _ => &["AGENTS.md"],
         };
-        let Some(dir) = root.folder().or_else(|| root.skills.first().and_then(Place::folder).and_then(|p| if key(&h) == "agy" && p.name() == "antigravity" { p.folder() } else { Some(p) })) else {
+        let Some(dir) = root.home_dir() else {
             continue;
         };
         for name in names {
-            all.push(Native { at: inside(&dir, name)?, harness: h.clone(), account: root.name(), can_archive: root.can_change && key(&h) != "copilot" });
+            all.push(Native { at: inside(&dir, name)?, harness: h.clone(), account: root.name(), for_preview: !all_accounts || root.is_default, can_archive: root.can_change && key(&h) != "copilot" });
         }
     }
     Ok(all)
@@ -213,7 +214,7 @@ impl Step for Editor {
             let mut warnings = vec![];
             let (target, mode, received) = if let Some(h) = h {
                 let mode = mode(&docs[&overrides(cx)?], &h, &doc.text)?;
-                let native: Vec<_> = self.native.iter().filter(|n| n.harness == h && n.account.is_none()).map(|n| &docs[&n.at]).filter(|d| !d.text.trim().is_empty()).collect();
+                let native: Vec<_> = self.native.iter().filter(|n| n.harness == h && n.for_preview).map(|n| &docs[&n.at]).filter(|d| !d.text.trim().is_empty()).collect();
                 if !native.is_empty() {
                     warnings.push(InstructionWarning::SaidTwice);
                 }

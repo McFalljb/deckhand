@@ -466,13 +466,14 @@ fn natives<'a>(reader: &Reader<'a>, include: impl Fn(&Own) -> bool) -> Vec<Nativ
 fn native_row(see: &See<'_>, it: &NativeOne<'_>, in_deckhand: bool, shadows: bool) -> NativeRow {
     let says = it.file.map(|file| &file.says);
     let under_link = says.is_some_and(|says| says.under_link);
+    let shared = owns(see.model).filter_map(|own| own.shared_skills.as_ref()).any(|dir| dir.way_to(it.at).is_some() || says.is_some_and(|s| dir.way_to(&s.real).is_some()));
     let links: Vec<_> = it.links.iter().filter_map(|at| see.host(at)).collect();
     NativeRow {
         kind: it.kind,
         name: Line::cleaned(it.name),
         harness: it.own.harness.clone(),
         in_deckhand,
-        can_archive: it.own.can_change && !under_link && it.file.is_some(),
+        can_archive: it.own.can_change && !shared && !under_link && it.file.is_some(),
         path: see.host(it.at),
         description: says.map(|says| shown(&says.description)).filter(|it| !it.as_str().is_empty()),
         account: it.own.name(),

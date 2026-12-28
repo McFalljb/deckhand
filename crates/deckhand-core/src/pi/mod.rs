@@ -334,7 +334,18 @@ const PI_CANS: Cans = Cans {
 
 const PI_WAYS: &[Way] = &[Way { terminal: true, from: PI_MIN_VERSION, reporter: Reporter::Link, can: PI_CANS }, Way { terminal: false, from: PI_MIN_VERSION, reporter: Reporter::Link, can: PI_CANS }];
 
-const PI_FACTS: Facts = Facts { harness: "pi", name: "Pi", program: "pi", installs: &PI_INSTALLS, home: ".pi/agent", ways: PI_WAYS, flags: &harness::PIS_FLAGS, accounts: None, types: None };
+const PI_FACTS: Facts = Facts {
+    harness: "pi",
+    name: "Pi",
+    program: "pi",
+    installs: &PI_INSTALLS,
+    home: ".pi/agent",
+    home_var: Some("PI_CODING_AGENT_DIR"),
+    ways: PI_WAYS,
+    flags: &harness::PIS_FLAGS,
+    accounts: None,
+    types: None,
+};
 
 const PI_WORDS: &[(&str, &[&str])] =
     &[("read", &["read", "ls"]), ("search", &["grep", "find"]), ("edit", &["edit", "write"]), ("execute", &["bash"]), ("web", &["web_search", "source_check", "fetch_content", "get_search_content"])];

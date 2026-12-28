@@ -105,6 +105,21 @@ export function inFiles(s) {
   return Boolean(session) && (session.files || leavesOf(s.views.panes?.[session.id]?.files).some(({ tabs }) => tabs.includes(session.front)));
 }
 
+/** What the open drawer is beside. A full work page can cover the IDE without changing its panes. @param {DeckhandState} s */
+export function ideHostOf(s) {
+  const { ui, views: { navigation, desk, atlas } } = s;
+  if (ui.ide_open !== true || !desk) return null;
+  // Jobs and Mods open before their left tab arrives. Closing over Files would make overlays.sync
+  // send a second tab change back to Sessions, undoing the request.
+  if (desk.left_tab === "files" && ((ui.jobs_open && ui.jobs_pending) || (ui.plugins_open && ui.plugins_pending))) return "ide";
+  if (desk.atlas_open || atlas?.open || ui.atlas_open || ui.jobs_open || ui.plugins_open ||
+      ["jobs", "all_jobs", "plugins", "services"].includes(desk.left_tab) ||
+      ["atlas", "jobs", "services"].includes(navigation?.focus?.split(":")[0])) return "page";
+  // Opening a folder selects Files before it has a session or a first editor tab.
+  if (desk.left_tab === "files" && !shownId(s)) return "ide";
+  return inFiles(s) ? "ide" : shownId(s);
+}
+
 /** The panes on screen, as the core has them. @param {DeckhandState} s @returns {PaneLayout | null} */
 export const treeOf = (s) => s.views.panes?.[shownId(s)]?.[inFiles(s) ? "files" : "main"] ?? null;
 /** The tab in front of one of the two sets of panes, on screen or not. @param {DeckhandState} s @param {"main" | "files"} set */

@@ -1,6 +1,6 @@
 // What is in front: the document, or the session with what its agents ask and run.
 
-import { Badge, Button, Card, Checkbox, EmptyState, Icon, IconButton, KeyValueRow, Row, Stack, StatusPill, Text } from "deckhand-ui";
+import { Badge, Button, Card, Checkbox, EmptyState, Icon, IconButton, KeyValueRow, Row, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
 import { run } from "deckhand";
 import { harnessIcon } from "../../lib/words.js";
 import { lacking } from "../settings/model.js";
@@ -27,14 +27,14 @@ export function sessionTab(view, cx) {
   }
   if (!session) {
     view.times([]);
-    return EmptyState.new("No session on screen").icon("terminal").description("What a session is, and what its agents ask and run, is shown here.").action(Button.new("session-new").label("New session").variant("primary").disabled(view.offline.value).on_click(() => run("new_session")));
+    return EmptyState.new("No session on screen").icon("terminal").description("Choose a session in the Bridge to see tasks and questions.").action(Button.new("session-new").label("New session").variant("primary").disabled(view.offline.value).on_click(() => run("new_session")));
   }
   const agents = view.agents();
   // over a file of the project's the workers of its agents are out of place
   const working = doc && !doc.own ? [] : inFront(agents, session.tab);
   const crews = working.map((agent) => ({ agent, crew: crewOf(agent.row, view.rows.value), shells: shellsOf(agent.row) }));
   const parts = [
-    ...(session.away ? [quiet(`${session.away} is offline. Connect it again to see what runs now.`)] : []),
+    ...(session.away ? [quiet(`${session.away} is offline. Reconnect in Machines to see live activity.`).ink("warning")] : []),
     ...(doc ? document(doc) : []),
     ...questions(view, agents),
     ...working.flatMap((agent) => todos(view, cx, agent)),
@@ -48,7 +48,7 @@ export function sessionTab(view, cx) {
     ...view.missing.value.map((what) => quiet(`${what}: Not read yet`)),
   ];
   view.times(crews.flatMap(({ agent, crew, shells }) => [...crew.flatMap(allOf).map(({ task }) => task), ...shells, ...(agent.shows.panels ?? []).flatMap((panel) => panel.rows)]));
-  return Stack.new().spacing("lg").inset("md").children(parts.length > 0 ? parts : [quiet("Todos, subagents and action items of this session show up here.")]);
+  return Stack.new().spacing("lg").inset("md").children(parts.length > 0 ? parts : [quiet("No activity yet. Tasks, subagents and questions will appear here.")]);
 }
 
 // ---- a document ----
@@ -57,12 +57,13 @@ function document({ name, page, dirty, open, unsaved }) {
   return [
     Stack.new().spacing("xxs")
       .child(
-        Row.new().spacing("sm")
+        Row.new().spacing("sm").align("start")
           .child(Icon.new(page ? "book-open" : "file-text").size("sm").ink("muted"))
-          .child(Text.new(name).weight("medium").flex_1().min_w_0())
-          .when(dirty, (el) => el.child(Badge.new("Modified").tone("accent"))),
+          .child(Text.new(name).weight("medium").flex_1().min_w_0().wrap()),
       )
-      .child(Text.new(unsaved === undefined ? `${open} open` : `${open} open · ${unsaved} unsaved`).size("sm").ink("muted")),
+      .child(Row.new().spacing("sm").flex_wrap()
+        .when(dirty, (row) => row.child(Badge.new("Modified").tone("accent")))
+        .child(Text.new(unsaved === undefined ? `${open} open` : `${open} open · ${unsaved} unsaved`).size("sm").ink("muted"))),
   ];
 }
 
@@ -81,7 +82,7 @@ function tools(view) {
       ...(why ? [quiet(why)] : []),
       ...on.map((tool) =>
         Row.new().spacing("sm").inset("xs", "xxs")
-          .child(Text.new(tool.name || tool.tool).size("sm").flex_1().min_w_0())
+          .child(Text.new(tool.name || tool.tool).size("sm").flex_1().min_w_0().wrap())
           .when(Boolean(SOURCES[tool.why]), (el) => el.child(Text.new(SOURCES[tool.why]).size("xs").ink("muted"))),
       ),
       Row.new().child(Button.new("tools-manage").label("Project tools…").size("sm").variant("ghost").on_click(() => run("show_tools"))),
@@ -132,13 +133,16 @@ function question(view, agent, item) {
     const press = (_, cx) => (writing ? choose(cx, i, !on) : give(cx, new Set([i])));
     const control = many
       ? Checkbox.new(`choose-${key}-${i}`).label(label).checked(on).disabled(off).on_change((now, cx) => choose(cx, i, now))
-      : Button.new(`answer-${key}-${i}`).label(label).selected(on).disabled(off).on_click(press);
-    return Stack.new().spacing("xxs").align("start").child(control).when(Boolean(about), (el) => el.child(quiet(about)));
+      : Row.new().id(`answer-${key}-${i}`).label(label).selected(on).disabled(off).on_click(press)
+          .align("start").spacing("sm").inset("xs")
+          .child(Badge.new(String(i + 1)).tone(on ? "accent" : "neutral"))
+          .child(Text.new(label).size("sm").weight("medium").flex_1().min_w_0().wrap());
+    return Stack.new().spacing("xxs").min_w_0().child(control).when(Boolean(about), (el) => el.child(quiet(about)));
   };
   const about = hidden ? "This answer has text that is hidden here. Change it on the Mac it was written on." : "The agent has not received this answer yet. Answer again to change it.";
   const write = options.length > 0 ? (note ? "Edit note" : "Add a note") : note ? "Edit reply" : "Reply";
-  return Card.new()
-    .child(Text.new(asked.question).weight("medium").wrap())
+  return Card.new().inset("sm").spacing("sm")
+    .child(Text.new(asked.question).weight("semibold").wrap())
     .when(Boolean(asked.context), (el) => el.child(Text.new(asked.context).size("sm").ink("secondary").wrap()))
     .when(Boolean(answered), (el) => el.child(StatusPill.new("info", "Queued")).child(quiet(about)))
     .children(options.map(option))
@@ -169,9 +173,9 @@ function todos(view, cx, /** @type {Agent} */ { tab, shows }) {
   const whole = view.has(`all:${key}`);
   const done = all.filter(({ state }) => state === "done").length;
   const row = (/** @type {Todo} */ { text, state, doing }) =>
-    Row.new().spacing("sm").inset("xs")
-      .child(Icon.new(state === "done" ? "circle-check" : state === "working" ? "arrow-right" : "square").size("sm").ink(state === "done" ? "success" : state === "working" ? "info" : "muted"))
-      .child(Text.new((state === "working" && doing) || text).ink(state === "done" ? "muted" : "primary").flex_1().min_w_0());
+    Row.new().spacing("sm").align("start").inset("xs")
+      .child(Icon.new(state === "done" ? "circle-check" : state === "working" ? "arrow-right" : "square").size("sm").ink(state === "done" ? "success" : state === "working" ? "accent" : "muted").mt(2))
+      .child(Text.new((state === "working" && doing) || text).size("sm").ink(state === "done" ? "muted" : state === "working" ? "accent" : "primary").weight(state === "working" ? "medium" : "normal").flex_1().min_w_0().wrap());
   return [
     view.group(key, "Todos", `${done}/${all.length}`, [
       meter(cx, done / all.length, "success"),
@@ -200,21 +204,21 @@ function worker(view, cx, tab, /** @type {Worker} */ one, depth) {
   const meta = metaOf(one);
   const context = agentContext(one.agent);
   const fill = fillTone(context?.ratio ?? 0);
-  return Row.new().label(`Details for ${name}`).inset("sm").pl(8 + 16 * Math.min(depth, 4)).align("start")
+  return Row.new().label(`Details for ${name}`).inset("sm").pl(8 + 10 * Math.min(depth, 3)).align("start")
     .on_click((_, cx) => view.inspect(cx, `${tab}:${one.key}`))
     .child(
       Stack.new().flex_1().min_w_0().spacing("xs")
         .child(
-          Row.new().spacing("sm")
-            .child(Icon.new(one.agent ? harnessIcon(one.agent.harness) : "bot").size("sm"))
-            .child(Text.new(name).weight("medium").flex_1().min_w_0())
-            .when(elapsed !== "", (el) => el.child(Text.new(elapsed).size("xs").ink("muted").mono().flex_none())),
+          Row.new().spacing("sm").align("start")
+            .child(Icon.new(one.agent ? harnessIcon(one.agent.harness) : "bot").size("sm").ink("secondary").mt(2))
+            .child(Text.new(name).size("sm").weight("semibold").flex_1().min_w_0().wrap()),
         )
         .child(
-          Row.new().spacing("sm")
+          Row.new().spacing("xs").justify("between").flex_wrap()
             .child(StatusPill.new(tone, status))
-            .when(meta !== "", (line) => line.child(Text.new(meta).size("sm").ink("muted").flex_1().min_w_0())),
+            .when(elapsed !== "", (line) => line.child(Text.new(elapsed).size("xs").ink("muted").mono())),
         )
+        .when(meta !== "", (el) => el.child(Text.new(meta).size("xs").ink("muted").wrap()))
         .when(context?.ratio > 0, (el) =>
           el.child(
             Row.new().spacing("sm")
@@ -239,8 +243,8 @@ function shell(view, tab, task) {
     .child(Icon.new("terminal").size("sm").ink(tone === "neutral" ? "muted" : tone).mt(3))
     .child(
       Stack.new().flex_1().min_w_0().spacing("xxs")
-        .child(Text.new(task.title).size("sm").mono())
-        .child(Text.new(`${status} · ${elapsedOf(task)}`).size("sm").ink(tone === "warning" ? "warning" : "muted")),
+        .child(Tooltip.new(task.title).min_w_0().child(Text.new(task.title).size("sm").mono().truncate()))
+        .child(Text.new(`${status} · ${elapsedOf(task)}`).size("xs").ink(tone === "warning" ? "warning" : "muted").wrap()),
     );
 }
 
@@ -266,15 +270,19 @@ function panelRow(view, cx, agent, panel, row, fold) {
   const name = row.title || row.text || "Untitled";
   const isDone = row.tone === "success";
   const folded = fold ? fold.shut : !open;
-  const line = Row.new().spacing("sm").inset("xs")
-    .when(!row.heading || Boolean(fold), (el) => el.child(Icon.new(isDone ? "circle-check" : opens || fold ? (folded ? "chevron-right" : "chevron-down") : "square").size("sm").ink(isDone ? "success" : "muted")))
-    .child(Text.new(name).ink(isDone || row.heading ? "muted" : "primary").flex_1().min_w_0())
-    .when(Boolean(row.badge), (el) => el.child(Badge.new(row.badge).tone(row.tone ?? "neutral")));
-  if (opens || fold) line.label(name).on_click((_, cx) => view.toggle(cx, fold?.key ?? `open:${key}`));
+  const active = row.tone === "accent" || row.tone === "info";
   const under = row.subtitle || (row.title && row.text !== row.title ? row.text : "");
+  const line = Row.new().spacing("sm").align("start").inset("xs")
+    .when(!row.heading || Boolean(fold), (el) => el.child(Icon.new(opens || fold ? (folded ? "chevron-right" : "chevron-down") : isDone ? "circle-check" : "square").size("sm").ink(isDone ? "success" : active ? "accent" : "muted").mt(2)))
+    .child(
+      Stack.new().flex_1().min_w_0().spacing("xxs")
+        .child(Text.new(name).size("sm").ink(isDone || row.heading ? "muted" : active ? "accent" : "primary").weight(active ? "medium" : "normal").wrap())
+        .when(Boolean(row.badge) && row.badge !== "Done", (el) => el.child(Row.new().child(Badge.new(row.badge).tone(row.tone ?? "neutral"))))
+        .when(Boolean(under), (el) => el.child(Text.new(under).size("xs").ink("muted").wrap(open))),
+    );
+  if (opens || fold) line.label(name).on_click((_, cx) => view.toggle(cx, fold?.key ?? `open:${key}`));
   return Stack.new().pl(12 * Math.min(row.indent ?? 0, 4))
     .child(line)
-    .when(Boolean(under), (el) => el.child(Text.new(under).size("sm").ink("muted").wrap(open).px(24)))
     .when(row.progress !== undefined, (el) => el.child(meter(cx, row.progress / 100, METERS[row.progress_tone] ?? "info")))
     .when(open, (el) => el.child(opened(view, agent, panel, key, row, facts, actions)));
 }
@@ -298,7 +306,7 @@ function opened(view, agent, panel, key, row, facts, actions) {
   if (row.copy) buttons.push(Button.new(`copy-${key}`).label("Copy").icon("copy").size("sm").on_click((_, cx) => cx.write_to_clipboard(row.copy)));
   return Card.new()
     .children(task ? [text("Task", task)] : [])
-    .children(facts.map(([name, value]) => KeyValueRow.new(name, value)))
+    .children(facts.map(([name, value]) => KeyValueRow.new(name, value).stacked()))
     .children(output ? [text("Latest output", output)] : [])
     .when(buttons.length > 0, (el) => el.child(Row.new().spacing("xs").flex_wrap().children(buttons)));
 }
@@ -312,7 +320,7 @@ function dock(view, /** @type {DockRow} */ { name, resources }) {
     resources.length,
     resources.map(({ resource, live, warning }) =>
       Card.new()
-        .child(Row.new().spacing("sm").child(Text.new(`${resource.alias}/`).weight("medium").flex_1()).child(Badge.new(resource.method)))
+        .child(Row.new().spacing("sm").child(Text.new(`${resource.alias}/`).weight("medium").flex_1().min_w_0().wrap()).child(Badge.new(resource.method)))
         .child(Text.new(resource.source).size("sm").ink("muted").mono().wrap())
         .when(live, (el) => el.child(Text.new(warning || "Changes affect the original.").size("sm").ink("warning").wrap())),
     ),
@@ -326,10 +334,11 @@ function handoff(view, targets) {
     "Continue on another machine",
     null,
     targets.map(({ label, online, ...to }, i) =>
-      Row.new().child(
-        Button.new(`handoff-${i}`).label(label).icon("external-link").size("sm").disabled(!online || !view.may("conversation.resume_copy"))
-          .on_click(() => void view.send({ type: "conversation.resume_copy", ...to })),
-      ),
+      Row.new().id(`handoff-${i}`).label(label).spacing("sm").inset("xs", "sm")
+        .disabled(!online || !view.may("conversation.resume_copy"))
+        .on_click(() => void view.send({ type: "conversation.resume_copy", ...to }))
+        .child(Icon.new("external-link").size("sm").ink(online ? "accent" : "muted"))
+        .child(Text.new(label).size("sm").flex_1().min_w_0().wrap()),
     ),
   );
 }

@@ -7,6 +7,7 @@ import { Button, Divider, IconButton, Input, InputState, OverlayState, Panel, Ro
 import { command, run, setUi, toast, watch } from "deckhand";
 import { shallow } from "../../lib/store.js";
 import { went, whyNot } from "../settings/model.js";
+import { sidebarGround } from "../sidebar/ground.js";
 import { Answer } from "./answer.js";
 import { detail } from "./detail.js";
 import { agentRowsOf, agentTabsOf, changesIn, docOf, dockOf, handoffOf, isOffline, isUnread, missingOf, panesOf, sessionOf, waitsFor } from "./model.js";
@@ -146,7 +147,7 @@ export default class Inspector extends View {
     const chevron = IconButton.new(`fold-${key}`, closed ? "chevron-right" : "chevron-down", closed ? `Show ${title}` : `Hide ${title}`);
     const section = Section.new(title);
     if (typeof count === "number") section.count(count);
-    else if (count) section.action(Text.new(count).size("sm").ink("muted"));
+    else if (count) section.action(Text.new(count).size("xs").ink("secondary").wrap());
     section.action(chevron.variant("ghost").size("sm").on_click((_, cx) => this.toggle(cx, `closed:${key}`)));
     return closed ? section : section.children(children);
   }
@@ -232,12 +233,12 @@ export default class Inspector extends View {
 
   render(cx) {
     if (this.wanted.value) Promise.resolve().then(() => this.wanted.value && this.answerFirst());
-    const panel = Panel.new()
+    const panel = sidebarGround(cx.theme().colors, true)
       .child(this.header())
       .child(ScrollArea.new("inspector-session").child(sessionTab(this, cx)))
       .child(detail(this, cx))
       .child(this.answer.render());
     // a file that is dropped here is for nothing in it, and the window does not open it either
-    return div().size_full().on_drop(() => {}).child(panel);
+    return div().size_full().on_drop(() => {}).child(Panel.new().child(panel));
   }
 }

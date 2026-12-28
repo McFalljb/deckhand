@@ -2,7 +2,7 @@
 // takes no space. A session holder that is gone is the update bar's to say, with the way back.
 
 import { View } from "gpui-kit";
-import { Divider, Panel, Row, Stack, StatusPill, Text } from "deckhand-ui";
+import { Divider, Panel, Row, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
 import { watch } from "deckhand";
 
 /** `ui.core.state` as the window names it: its tone and its word. */
@@ -17,7 +17,7 @@ export const CORE = {
   snapshot: ["neutral", "Snapshot"],
 };
 
-const titled = (name) => name[0].toUpperCase() + name.slice(1);
+const titled = (name) => name[0].toUpperCase() + name.slice(1).replaceAll("_", " ");
 
 export default class StatusBar extends View {
   init() {
@@ -31,9 +31,11 @@ export default class StatusBar extends View {
     const bar = Row.new()
       .w_full()
       .spacing("sm")
-      .inset("sm", "xxs")
-      .child(StatusPill.new(tone, word))
-      .child(Text.new(detail ?? "").size("sm").ink("muted").flex_1().min_w_0());
+      .inset("md", "xs")
+      .child(StatusPill.new(tone, word).flex_none())
+      .when(!!detail, (row) => row
+        .child(Tooltip.new(detail).flex_1().min_w_0().child(Text.new(detail).size("sm").ink("secondary")))
+        .child(Stack.new().w(88).flex_none())); // the host's override label sits at the trailing edge
     return Panel.new().child(Divider.new()).child(bar);
   }
 }

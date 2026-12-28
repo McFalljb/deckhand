@@ -9,7 +9,7 @@ import { expect } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import type { Views } from "../../../schema/v2/protocol.gen.js";
 import { standIn } from "./core";
-import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
+import { all, Background, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
 import { cx as ui, element, failed, fresh, state as formState } from "./settings_ui";
 export { LATER, NOT_YET, refuse } from "./core";
 export { copied, layers } from "./settings_ui";
@@ -121,7 +121,7 @@ function drawn(component: string, args: any[]) {
   if (icon !== undefined && !ICONS.has(icon)) throw new Error(`no icon ${icon} is built in`);
   return element(component, args);
 }
-export const cx: any = { ...ui, theme: () => ({ colors: { border: "border" } }), stop_propagation() {} };
+export const cx: any = { ...ui, theme: () => ({ colors: { border: "border", primary: "primary", surface: "surface" } }), stop_propagation() {} };
 export const setUi = (partial: object) => rig.store.setState((s) => ({ ui: { ...s.ui, ...partial } }));
 export const inUi = () => Object.fromEntries(Object.entries(store.getState().ui).filter(([, value]) => value != null));
 const asks = (request: any) => (sent.push(JSON.parse(JSON.stringify(request))), rig.deckhand.command(request));
@@ -144,7 +144,7 @@ const deckhand = {
   ...made(["Surface", "ModSlot"], drawn),
 };
 export const [{ default: Work }, model, rail] = await load(
-  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, drawn), ...made(STATES, state) }, deckhand },
+  { "gpui-kit": { Background, View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, drawn), ...made(STATES, state) }, deckhand },
   "panels/work/main.js", "panels/work/model.js", "panels/work/rail.js",
 );
 

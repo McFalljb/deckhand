@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { lint } from "../../../scripts/check-ui-kit.mjs";
-import { all, type Call, last, ROOT } from "./load";
+import { all, last, ROOT } from "./load";
 import {
   agent, agentTab, begin, box, BOX, button, by, can, CAN, change, checkout, click, core, cx, doc, document_, does, draw, end, FILES, form, front, harness, has, inFront, inUi, isOff, item, items, label, LATER, machine, menuOf, model, named, NEVER,
   nothings, OFF, offered, ON, one, page, pick, plugin as modOf, press, project, proposals, ran, read, redrawn, refuse, run, says, SEEN, sent, SESSION, session, setUi, settle, shell, show, showAgent, showPanes, showSession, showTab, split, start, start_,
@@ -219,6 +219,15 @@ describe("the session's files", () => {
     core.on("view.left_tab", () => refuse("not_now", "Not now."));
     await press("mode-ide");
     expect([took().length, toasted]).toEqual([1, [["Not now.", "danger"]]]);
+  });
+
+  test("the drawer stays through pending navigation from Files and closes when the page arrives", async () => {
+    await start({ desk: { ...SEEN.desk, left_tab: "files", tab: "tab_80" } }, { ide_open: true });
+    setUi({ plugins_open: true, plugins_pending: true });
+    await settle();
+    expect(inUi().ide_open).toBe(true);
+    await show({ desk: { ...SEEN.desk, left_tab: "plugins", tab: "tab_80" } });
+    expect(inUi().ide_open).toBe(false);
   });
 
   test("a split there takes the tab in front along, and needs another to stay", async () => {
@@ -801,6 +810,8 @@ describe("the header", () => {
       await press("rename");
       work.name.set_value("First");
       await submit("Rename session");
+      expect(last(form("Rename session"), "submitting")).toBe(true);
+      await does(last(form("Rename session"), "on_submit")); // a second Enter before the reply
       work.renaming.dismiss();
       await settle();
       await press("rename");
@@ -1014,7 +1025,7 @@ describe("nothing on screen", () => {
     expect(named("BrandMark").map((it) => last(it, "size"))).toEqual(["lg"]);
     // three buttons do not fit side by side in a narrow window
     const actions = last(named("EmptyState")[0], "action").drawn;
-    expect([actions.component, actions.calls.some((call: Call) => call.name === "flex_wrap"), all({ drawn: actions }).filter((it) => it.component === "Button").length]).toEqual(["Row", true, 3]);
+    expect([actions.component, all({ drawn: actions }).filter((it) => it.component === "Button").length]).toEqual(["Stack", 3]);
     await press("home-chat");
     await press("home-palette");
     expect(inUi()).toEqual({ new_menu_open: true, palette_open: true });

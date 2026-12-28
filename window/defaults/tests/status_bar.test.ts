@@ -23,7 +23,7 @@ describe("the status bar", () => {
       ["disconnected", "danger", "Disconnected"],
       ["viewed_elsewhere", "info", "Viewed elsewhere"],
       ["snapshot", "neutral", "Snapshot"],
-      ["new_one", "neutral", "New_one"],
+      ["new_one", "neutral", "New one"],
     ]) {
       setUi({ core: { state, detail: "why" } });
       expect(named("Panel").length).toBe(1);

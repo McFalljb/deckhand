@@ -7,7 +7,7 @@
 
 import type { Views } from "../../../schema/v2/protocol.gen.js";
 import { standIn } from "./core";
-import { all, COMPONENTS, type Drawn, last, load, made, STATES } from "./load";
+import { all, Background, COMPONENTS, type Drawn, last, load, made, STATES } from "./load";
 import { cx as ui, element, failed, fresh, state } from "./settings_ui";
 export { LATER, refuse } from "./core";
 export { copied, timers } from "./settings_ui";
@@ -48,7 +48,7 @@ export let toasts: string[] = [];
 /** How often a change drew it again. */
 export let redrawn = 0;
 
-export const cx: any = { ...ui, theme: () => ({ colors: { border: "border" } }) };
+export const cx: any = { ...ui, theme: () => ({ colors: { border: "border", primary: "primary", surface: "surface" } }) };
 export const setUi = (partial: object) => rig.store.setState((now) => ({ ui: { ...now.ui, ...partial } }));
 const asks = (request: any) => (sent.push(request), rig.deckhand.command(request));
 // (loaded once: which core it is on is looked up at each use)
@@ -64,7 +64,7 @@ const deckhand = {
   ModSlot: { new: (...args: any[]) => element("ModSlot", args) },
 };
 export const [{ default: Inspector }, model] = await load(
-  { "gpui-kit": { View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand },
+  { "gpui-kit": { Background, View: class {}, div: () => element("div", []) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand },
   "panels/inspector/main.js", "panels/inspector/model.js",
 );
 
@@ -100,10 +100,9 @@ export const draw = (): Drawn[] => all(view.render(cx));
 export const named = (component: string) => draw().filter((one) => one.component === component);
 /** Everything that is said: texts, titles, labels, pills. */
 export const said = () => draw().flatMap((one) => [...one.args, ...one.calls.flatMap((call) => call.args)]).filter((value) => typeof value === "string");
-const CONTROLS = ["Button", "IconButton", "Checkbox"];
-export const controls = () => draw().filter((one) => CONTROLS.includes(one.component));
-export const ids = (): string[] => controls().map((one) => one.args[0]);
-export const control = (id: string) => controls().find((one) => one.args[0] === id);
+const controlId = (one: Drawn) => one.component === "Row" ? last(one, "id") : ["Button", "IconButton", "Checkbox"].includes(one.component) ? one.args[0] : undefined;
+export const ids = (): string[] => draw().map(controlId).filter(Boolean);
+export const control = (id: string) => draw().find((one) => controlId(one) === id);
 export const isOff = (id: string) => last(control(id), "disabled") ?? false;
 /** As the window calls a handler: a promise from one is refused. */
 export async function does(handler: any, ...args: any[]) {

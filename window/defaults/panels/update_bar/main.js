@@ -29,6 +29,7 @@ function whyNot(ended) {
 export default class UpdateBar extends View {
   init() {
     this.core = watch((s) => s.ui.core, shallow);
+    this.integrated = watch((s) => !!s.ui.traffic_lights);
     this.holderLost = watch((s) => s.views.status?.holder === "lost");
     this.offer = watch((s) => s.views.status?.update);
     this.warnings = watch(
@@ -70,10 +71,12 @@ export default class UpdateBar extends View {
       .child(
         Row.new()
           .spacing("sm")
+          .when(this.integrated.value, (row) => row.min_h(44))
           .inset("md", "xs")
           .child(Icon.new(icon).ink(tone))
-          .child(Text.new(title).weight("medium").flex_none())
-          .child(Text.new(detail).size("sm").ink("muted").flex_1().min_w_0())
+          .child(Row.new().flex_1().min_w_0().flex_wrap().spacing("xs")
+            .child(Text.new(title).weight("medium").wrap())
+            .when(!!detail, (row) => row.child(Text.new(detail).size("sm").ink("secondary").wrap().flex_1().flex_basis(220).min_w_0())))
           .children(actions),
       )
       .child(Divider.new());

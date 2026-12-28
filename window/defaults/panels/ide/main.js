@@ -640,7 +640,7 @@ export default class Ide extends View {
     if (!this.compact) return Stack.new().flex_none().inset("sm", "none").child(Tabs.new("ide-tabs", labels).index(tab).on_select(select));
     // A scrolling text strip hid Search and most of History at the drawer's minimum width.
     const icons = ["files", "file-diff", "git-commit-horizontal", "search"];
-    return Row.new().flex_none().inset("sm", "xs").justify("between")
+    return Row.new().flex_none().inset("xs").justify("between").flex_wrap()
       .children(labels.map((label, index) =>
         IconButton.new(`ide-view-${TABS[index]}`, icons[index], label)
           .variant(tab === index ? "primary" : "ghost")
@@ -669,10 +669,12 @@ export default class Ide extends View {
       .child(
         Row.new()
           .flex_none()
-          .spacing("sm")
-          .inset("md", "sm")
-          .child(Icon.new("folder-open").ink("accent").size("sm"))
-          .child(Tooltip.new(root || "IDE").flex_1().min_w_0().child(Text.new(name || "IDE").weight("semibold").truncate()))
+          .spacing("xs")
+          .inset("sm")
+          .child(Tooltip.new(root || "IDE").flex_1().min_w_0().overflow_hidden().child(
+            Row.new().spacing("xs").child(Icon.new("folder-open").ink("accent").size("sm"))
+              .child(Text.new(name || "IDE").flex_1().min_w_0().weight("semibold").truncate()),
+          ))
           .child(IconButton.new("ide-close", "close", "Close the IDE").size("sm").on_click(() => setUi({ ide_open: false }))),
       )
       .when(branch !== "", (panel) =>

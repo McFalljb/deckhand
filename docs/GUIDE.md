@@ -1166,8 +1166,9 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   the selected or current project. Press Enter to start with the defaults, even with only one harness.
   In the native dialog, **Browse…** adds a folder from the Mac's chooser. **Add by path** reveals
   the path field; with no project selected it is already visible. Here Enter or **Add folder**
-  adds and selects that folder without starting anything. **Use existing** returns to the project
-  list. Browser focuses **Address**; agents that accept a title focus **Title**.
+  adds and selects that folder without starting anything. If it doesn't appear, **Stop waiting**
+  lets you correct the path without losing your draft. **Use existing** returns to the project list.
+  Browser focuses **Address**; agents that accept a title focus **Title**.
   Search by project, path, branch or machine. **+ Add project…** is the last row of the list in
   **New session** and **Projects**, even when you have no projects or no matches. Use **Clear filters**
   to see everything again. Check the highlighted folder and machine, then pick

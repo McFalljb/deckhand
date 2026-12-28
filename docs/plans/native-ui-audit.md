@@ -36,6 +36,8 @@ These are specific fixes, **not** sign-off on every variant of the corresponding
 | 01 | `10223a983` · integrate native macOS buttons and restore the native pi logo in the window | `header/live/` shows actual AppKit controls and the logo after the local 0.32.3 replacement. This build still used the wider rail and a logo-only drag target. |
 | 01, 14, 62 | Keep the title and controls together over a 48-point rail, put New and Atlas below it and continue the gradient down each sidebar | `header/window/`, `header/window-rail/`, `header/eight/`, `header/gradient-{dark,light}.png`. The logo stayed at (76, 10) in all 24 expanded, collapsed and narrow IDE renders. These are isolated renders with the AppKit region reserved. Host checks cover press routing, fullscreen, rejected edits and custom headers. Physical dragging, double-click preferences and keyboard traversal still need a Mac check. |
 
+**Title bar follow-up:** `header/live-a6/` and `header/live-54ac/` show the fixed controls and then the center divider meeting the right sidebar at y=44 in the running window. `header/tint-rail/` and `header/corner/` are isolated renders of the subsequent collapsed left divider and continuous title gradient, not installed-window evidence. `header/release-{before,after}/` shows the squeezed IDE navigation at 640 points.
+
 **Installation:** `10223a983` used the signed 0.32.3 core already serving the sessions. The temporary pi artwork override was replaced with the matching native sidebar. Install header changes and their matching panel dependencies together: older overrides deliberately trigger a separate safe strip. IDE and overlay implementations stay bundled-only.
 
 ## How to read the inventory

@@ -334,6 +334,7 @@ export default class Overlays extends View {
     if (id) {
       pending.id = id;
       this.selectAdded();
+      if (this.adding === pending) this.cx.notify();
     } else {
       this.adding = null;
       this.folder.focus();
@@ -461,7 +462,15 @@ export default class Overlays extends View {
         this.closed("new_menu_open");
         cx.notify();
       });
-    if (path) return form.child(field("Project folder", project, hint("Press Enter to add the folder, then choose how to start.")));
+    if (path) return form.child(field("Project folder", project, this.adding?.id
+      ? Row.new().spacing("sm").flex_wrap()
+          .child(hint("Waiting for the project to appear. Check that the folder is available.", "warning"))
+          .child(Button.new("new-stop-waiting").label("Stop waiting").on_click((_, cx) => {
+            this.adding = null;
+            this.folder.focus();
+            this.edited(cx);
+          }))
+      : hint("Press Enter to add the folder, then choose how to start.")));
     return form
       .child(
         Stack.new().spacing("sm")

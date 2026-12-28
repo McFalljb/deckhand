@@ -120,6 +120,8 @@ export function ideHostOf(s) {
   if (desk.home_open || s.atlas.open || ui.atlas_open || ui.jobs_open || ui.mods_open ||
       ["jobs", "all_jobs", "mods", "services"].includes(navigation.left_tab ?? desk.left_tab) ||
       ["atlas", "jobs", "services"].includes(navigation.focus_widget)) return "page";
+  // Opening a folder selects Files before it has a session or a first editor tab.
+  if (desk.left_tab === "files" && !sessionIdOf(s)) return "ide";
   return inIde(s) ? "ide" : sessionIdOf(s);
 }
 

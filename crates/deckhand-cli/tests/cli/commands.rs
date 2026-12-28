@@ -165,3 +165,19 @@ fn filtered_help_does_not_suggest_a_command_the_caller_cannot_use() {
     assert_eq!(ran.code, Some(2));
     assert!(!ran.err.contains("`deckhand quit`"), "{ran:?}");
 }
+
+#[test]
+fn do_runs_the_installed_host_with_the_script_arguments() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let folder = tempfile::tempdir().unwrap();
+    let bin = folder.path().join("deckhand");
+    fs::copy(crate::rig::cli(), &bin).unwrap();
+    let host = folder.path().join("deckhand-plugin-host");
+    fs::write(&host, "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 7\n").unwrap();
+    fs::set_permissions(host, fs::Permissions::from_mode(0o755)).unwrap();
+    let result = Command::new(bin).env_clear().args(["do", "a script.js", "--", "two words"]).output().unwrap();
+    assert_eq!(result.status.code(), Some(7), "{result:?}");
+    assert_eq!(result.stdout, b"do\na script.js\n--\ntwo words\n");
+}

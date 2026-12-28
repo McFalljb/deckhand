@@ -9,7 +9,7 @@ use std::time::Duration;
 use deckhand_files::secrets;
 use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
-    activity::ActivityState,
+    activity::{ActivityState, Exit},
     agent::AgentRef,
     authority::{Is, Target, Verdict, decide},
     caller::{AgentRole, Caller, Placement},
@@ -47,6 +47,7 @@ use crate::{
     },
     harness::{self, Chosen, Talk, Wish},
     launch::{self, Owner},
+    limits::PEER_TABS_MAX,
     model::{
         Model,
         place::{Place, Words},
@@ -174,6 +175,13 @@ impl Where {
     }
     /// The tab, and its session if that is new.
     fn makes(&self, cx: &mut Cx<'_>, title: Words, its: Its) -> Result<TabId, Refusal> {
+        // Count open tabs, including those still starting, before creating either a tab or a session.
+        if let Some(owner) = its.whose {
+            let peers = cx.model[Sessions].tabs.iter().filter(|(_, tab)| tab.agent.as_ref().and_then(|it| it.whose) == Some(owner));
+            if peers.count() >= PEER_TABS_MAX {
+                return Err(Refusal::new(ErrorCode::QueueFull, format!("You already have {PEER_TABS_MAX} peer tabs. Close one before opening another.")));
+            }
+        }
         let session = self.session.unwrap_or_else(|| {
             let session = begin(cx, false);
             cx.model[Sessions].sessions.change(&session).expect("just begun").unkept = true;
@@ -507,7 +515,18 @@ fn start_of(agent: AgentId, it: &AgentResume, cx: &Cx<'_>) -> Result<Start, Refu
     if anew && !cx.model[Sessions].has_child(agent) {
         return Err(Refusal::new(ErrorCode::Unsupported, "Only an agent that another one started for a result begins anew. Start another one."));
     }
-    Ok(Start { prompt: it.prompt.clone(), model: it.model.clone(), size: it.size, anew, ..Start::on(cx, agent) })
+    let mut start = Start { prompt: it.prompt.clone(), model: it.model.clone(), size: it.size, anew, ..Start::on(cx, agent) };
+    if it.pick_model == Some(true) {
+        let pi_tab = start.tab.filter(|_| harness::started(cx.model, agent).is_some_and(|it| it.harness.as_str() == "pi"));
+        if !cx.caller.is_user() || pi_tab.is_none() || it.prompt.is_some() || it.model.is_some() {
+            return Err(Refusal::new(ErrorCode::Unsupported, "Only the user can open the chooser in a Pi tab, without a prompt or model."));
+        }
+        if matches!(pi_tab.and_then(|tab| cx.model[Sessions].exits.get(&tab)), Some(Some(Exit::Code(127)))) {
+            return Err(Refusal::new(ErrorCode::Unsupported, "Pi was not found on PATH. Check the installation first."));
+        }
+        start.pick_model = true;
+    }
+    Ok(start)
 }
 impl Handle<Sessions> for AgentResume {
     fn about(&self, cx: &Cx<'_>) -> Result<Target, Refusal> {
@@ -544,11 +563,9 @@ impl Handle<Sessions> for AgentResume {
         self.prompt.as_ref().map_or_else(|| format!("Have {who} go on."), |prompt| format!("Have {who} go on, and tell it: {}", prompt.as_str()))
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<AgentStarted> {
-        if self.pick_model == Some(true) {
-            return Err(Refusal::new(ErrorCode::Unsupported, "This Deckhand can't open its model chooser yet. Name the `model`."));
-        }
         let start = match which(&self, cx)? {
             Which::Agent(agent) => start_of(agent, &self, cx)?,
+            Which::Old(_) if self.pick_model == Some(true) => return Err(Refusal::new(ErrorCode::Unsupported, "Open the chooser from a Pi tab.")),
             Which::Old(old) => {
                 let within = workspace::bounds(cx.model, cx.caller, &old.at.open.folder, For::List)?;
                 let step = OpensChat { it: self, harness: old.chat.harness, account: old.chat.account };

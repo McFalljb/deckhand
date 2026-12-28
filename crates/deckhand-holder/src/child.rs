@@ -67,6 +67,13 @@ fn give_back(bytes: &mut VecDeque<u8>) {
     }
 }
 
+/// The PTY closed before the system reported what became of the process.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Eof {
+    Waiting,
+    HungUp,
+}
+
 #[derive(Debug)]
 pub(crate) struct Child {
     pub kind: Kind,
@@ -84,8 +91,9 @@ pub(crate) struct Child {
     /// The holder has killed it, and only waits for the system to say that it is gone.
     killed: bool,
     /// When something is done to it if nothing has happened by then: [`crate::children`]. One that is starting and has
-    /// none any more was killed for taking too long. One that runs has one only if it was told to end.
+    /// none any more was killed for taking too long. A running one was told to end or lost its terminal.
     pub deadline: Option<Moment>,
+    pub eof: Option<Eof>,
 
     input: Input,
     /// `CLOSE_INPUT` came.
@@ -123,6 +131,7 @@ impl Child {
             released: false,
             closes_later: false,
             killed: false,
+            eof: None,
             deadline: Some(now.after(waits.start)),
             input: Input { state, accepted: 0, written: 0 },
             closing: false,
@@ -171,6 +180,8 @@ impl Child {
     /// It was reaped. `waiting`: how much of its output wasn't read yet.
     pub fn ended(&mut self, exit: Exit, waiting: usize) {
         assert!(self.process == Process::Running, "only one that ran ends, and once");
+        // After the grace period the signal may have been ours, not how the program itself ended.
+        let exit = if self.eof.take() == Some(Eof::HungUp) { Exit { code: None, signal: None } } else { exit };
         self.process = Process::Ended { code: exit.code, signal: exit.signal, out_end: self.output.end() + waiting as u64 };
         self.output_over = waiting == 0;
         self.errors_over = true;
@@ -180,6 +191,7 @@ impl Child {
     pub fn release(&mut self) {
         assert!(!self.released);
         self.released = true;
+        self.eof = None;
         for (stream, over) in [(&mut self.output, &mut self.output_over), (&mut self.errors, &mut self.errors_over)] {
             stream.free(stream.end());
             *over = true;
@@ -429,6 +441,7 @@ impl Child {
             closes_later: false,
             killed: false, // (there is no upgrade while anybody is ended. An older holder can have let go of one that still runs)
             // it was hung up or killed already; this makes sure of it
+            eof: None,
             deadline: (child.released && runs).then(|| now.after(waits.hang_up)),
             input: child.input,
             closing: child.closing,
@@ -467,6 +480,9 @@ impl Child {
         assert!(!self.released || (self.output.len() + self.errors.len() + self.queued.len() == 0 && !self.is_gone()), "a released child is only waited for");
         assert!(output.len() == 0 || self.kind != Kind::Service);
         assert!(self.told <= output.end(), "nobody was sent what there isn't");
+        if self.eof.is_some() {
+            assert!(self.kind == Kind::Terminal && self.running().is_some() && self.output_over && self.ends_in_time());
+        }
         assert!(!self.is_gone() || self.deadline.is_none(), "nothing is done any more to one that is gone");
     }
 }

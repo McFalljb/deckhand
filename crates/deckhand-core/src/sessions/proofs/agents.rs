@@ -2134,6 +2134,27 @@ fn claude_restart_checks_the_file_before_ending_and_drops_the_old_permission_gra
 }
 
 #[test]
+fn only_a_user_resume_reuses_custom_claude_flags() {
+    for user in [true, false] {
+        let mut hand = Hand::with(Desk::with_adapters());
+        let disk = workspace::testing::files(&hand.desk);
+        disk.put("/home/ada/bin/claude", "");
+        disk.mode("/home/ada/bin/claude", 0o755);
+        let flag = "--verbose".to_string();
+        let it = hand.starts(AgentStart { harness: "claude".parse().unwrap(), flags: Some(vec![flag.clone()]), ..start(None) });
+        assert!(hand.argv().contains(&flag));
+        hand.exits(it.agent);
+        hand.allows(Level::Free);
+        let mut who = if user { hand.desk.window() } else { hand.desk.program(for_script()) };
+        assert_eq!(hand.said(&mut who, resume(it.agent)), Pending);
+        hand.looked();
+        hand.runs();
+        assert_eq!(hand.desk.answer(&mut who), finished(Done));
+        assert_eq!(hand.argv().contains(&flag), user);
+    }
+}
+
+#[test]
 fn claude_does_not_take_a_script_or_a_hook_for_the_users_permission() {
     let mut hand = Hand::with(Desk::with_adapters());
     let disk = workspace::testing::files(&hand.desk);

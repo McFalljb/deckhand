@@ -260,6 +260,32 @@ fn a_closed_stream_is_not_the_end_of_the_child() {
     assert_eq!(records(&t.hear(core)), [Process::Ended { code: Some(3), signal: None, out_end: 5 }]);
 }
 
+#[test]
+fn a_terminal_that_goes_silent_before_exit_gets_time_then_a_hangup() {
+    for ends in [true, false] {
+        let mut t = Run::new(bounds());
+        let (core, _) = t.attach();
+        t.spawn(core, 1, Kind::Terminal);
+        t.kid(1).print(b"last");
+        t.kid(1).out_closed = true;
+        t.kid(1).stubborn = true;
+        t.settle();
+        assert_eq!(output(&t.hear(core)), [(0, b"last".to_vec())]);
+        t.pass(bounds().waits.reap - Duration::from_millis(1));
+        assert!(t.kid(1).signals.is_empty());
+        if ends {
+            t.kid(1).exits(exit(127), true);
+            t.settle();
+        }
+        t.pass(Duration::from_millis(1));
+        if !ends {
+            assert_eq!(t.kid(1).signals, [(1, Whom::Process)]);
+            t.pass(bounds().waits.hang_up);
+        }
+        assert_eq!(records(&t.hear(core)), [Process::Ended { code: ends.then_some(127), signal: None, out_end: 4 }]);
+    }
+}
+
 /// U10: *a grandchild that holds stdout open*, *one that writes a result in the dead agent's name*, with a core and without.
 /// v1: `exited_while_grandchild_holds_pty`.
 #[test]

@@ -98,6 +98,11 @@ test("the mouse and the wheel are said as the terminal's own, and typing as the 
       await settles();
       return core.frames.slice(before).filter(({ kind }) => kind === "data" || kind === "report").map(({ kind }) => kind);
     };
+    for (const report of ["\x1b[<0;3;4m", "\x1b[M #$", "\x1b[32;3;4M"]) {
+      assert.deepEqual(await said(report), ["report"], report);
+      assert.deepEqual(await said(`\x1b[I${report}\x1b[O`), ["report"], report);
+      assert.deepEqual(await said(`${report}k`), ["data"], "a real key counts");
+    }
     assert.deepEqual([await said("\x1b[<0;3;4M"), await said("\x1b[<64;3;4M"), await said("\x1b[I"), await said("\x1b[O"), await said("\x1b[A"), await said("a")], [["report"], ["report"], [], [], ["data"], ["data"]]);
   });
 });

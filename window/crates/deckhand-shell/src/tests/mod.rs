@@ -945,6 +945,47 @@ fn a_layer_a_script_closes_is_not_closed_by_the_user() {
 }
 
 #[test]
+fn a_mod_gets_no_bundled_only_view_no_diff_and_no_search() {
+    use crate::trust::Trust;
+    use deckhand_shown::Moved;
+    let row = |id: &str, tick| {
+        json!({
+            "about": { "plugin": id, "package": "a".repeat(64), "name": id, "version": "1", "state": "running", "capabilities": [], "errors": 0 },
+            "shown": { "bars": [], "styles": [], "actions": [] }, "data": { "tick": tick }
+        })
+    };
+    let shown = |n| {
+        views_of(json!({
+            "plugins": { "tidy": row("tidy", n), "other": row("other", n + 1) }, "jobs": { "unread": n },
+            "confirmations": { "ask_1": { "ask": "ask_1", "by": { "kind": "script" }, "at": n, "asked": { "kind": "terminal", "question": "Private?" } } },
+            "file_tree": { "root": "/w", "checkouts": [], "expanded": [], "hide_ignored": false, "filter": "", "page": 1, "tree": { "rows": [], "pages": 1, "loading": false },
+                "changes": [], "loading": false, "outline": [], "diff": { "text": format!("private {n}"), "loading": false },
+                "search": { "text": "private", "hits": [], "more": n, "loading": false } }
+        }))
+    };
+    let now = shown(2);
+    for moved in [Moved::Whole, Moved::Part(Box::new(shown(1).diff(&now).unwrap()))] {
+        let sees = |trust| serde_json::from_str::<Value>(&views::message(&now, &moved, &trust).unwrap()).unwrap();
+        assert_eq!(sees(Trust::Mod("tidy".into())), json!({ "plugins": { "tidy": { "data": { "tick": 2 } } } }));
+        for trust in [Trust::Bundled, Trust::User] {
+            let panel = sees(trust);
+            assert!(panel.get("confirmations").is_none());
+            assert!(panel.get("file_tree").is_some() && panel.get("jobs").is_some());
+        }
+    }
+}
+
+#[test]
+fn the_mods_slice_has_no_sources() {
+    let one = a_mod("tidy", "v1", &[("main.js", "private"), ("lib.js", "also private")]);
+    assert_eq!(
+        views::mods_slice([&one.bundle].into_iter()),
+        json!({ "items": [{ "id": "tidy", "hash": one.bundle.package, "caps": ["display"],
+        "contributes": { "panes": [{ "id": "main", "title": "tidy", "kind": "panel", "entry": "ui/main.js" }] } }] })
+    );
+}
+
+#[test]
 fn a_jobs_delta_makes_no_messages_for_mods() {
     // The desk no longer builds even a shared redacted message for these panes.
     let before = views_of(json!({ "jobs": { "unread": 1 } }));

@@ -16,9 +16,10 @@
 
 use std::{fmt, time::Duration};
 
-use deckhand_holder_wire::ChildKey;
+use deckhand_holder_wire::{ChildKey, Moment};
 use deckhand_protocol::{
     activity::ActivityState,
+    agent::Fact,
     authority::{Verdict, decide},
     caller::{Caller, Placement},
     command::{
@@ -72,6 +73,7 @@ pub(super) struct Start {
     pub prompt: Option<Text>,
     pub model: Option<Line>,
     pub size: Option<StartSize>,
+    pub pick_model: bool,
     /// It does what it was started for once more, in a new conversation.
     pub anew: bool,
     /// What was looked for had become something else once already.
@@ -127,7 +129,7 @@ pub(super) fn may_tell(model: &Model, by: &Caller, agent: AgentId) -> Result<(),
 impl Start {
     pub fn on(cx: &Cx<'_>, agent: AgentId) -> Self {
         let (new, prompt, model, size) = Default::default();
-        Self { tab: tab_of(cx.model, agent), agent, no: cx.unit(), by: cx.caller.clone(), new, prompt, model, size, anew: false, again: false }
+        Self { tab: tab_of(cx.model, agent), agent, no: cx.unit(), by: cx.caller.clone(), new, prompt, model, size, pick_model: false, anew: false, again: false }
     }
     /// The wish that it is for, if that had to wait.
     fn row<'a>(&self, model: &'a Model) -> Option<&'a Later> {
@@ -251,6 +253,10 @@ impl Start {
     /// The holder is told to start it.
     fn began(&self, cx: &mut Cx<'_>, wish: &Wish, begun: &Begun) {
         children::began(cx, wish);
+        if self.pick_model {
+            let until = cx.now().mono.after(Duration::from_secs(15));
+            cx.model[Sessions].pickers.insert(self.agent, Picker { child: begun.child, until, ready: false });
+        }
         let sessions = &mut cx.model[Sessions];
         sessions.going.remove(&self.agent);
         sessions.later.remove(&self.agent);
@@ -527,7 +533,35 @@ pub(super) fn is_there(cx: &Cx<'_>, agent: AgentId, runs: bool) -> AgentStarted 
 
 // ---- what happens to it
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Picker {
+    child: ChildKey,
+    pub until: Moment,
+    pub ready: bool,
+}
+
+/// Input is an effect of its own turn, never of an owed report. A late report cannot type into another launch.
+pub(super) fn pick_models(cx: &mut Cx<'_>) {
+    let now = cx.now().mono;
+    let due: Vec<_> = cx.model[Sessions].pickers.iter().filter(|(_, it)| it.ready || now >= it.until).map(|(agent, it)| (*agent, *it)).collect();
+    for (agent, it) in due {
+        cx.model[Sessions].pickers.remove(&agent);
+        if it.ready && now < it.until && harness::started(cx.model, agent).is_some_and(|run| run.child == it.child) {
+            terminal::types(cx, it.child, "\x0c");
+        }
+    }
+}
+
 pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
+    if let Some(launch::News::Over { child, .. } | launch::News::Failed { child, .. }) = news.of() {
+        cx.model[Sessions].pickers.remove_each(|_, it| it.child == *child);
+    }
+    if let Some(activity::News::Saw { agent, seen }) = news.of()
+        && let Some(it) = cx.model[Sessions].pickers.change(agent)
+        && let Some(status) = seen.facts.iter().rev().find_map(|fact| if let Fact::Now(now) = fact { Some(now) } else { None })
+    {
+        it.ready = !status.turn && status.dialogs.is_empty();
+    }
     match news.of() {
         Some(launch::News::Runs { child, owner, .. }) => {
             cx.end(&Ok(()), |step: &Began<AgentStarted>| step.child == *child);
@@ -634,6 +668,7 @@ pub(super) fn let_go(cx: &mut Cx<'_>, tab: TabId) {
     drops(cx, its.agent, &Refusal::new(ErrorCode::Cancelled, "Its tab was closed."));
     let sessions = &mut cx.model[Sessions];
     sessions.tries.remove(&its.agent);
+    sessions.pickers.remove(&its.agent);
     sessions.first.remove(&its.agent);
     sessions.resting.remove(&tab);
     sessions.why.remove(&tab);

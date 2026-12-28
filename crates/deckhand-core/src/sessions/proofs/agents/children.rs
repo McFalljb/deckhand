@@ -321,6 +321,25 @@ fn a_start_that_fails_is_news_for_a_starter_who_doesnt_wait_for_it() {
 // ---- how many
 
 #[test]
+pub(crate) fn peer_tabs_are_limited_per_owner_not_over_a_lifetime() {
+    let (mut hand, mut a) = family();
+    let session = hand.talks().session;
+    let peer = || AgentStart { profile: Some(line("researcher")), ..start(session) };
+    for _ in 0..33 {
+        let it = hand.started_by(&mut a.who, peer());
+        hand.exits(it.agent);
+        let close = TabClose { tab: it.tab.unwrap(), comments: None, unsaved: None };
+        assert_eq!(hand.said(&mut a.who, close), Done);
+    }
+    let mut b = starter(&mut hand);
+    for _ in 0..16 {
+        hand.started_by(&mut a.who, peer());
+    }
+    assert_eq!(hand.said(&mut a.who, peer()), Refused(ErrorCode::QueueFull));
+    hand.started_by(&mut b.who, peer());
+}
+
+#[test]
 pub(crate) fn sixteen_work_at_once_for_one_and_the_refusal_names_them() {
     let (mut hand, mut a) = family();
     let all: Vec<_> = (0..CHILDREN_MAX).map(|_| hand.started_by(&mut a.who, reads()).agent).collect();

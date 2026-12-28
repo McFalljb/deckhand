@@ -11,7 +11,7 @@ use deckhand_holder_wire::record::{Process, Step};
 use deckhand_holder_wire::{ChildKey, Moment};
 
 use crate::Holder;
-use crate::child::Child;
+use crate::child::{Child, Eof};
 use crate::habits::{Bounds, READ_MAX};
 
 /// The same on every system the holder runs on.
@@ -204,6 +204,9 @@ impl<Io: HolderIo> Holder<Io> {
             Read::End => {
                 if child.output_ended() {
                     self.changed(key);
+                } else if child.kind == Kind::Terminal && child.running().is_some() && !child.is_being_ended() {
+                    child.eof = Some(Eof::Waiting);
+                    self.children.set_deadline(key, Some(io.now().after(self.bounds.waits.reap)));
                 }
             }
         }
@@ -321,7 +324,10 @@ impl<Io: HolderIo> Holder<Io> {
             // it may run by now, and nobody has asked. Then there is no deadline any more
             self.start_went(io, key);
             self.write_input(io, key);
-            if self.children.get(key).is_some_and(|c| c.deadline.is_some()) {
+            if let Some(child) = self.children.get_mut(key).filter(|c| c.eof == Some(Eof::Waiting)) {
+                child.eof = Some(Eof::HungUp);
+                self.ends_by(io, key, now.after(self.bounds.waits.hang_up));
+            } else if self.children.get(key).is_some_and(|c| c.deadline.is_some()) {
                 self.kill(io, key);
                 self.children.set_deadline(key, None);
             }

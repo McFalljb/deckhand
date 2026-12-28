@@ -116,6 +116,8 @@ state! {
         tabs: Kept<TabId, Tab> = "tabs",
         /// Without an `Exit` nobody knows how.
         exits: Live<TabId, Option<Exit>>,
+        /// One request to open Pi's model chooser, for this very launch only.
+        pickers: Live<AgentId, start::Picker>,
         /// What the window here has in front of it stands in the session's row, but for this.
         covers: Live<SessionId, Covers>,
         /// What the others have in front of them, since they did something there. It goes with their client.
@@ -349,7 +351,8 @@ pub fn open_handoff(cx: &mut Cx<'_>, project: Option<ProjectId>, folder: Place, 
     wish.title = Some(activity::Title { text: clean_title, by_user: false });
     wish.chosen.model = model_name;
     wish.size = Some(deckhand_holder_wire::launch::Size { columns: 80, rows: 24, width: 0, height: 0 });
-    let start = start::Start { tab: Some(tab), agent, no: cx.unit(), by: Caller::Core {}, new: Some(Box::new(wish)), prompt: None, model: None, size: None, anew: false, again: false };
+    let start =
+        start::Start { tab: Some(tab), agent, no: cx.unit(), by: Caller::Core {}, new: Some(Box::new(wish)), prompt: None, model: None, size: None, pick_model: false, anew: false, again: false };
     if let Err(why) = start.by_itself(cx) {
         let _ = close_handoff(cx, session);
         return Err(why);
@@ -489,11 +492,13 @@ impl Domain for Sessions {
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
         let rested = start::rested(model).next().map(|_| now.mono);
-        [rested, again::next(model, now), children::next(model), open::next(model), shell::next(model)].into_iter().flatten().min()
+        let picker = model[Sessions].pickers.iter().map(|(_, it)| if it.ready { now.mono } else { it.until }).min();
+        [rested, picker, again::next(model, now), children::next(model), open::next(model), shell::next(model)].into_iter().flatten().min()
     }
     fn due(cx: &mut Cx<'_>) {
         let rested = start::rested(cx.model).collect();
         start::has_go_on(cx, rested);
+        start::pick_models(cx);
         again::due(cx);
         children::due(cx);
         open::due(cx);

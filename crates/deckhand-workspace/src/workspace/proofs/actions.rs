@@ -338,6 +338,30 @@ proptest::proptest! {
 }
 
 #[test]
+fn a_browser_cannot_rename_a_sign_in_or_a_folder_above_it() {
+    let mut desk = Desk::new();
+    projects(&mut desk, ["/home/ada"]);
+    let root = place("/home/ada");
+    desk.does(|cx| cx.show_folder(&root));
+    let handle = desk.model().engine.handle(&root).unwrap();
+    let name = |file: &str| arg(&format!("{handle}/{file}"));
+    let mut who = desk.browser();
+    let disk = files(&desk);
+    disk.ignores_case(true);
+    disk.put("/home/ada/.pi/agent/auth.json", "{}");
+    disk.put("/home/ada/.credentials.json", "{}");
+    for (from, to) in [(".credentials.json", ".CREDENTIALS.JSON"), (".CREDENTIALS.JSON", "text"), (".pi", "plain")] {
+        let cmd = FileMove { from: name(from), to: name(to) };
+        let from = format!("/home/ada/{from}");
+        let before = disk.itself(&from);
+        assert_eq!(run(&mut desk, &mut who, cmd).unwrap_err(), ErrorCode::CredentialsFile, "{from}");
+        assert_eq!(disk.itself(&from), before);
+    }
+    disk.put("/home/ada/readme", "text");
+    run(&mut desk, &mut who, FileMove { from: name("readme"), to: name("README") }).unwrap();
+}
+
+#[test]
 fn case_only_rename_and_copy_limits_are_decided_before_writing() {
     let (mut desk, mut who, disk) = here();
     disk.ignores_case(true);

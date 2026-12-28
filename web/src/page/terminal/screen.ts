@@ -44,7 +44,9 @@ const LINK_ROWS = 25;
 const FITS_MS = 500;
 const NOTHING = new Uint8Array(0);
 const encoder = new TextEncoder();
-const MOUSE = /^\x1b\[<\d+;\d+;\d+[Mm]$/;
+// One xterm callback can contain several complete reports, including focus in/out.
+// A key next to them still counts as typing. X10 has three bytes after CSI M.
+const MOUSE = /^(?:\x1b\[(?:[IO]|M[\x20-\xff]{3}|<\d+;\d+;\d+[Mm]|\d+;\d+;\d+M))+$/;
 const FOCUS = ["\x1b[I", "\x1b[O"];
 const COLOURS = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite"] as const;
 

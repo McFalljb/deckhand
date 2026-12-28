@@ -214,7 +214,9 @@ pub(super) fn settles(see: &See<'_>, wish: &Wish, harness: &'static dyn Harness)
         (None, Some(flags)) if by_hand => (flags.clone(), "all projects"),
         _ => (vec![], ""),
     };
-    let is_bare = wish.unwatched && own.others.iter().any(Given::weakens);
+    // With a fresh-permission harness only the user may reuse a previous launch's custom flags.
+    let reuses = !by_hand && !wish.gives_flags && !own.others.is_empty();
+    let is_bare = wish.unwatched && own.others.iter().any(Given::weakens) || harness.fresh_permissions() && reuses;
     // Keep the original choices, but never grant permission from history or from a script.
     let fresh = harness.fresh_permissions() && !(by_hand && wish.gives_flags);
     let theirs: Vec<_> = own.others.iter().filter(|flag| !is_bare && (!fresh || !flag.weakens())).cloned().collect();

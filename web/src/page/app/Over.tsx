@@ -40,7 +40,7 @@ export function Drawers() {
   const page = usePage(), drawer = useUi((it) => it.drawer), isPhone = useUi((it) => it.isPhone);
   if (!drawer) return null;
   const [title, Body] = DRAWERS[drawer];
-  return <Panel key={drawer} side isPhone={isPhone} title={title} onClose={() => page.opens(null)}><Body /></Panel>;
+  return <Panel key={isPhone ? "compact" : drawer} side isPhone={isPhone} title={title} onClose={() => page.opens(null)}><Body /></Panel>;
 }
 
 // ---- sheets

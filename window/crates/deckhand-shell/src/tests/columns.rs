@@ -101,6 +101,8 @@ fn the_traffic_lights_keep_the_corner_only_while_present() {
     assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), lights);
     rig.edit(&[("panels/extra/main.js", &fill), ("panels/extra/panel.json", r#"{"slot":"overlays"}"#)]);
     assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), None, "a custom layer can also cover the corner");
+    rig.update(Shell::reset_to_shipped);
+    assert_eq!(rig.update(|shell, _, _| shell.ui("traffic_lights")), lights, "offline reset restores the integrated header");
 }
 
 /// The shell takes the unclaimed part of the title row, not the controls drawn above it.

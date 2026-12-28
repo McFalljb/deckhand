@@ -919,7 +919,11 @@ fn a_plugin_theme_is_registered_by_the_host_but_cannot_select_itself() {
 
 #[test]
 fn a_plugin_layout_cannot_write_the_job_draft() {
-    let mut rig = Rig::new(&[], &[]);
+    let shipped = ["sidebar", "work", "ide", "overlays"].map(|name| in_slot(name, name, &panel("", "div().hidden()"))).concat();
+    let mut rig = Rig::new(&shipped, &[]);
+    rig.update(Shell::integrate_titlebar);
+    let integrated = |rig: &mut Rig| rig.update(|shell, _, _| shell.ui("traffic_lights").is_some());
+    assert!(integrated(&mut rig));
     let mut one = a_mod("tidy", "h", &[("layout.json", r#"{"name":"tiny","root":{"row":[{"slot":"ide","size":{"from":"ui.job_form","min":200,"max":400,"default":300}}]}}"#)]);
     one.bundle.manifest.panes = None;
     one.bundle.manifest.layouts = Some(serde_json::from_value(json!([{"id":"compact","title":"Compact","file":"ui/layout.json"}])).unwrap());
@@ -932,7 +936,9 @@ fn a_plugin_layout_cannot_write_the_job_draft() {
     assert_eq!(rig.update(|shell, _, _| shell.state()["layout"].clone()), "main", "registration isn't activation");
     rig.delta(1, json!({"settings":{"ui_look":{"theme":{"kind":"shipped"},"layout":{"kind":"plugin","plugin":"tidy","package":look.package,"id":"compact"},"panels":{},"reset_epoch":1}}}));
     assert_eq!(rig.update(|shell, _, _| shell.state()["layout"].clone()), "tiny");
+    assert!(!integrated(&mut rig), "the plugin layout needs a separate title strip");
     rig.mods(vec![one]);
+    assert!(integrated(&mut rig), "falling back restores the integrated title");
     assert_eq!(rig.update(|shell, _, _| shell.state()["layout"].clone()), "main");
     assert!(!found(&mut rig));
     assert!(rig.problems()["mod:tidy"].as_str().unwrap_or_default().contains("ui.job_form"));

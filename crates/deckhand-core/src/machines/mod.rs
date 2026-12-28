@@ -1067,6 +1067,17 @@ pub fn on_core_message(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, m
     Ok(effects)
 }
 
+/// A damaged view pipe has no revision to acknowledge. Keep the frozen picture, and use
+/// the existing whole-view retry timer. Neither a heartbeat nor a disconnect happened.
+pub fn on_view_broken(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen) {
+    let Some(link) = cx.model[Machines].links.get(&machine) else { return };
+    if !link.is_current(conn_gen) || !link.subscribed_views || link.gate.full_retry_at().is_some() {
+        return;
+    }
+    let now = cx.now().mono;
+    cx.model[Machines].links.change(&machine).expect("checked").gate.fail_full(now);
+}
+
 /// Processes a completed `ViewLarge` payload from `machine` on `conn_gen`.
 pub fn on_view_large(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, at: ViewRev, bytes: &[u8]) -> LinkEffects {
     if !cx.model[Machines].links.get(&machine).is_some_and(|l| l.is_current(conn_gen)) {

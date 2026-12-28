@@ -14,7 +14,7 @@ use deckhand_protocol::{
 };
 use std::io;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     sync::mpsc,
 };
 use zstd::stream::raw::{DParameter, Decoder, Operation};
@@ -22,6 +22,7 @@ use zstd::stream::raw::{DParameter, Decoder, Operation};
 pub(super) enum View {
     Message(Box<CoreMessage>, usize),
     Large(ViewRev, Vec<u8>),
+    Broken,
 }
 
 // Each protocol frame is one zstd frame. No length word from the peer is used to allocate.
@@ -34,31 +35,56 @@ async fn write(pipe: &mut (impl AsyncWrite + Unpin), frame: Frame<'_>) -> io::Re
 
 pub(super) async fn send(link: &Link, mut queue: mpsc::Receiver<Sending>, wake: &Option<Waker>) -> io::Result<()> {
     let mut pipe = None;
-    while let Some(next) = queue.recv().await {
+    loop {
+        // The other end drops its read half on damage. Discard the tail of that transfer,
+        // and start the next message on a fresh pipe, never with an orphaned piece.
+        let next = if let Some(ref mut active) = pipe {
+            tokio::select! {
+                biased;
+                _ = AsyncReadExt::read_u8(active) => {pipe = None; continue;}
+                item = queue.recv() => item,
+            }
+        } else {
+            queue.recv().await
+        };
+        let Some(next) = next else { return Ok(()) };
         if let Some(waker) = wake {
             waker.wake();
         }
-        let pipe = match &mut pipe {
-            Some(pipe) => pipe,
-            None => pipe.insert(link.open(Stream::Views).await?),
-        };
-        match next {
-            Sending::Message(bytes) => write(pipe, Frame::Message(&bytes)).await?,
-            Sending::Stream(channel, bytes) => {
-                if bytes.len() as u64 > VIEWS_BYTES_MAX {
-                    return Err(bad());
-                }
-                for (offset, bytes) in pieces(&bytes) {
-                    write(pipe, Frame::Data { channel, offset, bytes }).await?;
-                    tokio::task::yield_now().await;
-                }
-                write(pipe, Frame::Close { channel }).await?;
+        if pipe.is_none() {
+            if !matches!(next, Sending::Message(_)) {
+                continue;
             }
-            Sending::Frame(_) => unreachable!("only views"),
+            pipe = Some(link.open(Stream::Views).await?);
         }
-        pipe.flush().await?;
+        if send_one(pipe.as_mut().expect("open"), &next).await.is_err() {
+            pipe = None;
+            if matches!(next, Sending::Message(_)) {
+                let mut fresh = link.open(Stream::Views).await?;
+                if send_one(&mut fresh, &next).await.is_ok() {
+                    pipe = Some(fresh);
+                }
+            }
+        }
     }
-    Ok(())
+}
+
+async fn send_one(pipe: &mut (impl AsyncWrite + Unpin), next: &Sending) -> io::Result<()> {
+    match next {
+        Sending::Message(bytes) => write(pipe, Frame::Message(bytes)).await?,
+        Sending::Stream(channel, bytes) => {
+            if bytes.len() as u64 > VIEWS_BYTES_MAX {
+                return Err(bad());
+            }
+            for (offset, bytes) in pieces(bytes) {
+                write(pipe, Frame::Data { channel: *channel, offset, bytes }).await?;
+                tokio::task::yield_now().await;
+            }
+            write(pipe, Frame::Close { channel: *channel }).await?;
+        }
+        Sending::Frame(_) => unreachable!("only views"),
+    }
+    pipe.flush().await
 }
 
 async fn unpack(pipe: &mut BufReader<impl AsyncRead + Unpin>, max: u32, budget: &mut usize) -> io::Result<Vec<u8>> {
@@ -110,12 +136,77 @@ async fn read(pipe: &mut BufReader<impl AsyncRead + Unpin>) -> io::Result<View> 
     }
 }
 
-pub(super) async fn receive(link: &Link, queue: mpsc::Sender<View>, wake: &Waker) -> io::Result<()> {
-    let (Stream::Views, pipe) = link.accept_stream().await? else { return Err(bad()) };
-    let mut pipe = BufReader::new(pipe);
-    while let Ok(room) = queue.reserve().await {
-        room.send(read(&mut pipe).await?);
+pub(super) struct Reader {
+    start: mpsc::Receiver<()>,
+    queue: mpsc::Sender<View>,
+}
+pub(super) struct Inbox {
+    start: mpsc::Sender<()>,
+    pub queue: mpsc::Receiver<View>,
+    broken: bool,
+}
+impl Inbox {
+    pub(super) fn new() -> (Reader, Self) {
+        let (send, start) = mpsc::channel(1);
+        let (queue, receive) = mpsc::channel(1);
+        (Reader { start, queue }, Self { start: send, queue: receive, broken: true })
+    }
+    pub(super) fn subscribed(&mut self) {
+        if self.broken {
+            self.broken = false;
+            let _ = self.start.try_send(());
+        }
+    }
+    pub(super) fn broken(&mut self) {
+        self.broken = true;
+    }
+}
+
+pub(super) async fn receive(link: &Link, mut reader: Reader, wake: &Waker) {
+    // The sole reader puts a failure after all complete views of that pipe. It cannot
+    // race a later successful replacement: only the writer's retry opens the next one.
+    while reader.start.recv().await.is_some() {
+        if let Ok((Stream::Views, pipe)) = link.accept_stream().await {
+            let mut pipe = BufReader::new(pipe);
+            while let Ok(room) = reader.queue.reserve().await {
+                let Ok(view) = read(&mut pipe).await else { break };
+                room.send(view);
+                wake.wake();
+            }
+        }
+        if reader.queue.send(View::Broken).await.is_err() {
+            break;
+        }
         wake.wake();
     }
-    Ok(())
+    // Only control EOF ends the receive side. A last refusal can still be in flight.
+    std::future::pending::<()>().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deckhand_protocol::{frame::Channel, message, number::Serial, stream::Streamed, view::ViewLarge};
+
+    #[tokio::test]
+    async fn a_large_view_requires_the_named_whole_stream() {
+        let at = ViewRev { epoch: Serial::new(1).unwrap(), rev: Default::default() };
+        let channel = Channel::MIN;
+        let large = CoreMessage::ViewLarge(ViewLarge { at, views: Streamed::new(channel, b"{}") });
+        let mut bytes = vec![];
+        write(&mut bytes, Frame::Message(&message::write(&large))).await.unwrap();
+        for data in [b"[]", b"{}"] {
+            let mut body = bytes.clone();
+            write(&mut body, Frame::Data { channel, offset: 0, bytes: data }).await.unwrap();
+            assert!(read(&mut BufReader::new(body.as_slice())).await.is_err());
+            write(&mut body, Frame::Close { channel }).await.unwrap();
+            assert_eq!(matches!(read(&mut BufReader::new(body.as_slice())).await, Ok(View::Large(rev,bytes)) if rev==at && bytes==b"{}"), data == b"{}");
+        }
+        let message = vec![0; CHUNK_BYTES_MAX as usize];
+        let mut compressed = vec![];
+        write(&mut compressed, Frame::Message(&message)).await.unwrap();
+        for (size, mut budget, ok) in [(CHUNK_BYTES_MAX - 1, compressed.len(), false), (CHUNK_BYTES_MAX, compressed.len() - 1, false), (CHUNK_BYTES_MAX, compressed.len(), true)] {
+            assert_eq!(unpack(&mut BufReader::new(compressed.as_slice()), size, &mut budget).await.is_ok(), ok);
+        }
+    }
 }

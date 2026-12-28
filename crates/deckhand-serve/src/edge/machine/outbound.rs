@@ -129,7 +129,7 @@ impl Start {
             let (from, input) = mpsc::channel(1);
             let (output, to) = mpsc::channel(1);
             let (welcome, welcomed) = oneshot::channel();
-            let (view_tx, views) = mpsc::channel(1);
+            let (view_tx, views) = views::Inbox::new();
             let (terminals, requests) = Inputs::new();
             let mut monitor = link.monitor();
             let generation = monitor.generation();
@@ -165,7 +165,7 @@ impl Start {
     }
 }
 
-async fn pump(mut link: Link, input: mpsc::Sender<Vec<u8>>, mut output: mpsc::Receiver<Vec<u8>>, views: mpsc::Sender<View>, requests: mpsc::Receiver<terminals::Port>, waker: Waker) {
+async fn pump(mut link: Link, input: mpsc::Sender<Vec<u8>>, mut output: mpsc::Receiver<Vec<u8>>, views: views::Reader, requests: mpsc::Receiver<terminals::Port>, waker: Waker) {
     let mut monitor = link.monitor();
     let (mut read, mut send) = tokio::io::split(link.take_control().expect("new outgoing control"));
     let incoming = async {
@@ -235,7 +235,7 @@ enum Owner {
 struct Control {
     input: mpsc::Receiver<Vec<u8>>,
     output: mpsc::Sender<Vec<u8>>,
-    views: mpsc::Receiver<View>,
+    views: views::Inbox,
     terminals: Inputs,
     waiting: VecDeque<(Option<TerminalStream>, Vec<u8>)>,
     queued: usize,
@@ -296,6 +296,7 @@ impl Control {
                     return Ok(false);
                 }
                 if let Some(welcome) = self.welcome.take() {
+                    self.views.subscribed();
                     let _ = welcome.send(());
                 }
                 if let Some(TerminalChange::Attached { stream, .. }) = effects.terminal
@@ -364,11 +365,16 @@ impl Client {
         }
         control.terminals.poll(core)?;
         if control.welcome.is_none()
-            && let Ok(view) = control.views.try_recv()
+            && let Ok(view) = control.views.queue.try_recv()
         {
             let Ok(effects) = core.try_unit(|cx| match view {
                 View::Message(message, size) => records::on_core_message(cx, machine, *generation, *message, size).map_err(|e| e.0),
                 View::Large(at, bytes) => Ok(records::on_view_large(cx, machine, *generation, at, &bytes)),
+                View::Broken => {
+                    control.views.broken();
+                    records::on_view_broken(cx, machine, *generation);
+                    Ok(records::LinkEffects::default())
+                }
             })?
             else {
                 return Ok(false);
@@ -444,7 +450,12 @@ impl Runner {
                     && client.current(core.model(), machine)
                     && let Owner::Live(active, control) = &mut client.owner
                     && generation == *active
-                    && !messages.iter().all(|message| control.queue(write(message)))
+                    && !messages.iter().all(|message| {
+                        if matches!(message, ClientMessage::ViewSubscribe(_)) {
+                            control.views.subscribed();
+                        }
+                        control.queue(write(message))
+                    })
                 {
                     clients.remove(&machine).unwrap().end(core, machine)?;
                 }
@@ -459,7 +470,7 @@ impl Runner {
             more |= !client.offers.is_empty() || client.offers.is_closed();
             if let Owner::Live(_, control) = &mut client.owner {
                 control.flush(core.model());
-                more |= control.terminals.more() || !control.input.is_empty() || control.input.is_closed() || control.welcome.is_none() && !control.views.is_empty();
+                more |= control.terminals.more() || !control.input.is_empty() || control.input.is_closed() || control.welcome.is_none() && !control.views.queue.is_empty();
             }
         }
         Ok(more)
@@ -528,7 +539,7 @@ mod tests {
         let (send, input) = mpsc::channel(1);
         let (output, mut read) = mpsc::channel(1);
         let (welcome, mut accepted) = oneshot::channel();
-        let (_view_tx, views) = mpsc::channel(1);
+        let (_view_tx, views) = views::Inbox::new();
         let (terminals, _requests) = Inputs::new();
         let (_replace, offers) = mpsc::channel(1);
         let control = Control { input, output, views, terminals, waiting: VecDeque::new(), queued: 0, monitor: link.monitor(), viewer: true, welcome: Some(welcome) };

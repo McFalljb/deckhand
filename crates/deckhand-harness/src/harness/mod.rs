@@ -268,6 +268,15 @@ pub fn account_roots(model: &Model) -> Vec<(HarnessId, Option<activity::Account>
     roots
 }
 
+/// An offline description cannot carry a prior grant or a profile. Interpret the words with the
+/// same adapter as a resume; if the list is malformed, none of its words may be replayed.
+pub fn for_history(model: &Model, id: &HarnessId, chosen: &Chosen) -> Option<Chosen> {
+    let facts = of(model, id).ok()?.facts();
+    let mut said = flags::said(facts, chosen.model.as_ref(), chosen.thinking.as_ref(), &chosen.flags).ok()?;
+    said.others.retain(|it| !it.weakens());
+    Some(Chosen { flags: flags::words(&said.others), model: said.model, thinking: said.thinking, ..Chosen::default() })
+}
+
 /// A new tab of a known conversation keeps the explicit model and harmless flags, never its old permissions.
 pub fn remembered(model: &Model, its: &Started) -> Option<Chosen> {
     let adapter = of(model, &its.harness).ok().filter(|it| it.fresh_permissions())?;

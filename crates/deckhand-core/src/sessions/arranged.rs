@@ -51,7 +51,7 @@ pub struct Arranged {
     sort: BTreeMap<SidebarSection, SortBy>,
     panels: Vec<Line>,
     collapsed: Vec<Line>,
-    expanded: Vec<Place>,
+    pub(super) expanded: Vec<Place>,
 }
 impl Default for Arranged {
     fn default() -> Self {

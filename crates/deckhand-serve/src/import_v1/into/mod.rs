@@ -267,10 +267,14 @@ impl Snapshot {
                 out.insert(at.folder.told().into_string());
             }
         }
+        out.extend(self.desk.history_and_expanded_paths().map(|place| place.told().into_string()));
         for tab in self.desk.dormant.values() {
             use deckhand_core::sessions::Dormant;
             match tab {
-                Dormant::Agent { folder, .. } | Dormant::Shell { folder } => {
+                Dormant::Agent { folder, directory, fork_from, .. } => {
+                    out.extend(std::iter::once(folder).chain(directory).chain(fork_from).map(|place| place.told().into_string()));
+                }
+                Dormant::Shell { folder } => {
                     out.insert(folder.told().into_string());
                 }
                 Dormant::Document { path, .. } => {

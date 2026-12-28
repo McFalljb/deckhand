@@ -16,7 +16,7 @@ use deckhand_core::{
         place::{Place, Words},
     },
     sessions::{self, Arrangement, Dormant, Navigation, PastChat, RestoredSession, RestoredTab, Sessions, Side},
-    workspace::OpenIn,
+    workspace::{self, OpenIn},
 };
 use deckhand_protocol::{
     command::desk::{LeftTab, SidebarSection, SidebarView, SortBy, ViewExpandRow, ViewFold, ViewLayout, ViewPanel, ViewPanelCollapse, ViewSidebar, ViewSort},
@@ -58,8 +58,27 @@ fn clean(text: &str) -> String {
     let text = if text.contains("://") { text.split(['?', '#']).next().unwrap_or("") } else { text };
     deckhand_files::secrets::hidden(text).into_owned()
 }
-fn chosen(model: &str, args: &[String]) -> Chosen {
-    Chosen { model: (!model.is_empty()).then(|| Line::cleaned(&clean(model))), flags: args.iter().map(|arg| clean(arg)).collect(), ..Chosen::default() }
+fn chosen(model: &Model, id: &HarnessId, explicit: &str, args: &[String], ws: &mut WorkspaceImportReport, what: &str) -> Chosen {
+    let mut requested = Chosen { model: (!explicit.is_empty()).then(|| Line::cleaned(&clean(explicit))), flags: args.iter().map(|arg| clean(arg)).collect(), ..Chosen::default() };
+    let saved = harness::for_history(model, id, &requested).unwrap_or_else(|| {
+        requested.flags.clear();
+        harness::for_history(model, id, &requested).unwrap_or_default()
+    });
+    if saved.flags != args || saved.model != requested.model {
+        push_unique(&mut ws.names, old::FILE.into());
+        ws.skipped.push(SkippedItem { what: what.into(), why: "kept model choices separately; omitted unsafe or unsupported launch options".into() });
+    }
+    saved
+}
+fn account_root(model: &Model, raw: &str) -> Option<Place> {
+    let path = Place::new(raw).ok()?;
+    workspace::account_roots(model).any(|root| root == &path).then_some(path)
+}
+fn optional_path(model: &Model, raw: &str, ws: &mut WorkspaceImportReport, what: &str) -> Option<Place> {
+    if raw.is_empty() {
+        return None;
+    }
+    validate_candidate_place(model, raw, false).map_err(|_| skip(ws, what)).ok()
 }
 fn skip(ws: &mut WorkspaceImportReport, what: &str) {
     push_unique(&mut ws.names, old::FILE.into());
@@ -73,7 +92,7 @@ struct Source<'a> {
     atlas: Option<&'a old::Atlas>,
     files_only: bool,
 }
-fn tab(model: &Model, source: &Source<'_>, item: &old::Tab) -> Option<RestoredTab> {
+fn tab(model: &Model, source: &Source<'_>, item: &old::Tab, ws: &mut WorkspaceImportReport) -> Option<RestoredTab> {
     let place = |raw: &str| validate_candidate_place(model, raw, false).ok();
     let folder = |raw: &str| if raw.is_empty() { source.at.as_ref().map(|a| a.folder.clone()).or_else(|| model.engine.data().inside("home")) } else { place(raw) };
     let (title, content) = match &item.kind {
@@ -81,12 +100,13 @@ fn tab(model: &Model, source: &Source<'_>, item: &old::Tab) -> Option<RestoredTa
         TabKind::Agent { agent, id, cwd, account, args } => {
             let id = if id.is_empty() && item.place == 0 { source.id } else { id };
             let conversation = if id.is_empty() { None } else { Some(ConversationId::named(id).ok()?) };
-            let account = if account.is_empty() { None } else { Some(Place::new(account).ok()?) };
+            let account = if account.is_empty() { None } else { Some(account_root(model, account)?) };
             let harness = harness(*agent);
             let atlas = source.atlas.filter(|_| item.place == 0);
-            let directory = if source.dir.is_empty() { None } else { Some(Place::new(source.dir).ok()?) };
-            let fork_from = atlas.and_then(|a| a.from.as_deref()).and_then(|p| valid_place(p).ok());
-            (harness.as_str().to_owned(), Dormant::Agent { harness, conversation, folder: folder(cwd)?, account, chosen: Box::new(chosen(atlas.map_or("", |a| &a.model), args)), directory, fork_from })
+            let directory = optional_path(model, source.dir, ws, "session_dir");
+            let fork_from = atlas.and_then(|a| a.from.as_deref()).and_then(|p| optional_path(model, p, ws, "home.fork_from"));
+            let chosen = Box::new(chosen(model, &harness, atlas.map_or("", |a| &a.model), args, ws, "session tab.args"));
+            (harness.as_str().to_owned(), Dormant::Agent { harness, conversation, folder: folder(cwd)?, account, chosen, directory, fork_from })
         }
         TabKind::Editor { path } | TabKind::Markdown { path, .. } => {
             let path = place(path)?;
@@ -122,7 +142,7 @@ fn tab(model: &Model, source: &Source<'_>, item: &old::Tab) -> Option<RestoredTa
 fn session(cx: &mut Cx<'_>, ws: &mut WorkspaceImportReport, report: &mut Report, source: Source<'_>) -> Result<SessionId, Refusal> {
     let mut tabs = vec![];
     for item in &source.tabs.tabs {
-        if let Some(saved) = tab(cx.model, &source, item) {
+        if let Some(saved) = tab(cx.model, &source, item, ws) {
             tabs.push(saved);
         } else {
             skip(ws, "session tab");
@@ -220,7 +240,6 @@ pub(super) fn stage(cx: &mut Cx<'_>, stage: &VerifiedStage<'_>, ws: &mut Workspa
         settings.held.insert(format!("conversation:{name}"), "possible writer".into());
         harness::hold_resume(cx, conversation);
     }
-    report.writer_holds = harness::resume_holds(cx.model).len();
     let mut nav = Navigation::default();
     for session_in in &w.sessions {
         let Ok(folder) = validate_candidate_place(cx.model, &session_in.cwd, false) else {
@@ -255,29 +274,27 @@ pub(super) fn stage(cx: &mut Cx<'_>, stage: &VerifiedStage<'_>, ws: &mut Workspa
             skip(ws, "history");
             continue;
         };
-        let account = if p.account.is_empty() {
+        // Older Claude rows omitted the default account. Discovery compares folder identities,
+        // including for the default account; never substitute an arbitrary remaining account.
+        let raw = if past.agent == Agent::Claude && p.account.is_empty() { &w.settings.claude_account_default } else { &p.account };
+        let account = if raw.is_empty() && past.agent != Agent::Claude {
             None
         } else {
-            let Ok(folder) = Place::new(&p.account) else {
+            let folder =
+                if raw.is_empty() { harness::homes(cx.model).find(|(id, _)| *id == "claude").and_then(|(_, home)| account_root(cx.model, home.told().as_str())) } else { account_root(cx.model, raw) };
+            if folder.is_none() {
                 skip(ws, "history.account");
-                continue;
-            };
-            Some(Account { name: Line::cleaned(folder.name()), folder })
+                harness::hold_resume(cx, Some(conversation.clone()));
+                settings.held.entry(format!("conversation:{}", conversation.local.as_str())).or_insert_with(|| "unknown account".into());
+            }
+            folder.map(|folder| Account { name: Line::cleaned(folder.name()), folder })
         };
-        let file = (!p.transcript.is_empty()).then(|| Place::new(&p.transcript).ok()).flatten();
+        let file = optional_path(cx.model, &p.transcript, ws, "history.transcript");
+        let harness = harness(past.agent);
+        let chosen = chosen(cx.model, &harness, &p.model, &p.args, ws, "history.args");
         let project = valid_place(&p.project).ok().and_then(|p| ws.project_ids.get(&p).copied());
-        let chat = PastChat {
-            conversation,
-            folder,
-            harness: harness(past.agent),
-            account,
-            file,
-            project,
-            changed: Wall::at(p.used.max(0).saturating_mul(1000)),
-            chosen: chosen(&p.model, &p.args),
-            name: Words::new(&clean(&p.title)),
-            named: p.is_named,
-        };
+        let chat =
+            PastChat { conversation, folder, harness, account, file, project, changed: Wall::at(p.used.max(0).saturating_mul(1000)), chosen, name: Words::new(&clean(&p.title)), named: p.is_named };
         if sessions::brings_chat(cx, chat).is_ok() {
             report.chats += 1;
         } else {
@@ -309,6 +326,7 @@ pub(super) fn stage(cx: &mut Cx<'_>, stage: &VerifiedStage<'_>, ws: &mut Workspa
         "tools" => Some(LeftTab::Tools),
         _ => None,
     };
+    report.writer_holds = harness::resume_holds(cx.model).len();
     report.pinned = nav.projects.len() + nav.pinned.len();
     report.current = nav.current;
     layout(cx, w, ws)?;

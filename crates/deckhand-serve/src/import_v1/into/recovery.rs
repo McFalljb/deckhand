@@ -5,10 +5,7 @@ use crate::import_v1::{
     read::{Unread, V1},
     switch::hash_bounded_fd,
 };
-use deckhand_core::{
-    docs,
-    model::{Model, place::Place},
-};
+use deckhand_core::{docs, model::Model};
 use deckhand_files::write::{Sync, sync};
 use deckhand_protocol::{
     command::files::{DiskHas, DiskHasNothing, OnDisk},
@@ -33,10 +30,7 @@ pub struct Report {
 }
 pub(crate) struct Copy<'a> {
     name: String,
-    path: Place,
-    base: OnDisk,
-    rev: Count,
-    at: Wall,
+    header: Vec<u8>,
     text: &'a str,
 }
 
@@ -69,9 +63,17 @@ pub(super) fn prepare<'a>(model: &Model, v1: &'a V1, endpoints: &mut Vec<String>
             continue;
         };
         let name = digest(file.name.as_bytes()) + docs::RECOVERY_END;
-        endpoints.push(path.told().into_string());
         let at = Wall::at(unsaved.of.created.max(0).saturating_mul(1000));
-        copies.push(Copy { name, path, base, rev, at, text: &unsaved.text });
+        let header = match docs::recovery_header(path.clone(), base, at, rev, &unsaved.text) {
+            Ok(header) => header,
+            Err(why) if why.code() == deckhand_protocol::error::ErrorCode::TooLarge => {
+                push_unique(&mut report.names, label);
+                continue;
+            }
+            Err(why) => return Err(io::Error::other(why.to_string())),
+        };
+        endpoints.push(path.told().into_string());
+        copies.push(Copy { name, header, text: &unsaved.text });
     }
     report.copies = copies.len();
     Ok((report, copies))
@@ -93,7 +95,9 @@ pub(crate) fn write_copies(parent: &File, copies: &[Copy<'_>]) -> io::Result<BTr
     rustix::fs::mkdirat(parent, "recovery", Mode::RWXU)?;
     let dir = directory(parent)?;
     for copy in copies {
-        let image = docs::recovery_image(copy.path.clone(), copy.base.clone(), copy.at, copy.rev, copy.text).map_err(|why| io::Error::other(why.to_string()))?;
+        // Keep only one full image at a time; all size checks happened before installation.
+        let mut image = copy.header.clone();
+        image.extend_from_slice(copy.text.as_bytes());
         let mut file = File::from(rustix::fs::openat(&dir, copy.name.as_str(), OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::RUSR | Mode::WUSR)?);
         file.write_all(&image)?;
         sync(&file, Sync::InOrder)?;

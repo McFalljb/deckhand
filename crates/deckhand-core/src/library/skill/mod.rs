@@ -72,7 +72,7 @@ pub(super) fn is_user_or_core(caller: &Caller) -> bool {
 }
 
 /// Whether this skill is one of Deckhand's own read-only skills (`deckhand`, `deckhand-atlas`, `peer`).
-pub(super) fn is_deckhands_own(skill: &SkillId) -> bool {
+pub fn is_deckhands_own(skill: &SkillId) -> bool {
     DECKHANDS_OWN.contains(&skill.local.as_str())
 }
 

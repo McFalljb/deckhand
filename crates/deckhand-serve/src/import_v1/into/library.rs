@@ -19,7 +19,10 @@ use deckhand_protocol::{
     id::SkillId,
     text::{HarnessId, Line, Wall},
 };
-use std::{collections::BTreeMap, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
@@ -136,7 +139,9 @@ fn usage(v1: &V1, report: &mut Report) -> UsageHistory {
                 report.hold("skill counts", stats);
                 continue;
             };
-            history.counts.insert(id, Uses { count, last_used: at(row.last_used_ts) });
+            if !library::is_deckhands_own(&id) {
+                history.counts.insert(id, Uses { count, last_used: at(row.last_used_ts) });
+            }
         }
     }
     let usage = "metrics/skill-usage.jsonl";
@@ -147,6 +152,9 @@ fn usage(v1: &V1, report: &mut Report) -> UsageHistory {
                 report.hold("usage history", usage);
                 continue;
             };
+            if library::is_deckhands_own(&id) {
+                continue;
+            }
             let counter = sums.entry(id).or_insert(Uses { count: 0, last_used: Wall::at(0) });
             counter.count += 1;
             counter.last_used = counter.last_used.max(Wall::at(ts.as_millisecond()));
@@ -158,14 +166,29 @@ fn usage(v1: &V1, report: &mut Report) -> UsageHistory {
     }
     let seen = "metrics/codex-skill-seen.txt";
     if let Some(items) = report.inspect(&v1.library.skill_uses_seen, seen) {
+        // The source has no per-chat timestamps. Use the skill's last use, then the chat and
+        // skill as deterministic tie-breakers, without first collecting an unbounded index.
+        let mut recent = BTreeSet::new();
+        let mut truncated = false;
         for (chat, name) in items {
             let Ok(id) = SkillId::named(name) else {
                 report.hold("counted chats", seen);
                 continue;
             };
+            if library::is_deckhands_own(&id) {
+                continue;
+            }
             let last = history.counts.get(&id).map_or(Wall::at(0), |u| u.last_used);
-            history.seen.insert((chat.clone(), id), last);
+            recent.insert((last, chat, id));
+            if recent.len() > library::SEEN_CHATS_MAX {
+                recent.pop_first();
+                truncated = true;
+            }
         }
+        if truncated {
+            report.hold("older counted chats beyond the deduplication limit", seen);
+        }
+        history.seen = recent.into_iter().map(|(last, chat, id)| ((chat.clone(), id), last)).collect();
     }
     report.counts = history.counts.len();
     report.seen = history.seen.len();

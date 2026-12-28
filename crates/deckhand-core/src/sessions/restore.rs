@@ -107,6 +107,13 @@ pub fn brings_session(cx: &mut Cx<'_>, input: RestoredSession) -> Result<Session
     if input.files_only && (input.atlas || input.at.is_none()) || input.atlas && super::atlas_session(cx.model).is_some() {
         return Err(invalid());
     }
+    for saved in &input.tabs {
+        if let Dormant::Agent { harness, chosen, .. } = &saved.content
+            && harness::for_history(cx.model, harness, chosen).as_ref() != Some(chosen.as_ref())
+        {
+            return Err(invalid());
+        }
+    }
     let id = cx.new_id();
     let (main, main_ids) = layout(cx, &input.main)?;
     let (files, file_ids) = input.files.as_ref().map(|f| layout(cx, f)).transpose()?.unzip();
@@ -162,8 +169,11 @@ pub struct PastChat {
     pub named: bool,
 }
 pub fn brings_chat(cx: &mut Cx<'_>, past: PastChat) -> Result<(), Refusal> {
+    if harness::for_history(cx.model, &past.harness, &past.chosen).as_ref() != Some(&past.chosen) {
+        return Err(invalid());
+    }
     let rows = &mut cx.model[Sessions].chats;
-    if rows.find(&past.conversation).is_some() || past.chosen.by_user {
+    if rows.find(&past.conversation).is_some() {
         return Err(invalid());
     }
     let title = if past.name.told().is_empty() {
@@ -242,6 +252,10 @@ pub struct StoredDesk {
     pub held: BTreeSet<Option<ConversationId>>,
 }
 impl StoredDesk {
+    /// Places that need the same ownership checks as the folders of open sessions.
+    pub fn history_and_expanded_paths(&self) -> impl Iterator<Item = &Place> {
+        self.chats.values().flat_map(|chat| std::iter::once(&chat.folder).chain(&chat.file)).chain(self.arranged.iter().flat_map(|view| &view.expanded))
+    }
     pub fn chats(&self) -> usize {
         self.chats.len()
     }

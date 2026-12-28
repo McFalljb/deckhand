@@ -15,6 +15,7 @@
 use std::sync::Arc;
 
 use deckhand_files::parsers::frontmatter;
+use deckhand_protocol::error::Refusal;
 
 use crate::model::place::Place;
 
@@ -26,7 +27,7 @@ use super::{
 pub(super) const BODY_MAX_CHARS: usize = 30_000;
 const COPILOT_WRITER_DEFAULTS: [&str; 7] = ["read", "search", "edit", "execute", "web", "agent", "todo"];
 
-pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> ExportOutput {
+pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Result<ExportOutput, Refusal> {
     let mut files = Vec::new();
     let mut args = Vec::new();
     let mut env = Vec::new();
@@ -37,7 +38,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Exp
     for skill in given.skills.iter().filter(|s| !s.explicit_only) {
         has_skills = true;
         has_project_skills |= skill.is_project_scoped;
-        files.extend(skill_files_under("skills", skill));
+        files.extend(skill_files_under("skills", skill)?);
     }
 
     // 2. Profiles inside plugin `agents/<slug>.agent.md`.
@@ -45,7 +46,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Exp
     for profile in given.profiles.iter().filter(|p| p.staged_eligible) {
         has_agents = true;
         let rendered = render_profile(profile);
-        files.push(ExportFile::new(format!("agents/{}.agent.md", profile.role), Arc::from(rendered.into_bytes()), false));
+        files.push(ExportFile::try_new(format!("agents/{}.agent.md", profile.role), Arc::from(rendered.into_bytes()), false)?);
     }
 
     if has_skills || has_agents {
@@ -60,14 +61,14 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Exp
             manifest.insert("agents".into(), serde_json::Value::String("agents/".into()));
         }
         let json = format!("{}\n", serde_json::Value::Object(manifest));
-        files.push(ExportFile::new("plugin.json".into(), Arc::from(json.into_bytes()), false));
+        files.push(ExportFile::try_new("plugin.json".into(), Arc::from(json.into_bytes()), false)?);
         args.push("--plugin-dir".into());
         args.push(stage_dir.told().into_string());
     }
 
     // 3. Resolved managed instructions (`instructions.md`).
     if !given.instructions.text.is_empty() {
-        files.push(ExportFile::new("instructions.md".into(), Arc::from(given.instructions.text.as_bytes()), false));
+        files.push(ExportFile::try_new("instructions.md".into(), Arc::from(given.instructions.text.as_bytes()), false)?);
         if let Some(at) = stage_dir.inside("instructions.md") {
             env.push(("DECKHAND_INSTRUCTIONS_FILE".into(), at.told().into_string()));
         }
@@ -84,7 +85,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Exp
         }
     }
 
-    ExportOutput { files, args, env, codex_skills_catalog: None }
+    Ok(ExportOutput { files, args, env, codex_skills_catalog: None })
 }
 
 /// Render one Copilot `agents/<slug>.agent.md` file (`subagent_export.odin:1282-1324`).
@@ -241,8 +242,7 @@ fn copilot_tools(profile: &GivenProfile) -> Vec<String> {
     }
 
     if profile.read_only {
-        let defaults: &[&str] = if profile.is_builtin && profile.role == "researcher" { &["read", "search", "web", "execute"] } else { &["read", "search", "execute"] };
-        for d in defaults {
+        for d in ["read", "search", "execute"] {
             if !excluded.iter().any(|e| e == d) {
                 out.push((*d).into());
             }

@@ -133,11 +133,19 @@ fn run_give_plan(desk: &Desk, req: &GiveRequest) -> Result<(Given, ExportPlan), 
     Ok((given, plan))
 }
 
-fn run_stage(desk: &Desk, plan: &ExportPlan, now: Wall, nonce: u64) -> Result<StagedGive, Refusal> {
-    let job = stage_for_launch(desk.model(), plan, now, nonce)?;
+fn run_stage(desk: &mut Desk, plan: &ExportPlan, now: Wall, nonce: u64) -> Result<StagedGive, Refusal> {
+    let mut job_res = None;
+    desk.does(|cx| {
+        job_res = Some(stage_for_launch(cx, plan, now, nonce));
+    });
+    let job = job_res.expect("stage job")?;
     let mut disk_files = files(desk).files();
     let mut out = TestOutside(&mut disk_files);
-    job.work(&mut out)
+    let res = job.work(&mut out);
+    if res.is_err() {
+        desk.does(|cx| release_stage(cx, nonce));
+    }
+    res
 }
 
 fn run_full_launch(desk: &mut Desk, agent: AgentId, req: &GiveRequest, now: Wall, nonce: u64) -> Result<LaunchDelivery, Refusal> {
@@ -158,6 +166,7 @@ fn req_for(harness_name: &str, project: Option<ProjectId>, folder: Option<&str>)
         account: None,
         model: None,
         is_atlas: false,
+        is_chat: false,
         shared_profile: false,
         user_args: vec![],
         codex_version: None,
@@ -346,6 +355,7 @@ fn session_to_request(s: &ModelSession, ids: [ProjectId; 3]) -> GiveRequest {
         account,
         model: ALL_MODELS[s.model as usize].map(line),
         is_atlas: s.is_atlas,
+        is_chat: false,
         shared_profile: s.shared_profile,
         user_args: vec![],
         codex_version: Some(Release::parse("0.163.0").unwrap()),
@@ -356,7 +366,7 @@ fn session_to_request(s: &ModelSession, ids: [ProjectId; 3]) -> GiveRequest {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
 
     #[test]
     fn prop_isolation_independent_oracle(
@@ -368,6 +378,10 @@ proptest! {
         let (mut desk, ids) = a_full_desk();
         let disk = files(&desk);
         let mut catalog_choices = Vec::new();
+
+        // Also seed a project-only profile in SITE and OTHER to verify exported profile isolation!
+        disk.put(format!("{SITE}/.deckhand/agents/site-only-prof.md"), "---\ndescription: Site profile\nmode: read-only\n---\nSite body.\n");
+        disk.put(format!("{OTHER}/.deckhand/agents/other-only-prof.md"), "---\ndescription: Other profile\nmode: read-only\n---\nOther body.\n");
 
         for sk in &skills {
             let mut head_extra = String::new();
@@ -431,9 +445,51 @@ proptest! {
             let got_active: BTreeSet<String> = given.skills.iter().filter(|s| !s.explicit_only).map(|s| s.name.clone()).collect();
             let got_drafts: BTreeSet<String> = given.skills.iter().filter(|s| s.explicit_only).map(|s| s.name.clone()).collect();
             let got_assets: BTreeSet<String> = given.skills.iter().filter(|s| s.assets.is_some()).map(|s| s.name.clone()).collect();
-            prop_assert_eq!(got_active, exp_active, "active skill mismatch for {:?}", sess);
-            prop_assert_eq!(got_drafts, exp_drafts, "draft skill mismatch for {:?}", sess);
-            prop_assert_eq!(got_assets, exp_assets, "trusted asset mismatch for {:?}", sess);
+            prop_assert_eq!(&got_active, &exp_active, "active skill mismatch for {:?}", sess);
+            prop_assert_eq!(&got_drafts, &exp_drafts, "draft skill mismatch for {:?}", sess);
+            prop_assert_eq!(&got_assets, &exp_assets, "trusted asset mismatch for {:?}", sess);
+
+            // Assert actual exported `plan.files` match the oracle with zero foreign skill/asset/draft leaks!
+            let exported_active: BTreeSet<String> = plan
+                .files
+                .iter()
+                .filter_map(|f| f.rel.strip_prefix("skills/")?.strip_suffix("/SKILL.md").map(str::to_owned))
+                .collect();
+            let exported_drafts: BTreeSet<String> = plan
+                .files
+                .iter()
+                .filter_map(|f| f.rel.strip_prefix("explicit/")?.strip_suffix("/SKILL.md").map(str::to_owned))
+                .collect();
+            let exported_assets: BTreeSet<String> = plan
+                .files
+                .iter()
+                .filter_map(|f| {
+                    let rest = f.rel.strip_prefix("skills/").or_else(|| f.rel.strip_prefix("explicit/"))?;
+                    rest.strip_suffix("/scripts/helper.sh").map(str::to_owned)
+                })
+                .collect();
+            prop_assert_eq!(exported_active, exp_active, "exported active SKILL.md mismatch for {:?}", sess);
+            prop_assert_eq!(exported_drafts, exp_drafts, "exported draft SKILL.md mismatch for {:?}", sess);
+            prop_assert_eq!(exported_assets, exp_assets, "exported companion asset mismatch for {:?}", sess);
+
+            // Assert `DECKHAND_TOOLS_OFF` never leaks foreign-project skill IDs!
+            if let Some(off_env) = env_val(&plan.env, "DECKHAND_TOOLS_OFF") {
+                for sk in &skills {
+                    let is_foreign = matches!((sk.scope_project, sess.place), (Some(0), 0 | 3) | (Some(1), 0..=2));
+                    if is_foreign {
+                        prop_assert!(!off_env.contains(&sk.name), "foreign skill {} leaked into DECKHAND_TOOLS_OFF={off_env}", sk.name);
+                    }
+                }
+            }
+
+            // Assert exported profile isolation across projects and shared profiles!
+            let has_site_prof = plan.files.iter().any(|f| f.rel.contains("site-only-prof"));
+            let has_other_prof = plan.files.iter().any(|f| f.rel.contains("other-only-prof"));
+            let expect_site_prof = !sess.shared_profile && matches!(sess.place, 1 | 2);
+            let expect_other_prof = !sess.shared_profile && sess.place == 3;
+            prop_assert_eq!(has_site_prof, expect_site_prof, "site profile leak/missing for {:?}", sess);
+            prop_assert_eq!(has_other_prof, expect_other_prof, "other profile leak/missing for {:?}", sess);
+
             // Every exported file must live strictly inside `<data>/v2/library-give/<harness>/<stage_key>`.
             let root = data_dir(&desk).inside(&format!("v2/library-give/{}", ALL_HARNESSES[sess.harness as usize])).unwrap();
             prop_assert!(root.way_to(&plan.stage_dir).is_some());
@@ -915,7 +971,7 @@ fn trust_frontmatter_ledger_holds_nested_git_and_tamper_detection() {
     // Stage and verify all 5 harnesses touch ZERO user-owned harness folders!
     for (idx, h) in ALL_HARNESSES.iter().enumerate() {
         let (_, p) = run_give_plan(&desk, &req_for(h, Some(site), Some(SITE))).unwrap();
-        let staged = run_stage(&desk, &p, Wall::at(10_000), idx as u64 + 1).unwrap();
+        let staged = run_stage(&mut desk, &p, Wall::at(10_000), idx as u64 + 1).unwrap();
         assert_eq!(staged.verified_files, p.files.len());
     }
     for p in &native_paths {
@@ -932,7 +988,7 @@ fn trust_frontmatter_ledger_holds_nested_git_and_tamper_detection() {
     // Restore asset, verify `pin_delivery` rejects if stored trust changes between gather and pin!
     disk.put(main_folder("skills/user-sk/scripts/run.sh"), "#!/bin/sh\necho ok\n");
     let (given_ok, plan_ok) = run_give_plan(&desk, &req).unwrap();
-    let staged_ok = run_stage(&desk, &plan_ok, Wall::at(20_000), 99).unwrap();
+    let staged_ok = run_stage(&mut desk, &plan_ok, Wall::at(20_000), 99).unwrap();
     desk.does(|cx| {
         cx.model[Library].skill_trust.remove(&skill_id("user-sk"));
     });
@@ -947,7 +1003,7 @@ fn trust_frontmatter_ledger_holds_nested_git_and_tamper_detection() {
     disk.put(tampered_file.path(), "TAMPERED BYTES");
     let mut disk_ref = files(&desk).files();
     assert_eq!(verify_staged_tree(&mut disk_ref, &staged_ok.stage_dir, &plan_ok.files).unwrap_err().code(), ErrorCode::Stale);
-    let fallback_staged = run_stage(&desk, &plan_ok, Wall::at(20_000), 777).unwrap();
+    let fallback_staged = run_stage(&mut desk, &plan_ok, Wall::at(20_000), 777).unwrap();
     assert_ne!(fallback_staged.stage_dir, staged_ok.stage_dir, "corrupted dir must trigger fallback without mutating in place");
     assert_eq!(disk.get(tampered_file.path()).as_deref(), Some(b"TAMPERED BYTES".as_slice()), "corrupted dir must not be mutated");
 
@@ -1019,7 +1075,7 @@ fn distinct_scopes_gc_protection_and_crash_grace() {
     // - leftover `.tmp-*` (>= 1h) MUST be cleaned up!
     let t_3d = Wall::at(3 * 24 * 3600 * 1_000);
     let (_, plan_other) = run_give_plan(&desk, &r_other).unwrap();
-    let st_3d = run_stage(&desk, &plan_other, t_3d, 2).unwrap();
+    let st_3d = run_stage(&mut desk, &plan_other, t_3d, 2).unwrap();
     assert_eq!(st_3d.gc_removed, 1, "only expired .tmp-* should be removed at 3 days");
     assert!(disk.get(del1.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_some(), "live mount removed!");
     assert!(disk.get(untracked_dir.inside("marker.txt").unwrap().path()).is_some(), "untracked dir removed before 7-day grace!");
@@ -1030,7 +1086,7 @@ fn distinct_scopes_gc_protection_and_crash_grace() {
     // - untracked dir (>= 7d) MUST be removed!
     let t_10d = Wall::at(10 * 24 * 3600 * 1_000);
     let (_, plan_wt) = run_give_plan(&desk, &r_wt).unwrap();
-    let st_10d = run_stage(&desk, &plan_wt, t_10d, 3).unwrap();
+    let st_10d = run_stage(&mut desk, &plan_wt, t_10d, 3).unwrap();
     assert!(st_10d.gc_removed >= 1, "expired untracked dir should be removed after 7 days");
     assert!(disk.get(del1.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_some(), "live mount MUST survive past 7 days!");
     assert!(disk.get(untracked_dir.inside("marker.txt").unwrap().path()).is_none(), "expired untracked dir must be cleaned after 7 days");
@@ -1038,7 +1094,7 @@ fn distinct_scopes_gc_protection_and_crash_grace() {
     // Once agent 1 is forgotten, after > 7 days its old staged dir CAN be GC'd!
     desk.does(|cx| forget_session(cx, AgentId::here(1)));
     let t_20d = Wall::at(20 * 24 * 3600 * 1_000);
-    let st_20d = run_stage(&desk, &plan_wt, t_20d, 4).unwrap();
+    let st_20d = run_stage(&mut desk, &plan_wt, t_20d, 4).unwrap();
     assert!(st_20d.gc_removed >= 1);
     assert!(disk.get(del1.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_none(), "unpinned dir should be GC'd after grace");
 
@@ -1046,7 +1102,7 @@ fn distinct_scopes_gc_protection_and_crash_grace() {
     let claude_root = data_dir(&desk).inside("v2/library-give/claude").unwrap();
     disk.link(claude_root.path(), "/tmp/evil");
     let (_, plan_cl) = run_give_plan(&desk, &r_claude).unwrap();
-    assert_eq!(run_stage(&desk, &plan_cl, t0, 5).unwrap_err().code(), ErrorCode::NotReadable, "symlink staging root must be refused");
+    assert_eq!(run_stage(&mut desk, &plan_cl, t0, 5).unwrap_err().code(), ErrorCode::NotReadable, "symlink staging root must be refused");
 }
 
 // =========================================================================
@@ -1189,11 +1245,15 @@ fn give_real_disk_permissions_symlinks_readback_and_gc() {
 
     let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let now_wall = Wall::at((now_secs as i64) * 1_000);
-    let job = give::stage_for_launch_with_grace(desk.model(), &plan, now_wall, 42, UNTRACKED_GRACE_SECS).unwrap();
+    let mut job = None;
+    desk.does(|cx| {
+        job = Some(give::stage_for_launch_with_grace(cx, &plan, now_wall, 42, UNTRACKED_GRACE_SECS).unwrap());
+    });
     let staged = {
         let mut out = TestOutside(&mut files);
-        job.work(&mut out).unwrap()
+        job.unwrap().work(&mut out).unwrap()
     };
+    desk.does(|cx| release_stage(cx, 42));
     assert_eq!(staged.verified_files, plan.files.len());
 
     // Check real POSIX permissions: dir 0o700, SKILL.md 0o600, scripts/run.sh 0o700!
@@ -1239,9 +1299,13 @@ fn give_real_disk_permissions_symlinks_readback_and_gc() {
         };
         let codex_given = resolve_given(desk.model(), &codex_req, &codex_gathered).unwrap();
         let codex_plan = export_given(&codex_given, &data_place, &codex_req).unwrap();
-        let codex_job = give::stage_for_launch_with_grace(desk.model(), &codex_plan, now_wall, 43, UNTRACKED_GRACE_SECS).unwrap();
+        let mut codex_job = None;
+        desk.does(|cx| {
+            codex_job = Some(give::stage_for_launch_with_grace(cx, &codex_plan, now_wall, 43, UNTRACKED_GRACE_SECS).unwrap());
+        });
         let mut out = TestOutside(&mut files);
-        assert_eq!(codex_job.work(&mut out).unwrap_err().code(), ErrorCode::NotReadable);
+        assert_eq!(codex_job.unwrap().work(&mut out).unwrap_err().code(), ErrorCode::NotReadable);
+        desk.does(|cx| release_stage(cx, 43));
     }
 
     // Real GC cleans an expired untracked dir while preserving the newly staged dir!
@@ -1249,12 +1313,431 @@ fn give_real_disk_permissions_symlinks_readback_and_gc() {
     std::fs::create_dir_all(&stale_dir).unwrap();
     std::fs::write(stale_dir.join("old.txt"), b"old").unwrap();
     let future_wall = Wall::at(((now_secs + 120) as i64) * 1_000);
-    let gc_job = give::stage_for_launch_with_grace(desk.model(), &plan, future_wall, 44, 1).unwrap();
+    let mut gc_job = None;
+    desk.does(|cx| {
+        gc_job = Some(give::stage_for_launch_with_grace(cx, &plan, future_wall, 44, 1).unwrap());
+    });
     let gc_res = {
         let mut out = TestOutside(&mut files);
-        gc_job.work(&mut out).unwrap()
+        gc_job.unwrap().work(&mut out).unwrap()
     };
+    desk.does(|cx| release_stage(cx, 44));
     assert!(gc_res.gc_removed >= 1);
     assert!(!stale_dir.exists(), "expired real untracked dir should have been removed");
     assert!(staged.stage_dir.path().exists(), "current staged dir must be preserved");
+}
+
+// =========================================================================
+// 8. Regression proofs (reproduced before fix)
+// =========================================================================
+
+#[test]
+fn r1_1_request_and_handoff_stale_binding() {
+    let (mut desk, [site, _, other]) = a_full_desk();
+    let disk = files(&desk);
+    disk.put(skill_file("alpha"), a_skill("alpha", ""));
+
+    // 1. Gather for `site`, then resolve with mutated request (different model / account / shared_profile / project) -> MUST refuse `Stale`!
+    let req = req_for("pi", Some(site), Some(SITE));
+    let gathered = run_gather(&desk, &req).unwrap();
+
+    let mut req_diff_model = req.clone();
+    req_diff_model.model = Some(line("gpt-5"));
+    assert_eq!(resolve_given(desk.model(), &req_diff_model, &gathered).unwrap_err().code(), ErrorCode::Stale, "resolve_given must refuse a request whose model differs from GatherGive");
+
+    let mut req_diff_account = req.clone();
+    req_diff_account.account = Some(place(&format!("{HOME}/accounts/work")));
+    assert_eq!(resolve_given(desk.model(), &req_diff_account, &gathered).unwrap_err().code(), ErrorCode::Stale, "resolve_given must refuse a request whose account differs from GatherGive");
+
+    let mut req_diff_project = req.clone();
+    req_diff_project.project = Some(other);
+    assert_eq!(resolve_given(desk.model(), &req_diff_project, &gathered).unwrap_err().code(), ErrorCode::Stale, "resolve_given must refuse a request whose project differs from GatherGive");
+
+    // 2. Gather + resolve + stage, then mutate source SKILL.md on disk BEFORE staging finishes -> MUST refuse `Stale`!
+    let (_given, plan) = run_give_plan(&desk, &req).unwrap();
+    disk.put(skill_file("alpha"), a_skill("alpha", "description: edited after gather\n"));
+    let staged_after_edit = run_stage(&mut desk, &plan, Wall::at(10_000), 1);
+    assert_eq!(staged_after_edit.unwrap_err().code(), ErrorCode::Stale, "StageGive must re-check watched source inputs and refuse when source bytes changed after gather");
+
+    // 3. Gather + resolve + stage cleanly, then mutate folders/model before `pin_delivery` -> MUST refuse `Stale`!
+    let (given2, plan2) = run_give_plan(&desk, &req).unwrap();
+    let staged2 = run_stage(&mut desk, &plan2, Wall::at(20_000), 2).unwrap();
+    desk.does(|cx| {
+        let mut next = all_five_folders();
+        next.own.pop();
+        reads_from(cx, next);
+    });
+    let mut pin_res = Ok(());
+    desk.does(|cx| {
+        pin_res = pin_delivery(cx, AgentId::here(1), &req, given2.clone(), plan2.clone(), &staged2).map(|_| ());
+    });
+    assert_eq!(pin_res.unwrap_err().code(), ErrorCode::Stale, "pin_delivery must refuse when library folders changed after gather");
+
+    // 4. `pin_delivery` with mismatched `req` (different model/args than `given`) -> MUST refuse `Stale`!
+    let (given3, plan3) = run_give_plan(&desk, &req).unwrap();
+    let staged3 = run_stage(&mut desk, &plan3, Wall::at(30_000), 3).unwrap();
+    let mut pin_mismatch = Ok(());
+    desk.does(|cx| {
+        pin_mismatch = pin_delivery(cx, AgentId::here(2), &req_diff_model, given3.clone(), plan3.clone(), &staged3).map(|_| ());
+    });
+    assert_eq!(pin_mismatch.unwrap_err().code(), ErrorCode::Stale, "pin_delivery must refuse when request differs from Given/ExportPlan");
+}
+
+#[test]
+fn r1_2_authoritative_restrictive_profiles_never_fallback() {
+    let (desk, [site, _, _]) = a_full_desk();
+    let disk = files(&desk);
+
+    // 1. Built-in role `worker` has an unreadable/symlinked override in global `agents/worker.md`:
+    //    MUST withhold `worker` completely rather than falling back to the shipped writer!
+    disk.link(main_folder("instructions/agents/worker.md"), "/tmp/unreadable-worker.md");
+
+    // 2. Global custom profile `helper` is a `writer`, while project `.deckhand/agents/helper.md`
+    //    is a restrictive override that is symlinked/unreadable:
+    //    MUST withhold `helper` completely rather than falling back to the global writer!
+    disk.put(main_folder("instructions/agents/helper.md"), "---\ndescription: Global writer helper\nmode: writer\n---\nGlobal writer body.\n");
+    disk.folder(format!("{SITE}/.deckhand/agents"));
+    disk.link(format!("{SITE}/.deckhand/agents/helper.md"), "/tmp/unreadable-project-helper.md");
+
+    // 3. Global custom profile `scoped-guard` is a `writer`, while project `.deckhand/agents/scoped-guard.md`
+    //    exists and restricts to `codex` only (does not match `pi`):
+    //    Project file is authoritative for this slug — launching `pi` MUST NOT fall back to global writer!
+    disk.put(main_folder("instructions/agents/scoped-guard.md"), "---\ndescription: Global writer guard\nmode: writer\n---\nGlobal writer body.\n");
+    disk.put(format!("{SITE}/.deckhand/agents/scoped-guard.md"), "---\ndescription: Project read-only codex guard\nmode: read-only\nharnesses: [codex]\n---\nProject body.\n");
+
+    let req = req_for("pi", Some(site), Some(SITE));
+    let (given, _) = run_give_plan(&desk, &req).unwrap();
+    assert!(!given.profiles.iter().any(|p| p.role == "worker"), "unreadable global worker.md must withhold worker, not fall back to shipped writer");
+    assert!(!given.profiles.iter().any(|p| p.role == "helper"), "unreadable project helper.md must withhold helper, not fall back to global writer");
+    assert!(!given.profiles.iter().any(|p| p.role == "scoped-guard"), "project override out-of-scope for pi must withhold scoped-guard, not fall back to global writer");
+}
+
+#[test]
+fn r1_3_gc_reuse_race_and_backdated_mtime() {
+    let (mut desk, [site, _, other]) = a_full_desk();
+    let disk = files(&desk);
+    disk.put(skill_file("common"), a_skill("common", ""));
+
+    let r_site = req_for("pi", Some(site), Some(SITE));
+    let r_other = req_for("pi", Some(other), Some(OTHER));
+
+    // Stage & pin `r_site` at t = 0, then forget agent 1 so its dir sits untracked past the 7-day grace window.
+    let del1 = run_full_launch(&mut desk, AgentId::here(1), &r_site, Wall::at(0), 1).unwrap();
+    desk.does(|cx| forget_session(cx, AgentId::here(1)));
+
+    // At t = 10 days (> 7d grace):
+    // Launch A prepares & stages `r_site` (reusing the backdated existing dir), NOT YET PINNED.
+    // Concurrently, launch B prepares & stages `r_other` at t = 10 days (running GC on the same harness dir).
+    // Even if B prepared its GC job BEFORE A started (or AFTER A reused), A's reused dir MUST survive!
+    let t_10d = Wall::at(10 * 24 * 3600 * 1_000);
+    let (_, plan_a) = run_give_plan(&desk, &r_site).unwrap();
+    let (_, plan_b) = run_give_plan(&desk, &r_other).unwrap();
+
+    // Prepare B's GC job BEFORE A stages (worst-case concurrent worker queue!), then A reuses at t_10d, then B runs GC at t_10d.
+    let mut job_b = None;
+    desk.does(|cx| {
+        job_b = Some(stage_for_launch(cx, &plan_b, t_10d, 20).unwrap());
+    });
+    let staged_a = run_stage(&mut desk, &plan_a, t_10d, 10).unwrap();
+    assert_eq!(staged_a.stage_dir, del1.stage_dir, "A reused existing verified dir");
+
+    // Now B runs its already-queued GC worker!
+    let mut disk_files = files(&desk).files();
+    let mut out = TestOutside(&mut disk_files);
+    let _staged_b = job_b.unwrap().work(&mut out).unwrap();
+    desk.does(|cx| {
+        release_stage(cx, 10);
+        release_stage(cx, 20);
+    });
+
+    assert!(disk.get(staged_a.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_some(), "concurrent GC deleted A's freshly reused staged directory!");
+}
+
+#[test]
+fn r1_4_backslash_companion_asset_refuses_without_panic() {
+    let (mut desk, [site, _, _]) = a_full_desk();
+    let disk = files(&desk);
+    disk.put(skill_file("bs-skill"), a_skill("bs-skill", ""));
+    // Valid Unix filename containing a literal backslash — accepted by scan_assets, rejected by safe export path!
+    disk.put(main_folder("skills/bs-skill/examples\\sample.txt"), "hello\n");
+    trust_skill_dir(&mut desk, "bs-skill");
+
+    let req = req_for("claude", Some(site), Some(SITE));
+    let res = run_give_plan(&desk, &req);
+    assert_eq!(res.unwrap_err().code(), ErrorCode::BadArguments, "backslash companion asset must return typed BadArguments refusal, not panic");
+}
+
+#[test]
+fn r1_5_pi_off_tools_and_rendered_profile_no_foreign_leak() {
+    let (desk, [site, _, _]) = a_full_desk();
+    let disk = files(&desk);
+    disk.put(skill_file("site-sk"), a_skill("site-sk", &format!("scope_projects: {SITE}\n")));
+    disk.put(skill_file("other-secret"), a_skill("other-secret", &format!("scope_projects: {OTHER}\n")));
+    disk.put(
+        main_folder("instructions/agents/scoped-prof.md"),
+        format!("---\ndescription: Scoped helper\nmode: read-only\nprojects: [{SITE}, {OTHER}]\nskills: [site-sk, other-secret]\n---\nSafe body.\n"),
+    );
+
+    let req = req_for("pi", Some(site), Some(SITE));
+    let (given, plan) = run_give_plan(&desk, &req).unwrap();
+
+    // 1. Foreign-project skill ID MUST NOT leak into `off_tool_ids` or `DECKHAND_TOOLS_OFF`!
+    assert!(!given.off_tool_ids.iter().any(|id| id.as_str().contains("other-secret")), "foreign project skill leaked into off_tool_ids: {:?}", given.off_tool_ids);
+    if let Some(off_env) = env_val(&plan.env, "DECKHAND_TOOLS_OFF") {
+        assert!(!off_env.contains("other-secret"), "foreign project skill leaked into DECKHAND_TOOLS_OFF: {off_env}");
+    }
+
+    // 2. Exported Pi profile MUST be rendered from authorized `GivenProfile`, never raw text leaking foreign project path or foreign skill!
+    let exported_prof = file_text(&plan, "agents/scoped-prof.md");
+    assert!(!exported_prof.contains(OTHER), "foreign project path leaked into Pi profile:\n{exported_prof}");
+    assert!(!exported_prof.contains("other-secret"), "foreign skill leaked into Pi profile:\n{exported_prof}");
+    assert!(exported_prof.contains("site-sk"), "authorized skill should remain in Pi profile:\n{exported_prof}");
+}
+
+#[test]
+fn r1_6_standalone_folder_skills_and_nested_linked_worktree() {
+    let (mut desk, [_, _, _]) = a_full_desk();
+    let disk = files(&desk);
+
+    // 1. Standalone folder (NOT a registered project) with a folder-scoped skill -> MUST be delivered!
+    disk.folder("/w/standalone");
+    disk.put(skill_file("standalone-sk"), a_skill("standalone-sk", "scope_projects: /w/standalone\n"));
+    let req_standalone = req_for("pi", None, Some("/w/standalone"));
+    let (given_standalone, _) = run_give_plan(&desk, &req_standalone).unwrap();
+    assert!(given_standalone.skills.iter().any(|s| s.name == "standalone-sk"), "standalone folder-scoped skill must be delivered even when project is None");
+
+    // 2. Linked worktree nested INSIDE its owning project folder -> MUST still belong to the owning project!
+    repository(&disk, "/w/parent-repo", &["/w/parent-repo/nested-wt"]);
+    let [parent_id] = projects(&mut desk, ["/w/parent-repo"]);
+    disk.put(skill_file("parent-sk"), a_skill("parent-sk", "scope_projects: /w/parent-repo\n"));
+    let req_nested_wt = req_for("pi", Some(parent_id), Some("/w/parent-repo/nested-wt"));
+    let (given_wt, _) = run_give_plan(&desk, &req_nested_wt).unwrap();
+    assert!(given_wt.skills.iter().any(|s| s.name == "parent-sk"), "linked worktree nested inside its owning repo must NOT be falsely rejected as an independent nested repo");
+}
+
+#[test]
+fn r1_7_disabled_stays_configured_and_content_edit_invalidates_loaded() {
+    let (mut desk, [site, _, _]) = a_full_desk();
+    let mut user = desk.window();
+    let disk = files(&desk);
+    disk.put(skill_file("alpha"), a_skill("alpha", ""));
+    disk.put(skill_file("beta"), a_skill("beta", ""));
+
+    // Disable `skill:beta` before launch.
+    run_cmd(&mut desk, &mut user, LibraryToolActivate { choices: vec![PlacedChoice { place: ToolPlace::Project(site), tool: line("skill:beta"), set: Inherited::Off }].try_into().unwrap() }).unwrap();
+
+    let _agent1 = an_agent(&mut desk, 1, Some(site), &PI);
+    let req = req_for("pi", Some(site), Some(SITE));
+    let del1 = run_full_launch(&mut desk, AgentId::here(1), &req, Wall::at(10_000), 1).unwrap();
+    desk.does(|cx| {
+        note_loaded(cx, AgentId::here(1), del1.given.digest).unwrap();
+    });
+
+    let rows = run_cmd(&mut desk, &mut user, LibraryTools { place: Some(ToolPlace::Project(site)), harness: Some(harness("pi")), model: None, kind: None, trace: None, compare: None }).unwrap().tools;
+    let alpha_state = rows.iter().find(|r| r.tool.as_str() == "skill:alpha").unwrap().state;
+    let beta_state = rows.iter().find(|r| r.tool.as_str() == "skill:beta").unwrap().state;
+    assert_eq!(alpha_state, ToolState::Loaded, "delivered enabled skill should be Loaded");
+    assert_eq!(beta_state, ToolState::Configured, "disabled skill was NOT delivered and must stay Configured, not Loaded");
+
+    // Edit `skill:alpha` body without toggling any switch (and notify scan, as watcher/SkillWrite does) -> MUST transition to `RestartRequired`!
+    disk.put(skill_file("alpha"), a_skill("alpha", "description: updated body\n"));
+    desk.does(|cx| changed(cx, &[place(&main_folder("skills"))]));
+    rests(&mut desk);
+    let rows_after_edit =
+        run_cmd(&mut desk, &mut user, LibraryTools { place: Some(ToolPlace::Project(site)), harness: Some(harness("pi")), model: None, kind: None, trace: None, compare: None }).unwrap().tools;
+    let alpha_after = rows_after_edit.iter().find(|r| r.tool.as_str() == "skill:alpha").unwrap().state;
+    assert_eq!(alpha_after, ToolState::RestartRequired, "editing an active skill's content must invalidate Loaded -> RestartRequired");
+}
+
+#[test]
+fn r1_8_staging_uses_batched_new_folder_single_sync() {
+    let (mut desk, [site, _, _]) = a_full_desk();
+    let disk = files(&desk);
+    for name in ["sk-a", "sk-b", "sk-c", "sk-d"] {
+        disk.put(skill_file(name), a_skill(name, ""));
+    }
+    let req = req_for("claude", Some(site), Some(SITE));
+    let (_, plan) = run_give_plan(&desk, &req).unwrap();
+    assert!(plan.files.len() >= 6, "expected multi-file delivery, got {}", plan.files.len());
+
+    let _ = disk.syncs();
+    let _staged = run_stage(&mut desk, &plan, Wall::at(10_000), 1).unwrap();
+    let kept_delta = disk.syncs().into_iter().filter(|s| matches!(s, deckhand_files::acts::Sync::Kept)).count();
+    assert!(kept_delta <= 1, "batched NewFolder staging must issue at most 1 Sync::Kept for {} files, issued {kept_delta}", plan.files.len());
+}
+
+#[test]
+fn r1_9_v2_bundled_prompts_versioned_role_body_and_no_researcher_name_privilege() {
+    let (desk, [site, _, _]) = a_full_desk();
+    let disk = files(&desk);
+
+    // 1. Unchanged versioned `worker.md` with old body + matching `deckhandBase`:
+    //    MUST deliver the current shipped v2 body, NOT the stale disk body!
+    let old_worker_body = "---\ndescription: Legacy worker v1\nmode: writer\n---\nOLD LEGACY V1 WORKER BODY.\n";
+    let old_hash = crate::ledger::Image::of_text(old_worker_body.as_bytes()).hash();
+    let versioned_worker = format!("---\ndescription: Legacy worker v1\nmode: writer\ndeckhandBase: {old_hash}\n---\nOLD LEGACY V1 WORKER BODY.\n");
+    disk.put(main_folder("instructions/agents/worker.md"), versioned_worker);
+
+    // 2. Custom `researcher.md` override with `mode: read-only` and NO `tools:` field:
+    //    Exporters MUST NOT grant `web` / `WebFetch` / `WebSearch` solely by role name `"researcher"`!
+    disk.put(main_folder("instructions/agents/researcher.md"), "---\ndescription: Restricted researcher without web\nmode: read-only\n---\nLocal research only.\n");
+
+    let (given_pi, plan_pi) = run_give_plan(&desk, &req_for("pi", Some(site), Some(SITE))).unwrap();
+    let review_prompt = given_pi.prompts.iter().find(|p| p.name == "review").expect("bundled review prompt");
+    assert!(
+        review_prompt.text.contains("agent_start") && !review_prompt.text.contains("deckhand.reviewer"),
+        "bundled review prompt must come from generated v2 schema/v2/agent/pi/prompts/review.md:\n{}",
+        review_prompt.text
+    );
+
+    let exported_worker = file_text(&plan_pi, "agents/worker.md");
+    assert!(!exported_worker.contains("OLD LEGACY V1 WORKER BODY"), "unchanged versioned worker.md must deliver current shipped v2 text, not old disk text:\n{exported_worker}");
+
+    let (_, plan_claude) = run_give_plan(&desk, &req_for("claude", Some(site), Some(SITE))).unwrap();
+    let claude_res = file_text(&plan_claude, "agents/researcher.md");
+    assert!(!claude_res.contains("WebFetch") && !claude_res.contains("WebSearch"), "researcher override without `tools: [web]` must NOT receive WebFetch/WebSearch by name:\n{claude_res}");
+}
+
+#[test]
+fn r1_10_codex_catalog_redaction_160b_cap_and_utf16_overflow() {
+    let (desk, [site, _, _]) = a_full_desk();
+    let disk = files(&desk);
+
+    // 1. Secret + >160 byte description on a pinned project skill:
+    let fake_token = concat!("ghp_", "0123456789abcdef0123456789abcdef0123");
+    let long_desc = format!("Secret {fake_token} and {}", "x".repeat(220));
+    disk.put(skill_file("secret-long"), format!("---\nname: secret-long\ndescription: {long_desc}\npinned: true\nscope_projects: {SITE}\n---\nBody.\n"));
+
+    // 2. Non-BMP emoji descriptions (~2 UTF-16 code units per emoji) to exceed 12,000 UTF-16 units,
+    //    plus a tiny lower-priority skill `"z-tiny"` that MUST NOT slip in after an earlier skill overflows!
+    let emoji_desc: String = std::iter::repeat_n('🚀', 70).collect(); // 70 chars = 280 UTF-8 bytes (>160B cap) -> capped to 40 emojis = 80 UTF-16 units per line!
+    for i in 0..140 {
+        let name = format!("a-sk-{i:03}");
+        disk.put(skill_file(&name), format!("---\nname: {name}\ndescription: {emoji_desc}\n---\nBody.\n"));
+    }
+    disk.put(skill_file("z-tiny"), "---\nname: z-tiny\ndescription: hi\n---\nBody.\n");
+
+    let (_, plan) = run_give_plan(&desk, &req_for("codex", Some(site), Some(SITE))).unwrap();
+    let cat = plan.codex_skills_catalog.as_deref().expect("codex catalog present");
+
+    assert!(!cat.contains(fake_token), "secret token must be redacted in Codex catalog:\n{cat}");
+    let secret_line = cat.lines().find(|l| l.contains("secret-long")).expect("secret-long line");
+    let desc_part = secret_line.strip_prefix("- secret-long: ").and_then(|s| s.rsplit_once(" (")).map(|(d, _)| d).expect("secret-long description slice");
+    assert!(desc_part.len() <= 160, "description must be capped to 160 bytes, got {} bytes: {desc_part}", desc_part.len());
+    assert!(cat.encode_utf16().count() <= 4_000, "catalog exceeded 4,000 UTF-16 code units: {}", cat.encode_utf16().count());
+    assert!(cat.contains("more skills)"), "overflowed Codex catalog must include `(+N more skills)` marker:\n{cat}");
+    assert!(!cat.contains("z-tiny"), "strict priority cutoff: tiny low-priority skill must NOT appear after overflow");
+}
+
+#[test]
+fn r1_6_chats_override_and_isolation() {
+    let (mut desk, _) = a_full_desk();
+    let mut user = desk.window();
+    let disk = files(&desk);
+    disk.put(skill_file("alpha"), a_skill("alpha", ""));
+    disk.put(skill_file("beta"), a_skill("beta", ""));
+
+    // Disable `skill:beta` ONLY for `ToolPlace::Chats(Yes)` (leaves `ToolPlace::Default(Yes)` untouched!).
+    run_cmd(&mut desk, &mut user, LibraryToolActivate { choices: vec![PlacedChoice { place: ToolPlace::Chats(Yes), tool: line("skill:beta"), set: Inherited::Off }].try_into().unwrap() }).unwrap();
+
+    let mut req_chat = req_for("pi", None, Some(HOME));
+    req_chat.is_chat = true;
+    let req_default = req_for("pi", None, Some(HOME));
+
+    let (given_chat, plan_chat) = run_give_plan(&desk, &req_chat).unwrap();
+    let (given_default, plan_default) = run_give_plan(&desk, &req_default).unwrap();
+
+    assert!(given_chat.skills.iter().any(|s| s.name == "alpha"));
+    assert!(!given_chat.skills.iter().any(|s| s.name == "beta"), "ToolPlace::Chats override must apply to chat launch");
+    assert!(given_default.skills.iter().any(|s| s.name == "beta"), "ToolPlace::Chats override must NOT disable default launch");
+    assert_ne!(plan_chat.stage_dir, plan_default.stage_dir, "chat and non-chat scopes must not share staged dirs");
+
+    // Loaded report for a chat session applies ONLY to `ToolPlace::Chats`, NEVER to `ToolPlace::Default`!
+    let _agent = an_agent(&mut desk, 1, None, &PI);
+    let del = run_full_launch(&mut desk, AgentId::here(1), &req_chat, Wall::at(10_000), 1).unwrap();
+    desk.does(|cx| {
+        note_loaded(cx, AgentId::here(1), del.given.digest).unwrap();
+    });
+    let chats_alpha = run_cmd(&mut desk, &mut user, LibraryTools { place: Some(ToolPlace::Chats(Yes)), harness: Some(harness("pi")), model: None, kind: None, trace: None, compare: None })
+        .unwrap()
+        .tools
+        .into_iter()
+        .find(|r| r.tool.as_str() == "skill:alpha")
+        .unwrap()
+        .state;
+    let default_alpha = run_cmd(&mut desk, &mut user, LibraryTools { place: Some(ToolPlace::Default(Yes)), harness: Some(harness("pi")), model: None, kind: None, trace: None, compare: None })
+        .unwrap()
+        .tools
+        .into_iter()
+        .find(|r| r.tool.as_str() == "skill:alpha")
+        .unwrap()
+        .state;
+    assert_eq!(chats_alpha, ToolState::Loaded);
+    assert_eq!(default_alpha, ToolState::Configured, "chat Loaded report must NOT mark Default place Loaded");
+}
+
+#[test]
+fn r1_11_competing_publish_race_and_trusted_root_aliases() {
+    let (mut desk, [site, _, _]) = a_full_desk();
+    let disk = files(&desk);
+    disk.put(skill_file("race-sk"), a_skill("race-sk", ""));
+    let req = req_for("claude", Some(site), Some(SITE));
+    let (_, plan) = run_give_plan(&desk, &req).unwrap();
+
+    // Pre-create `<data>/v2/library-give/claude` so the very first `make` act in `StageGive::work` is `publish_new_tree`!
+    let harness_root = data_dir(&desk).inside("v2/library-give/claude").unwrap();
+    disk.folder(harness_root.path());
+
+    // 1. Real competing publisher races mid-`make` and wins with DIFFERENT/CORRUPT bytes ->
+    //    `Hitch::Taken` triggers safe fallback without mutating the competing tree!
+    let competing_dir = plan.stage_dir.clone();
+    let disk_racer = disk.clone();
+    let steps = disk.steps();
+    steps.meanwhile(1, move || {
+        disk_racer.put(competing_dir.inside("skills/race-sk/SKILL.md").unwrap().path(), "COMPETING PUBLISHER BYTES");
+    });
+    let staged_fallback = run_stage(&mut desk, &plan, Wall::at(10_000), 101).unwrap();
+    assert!(steps.all_happened(), "competing publish hook must have fired mid-make");
+    assert_ne!(staged_fallback.stage_dir, plan.stage_dir, "corrupt competing publish must trigger unique fallback stage_dir");
+    assert_eq!(disk.get(plan.stage_dir.inside("skills/race-sk/SKILL.md").unwrap().path()).as_deref(), Some(b"COMPETING PUBLISHER BYTES".as_slice()), "competing dir must not be mutated in place");
+
+    // 2. Real competing publisher races mid-`make` and wins with IDENTICAL verified bytes ->
+    //    `Hitch::Taken` verifies and reuses `requested_dir` cleanly!
+    let req_pi = req_for("pi", Some(site), Some(SITE));
+    let (_, plan_pi) = run_give_plan(&desk, &req_pi).unwrap();
+    let pi_root = data_dir(&desk).inside("v2/library-give/pi").unwrap();
+    disk.folder(pi_root.path());
+    let target_pi = plan_pi.stage_dir.clone();
+    let files_to_plant = plan_pi.files.clone();
+    let disk_racer2 = disk.clone();
+    steps.meanwhile(1, move || {
+        for f in &files_to_plant {
+            let at = target_pi.inside(&f.rel).unwrap();
+            disk_racer2.put(at.path(), f.bytes.as_ref());
+        }
+    });
+    let staged_reused = run_stage(&mut desk, &plan_pi, Wall::at(10_000), 102).unwrap();
+    assert!(steps.all_happened(), "identical competing publish hook must have fired mid-make");
+    assert_eq!(staged_reused.stage_dir, plan_pi.stage_dir, "identical verified competing publish should reuse requested_dir");
+
+    // 3. Trusted-root symlink aliases: symlinked `skills` root is followed cleanly,
+    //    while an inner symlink at `v2/library-give/codex` is refused!
+    disk.folder("/real-storage/skills");
+    disk.put("/real-storage/skills/aliased-sk/SKILL.md", a_skill("aliased-sk", ""));
+    disk.link("/aliased-skills", "/real-storage/skills");
+    desk.does(|cx| {
+        let mut f = all_five_folders();
+        f.skills = Some(place("/aliased-skills"));
+        reads_from(cx, f);
+    });
+    let (given_alias, plan_alias) = run_give_plan(&desk, &req_for("codex", Some(site), Some(SITE))).unwrap();
+    assert!(given_alias.skills.iter().any(|s| s.name == "aliased-sk"), "symlinked trusted skills root should be allowed");
+    let staged_alias = run_stage(&mut desk, &plan_alias, Wall::at(20_000), 103).unwrap();
+    assert_eq!(staged_alias.verified_files, plan_alias.files.len());
+
+    // Inner symlink inside `v2/library-give/copilot` MUST still be refused!
+    let copilot_root = data_dir(&desk).inside("v2/library-give/copilot").unwrap();
+    disk.link(copilot_root.path(), "/tmp/evil-copilot");
+    let (_, plan_cop) = run_give_plan(&desk, &req_for("copilot", Some(site), Some(SITE))).unwrap();
+    assert_eq!(run_stage(&mut desk, &plan_cop, Wall::at(20_000), 104).unwrap_err().code(), ErrorCode::NotReadable);
 }

@@ -18,7 +18,8 @@
 
 use std::sync::Arc;
 
-use deckhand_protocol::version::Release;
+use deckhand_files::secrets;
+use deckhand_protocol::{error::Refusal, version::Release};
 
 use crate::model::place::Place;
 
@@ -27,8 +28,9 @@ use super::{ExportFile, ExportOutput, GiveRequest, Given, GivenProfile, GivenSki
 pub(super) const CODEX_AGENTS_MIN_VERSION: Release = Release { major: 0, minor: 163, patch: 0 };
 const READONLY_HEADER: &str = "READ-ONLY ROLE: Do not modify, create, or delete files, and do not run mutating shell commands.\n\n";
 const SKILLS_CATALOG_MAX_UTF16: usize = 4_000;
+const CODEX_DESC_MAX_BYTES: usize = 160;
 
-pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> ExportOutput {
+pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Result<ExportOutput, Refusal> {
     let mut files = Vec::new();
     let mut args = Vec::new();
     let mut env = Vec::new();
@@ -36,7 +38,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Exp
     // 1. Active skills (`skills/<slug>/SKILL.md` + trusted assets). Drafts NEVER reach Codex.
     let active_skills: Vec<&GivenSkill> = given.skills.iter().filter(|s| !s.explicit_only).collect();
     for skill in &active_skills {
-        files.extend(skill_files_under("skills", skill));
+        files.extend(skill_files_under("skills", skill)?);
     }
 
     // 2. Compact UTF-16-bounded `<deckhand_skills>` catalog for SessionStart (`skill_assets.odin:1121-1140`).
@@ -48,7 +50,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Exp
         for profile in given.profiles.iter().filter(|p| p.staged_eligible) {
             let rel = format!("agents/deckhand-{}.toml", profile.role);
             let rendered = render_profile(profile);
-            files.push(ExportFile::new(rel.clone(), Arc::from(rendered.into_bytes()), false));
+            files.push(ExportFile::try_new(rel.clone(), Arc::from(rendered.into_bytes()), false)?);
             if let Some(abs) = stage_dir.inside(&rel) {
                 let qpath = toml_string(&abs.told().into_string());
                 args.push("-c".into());
@@ -59,7 +61,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Exp
 
     // 4. Resolved managed instructions (`instructions.md`).
     if !given.instructions.text.is_empty() {
-        files.push(ExportFile::new("instructions.md".into(), Arc::from(given.instructions.text.as_bytes()), false));
+        files.push(ExportFile::try_new("instructions.md".into(), Arc::from(given.instructions.text.as_bytes()), false)?);
         if let Some(at) = stage_dir.inside("instructions.md") {
             env.push(("DECKHAND_INSTRUCTIONS_FILE".into(), at.told().into_string()));
         }
@@ -82,7 +84,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Exp
         }
     }
 
-    ExportOutput { files, args, env, codex_skills_catalog }
+    Ok(ExportOutput { files, args, env, codex_skills_catalog })
 }
 
 /// Whether Codex agent `-c` overrides may be passed (`subagent_export.odin:1509-1514`).
@@ -282,8 +284,20 @@ fn sanitize_catalog_text(s: &str) -> String {
     s.replace("</deckhand_skills>", "[tag]").replace("<deckhand_skills>", "[tag]")
 }
 
-/// Compact, UTF-16-bounded `<deckhand_skills>` catalog for Codex SessionStart (`skill_assets.odin:1121-1140`).
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Compact, UTF-16-bounded `<deckhand_skills>` catalog for Codex SessionStart (`skill_assets.odin:1165-1231`).
 /// Priority: project-scoped first, then pinned, then higher uses, then slug order.
+/// Strict priority cutoff with `(+N more skills)` marker and 160-byte redacted description cap.
 fn build_skills_catalog(skills: &[&GivenSkill], stage_dir: &Place, max_utf16: usize) -> Option<String> {
     if skills.is_empty() || max_utf16 == 0 {
         return None;
@@ -293,23 +307,39 @@ fn build_skills_catalog(skills: &[&GivenSkill], stage_dir: &Place, max_utf16: us
     let header = "<deckhand_skills>\n";
     let footer = "</deckhand_skills>\n";
     let base_len = utf16_len(header) + utf16_len(footer);
-    if base_len > max_utf16 {
+    if base_len >= max_utf16 {
         return None;
     }
     let mut body = String::new();
     let mut used = base_len;
     let mut added = 0usize;
-    for skill in ordered {
-        let path = stage_dir.inside(&format!("skills/{}/SKILL.md", skill.name)).map(|p| p.told().into_string()).unwrap_or_default();
-        let desc = sanitize_catalog_text(&super::sanitize_scalar(&skill.description));
-        let line = format!("- {}: {} ({})\n", skill.name, desc, path);
-        let cost = utf16_len(&line);
-        if used + cost > max_utf16 {
+    for (idx, skill) in ordered.iter().enumerate() {
+        let raw_path = stage_dir.inside(&format!("skills/{}/SKILL.md", skill.name)).map(|p| p.told().into_string()).unwrap_or_default();
+        if raw_path.is_empty() {
             continue;
         }
-        body.push_str(&line);
-        used += cost;
-        added += 1;
+        let path = sanitize_catalog_text(&raw_path);
+        let redacted = secrets::hidden(&skill.description);
+        let cleaned = sanitize_catalog_text(&super::sanitize_scalar(&redacted));
+        let desc = truncate_utf8_bytes(&cleaned, CODEX_DESC_MAX_BYTES);
+        let line = if desc.is_empty() { format!("- {} ({path})\n", skill.name) } else { format!("- {}: {desc} ({path})\n", skill.name) };
+        let cost = utf16_len(&line);
+        let rem_after = ordered.len().saturating_sub(idx + 1);
+        let reserve = if rem_after > 0 { utf16_len(&format!("- ... (+{rem_after} more skills)\n")) } else { 0 };
+        if used + cost + reserve <= max_utf16 {
+            body.push_str(&line);
+            used += cost;
+            added += 1;
+        } else {
+            if added > 0 {
+                let omitted = ordered.len().saturating_sub(added);
+                let note = format!("- ... (+{omitted} more skills)\n");
+                if used + utf16_len(&note) <= max_utf16 {
+                    body.push_str(&note);
+                }
+            }
+            break;
+        }
     }
     if added == 0 {
         return None;

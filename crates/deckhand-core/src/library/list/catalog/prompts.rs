@@ -6,13 +6,14 @@ use crate::engine::io::{
     files::{Inside, Kind, Last, Reach as Depth},
 };
 use deckhand_protocol::caller::Caller;
+use sha2::Digest as _;
 use std::{collections::BTreeSet, time::Duration};
 
 pub(in crate::library) const BUNDLED: [(&str, &str); 4] = [
-    ("delegate", include_str!("../../../../../../integrations/pi/prompts/delegate.md")),
-    ("research", include_str!("../../../../../../integrations/pi/prompts/research.md")),
-    ("review", include_str!("../../../../../../integrations/pi/prompts/review.md")),
-    ("simplify", include_str!("../../../../../../integrations/pi/prompts/simplify.md")),
+    ("delegate", include_str!("../../../../../../schema/v2/agent/pi/prompts/delegate.md")),
+    ("research", include_str!("../../../../../../schema/v2/agent/pi/prompts/research.md")),
+    ("review", include_str!("../../../../../../schema/v2/agent/pi/prompts/review.md")),
+    ("simplify", include_str!("../../../../../../schema/v2/agent/pi/prompts/simplify.md")),
 ];
 fn directory(cx: &Cx<'_>, p: Option<ProjectId>) -> Result<Place, Refusal> {
     match p {
@@ -52,6 +53,7 @@ pub(super) struct Prompt {
     pub at: Place,
     pub project: Option<ProjectId>,
     pub native: Option<HarnessId>,
+    pub hash: Sha256,
 }
 /// The worktree-relative subfolder is only usable after the worker verifies the checkout and physical path.
 #[derive(Debug, Clone, PartialEq)]
@@ -110,10 +112,15 @@ impl Work for Check {
                 if e.is.kind != Kind::File || e.is.names != 1 || e.is.size > 256 * 1024 || files.is_secret(&at) {
                     continue;
                 }
+                let Ok(read) = files.read_to_remember(&at, Some(&dir), 256 * 1024) else { continue };
+                if read.cut || read.is.is.names != 1 {
+                    continue;
+                }
+                let hash = Sha256(sha2::Sha256::digest(&read.bytes).into());
                 if all.len() >= 4096 {
                     return Err(bad("Too many prompts."));
                 }
-                all.push(Prompt { name: name.into(), at, project, native: native.clone() });
+                all.push(Prompt { name: name.into(), at, project, native: native.clone(), hash });
             }
         }
         Ok((all, read.work(outside)?))

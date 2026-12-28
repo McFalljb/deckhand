@@ -15,12 +15,15 @@
 
 use std::sync::Arc;
 
+use deckhand_files::parsers::frontmatter;
+use deckhand_protocol::error::Refusal;
+
 use crate::model::place::Place;
 
-use super::{ExportFile, ExportOutput, GiveRequest, Given, GivenProfile, skill_files_under};
+use super::{ExportFile, ExportOutput, GiveRequest, Given, GivenProfile, profile_mcp_servers_effective, skill_files_under, yaml_list};
 
 /// Export Pi's files, arguments and environment purely from `given` and `req`.
-pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> ExportOutput {
+pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Result<ExportOutput, Refusal> {
     let mut files = Vec::new();
     let mut args = Vec::new();
     let mut env = Vec::new();
@@ -31,10 +34,10 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Exp
     for skill in &given.skills {
         if skill.explicit_only {
             has_explicit_drafts = true;
-            files.extend(skill_files_under("explicit", skill));
+            files.extend(skill_files_under("explicit", skill)?);
         } else {
             has_discovery_skills = true;
-            files.extend(skill_files_under("skills", skill));
+            files.extend(skill_files_under("skills", skill)?);
         }
     }
     let mut pi_skill_dirs = Vec::new();
@@ -53,16 +56,16 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Exp
         env.push(("DECKHAND_PI_SKILL_DIRS".into(), json));
     }
 
-    // 2. Profiles (`agents/<slug>.md`).
+    // 2. Profiles (`agents/<slug>.md`) rendered strictly from authorized `GivenProfile` fields.
     for profile in &given.profiles {
         let rendered = render_profile(profile);
-        files.push(ExportFile::new(format!("agents/{}.md", profile.role), Arc::from(rendered.into_bytes()), false));
+        files.push(ExportFile::try_new(format!("agents/{}.md", profile.role), Arc::from(rendered.into_bytes()), false)?);
     }
 
     // 3. Managed prompts (`prompts/<name>.md`) passed via `--prompt-template`.
     for prompt in &given.prompts {
         let rel = format!("prompts/{}.md", prompt.name);
-        files.push(ExportFile::new(rel.clone(), Arc::from(prompt.text.as_bytes()), false));
+        files.push(ExportFile::try_new(rel.clone(), Arc::from(prompt.text.as_bytes()), false)?);
         if let Some(at) = stage_dir.inside(&rel) {
             args.push("--prompt-template".into());
             args.push(at.told().into_string());
@@ -71,7 +74,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Exp
 
     // 4. Resolved managed instructions (`instructions.md`).
     if !given.instructions.text.is_empty() {
-        files.push(ExportFile::new("instructions.md".into(), Arc::from(given.instructions.text.as_bytes()), false));
+        files.push(ExportFile::try_new("instructions.md".into(), Arc::from(given.instructions.text.as_bytes()), false)?);
         if let Some(at) = stage_dir.inside("instructions.md") {
             env.push(("DECKHAND_INSTRUCTIONS_FILE".into(), at.told().into_string()));
         }
@@ -107,12 +110,55 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Exp
         env.push(("DECKHAND_AGY_MANAGED_ONLY".into(), "1".into()));
     }
 
-    ExportOutput { files, args, env, codex_skills_catalog: None }
+    Ok(ExportOutput { files, args, env, codex_skills_catalog: None })
 }
 
-/// Pure Pi profile preview/export: preserves the profile's own text (`subagent_export.odin:1568-1570`).
+/// Pure Pi profile preview/export rendered strictly from authorized `GivenProfile` fields
+/// (never leaks raw foreign `projects:` paths, unfiltered skill references, or stale base text).
 pub(super) fn render_profile(profile: &GivenProfile) -> String {
-    profile.raw_text.clone()
+    let (clean_mcps, _, emit_mcps) = profile_mcp_servers_effective(profile);
+    let mut out = String::from("---\nname: ");
+    out.push_str(&frontmatter::scalar(&profile.role));
+    out.push_str("\ndescription: ");
+    out.push_str(&frontmatter::scalar(&profile.description));
+    out.push_str("\nmode: ");
+    out.push_str(&frontmatter::scalar(&profile.mode));
+    if let Some(model) = &profile.model {
+        out.push_str("\nmodel: ");
+        out.push_str(&frontmatter::scalar(model));
+    }
+    if let Some(thinking) = &profile.thinking {
+        out.push_str("\nthinking: ");
+        out.push_str(&frontmatter::scalar(thinking));
+    }
+    if !profile.fallback_models.is_empty() {
+        out.push('\n');
+        out.push_str(&yaml_list("fallbackModels", &profile.fallback_models, false));
+    }
+    if !profile.tools.is_empty() {
+        out.push('\n');
+        out.push_str(&yaml_list("tools", &profile.tools, false));
+    }
+    if !profile.without_tools.is_empty() {
+        out.push('\n');
+        out.push_str(&yaml_list("excludeTools", &profile.without_tools, false));
+    }
+    if !profile.skills.is_empty() {
+        out.push('\n');
+        out.push_str(&yaml_list("skills", &profile.skills, false));
+    }
+    if emit_mcps {
+        out.push('\n');
+        out.push_str(&yaml_list("mcpServers", &clean_mcps, false));
+    }
+    out.push_str("\n---\n");
+    if !profile.body.is_empty() {
+        out.push_str(&profile.body);
+        if !profile.body.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// Per-run isolation flags for Pi when "Only what Deckhand assigns" is active (`harness_pi.odin:123-133`).

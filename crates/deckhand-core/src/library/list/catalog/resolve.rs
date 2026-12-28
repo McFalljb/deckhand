@@ -96,8 +96,12 @@ pub(in crate::library) fn resolve_tool(c: &Catalog, def: ToolDef, who: &For, pla
         steps: Some(steps),
     }
 }
-/// Deterministic digest over active tool selections and managed-only policy, shared by `LibraryTools` and `Given`.
-pub(in crate::library) fn selection_digest(rows: &[ToolRow], managed_only: &ManagedOnly, harness: Option<&HarnessId>) -> Sha256 {
+/// Per-tool `(content_hash, trusted_asset_hash)` map used by [`selection_digest`].
+pub(in crate::library) type ToolHashes = BTreeMap<Line, (Option<Sha256>, Option<Sha256>)>;
+
+/// Deterministic digest over active tool selections, active item content/trust digests, and managed-only policy,
+/// shared by `LibraryTools` and `Given`.
+pub(in crate::library) fn selection_digest(rows: &[ToolRow], managed_only: &ManagedOnly, harness: Option<&HarnessId>, hashes: &ToolHashes) -> Sha256 {
     const DOMAIN: &[u8] = b"deckhand-library-selection-v2\0";
     let mut active: Vec<&str> = rows.iter().filter(|r| r.on).map(|r| r.tool.as_str()).collect();
     active.sort_unstable();
@@ -106,6 +110,24 @@ pub(in crate::library) fn selection_digest(rows: &[ToolRow], managed_only: &Mana
     for id in active {
         h.update((id.len() as u64).to_be_bytes());
         h.update(id.as_bytes());
+        if let Some((content, assets)) = hashes.get(&Line::cleaned(id)) {
+            match content {
+                Some(d) => {
+                    h.update([1u8]);
+                    h.update(d.0);
+                }
+                None => h.update([0u8]),
+            }
+            match assets {
+                Some(d) => {
+                    h.update([1u8]);
+                    h.update(d.0);
+                }
+                None => h.update([0u8]),
+            }
+        } else {
+            h.update([0u8, 0u8]);
+        }
     }
     let tracks_default = harness.is_some_and(|h| matches!(h.as_str(), "pi" | "antigravity"));
     h.update([u8::from(managed_only.on), u8::from(tracks_default && managed_only.everywhere)]);
@@ -127,14 +149,19 @@ fn reader_for<'a>(cx: &'a Cx<'_>, place: &ToolPlace, execution: Option<&Place>, 
 }
 impl Setup {
     pub(super) fn rows(&self, cx: &Cx<'_>, place: &ToolPlace, harness: Option<&HarnessId>, model: Option<&Line>) -> Result<Vec<ToolRow>, Refusal> {
+        Ok(self.rows_with_hashes(cx, place, harness, model)?.0)
+    }
+    pub(super) fn rows_with_hashes(&self, cx: &Cx<'_>, place: &ToolPlace, harness: Option<&HarnessId>, model: Option<&Line>) -> Result<(Vec<ToolRow>, ToolHashes), Refusal> {
         let (reader, who) = reader_for(cx, place, self.execution.as_ref(), harness, model)?;
         let p = project(place);
         let mut rows = BTreeMap::new();
-        let mut add = |d: ToolDef| {
+        let mut hashes: BTreeMap<Line, (Option<Sha256>, Option<Sha256>)> = BTreeMap::new();
+        let mut add = |d: ToolDef, hash_pair: (Option<Sha256>, Option<Sha256>)| {
             if reader.only().is_some() && !d.harnesses.is_empty() && !d.harnesses.iter().any(|h| who.harnesses.contains(h)) {
                 return;
             }
             let row = resolve_tool(&self.catalog, d, &who, place);
+            hashes.insert(row.tool.clone(), hash_pair);
             rows.insert(row.tool.clone(), row);
         };
         let native = natives(&reader, |own| own.folder() == reader.account && (who.harnesses.is_empty() || who.harnesses.contains(&own.harness)));
@@ -171,7 +198,13 @@ impl Setup {
             if who.harnesses.first().is_some_and(|h| h.as_str() == "pi") && native.iter().any(|n| n.harnesses().any(|h| h.as_str() == "pi") && skill.is_shadowed_by(n)) {
                 d.restricted = Some("The harness has its own skill");
             }
-            add(d);
+            let content_hash = skill.file.map(|f| f.hash);
+            let asset_hash = skill.name.parse::<deckhand_protocol::id::SkillId>().ok().and_then(|id| {
+                let trusted = cx.model[Library].skill_trust.get(&id)?;
+                let f = skill.file?;
+                (f.beside.hash == Some(trusted.hash) && f.beside.count == trusted.count).then_some(trusted.hash)
+            });
+            add(d, (content_hash, asset_hash));
         }
         let profiles = profiles(&reader, None);
         for profile in &profiles {
@@ -196,7 +229,17 @@ impl Setup {
             if profile.project.is_none() && profiles.iter().any(|other| other.project.is_some() && !other.archived && other.role == profile.role && other.scope().is_ok_and(|s| s.holds(&who))) {
                 d.restricted = Some("Project profile takes precedence");
             }
-            add(d);
+            let prof_hash = if profile.project.is_none()
+                && let Some(r) = super::super::role(profile.role)
+            {
+                match profile.file() {
+                    Some(f) if r.edited(&f.text) => Some(f.hash),
+                    _ => Some(Sha256(sha2::Sha256::digest(r.text.as_bytes()).into())),
+                }
+            } else {
+                profile.file().map(|f| f.hash)
+            };
+            add(d, (prof_hash, None));
         }
         for prompt in self.prompts.iter().filter(|it| it.project.is_none() || it.project == p) {
             let mut d = if let Some(h) = &prompt.native {
@@ -214,9 +257,9 @@ impl Setup {
             if ledger::is_open(cx.model, &prompt.at) {
                 d.restricted = Some("The prompt is being changed");
             }
-            add(d);
+            add(d, (Some(prompt.hash), None));
         }
-        for (name, _) in prompts::BUNDLED {
+        for (name, body) in prompts::BUNDLED {
             if reader.only().is_some() && !who.harnesses.iter().any(|h| h.as_str() == "pi") {
                 continue;
             }
@@ -228,9 +271,12 @@ impl Setup {
             if rows.get(&line(&format!("prompt:{name}"))).is_some_and(|r| r.on) {
                 d.restricted = Some("An active project prompt replaces this one");
             }
-            rows.entry(d.id.clone()).or_insert_with(|| resolve_tool(&self.catalog, d, &who, place));
+            let body_hash = Sha256(sha2::Sha256::digest(body.as_bytes()).into());
+            let id = d.id.clone();
+            hashes.entry(id.clone()).or_insert((Some(body_hash), None));
+            rows.entry(id).or_insert_with(|| resolve_tool(&self.catalog, d, &who, place));
         }
-        Ok(rows.into_values().collect())
+        Ok((rows.into_values().collect(), hashes))
     }
 }
 fn place_for(cx: &Cx<'_>, cmd: &LibraryTools) -> Result<ToolPlace, Refusal> {
@@ -296,8 +342,8 @@ impl Action for LibraryTools {
         }
         let (reader, who) = reader_for(cx, &places[0], setup.execution.as_ref(), harness.as_ref(), self.model.as_ref())?;
         let managed_only = setup.catalog.policy(&places[0], who.harnesses.first());
-        let all_primary = setup.rows(cx, &places[0], harness.as_ref(), self.model.as_ref())?;
-        let digest = selection_digest(&all_primary, &managed_only, who.harnesses.first());
+        let (all_primary, primary_hashes) = setup.rows_with_hashes(cx, &places[0], harness.as_ref(), self.model.as_ref())?;
+        let digest = selection_digest(&all_primary, &managed_only, who.harnesses.first(), &primary_hashes);
         super::super::super::give::apply_runtime_state(cx.model, cx.caller, &places[0], who.harnesses.first(), reader.account.as_ref(), digest, &mut tools);
         Ok(ToolsReply { tools, managed_only, trace, compare }.into())
     }

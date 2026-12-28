@@ -19,6 +19,7 @@
 use std::sync::Arc;
 
 use deckhand_files::parsers::frontmatter;
+use deckhand_protocol::error::Refusal;
 
 use crate::model::place::Place;
 
@@ -29,7 +30,7 @@ const GLOBAL_PLUGIN_JSON: &str = "{\"name\":\"deckhand-skills\",\"description\":
 const PROJECT_PLUGIN_JSON: &str = "{\"name\":\"deckhand-project-skills\",\"description\":\"Deckhand-managed project session library\",\"version\":\"1.0.0\"}\n";
 const CLAUDE_BUILTINS: [&str; 5] = ["general-purpose", "explore", "plan", "statusline-setup", "claude-code-guide"];
 
-pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> ExportOutput {
+pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Result<ExportOutput, Refusal> {
     let mut files = Vec::new();
     let mut args = Vec::new();
     let mut env = Vec::new();
@@ -40,7 +41,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Exp
     for skill in given.skills.iter().filter(|s| !s.explicit_only) {
         has_project_skills |= skill.is_project_scoped;
         has_plugin_content = true;
-        files.extend(skill_files_under("skills", skill));
+        files.extend(skill_files_under("skills", skill)?);
     }
 
     // 2. Profiles inside plugin `agents/<slug>.md` (gated: profiles with lint errors or empty custom body skipped).
@@ -50,18 +51,18 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Exp
         }
         has_plugin_content = true;
         let rendered = render_profile(profile);
-        files.push(ExportFile::new(format!("agents/{}.md", profile.role), Arc::from(rendered.into_bytes()), false));
+        files.push(ExportFile::try_new(format!("agents/{}.md", profile.role), Arc::from(rendered.into_bytes()), false)?);
     }
 
     // 3. Managed prompts as Claude commands (`commands/<name>.md`).
     for prompt in given.prompts.iter().filter(|p| !p.is_bundled) {
         has_plugin_content = true;
-        files.push(ExportFile::new(format!("commands/{}.md", prompt.name), Arc::from(prompt.text.as_bytes()), false));
+        files.push(ExportFile::try_new(format!("commands/{}.md", prompt.name), Arc::from(prompt.text.as_bytes()), false)?);
     }
 
     if has_plugin_content {
         let manifest = if has_project_skills { PROJECT_PLUGIN_JSON } else { GLOBAL_PLUGIN_JSON };
-        files.push(ExportFile::new(".claude-plugin/plugin.json".into(), Arc::from(manifest.as_bytes()), false));
+        files.push(ExportFile::try_new(".claude-plugin/plugin.json".into(), Arc::from(manifest.as_bytes()), false)?);
         args.push("--plugin-dir".into());
         args.push(stage_dir.told().into_string());
     }
@@ -76,7 +77,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Exp
 
     // 5. Resolved managed instructions (`instructions.md`).
     if !given.instructions.text.is_empty() {
-        files.push(ExportFile::new("instructions.md".into(), Arc::from(given.instructions.text.as_bytes()), false));
+        files.push(ExportFile::try_new("instructions.md".into(), Arc::from(given.instructions.text.as_bytes()), false)?);
         if let Some(at) = stage_dir.inside("instructions.md") {
             env.push(("DECKHAND_INSTRUCTIONS_FILE".into(), at.told().into_string()));
         }
@@ -96,7 +97,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Exp
         env.push(("ENABLE_CLAUDEAI_MCP_SERVERS".into(), "false".into()));
     }
 
-    ExportOutput { files, args, env, codex_skills_catalog: None }
+    Ok(ExportOutput { files, args, env, codex_skills_catalog: None })
 }
 
 /// Render one profile as Claude Code `agents/<slug>.md` (`subagent_export.odin:805-848`).
@@ -309,8 +310,7 @@ fn claude_tools(profile: &GivenProfile) -> (Vec<String>, Vec<String>) {
             expand_claude_token(&mut raw_tools, tok);
         }
     } else if profile.read_only {
-        let defaults: &[&str] = if profile.is_builtin && profile.role == "researcher" { &["read", "search", "web", "execute"] } else { &["read", "search", "execute"] };
-        for tok in defaults {
+        for tok in ["read", "search", "execute"] {
             expand_claude_token(&mut raw_tools, tok);
         }
     }

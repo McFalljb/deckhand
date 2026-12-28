@@ -30,17 +30,20 @@ use std::{
 use deckhand_files::{parsers::frontmatter, secrets, tree::is_unfinished};
 use deckhand_protocol::{
     caller::Caller,
-    command::library::{LedgerKind, ManagedOnly, SkillStatus, ToolRow, ToolState},
+    command::{
+        files::{DiskHas, DiskHasNothing, OnDisk},
+        library::{LedgerKind, ManagedOnly, SkillStatus, ToolRow, ToolState},
+    },
     error::{ErrorCode, Refusal},
     id::{AgentId, ProjectId, SkillId},
     text::{HarnessId, Line, Sha256, Wall},
     version::Release,
-    which::{OrAll, ToolPlace},
+    which::{OrAll, ToolPlace, Yes},
 };
 use sha2::Digest as _;
 
 use super::{
-    DECKHANDS_OWN, Library, ROLES,
+    DECKHANDS_OWN, Folders, Library, ROLES,
     document::{Document, Documents},
     head::{self, Head, Of, ProfileSays, SkillSays},
     instructions::{self, SessionInstructions, SessionSources},
@@ -53,12 +56,15 @@ use crate::{
     engine::{
         Cx,
         io::{
-            Effect, Outside, Pool, Work,
-            files::{Files, Hitch, Inside, Kind, Last, New, NewFile, NewFolder, Reach},
+            Effect, Outside, Pool, Save, Work,
+            files::{Files, Hitch, Inside, Kind, Last, Listed, New, NewFile, NewFolder, Reach},
         },
     },
     ledger,
-    model::{Model, place::Place},
+    model::{
+        Model,
+        place::{Place, Way},
+    },
     workspace::{self, Mains, WorksIn},
 };
 
@@ -189,6 +195,8 @@ pub struct GiveRequest {
     pub model: Option<Line>,
     /// Atlas tabs omit Pi's `--no-skills`/`--no-prompt-templates`/`--no-mcp` isolation.
     pub is_atlas: bool,
+    /// True for a global chat session (resolves catalog overrides under `ToolPlace::Chats`).
+    pub is_chat: bool,
     /// True for a shared Antigravity profile: strictly global-only (no project skills or project agents).
     pub shared_profile: bool,
     /// User-supplied launch arguments (checked for `--agents`, `-c agents.enabled=false`, `--no-skills`, etc.).
@@ -214,6 +222,7 @@ pub struct GiveScope {
     pub harness: HarnessId,
     pub model: Option<Line>,
     pub is_atlas: bool,
+    pub is_chat: bool,
     pub shared_profile: bool,
 }
 impl GiveScope {
@@ -234,13 +243,19 @@ impl GiveScope {
         feed_opt(&mut h, self.account.as_ref().map(|p| p.path().as_os_str().as_encoded_bytes()));
         feed_opt(&mut h, Some(self.harness.as_str().as_bytes()));
         feed_opt(&mut h, self.model.as_ref().map(|m| m.as_str().as_bytes()));
-        h.update([u8::from(self.is_atlas), u8::from(self.shared_profile)]);
+        h.update([u8::from(self.is_atlas), u8::from(self.is_chat), u8::from(self.shared_profile)]);
         Sha256(h.finalize().into())
     }
     fn tool_place(&self) -> ToolPlace {
-        match (self.project, &self.place) {
-            (Some(p), Some(_)) if !self.shared_profile => ToolPlace::Project(p),
-            _ => DEFAULT_PLACE,
+        if let Some(p) = self.project
+            && self.place.is_some()
+            && !self.shared_profile
+        {
+            ToolPlace::Project(p)
+        } else if self.is_chat {
+            ToolPlace::Chats(Yes)
+        } else {
+            DEFAULT_PLACE
         }
     }
 }
@@ -325,6 +340,13 @@ pub struct Omission {
     pub why: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WatchInput {
+    path: Place,
+    hash: Option<Sha256>,
+    allow_link: bool,
+}
+
 /// One resolved library delivery snapshot for a single session launch.
 /// Both the explanation list (`tools`) and all five harness exporters derive from this single value.
 #[derive(Debug, Clone, PartialEq)]
@@ -343,8 +365,20 @@ pub struct Given {
     pub instructions: GivenInstructions,
     pub off_tool_ids: Vec<Line>,
     pub omitted: Vec<Omission>,
+    /// Exact launch request bound to this snapshot.
+    request: GiveRequest,
+    /// Model revision observed when inputs were gathered.
+    model_revision: u64,
+    folders_snapshot: Option<Folders>,
+    project_snapshot: Option<(Place, Option<Place>)>,
     /// Snapshot of config paths that must remain unheld at handoff.
     config_paths: Vec<Place>,
+    /// Watched disk files that must keep their gathered SHA-256 bytes through staging.
+    watch_inputs: Vec<WatchInput>,
+    /// Exact stored trust rows observed at gather/resolve for all candidate skills.
+    expected_trust: BTreeMap<SkillId, Option<Trusted>>,
+    /// Managed tool IDs actually enabled and delivered by this snapshot.
+    delivered_tools: BTreeSet<Line>,
 }
 impl Given {
     /// Explanation rows for this launch (the exact same `ToolRow`s that drove delivery).
@@ -363,10 +397,12 @@ pub struct ExportFile {
     pub hash: Sha256,
 }
 impl ExportFile {
-    pub(super) fn new(rel: String, bytes: Arc<[u8]>, executable: bool) -> Self {
-        assert!(is_safe_rel_path(&rel), "export path must be relative and safe: {rel}");
+    pub(super) fn try_new(rel: String, bytes: Arc<[u8]>, executable: bool) -> Result<Self, Refusal> {
+        if !is_safe_rel_path(&rel) {
+            return Err(Refusal::new(ErrorCode::BadArguments, format!("Unsupported or unsafe export relative path: {rel}")));
+        }
         let hash = Sha256(sha2::Sha256::digest(&bytes).into());
-        Self { rel, bytes, executable, hash }
+        Ok(Self { rel, bytes, executable, hash })
     }
 }
 
@@ -378,7 +414,7 @@ pub(super) struct ExportOutput {
 }
 
 /// Complete, pure per-harness export plan derived from a [`Given`] without any disk I/O.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ExportPlan {
     pub harness: HarnessId,
     pub data_dir: Place,
@@ -389,6 +425,11 @@ pub struct ExportPlan {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub codex_skills_catalog: Option<String>,
+    request: GiveRequest,
+    scope_key: Sha256,
+    given_digest: Sha256,
+    input_revision: Sha256,
+    watch_inputs: Vec<WatchInput>,
 }
 
 /// Final verified delivery handed to `harness::start` / `LaunchPlan`.
@@ -403,30 +444,62 @@ pub struct LaunchDelivery {
 
 // ---- Live session tracking & agent-reported Loaded state ----
 
-/// Pinned staged directory held alive for a running session (`Library::live_mounts`).
+/// In-flight reservation held between [`stage_for_launch`] and [`pin_delivery`] / [`release_stage`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingMount {
+    pub harness: HarnessId,
+    pub stage_name: String,
+    pub fallback_name: String,
+    pub scope_key: Sha256,
+    pub reserved_at: Wall,
+}
+
+/// Pinned staged directory held alive for a running session (`Library::live_mounts`).
+#[derive(Debug, Clone, PartialEq)]
 pub struct LiveMount {
     pub harness: HarnessId,
     pub project: Option<ProjectId>,
+    pub tool_place: ToolPlace,
     pub account: Option<Place>,
     pub scope_key: Sha256,
     pub stage_dir: Place,
     pub stage_name: String,
     pub given_digest: Sha256,
     pub selection_digest: Sha256,
+    pub delivered_tools: BTreeSet<Line>,
     pub pinned_at: Wall,
 }
 
 /// Agent-reported confirmation that a session loaded a specific [`Given`] digest (`Library::loaded_reports`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LoadedReport {
     pub harness: HarnessId,
     pub project: Option<ProjectId>,
+    pub tool_place: ToolPlace,
     pub account: Option<Place>,
     pub scope_key: Sha256,
     pub given_digest: Sha256,
     pub selection_digest: Sha256,
+    pub delivered_tools: BTreeSet<Line>,
     pub reported_at: Wall,
+}
+
+/// Bump the monotonic library delivery revision whenever folders, workspace, or ledger state changes.
+pub(super) fn bump_revision(cx: &mut Cx<'_>) {
+    let next = current_revision(cx.model).wrapping_add(1);
+    cx.model[Library].give_revision.insert((), next);
+}
+
+fn current_revision(model: &Model) -> u64 {
+    model[Library].give_revision.get(&()).copied().unwrap_or(0)
+}
+
+fn project_snapshot(model: &Model, project: Option<ProjectId>) -> Result<Option<(Place, Option<Place>)>, Refusal> {
+    let Some(p) = project else { return Ok(None) };
+    workspace::is_listed(model, p)?;
+    let owner = workspace::folder_of(model, p)?.clone();
+    let main = workspace::main_of(model, p).cloned();
+    Ok(Some((owner, main)))
 }
 
 // ---- Step 1: Single-read GatherGive worker ----
@@ -435,6 +508,9 @@ pub struct LoadedReport {
 pub struct GatherGive {
     req: GiveRequest,
     harness: HarnessId,
+    model_revision: u64,
+    folders_snapshot: Option<Folders>,
+    project_snapshot: Option<(Place, Option<Place>)>,
     data_dir: Place,
     home: Place,
     skills_dir: Option<Place>,
@@ -470,7 +546,10 @@ struct RawProfile {
     origin: ProfileOrigin,
     at: Place,
     text: Arc<str>,
+    /// Effective text SHA-256 (shipped v2 text for unchanged versioned built-in copies).
     hash: Sha256,
+    /// Exact on-disk byte SHA-256 for post-gather tamper/change revalidation.
+    disk_hash: Sha256,
     says: ProfileSays,
 }
 
@@ -486,7 +565,11 @@ struct RawPrompt {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GatheredGive {
+    request: GiveRequest,
     harness: HarnessId,
+    model_revision: u64,
+    folders_snapshot: Option<Folders>,
+    project_snapshot: Option<(Place, Option<Place>)>,
     real_folder: Place,
     verified_place: Option<Place>,
     project_trusted: bool,
@@ -495,19 +578,28 @@ pub struct GatheredGive {
     native_skills: BTreeSet<String>,
     skills: Vec<RawSkill>,
     skill_errors: Vec<Omission>,
+    global_agents_dir: Option<Place>,
+    project_agents_dir: Option<Place>,
     global_profiles: BTreeMap<String, RawProfile>,
     global_archived: BTreeSet<String>,
+    global_profiles_unreadable: bool,
+    unreadable_global_profiles: BTreeSet<String>,
     project_profiles: BTreeMap<String, RawProfile>,
+    project_profiles_unreadable: bool,
+    unreadable_project_profiles: BTreeSet<String>,
     profile_errors: Vec<Omission>,
     prompts: Vec<RawPrompt>,
     instruction_sources: Option<SessionSources>,
     instruction_docs: Documents,
+    watch_inputs: Vec<WatchInput>,
 }
 
 /// Prepare the single-read worker job for a session launch.
 pub fn gather_for_launch(model: &Model, req: &GiveRequest) -> Result<GatherGive, Refusal> {
     let harness = supported_harness(&req.harness)?;
-    let folders = model[Library].folders.get(&()).cloned().unwrap_or_default();
+    let folders_snapshot = model[Library].folders.get(&()).cloned();
+    let folders = folders_snapshot.clone().unwrap_or_default();
+    let proj_snap = project_snapshot(model, req.project)?;
     let project_owner = if let Some(project) = req.project {
         workspace::is_listed(model, project)?;
         let owner = workspace::folder_of(model, project)?.clone();
@@ -554,6 +646,9 @@ pub fn gather_for_launch(model: &Model, req: &GiveRequest) -> Result<GatherGive,
     Ok(GatherGive {
         req: req.clone(),
         harness,
+        model_revision: current_revision(model),
+        folders_snapshot,
+        project_snapshot: proj_snap,
         data_dir: model.engine.data().clone(),
         home,
         skills_dir: folders.skills,
@@ -585,7 +680,7 @@ impl Work for GatherGive {
             return Err(Refusal::new(ErrorCode::NotFound, "The session folder does not exist."));
         }
         let real_folder = found_folder.real;
-        let (verified_place, project_trusted) = verify_project_folder(files, &self.mains, self.project_owner.as_ref(), &real_folder)?;
+        let (verified_place, project_trusted) = verify_project_folder(files, &self.mains, self.project_owner.as_ref(), &real_folder, self.req.is_chat)?;
 
         // 2. Read catalog & templates (fail closed on unreadable/invalid/linked files).
         let cat_doc = read_checked_doc(files, &self.catalog_paths[0], false, None)?;
@@ -607,18 +702,48 @@ impl Work for GatherGive {
         }
 
         // 6. Managed profiles: global + verified project (never nested vendor or forged worktree).
+        let mut global_agents_dir = None;
+        let mut project_agents_dir = None;
         let mut global_profiles = BTreeMap::new();
         let mut global_archived = BTreeSet::new();
+        let mut global_profiles_unreadable = false;
+        let mut unreadable_global_profiles = BTreeSet::new();
         let mut project_profiles = BTreeMap::new();
+        let mut project_profiles_unreadable = false;
+        let mut unreadable_project_profiles = BTreeSet::new();
         let mut profile_errors = Vec::new();
         if let Some(inst_dir) = &self.instructions_dir {
-            gather_profiles_dir(files, inst_dir, "agents", ProfileOrigin::Global, &self.home, &self.mains, &mut global_profiles, Some(&mut global_archived), &mut profile_errors)?;
+            global_agents_dir = gather_profiles_dir(
+                files,
+                inst_dir,
+                "agents",
+                ProfileOrigin::Global,
+                &self.home,
+                &self.mains,
+                &mut global_profiles,
+                Some(&mut global_archived),
+                &mut global_profiles_unreadable,
+                &mut unreadable_global_profiles,
+                &mut profile_errors,
+            )?;
         }
         if project_trusted
             && !self.req.shared_profile
             && let Some((_, main)) = &self.project_owner
         {
-            gather_profiles_dir(files, main, ".deckhand/agents", ProfileOrigin::Project, &self.home, &self.mains, &mut project_profiles, None, &mut profile_errors)?;
+            project_agents_dir = gather_profiles_dir(
+                files,
+                main,
+                ".deckhand/agents",
+                ProfileOrigin::Project,
+                &self.home,
+                &self.mains,
+                &mut project_profiles,
+                None,
+                &mut project_profiles_unreadable,
+                &mut unreadable_project_profiles,
+                &mut profile_errors,
+            )?;
         }
 
         // 7. Managed + native prompts (global, verified project, and this account's native prompts).
@@ -651,8 +776,40 @@ impl Work for GatherGive {
             return Err(Refusal::new(ErrorCode::Cancelled, "Session library preparation was cancelled."));
         }
 
+        // Record every read input file + raw byte hash for post-gather revalidation in StageGive.
+        let mut watch_inputs = Vec::new();
+        let mut push_doc = |doc: &Document| {
+            let h = doc.hash.map(|_| Sha256(sha2::Sha256::digest(doc.text.as_bytes()).into()));
+            watch_inputs.push(WatchInput { path: doc.at.clone(), hash: h, allow_link: doc.is_link || doc.under_link });
+        };
+        push_doc(&cat_doc);
+        push_doc(&tmpl_doc);
+        for doc in instruction_docs.values() {
+            push_doc(doc);
+        }
+        for sk in &skills {
+            watch_inputs.push(WatchInput { path: sk.at.clone(), hash: Some(sk.hash), allow_link: false });
+            if let Some(assets) = &sk.assets {
+                for f in &assets.files {
+                    if let Some(p) = sk.dir.inside(&f.way) {
+                        watch_inputs.push(WatchInput { path: p, hash: Some(Sha256(sha2::Sha256::digest(&f.bytes).into())), allow_link: false });
+                    }
+                }
+            }
+        }
+        for p in global_profiles.values().chain(project_profiles.values()) {
+            watch_inputs.push(WatchInput { path: p.at.clone(), hash: Some(p.disk_hash), allow_link: false });
+        }
+        for pr in &prompts {
+            watch_inputs.push(WatchInput { path: pr.at.clone(), hash: Some(pr.hash), allow_link: pr.native.is_some() });
+        }
+
         Ok(GatheredGive {
+            request: self.req,
             harness: self.harness,
+            model_revision: self.model_revision,
+            folders_snapshot: self.folders_snapshot,
+            project_snapshot: self.project_snapshot,
             real_folder,
             verified_place,
             project_trusted,
@@ -661,28 +818,50 @@ impl Work for GatherGive {
             native_skills,
             skills,
             skill_errors,
+            global_agents_dir,
+            project_agents_dir,
             global_profiles,
             global_archived,
+            global_profiles_unreadable,
+            unreadable_global_profiles,
             project_profiles,
+            project_profiles_unreadable,
+            unreadable_project_profiles,
             profile_errors,
             prompts,
             instruction_sources,
             instruction_docs,
+            watch_inputs,
         })
     }
 }
 
-/// Verify whether `real_folder` belongs to `project_owner` (either same checkout, normal subdirectory,
-/// or verified linked git worktree). Rejects nested independent git repos and forged `commondir`.
-fn verify_project_folder(files: &mut dyn Files, mains: &Mains, project_owner: Option<&(Place, Place)>, real_folder: &Place) -> Result<(Option<Place>, bool), Refusal> {
+/// Verify whether `real_folder` belongs to `project_owner` (either verified linked git worktree,
+/// exact checkout, or normal subdirectory), or resolve a standalone folder's canonical place.
+/// Rejects nested independent git repos and forged `commondir`.
+fn verify_project_folder(files: &mut dyn Files, mains: &Mains, project_owner: Option<&(Place, Place)>, real_folder: &Place, is_chat: bool) -> Result<(Option<Place>, bool), Refusal> {
     let Some((owner, main)) = project_owner else {
-        return Ok((None, false));
+        // Standalone folder (unregistered project, not a global chat): allow folder-scoped skills
+        // without enabling project-owned `.deckhand/agents` / `.deckhand/prompts` (`skills_test.odin:949-960`).
+        if is_chat {
+            return Ok((None, false));
+        }
+        let stand = mains.at(files, real_folder).or_else(|| Some(real_folder.clone()));
+        return Ok((stand, false));
     };
     let owner_real = files.at(owner, Last::Followed)?.real;
-    let owner_work = WorksIn::look(files, &owner_real);
-    let folder_work = WorksIn::look(files, real_folder);
 
-    // Reject any nested independent git repository strictly inside `owner_real` before considering Case 1 or Case 2.
+    // Step 1: Verified linked git worktree (works both outside AND nested inside `owner_real`).
+    // `git::stands_for` maps a verified linked worktree to a different canonical folder under `main`.
+    if let Some(stand) = mains.at(files, real_folder)
+        && stand != *real_folder
+        && main.way_to(&stand).is_some()
+    {
+        return Ok((Some(stand), true));
+    }
+
+    // Step 2: Reject any nested independent git repository strictly inside `owner_real`
+    // (a valid linked worktree of `main` already matched in Step 1).
     let mut cur = Some(real_folder.clone());
     while let Some(dir) = cur {
         if dir == owner_real || owner_real.way_to(&dir).is_none() {
@@ -694,19 +873,14 @@ fn verify_project_folder(files: &mut dyn Files, mains: &Mains, project_owner: Op
         cur = dir.folder();
     }
 
-    // Case 1: Inside the project's checkout (exact root or normal subdirectory, NEVER a nested independent git repo).
+    // Step 3: Inside the project's own checkout (exact root or normal subdirectory).
+    let owner_work = WorksIn::look(files, &owner_real);
+    let folder_work = WorksIn::look(files, real_folder);
     if owner_work.is_same(&folder_work)
         && let Some(rel) = owner_real.way_to(real_folder)
     {
         let place = if rel.is_empty() { main.clone() } else { main.inside(rel).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Session folder path is too long."))? };
         return Ok((Some(place), true));
-    }
-
-    // Case 2: Verified linked git worktree sharing the registered project's verified common git dir.
-    if let Some(stand) = mains.at(files, real_folder)
-        && main.way_to(&stand).is_some()
-    {
-        return Ok((Some(stand), true));
     }
 
     // Untrusted / nested independent git repo / forged worktree / wrong project -> fail closed (no project access).
@@ -863,41 +1037,75 @@ fn gather_profiles_dir(
     mains: &Mains,
     out: &mut BTreeMap<String, RawProfile>,
     archived: Option<&mut BTreeSet<String>>,
+    dir_unreadable: &mut bool,
+    unreadable_slugs: &mut BTreeSet<String>,
     errors: &mut Vec<Omission>,
-) -> Result<(), Refusal> {
+) -> Result<Option<Place>, Refusal> {
     let base_found = files.at(base, Last::Followed)?;
     if base_found.is.as_ref().is_none_or(|is| is.kind != Kind::Folder) {
-        return Ok(());
+        return Ok(None);
     }
-    let Some(agents_dir) = base_found.real.inside(sub) else { return Ok(()) };
-    let agents_found = files.at(&agents_dir, Last::Itself)?;
-    let Some(agents_is) = agents_found.is else { return Ok(()) };
+    let Some(agents_dir) = base_found.real.inside(sub) else { return Ok(None) };
+    let agents_found = match files.at(&agents_dir, Last::Itself) {
+        Ok(f) => f,
+        Err(_) => {
+            *dir_unreadable = true;
+            errors.push(Omission { item: format!("profiles:{sub}"), why: "Agents directory is unreadable".into() });
+            return Ok(Some(agents_dir));
+        }
+    };
+    let Some(agents_is) = agents_found.is else { return Ok(Some(agents_dir)) };
     if agents_is.kind != Kind::Folder || agents_found.real != agents_dir {
+        *dir_unreadable = true;
         errors.push(Omission { item: format!("profiles:{sub}"), why: "Agents directory is a link".into() });
-        return Ok(());
+        return Ok(Some(agents_dir));
     }
 
     if let Some(archived_set) = archived
         && let Some(arch_dir) = agents_dir.inside(".archived")
-        && let Ok(af) = files.at(&arch_dir, Last::Itself)
-        && af.is.as_ref().is_some_and(|is| is.kind == Kind::Folder)
-        && af.real == arch_dir
-        && let Ok(listed) = files.list(&arch_dir, &Reach { entries: LIST_ENTRIES_MAX, depth: 0, enters: &|_| false })
     {
-        for entry in listed.entries {
-            if let Some(stem) = entry.way.text().and_then(|n| n.strip_suffix(".md")).filter(|n| entry.is.kind != Kind::Folder && head::is_name(n)) {
-                archived_set.insert(stem.to_owned());
+        match files.at(&arch_dir, Last::Itself) {
+            Ok(af) if af.is.is_none() => {}
+            Ok(af) if af.is.as_ref().is_some_and(|is| is.kind == Kind::Folder) && af.real == arch_dir => {
+                match files.list(&arch_dir, &Reach { entries: LIST_ENTRIES_MAX, depth: 0, enters: &|_| false }) {
+                    Ok(listed) if listed.inside == Inside::All => {
+                        for entry in listed.entries {
+                            if let Some(stem) = entry.way.text().and_then(|n| n.strip_suffix(".md")).filter(|n| head::is_name(n)) {
+                                if entry.is.kind == Kind::File && entry.is.names == 1 {
+                                    archived_set.insert(stem.to_owned());
+                                } else {
+                                    unreadable_slugs.insert(stem.to_owned());
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        *dir_unreadable = true;
+                        errors.push(Omission { item: format!("profiles:{sub}/.archived"), why: "Archived profiles directory is unreadable".into() });
+                    }
+                }
+            }
+            _ => {
+                *dir_unreadable = true;
+                errors.push(Omission { item: format!("profiles:{sub}/.archived"), why: "Archived profiles directory is unsafe".into() });
             }
         }
     }
 
-    let listed = files.list(&agents_dir, &Reach { entries: LIST_ENTRIES_MAX, depth: 0, enters: &|_| false })?;
+    let listed = match files.list(&agents_dir, &Reach { entries: LIST_ENTRIES_MAX, depth: 0, enters: &|_| false }) {
+        Ok(listed) if listed.inside == Inside::All => listed,
+        _ => {
+            *dir_unreadable = true;
+            errors.push(Omission { item: format!("profiles:{sub}"), why: "Agents directory cannot be listed completely".into() });
+            return Ok(Some(agents_dir));
+        }
+    };
     let mut entries: Vec<_> = listed
         .entries
         .into_iter()
         .filter_map(|e| {
             let stem = e.way.text()?.strip_suffix(".md")?.to_owned();
-            (e.is.kind != Kind::Folder && head::is_name(&stem)).then_some((stem, e))
+            head::is_name(&stem).then_some((stem, e))
         })
         .collect();
     entries.sort_by(|a, b| a.0.cmp(&b.0));
@@ -911,31 +1119,43 @@ fn gather_profiles_dir(
         }
         if !is_builtin {
             if custom_count >= PROFILES_MAX {
+                *dir_unreadable = true;
                 break;
             }
             custom_count += 1;
         }
-        let Some(at) = entry.way.from(&agents_dir) else { continue };
+        if entry.is.kind != Kind::File || entry.is.names != 1 {
+            unreadable_slugs.insert(stem.clone());
+            errors.push(Omission { item: format!("profile:{stem}"), why: "Profile unreadable or link".into() });
+            continue;
+        }
+        let Some(at) = entry.way.from(&agents_dir) else {
+            unreadable_slugs.insert(stem.clone());
+            continue;
+        };
         let read = match files.read_to_remember(&at, Some(&agents_dir), PROFILE_READ_MAX) {
             Ok(read) if !read.cut && read.is.is.names == 1 => read,
             _ => {
+                unreadable_slugs.insert(stem.clone());
                 errors.push(Omission { item: format!("profile:{stem}"), why: "Profile unreadable or link".into() });
                 continue;
             }
         };
-        let hash = Sha256(sha2::Sha256::digest(&read.bytes).into());
+        let disk_hash = Sha256(sha2::Sha256::digest(&read.bytes).into());
         let Ok(text) = String::from_utf8(read.bytes) else {
+            unreadable_slugs.insert(stem.clone());
             errors.push(Omission { item: format!("profile:{stem}"), why: "Profile is not UTF-8".into() });
             continue;
         };
-        let effective = role(&stem).filter(|r| origin == ProfileOrigin::Global && !r.edited(&text)).map_or(&*text, |r| r.text);
+        let effective: &str = role(&stem).filter(|r| origin == ProfileOrigin::Global && !r.edited(&text)).map_or(&*text, |r| r.text);
+        let eff_hash = Sha256(sha2::Sha256::digest(effective.as_bytes()).into());
         let mut says = ProfileSays::read(effective, &stem, home);
         if let Ok(scope) = &mut says.scope {
             scope.look(files, mains);
         }
-        out.insert(stem.clone(), RawProfile { name: stem, origin, at: read.is.at, text: text.into(), hash, says });
+        out.insert(stem.clone(), RawProfile { name: stem, origin, at: read.is.at, text: effective.into(), hash: eff_hash, disk_hash, says });
     }
-    Ok(())
+    Ok(Some(agents_dir))
 }
 
 fn gather_prompts_dir(files: &mut dyn Files, dir: &Place, project: Option<ProjectId>, native: Option<&HarnessId>, out: &mut Vec<RawPrompt>) -> Result<(), Refusal> {
@@ -1011,11 +1231,12 @@ fn build_for(harness: &HarnessId, place: Option<Place>, runs_on: Option<&Line>) 
 /// Resolve one [`Given`] delivery snapshot from `gathered` under live core trust and ledger invariants.
 pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) -> Result<Given, Refusal> {
     let harness = supported_harness(&req.harness)?;
-    if harness != gathered.harness {
-        return Err(Refusal::new(ErrorCode::Stale, "Harness changed during launch preparation."));
+    if harness != gathered.harness || gathered.request != *req {
+        return Err(Refusal::new(ErrorCode::Stale, "Launch request changed during library preparation."));
     }
-    if let Some(project) = req.project {
-        workspace::is_listed(model, project)?;
+    if gathered.model_revision != current_revision(model) || gathered.folders_snapshot != model[Library].folders.get(&()).cloned() || project_snapshot(model, req.project)? != gathered.project_snapshot
+    {
+        return Err(Refusal::new(ErrorCode::Stale, "Library or workspace state changed during launch preparation."));
     }
 
     // Config files under an open ledger change MUST block delivery (fail closed).
@@ -1038,6 +1259,7 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
         harness: harness.clone(),
         model: req.model.clone(),
         is_atlas: req.is_atlas,
+        is_chat: req.is_chat,
         shared_profile: req.shared_profile,
     };
     let scope_key = scope.key();
@@ -1047,6 +1269,8 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
     let removed_skills: BTreeSet<&Place> = ledger::removed_folders(model, LedgerKind::Skill).collect();
 
     let mut rows_map: BTreeMap<Line, ToolRow> = BTreeMap::new();
+    let mut active_hashes: BTreeMap<Line, (Option<Sha256>, Option<Sha256>)> = BTreeMap::new();
+    let mut expected_trust: BTreeMap<SkillId, Option<Trusted>> = BTreeMap::new();
     let mut skills = Vec::new();
     let mut off_tool_ids = Vec::new();
     let mut omitted = gathered.skill_errors.clone();
@@ -1060,6 +1284,7 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
         let is_held = ledger::is_open(model, &raw.at) || ledger::is_open(model, &raw.dir) || removed_skills.contains(&raw.dir);
         let scope_res = raw.says.scope.as_ref();
         let is_project_scoped = scope_res.is_ok_and(|s| !s.folders.is_empty());
+        expected_trust.insert(raw.id.clone(), model[Library].skill_trust.get(&raw.id).cloned());
 
         // Pi explicit drafts bypass discovery mounts and catalog `active` restriction, still respecting scope + ledger holds!
         if raw.says.status == SkillStatus::Draft {
@@ -1106,14 +1331,20 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
 
         let row = resolve_tool(&gathered.catalog, def, &who, &tool_place);
         let on = row.on;
+        let configured = row.state == ToolState::Configured;
         let tool_id = row.tool.clone();
         rows_map.insert(tool_id.clone(), row);
 
         if is_held {
             omitted.push(Omission { item: format!("skill:{}", raw.name), why: "Held by an in-progress ledger change".into() });
         } else if !on {
-            off_tool_ids.push(tool_id);
+            // Only explicitly disabled in-scope tools enter `off_tool_ids` (never leak foreign-project skill IDs!).
+            if configured {
+                off_tool_ids.push(tool_id);
+            }
         } else if let Some(g) = build_given_skill(model, raw, is_project_scoped, false, &mut omitted) {
+            let asset_hash = g.assets.as_ref().map(|a| a.hash);
+            active_hashes.insert(tool_id, (Some(raw.hash), asset_hash));
             skills.push(g);
         }
     }
@@ -1121,13 +1352,20 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
     let enabled_skill_names: BTreeSet<String> = skills.iter().filter(|s| !s.explicit_only).map(|s| s.name.clone()).collect();
 
     // 2. Resolve profiles: built-in roles first, then sorted custom slugs (project overrides global custom, never built-in).
+    //    Authoritative withholding: an unreadable, symlinked, or ledger-held global built-in override or project
+    //    custom override NEVER falls back to the shipped/global writer!
     let mut profiles = Vec::new();
     for builtin in ROLES.iter() {
         let raw = gathered.global_profiles.get(builtin.name);
-        if raw.is_none() && (!builtin.is_on || gathered.global_archived.contains(builtin.name)) {
+        let active_path = gathered.global_agents_dir.as_ref().and_then(|d| d.inside(&format!("{}.md", builtin.name)));
+        let archive_path = gathered.global_agents_dir.as_ref().and_then(|d| d.inside(&format!(".archived/{}.md", builtin.name)));
+        let is_held =
+            raw.is_some_and(|r| ledger::is_open(model, &r.at)) || active_path.as_ref().is_some_and(|p| ledger::is_open(model, p)) || archive_path.as_ref().is_some_and(|p| ledger::is_open(model, p));
+        let is_unreadable = gathered.global_profiles_unreadable || gathered.unreadable_global_profiles.contains(builtin.name);
+
+        if raw.is_none() && !is_held && !is_unreadable && (!builtin.is_on || gathered.global_archived.contains(builtin.name)) {
             continue;
         }
-        let is_held = raw.is_some_and(|r| ledger::is_open(model, &r.at));
         let scope_res = raw.map(|r| r.says.scope.as_ref());
         let is_project_scoped = scope_res.is_some_and(|res| res.as_ref().is_ok_and(|s| !s.folders.is_empty()));
 
@@ -1144,7 +1382,7 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
             }
             None => {}
         }
-        if is_held {
+        if is_held || is_unreadable {
             def.restricted = Some("Profile unavailable");
         }
         if req.shared_profile && is_project_scoped {
@@ -1152,28 +1390,44 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
         }
         let row = resolve_tool(&gathered.catalog, def, &who, &tool_place);
         let on = row.on;
+        let configured = row.state == ToolState::Configured;
         let tool_id = row.tool.clone();
         rows_map.insert(tool_id.clone(), row);
-        if is_held {
-            omitted.push(Omission { item: format!("subagent:{}", builtin.name), why: "Held by an in-progress ledger change".into() });
+        if is_held || is_unreadable {
+            omitted.push(Omission { item: format!("subagent:{}", builtin.name), why: "Profile is held or unreadable; withheld rather than falling back".into() });
         } else if !on {
-            off_tool_ids.push(tool_id);
+            if configured {
+                off_tool_ids.push(tool_id);
+            }
         } else {
-            profiles.push(build_builtin_profile(builtin, raw, is_project_scoped, &enabled_skill_names));
+            let built = build_builtin_profile(builtin, raw, is_project_scoped, &enabled_skill_names);
+            active_hashes.insert(tool_id, (Some(built.source_hash), None));
+            profiles.push(built);
         }
     }
 
-    // Custom profiles (merged slugs: project overrides global custom if valid and matching).
+    // Custom profiles: any project file (present, out-of-scope, unreadable, or ledger-held) is authoritative
+    // for that slug and blocks fallback to a global custom profile of the same slug.
     let mut custom_slugs: BTreeSet<&str> = gathered.global_profiles.keys().filter(|k| role(k).is_none()).map(String::as_str).collect();
     custom_slugs.extend(gathered.project_profiles.keys().filter(|k| role(k).is_none()).map(String::as_str));
+    custom_slugs.extend(gathered.unreadable_global_profiles.iter().filter(|k| role(k).is_none()).map(String::as_str));
+    custom_slugs.extend(gathered.unreadable_project_profiles.iter().filter(|k| role(k).is_none()).map(String::as_str));
+
     for slug in custom_slugs {
         let proj_raw = gathered.project_profiles.get(slug);
         let glob_raw = gathered.global_profiles.get(slug);
-        let proj_valid = proj_raw.is_some_and(|r| !ledger::is_open(model, &r.at) && r.says.scope.as_ref().is_ok_and(|s| s.holds(&who)));
+        let proj_path = gathered.project_agents_dir.as_ref().and_then(|d| d.inside(&format!("{slug}.md")));
+        let proj_held = proj_raw.is_some_and(|r| ledger::is_open(model, &r.at)) || proj_path.as_ref().is_some_and(|p| ledger::is_open(model, p));
+        let proj_unreadable = gathered.project_profiles_unreadable || gathered.unreadable_project_profiles.contains(slug);
+        // Any project override (readable or not, held or not, in-scope or not) blocks fallback to global custom!
+        let proj_blocks_global = proj_raw.is_some() || proj_unreadable || proj_held;
+
+        let glob_path = gathered.global_agents_dir.as_ref().and_then(|d| d.inside(&format!("{slug}.md")));
+        let glob_held = glob_raw.is_some_and(|r| ledger::is_open(model, &r.at)) || glob_path.as_ref().is_some_and(|p| ledger::is_open(model, p));
+        let glob_unreadable = gathered.global_profiles_unreadable || gathered.unreadable_global_profiles.contains(slug);
 
         // Record global definition row if present.
         if let Some(raw) = glob_raw {
-            let is_held = ledger::is_open(model, &raw.at);
             let is_project_scoped = raw.says.scope.as_ref().is_ok_and(|s| !s.folders.is_empty());
             let mut def = ToolDef::new("subagent", slug, "subagents", "user");
             match &raw.says.scope {
@@ -1185,33 +1439,34 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
                 }
                 Err(_) => def.restricted = Some("Invalid scope"),
             }
-            if is_held {
+            if glob_held || glob_unreadable {
                 def.restricted = Some("Profile unavailable");
             }
             if req.shared_profile && is_project_scoped {
                 def.restricted = Some("Shared profile delivers global profiles only");
             }
-            if proj_valid {
-                def.restricted = Some("Project profile takes precedence");
+            if proj_blocks_global {
+                def.restricted = Some(if proj_unreadable || proj_held { "Profile unavailable" } else { "Project profile takes precedence" });
             }
             let row = resolve_tool(&gathered.catalog, def, &who, &tool_place);
             let on = row.on;
+            let configured = row.state == ToolState::Configured;
             let tool_id = row.tool.clone();
             rows_map.insert(tool_id.clone(), row);
-            if is_held {
-                omitted.push(Omission { item: format!("subagent:{slug}"), why: "Held by an in-progress ledger change".into() });
+            if glob_held || glob_unreadable {
+                omitted.push(Omission { item: format!("subagent:{slug}"), why: "Profile is held or unreadable".into() });
             } else if !on {
-                if !proj_valid {
+                if configured && !proj_blocks_global {
                     off_tool_ids.push(tool_id);
                 }
             } else if let Some(p) = build_custom_profile(raw, is_project_scoped, &enabled_skill_names) {
+                active_hashes.insert(tool_id, (Some(p.source_hash), None));
                 profiles.push(p);
             }
         }
 
         // Record project definition row if present.
         if let Some(raw) = proj_raw {
-            let is_held = ledger::is_open(model, &raw.at);
             let mut def = ToolDef::new("profile:project", slug, "subagents", "user");
             def.project = scope.project;
             match &raw.says.scope {
@@ -1223,18 +1478,22 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
                 }
                 Err(_) => def.restricted = Some("Invalid scope"),
             }
-            if is_held {
+            if proj_held || proj_unreadable {
                 def.restricted = Some("Profile unavailable");
             }
             let row = resolve_tool(&gathered.catalog, def, &who, &tool_place);
             let on = row.on;
+            let configured = row.state == ToolState::Configured;
             let tool_id = row.tool.clone();
             rows_map.insert(tool_id.clone(), row);
-            if is_held {
-                omitted.push(Omission { item: format!("profile:project:{slug}"), why: "Held by an in-progress ledger change".into() });
+            if proj_held || proj_unreadable {
+                omitted.push(Omission { item: format!("profile:project:{slug}"), why: "Project profile is held or unreadable".into() });
             } else if !on {
-                off_tool_ids.push(tool_id);
+                if configured {
+                    off_tool_ids.push(tool_id);
+                }
             } else if let Some(p) = build_custom_profile(raw, true, &enabled_skill_names) {
+                active_hashes.insert(tool_id, (Some(p.source_hash), None));
                 profiles.push(p);
             }
         }
@@ -1263,14 +1522,16 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
         }
         let row = resolve_tool(&gathered.catalog, def, &who, &tool_place);
         let on = row.on;
+        let configured = row.state == ToolState::Configured;
         let tool_id = row.tool.clone();
         rows_map.insert(tool_id.clone(), row);
         if is_held {
             omitted.push(Omission { item: format!("prompt:{}", raw.name), why: "Held by an in-progress ledger change".into() });
         } else if raw.native.is_none() {
             if on {
+                active_hashes.insert(tool_id, (Some(raw.hash), None));
                 managed_by_name.insert(raw.name.clone(), (raw, raw.project.is_none()));
-            } else {
+            } else if configured {
                 off_tool_ids.push(tool_id);
             }
         }
@@ -1301,6 +1562,7 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
             }
         } else if harness.as_str() == "pi" {
             let hash = Sha256(sha2::Sha256::digest(body.as_bytes()).into());
+            active_hashes.insert(tool_id, (Some(hash), None));
             prompts.push(GivenPrompt { name: (*name).to_owned(), is_bundled: true, project: None, source_at: None, text: (*body).to_owned(), hash });
         }
     }
@@ -1315,7 +1577,8 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
     };
 
     let mut tools: Vec<ToolRow> = rows_map.into_values().collect();
-    let sel_digest = selection_digest(&tools, &managed_only, Some(&harness));
+    let delivered_tools: BTreeSet<Line> = tools.iter().filter(|r| r.on && r.managed).map(|r| r.tool.clone()).collect();
+    let sel_digest = selection_digest(&tools, &managed_only, Some(&harness), &active_hashes);
     apply_runtime_state(model, &Caller::Core {}, &tool_place, Some(&harness), scope.account.as_ref(), sel_digest, &mut tools);
 
     let input_revision = compute_input_revision(gathered, &instructions);
@@ -1336,7 +1599,14 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
         instructions,
         off_tool_ids,
         omitted,
+        request: gathered.request.clone(),
+        model_revision: gathered.model_revision,
+        folders_snapshot: gathered.folders_snapshot.clone(),
+        project_snapshot: gathered.project_snapshot.clone(),
         config_paths,
+        watch_inputs: gathered.watch_inputs.clone(),
+        expected_trust,
+        delivered_tools,
     })
 }
 
@@ -1387,10 +1657,13 @@ fn build_builtin_profile(builtin: &'static profile::Role, raw: Option<&RawProfil
         let (iso, perm) = head.as_ref().map_or((None, None), Head::profile_extra_fields);
         (fields, r.text.to_string(), eff_body, iso, perm, Some(r.at.clone()), r.hash)
     } else {
-        // When user file had a bad mode, `raw.says` already clamped mode to `read-only` (never widen to writer!).
+        // When user file had a bad mode or lint error, `raw.says` already clamped mode to `read-only`
+        // (never widen to writer or inherit broader shipped tools/MCPs!).
         let mut fields = builtin.fields.clone();
         if raw.is_some_and(|r| r.says.only_reads()) {
             fields.mode = Some(Line::cleaned(head::READS));
+            fields.tools = None;
+            fields.mcp_servers = None;
         }
         (fields, builtin.text.to_owned(), default_body, None, None, raw.map(|r| r.at.clone()), raw.map_or(default_hash, |r| r.hash))
     };
@@ -1557,6 +1830,9 @@ fn compute_given_digest(
 
 /// Pure exporter: turns one [`Given`] into harness-specific files, argv and env with ZERO disk I/O.
 pub fn export_given(given: &Given, data_dir: &Place, req: &GiveRequest) -> Result<ExportPlan, Refusal> {
+    if given.request != *req {
+        return Err(Refusal::new(ErrorCode::Stale, "Launch request does not match resolved Given snapshot."));
+    }
     let harness = &given.scope.harness;
     let base_root = stage_harness_root(data_dir, harness)?;
 
@@ -1588,6 +1864,11 @@ pub fn export_given(given: &Given, data_dir: &Place, req: &GiveRequest) -> Resul
         args: final_out.args,
         env: final_out.env,
         codex_skills_catalog: final_out.codex_skills_catalog,
+        request: given.request.clone(),
+        scope_key: given.scope_key,
+        given_digest: given.digest,
+        input_revision: given.input_revision,
+        watch_inputs: given.watch_inputs.clone(),
     })
 }
 
@@ -1611,11 +1892,11 @@ pub fn preview_profile_export(harness: &HarnessId, profile: &GivenProfile) -> St
 
 fn dispatch_export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Result<ExportOutput, Refusal> {
     match given.scope.harness.as_str() {
-        "pi" => Ok(pi::export(given, stage_dir, req)),
-        "claude" => Ok(claude::export(given, stage_dir, req)),
-        "codex" => Ok(codex::export(given, stage_dir, req)),
-        "antigravity" => Ok(antigravity::export(given, stage_dir, req)),
-        "copilot" => Ok(copilot::export(given, stage_dir, req)),
+        "pi" => pi::export(given, stage_dir, req),
+        "claude" => claude::export(given, stage_dir, req),
+        "codex" => codex::export(given, stage_dir, req),
+        "antigravity" => antigravity::export(given, stage_dir, req),
+        "copilot" => copilot::export(given, stage_dir, req),
         other => Err(Refusal::new(ErrorCode::Unsupported, format!("Unknown harness: {other}"))),
     }
 }
@@ -1655,7 +1936,10 @@ pub struct StageGive {
     harness: HarnessId,
     stage_key: String,
     tree_hash: Sha256,
+    given_digest: Sha256,
+    input_revision: Sha256,
     files: Vec<ExportFile>,
+    watch_inputs: Vec<WatchInput>,
     keep_dirs: BTreeSet<String>,
     now: Wall,
     nonce: u64,
@@ -1668,24 +1952,44 @@ pub struct StagedGive {
     pub stage_dir: Place,
     pub stage_name: String,
     pub tree_hash: Sha256,
+    pub given_digest: Sha256,
+    pub input_revision: Sha256,
+    pub nonce: u64,
     pub verified_files: usize,
     pub gc_removed: usize,
 }
 
-/// Prepare the worker job that writes and verifies a staged session delivery.
-pub fn stage_for_launch(model: &Model, plan: &ExportPlan, now: Wall, nonce: u64) -> Result<StageGive, Refusal> {
-    stage_for_launch_with_grace(model, plan, now, nonce, UNTRACKED_GRACE_SECS)
+/// Reserve the target stage directory in `pending_mounts` and prepare the worker job that writes
+/// and verifies a staged session delivery. Call [`pin_delivery`] on handoff or [`release_stage`] on abort.
+pub fn stage_for_launch(cx: &mut Cx<'_>, plan: &ExportPlan, now: Wall, nonce: u64) -> Result<StageGive, Refusal> {
+    stage_for_launch_with_grace(cx, plan, now, nonce, UNTRACKED_GRACE_SECS)
+}
+
+/// Release an in-flight staging reservation when a launch fails or is cancelled before [`pin_delivery`].
+pub fn release_stage(cx: &mut Cx<'_>, nonce: u64) {
+    cx.model[Library].pending_mounts.remove(&nonce);
 }
 
 /// Same as [`stage_for_launch`], with an explicit untracked GC grace window (useful for deterministic proofs).
-pub(super) fn stage_for_launch_with_grace(model: &Model, plan: &ExportPlan, now: Wall, nonce: u64, grace_secs: u64) -> Result<StageGive, Refusal> {
-    let keep_dirs: BTreeSet<String> = model[Library].live_mounts.iter().filter(|(_, m)| m.harness == plan.harness).map(|(_, m)| m.stage_name.clone()).collect();
+pub(super) fn stage_for_launch_with_grace(cx: &mut Cx<'_>, plan: &ExportPlan, now: Wall, nonce: u64, grace_secs: u64) -> Result<StageGive, Refusal> {
+    let fallback_name = format!("{}-{nonce:016x}", plan.stage_key);
+    cx.model[Library].pending_mounts.insert(nonce, PendingMount { harness: plan.harness.clone(), stage_name: plan.stage_key.clone(), fallback_name, scope_key: plan.scope_key, reserved_at: now });
+    let mut keep_dirs: BTreeSet<String> = cx.model[Library].live_mounts.iter().filter(|(_, m)| m.harness == plan.harness).map(|(_, m)| m.stage_name.clone()).collect();
+    for (_, p) in cx.model[Library].pending_mounts.iter() {
+        if p.harness == plan.harness {
+            keep_dirs.insert(p.stage_name.clone());
+            keep_dirs.insert(p.fallback_name.clone());
+        }
+    }
     Ok(StageGive {
         data_dir: plan.data_dir.clone(),
         harness: plan.harness.clone(),
         stage_key: plan.stage_key.clone(),
         tree_hash: plan.tree_hash,
+        given_digest: plan.given_digest,
+        input_revision: plan.input_revision,
         files: plan.files.clone(),
+        watch_inputs: plan.watch_inputs.clone(),
         keep_dirs,
         now,
         nonce,
@@ -1702,47 +2006,121 @@ impl Work for StageGive {
 
     fn work(self, outside: &mut dyn Outside) -> Result<StagedGive, Refusal> {
         let files = outside.files();
+        // Re-verify all watched source files on disk before staging so out-of-band edits refuse `Stale`.
+        verify_watch_inputs(files, &self.watch_inputs)?;
+
         let harness_dir = ensure_real_stage_root(files, &self.data_dir, &self.harness)?;
         let requested_dir = harness_dir.inside(&self.stage_key).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Staged directory path is too long."))?;
+        let now_secs = self.now.ms().max(0) as u64 / 1_000;
 
-        let (published_dir, published_name) = if let Some(existing) = files.at(&requested_dir, Last::Itself)?.is {
+        let (published_dir, published_name, reused) = if let Some(existing) = files.at(&requested_dir, Last::Itself)?.is {
             if existing.kind == Kind::Folder && verify_staged_tree(files, &requested_dir, &self.files).is_ok() {
-                (requested_dir.clone(), self.stage_key.clone())
+                (requested_dir.clone(), self.stage_key.clone(), true)
             } else {
                 // Existing entry is tampered, corrupted, a symlink, or colliding -> NEVER mutate in place!
                 let fallback_name = format!("{}-{:016x}", self.stage_key, self.nonce);
                 let fallback_dir = harness_dir.inside(&fallback_name).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Fallback stage path is too long."))?;
-                publish_new_tree(files, &harness_dir, &fallback_dir, &self.files, self.nonce)?;
-                (fallback_dir, fallback_name)
+                publish_new_tree(files, &fallback_dir, &self.files)?;
+                (fallback_dir, fallback_name, false)
             }
         } else {
-            match publish_new_tree(files, &harness_dir, &requested_dir, &self.files, self.nonce) {
-                Ok(()) => (requested_dir.clone(), self.stage_key.clone()),
+            match publish_new_tree(files, &requested_dir, &self.files) {
+                Ok(()) => (requested_dir.clone(), self.stage_key.clone(), false),
                 Err(PublishError::AlreadyThere) => {
                     if verify_staged_tree(files, &requested_dir, &self.files).is_ok() {
-                        (requested_dir.clone(), self.stage_key.clone())
+                        (requested_dir.clone(), self.stage_key.clone(), true)
                     } else {
                         let fallback_name = format!("{}-{:016x}", self.stage_key, self.nonce);
                         let fallback_dir = harness_dir.inside(&fallback_name).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Fallback stage path is too long."))?;
-                        publish_new_tree(files, &harness_dir, &fallback_dir, &self.files, self.nonce.wrapping_add(1))?;
-                        (fallback_dir, fallback_name)
+                        publish_new_tree(files, &fallback_dir, &self.files)?;
+                        (fallback_dir, fallback_name, false)
                     }
                 }
                 Err(PublishError::Refusal(err)) => return Err(err),
             }
         };
 
+        // On reuse of an existing directory, refresh its lease timestamp so concurrent/subsequent GC
+        // respects a fresh grace window from `now` without touching files inside `published_dir`.
+        if reused {
+            refresh_stage_lease(files, &harness_dir, &published_name, now_secs, self.grace_secs);
+        }
+
         // Mandatory post-publish read-back verification by hash & executable bit before handing off!
         verify_staged_tree(files, &published_dir, &self.files)?;
+        // Re-check watched source inputs after publishing to narrow any TOCTOU window before handoff.
+        verify_watch_inputs(files, &self.watch_inputs)?;
 
-        // Crash-safe GC: keep live mounts, keep newly published dir, keep requested dir, keep untracked < grace_secs.
+        // Crash-safe GC: keep live mounts, pending mounts, newly published dir, requested dir, and untracked < grace_secs.
         let mut keep = self.keep_dirs;
         keep.insert(self.stage_key.clone());
         keep.insert(published_name.clone());
         let gc_removed = gc_harness_dir(files, &harness_dir, &keep, self.now, self.grace_secs, self.tmp_grace_secs);
 
-        Ok(StagedGive { stage_dir: published_dir, stage_name: published_name, tree_hash: self.tree_hash, verified_files: self.files.len(), gc_removed })
+        Ok(StagedGive {
+            stage_dir: published_dir,
+            stage_name: published_name,
+            tree_hash: self.tree_hash,
+            given_digest: self.given_digest,
+            input_revision: self.input_revision,
+            nonce: self.nonce,
+            verified_files: self.files.len(),
+            gc_removed,
+        })
     }
+}
+
+fn verify_watch_inputs(files: &mut dyn Files, inputs: &[WatchInput]) -> Result<(), Refusal> {
+    for input in inputs {
+        let last = if input.allow_link { Last::Followed } else { Last::Itself };
+        let found = files.at(&input.path, last)?;
+        match (found.is, input.hash) {
+            (None, None) => {}
+            (Some(is), Some(want)) => {
+                if is.kind != Kind::File || is.names != 1 || (!input.allow_link && found.real != input.path) {
+                    return Err(Refusal::new(ErrorCode::Stale, "A library source file changed during launch preparation."));
+                }
+                let within = if input.allow_link { None } else { found.real.folder() };
+                let read = files.read_to_remember(&found.real, within.as_ref(), 1024 * 1024)?;
+                if read.cut || read.is.is.names != 1 || Sha256(sha2::Sha256::digest(&read.bytes).into()) != want {
+                    return Err(Refusal::new(ErrorCode::Stale, "A library source file changed during launch preparation."));
+                }
+            }
+            _ => return Err(Refusal::new(ErrorCode::Stale, "A library source file changed during launch preparation.")),
+        }
+    }
+    Ok(())
+}
+
+fn read_stage_lease(files: &mut dyn Files, harness_dir: &Place, stage_name: &str) -> Option<u64> {
+    let lease_at = harness_dir.inside(&format!(".lease-{stage_name}"))?;
+    let found = files.at(&lease_at, Last::Itself).ok()?;
+    if found.real != lease_at || found.is.as_ref().is_none_or(|is| is.kind != Kind::File || is.names != 1) {
+        return None;
+    }
+    let read = files.read_to_remember(&lease_at, Some(harness_dir), 64).ok()?;
+    std::str::from_utf8(&read.bytes).ok()?.trim().parse::<u64>().ok()
+}
+
+fn refresh_stage_lease(files: &mut dyn Files, harness_dir: &Place, stage_name: &str, now_secs: u64, grace_secs: u64) {
+    if let Some(prev) = read_stage_lease(files, harness_dir, stage_name)
+        && prev >= now_secs.saturating_sub(grace_secs / 2)
+    {
+        return;
+    }
+    let Some(lease_at) = harness_dir.inside(&format!(".lease-{stage_name}")) else { return };
+    let found = files.at(&lease_at, Last::Itself).ok();
+    let existing = found.as_ref().filter(|f| f.real == lease_at).and_then(|f| f.is.as_ref()).filter(|is| is.kind == Kind::File && is.names == 1);
+    let instead_of = match existing {
+        Some(_) => match files.read_to_remember(&lease_at, Some(harness_dir), 64) {
+            Ok(read) => OnDisk::File(DiskHas { hash: ledger::Image::of_text(&read.bytes).hash() }),
+            Err(_) => OnDisk::Nothing(DiskHasNothing {}),
+        },
+        None => OnDisk::Nothing(DiskHasNothing {}),
+    };
+    let within = files.at(harness_dir, Last::Itself).ok().and_then(|f| f.is).map(|is| is.id);
+    let save = Save { to: lease_at, text: Arc::from(format!("{now_secs}\n").into_bytes()), instead_of, within };
+    let _ = files.save_private(existing, &save);
 }
 
 enum PublishError {
@@ -1808,51 +2186,19 @@ fn ensure_child_dir_nofollow(files: &mut dyn Files, parent: &Place, name: &str) 
     }
 }
 
-fn publish_new_tree(files: &mut dyn Files, harness_dir: &Place, target: &Place, expected: &[ExportFile], nonce: u64) -> Result<(), PublishError> {
-    let tmp_name = format!(".tmp-{nonce:016x}");
-    let tmp_dir = harness_dir.inside(&tmp_name).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Temporary stage path too long."))?;
-    let tmp_item = files
-        .make(&tmp_dir, &New::Folder(NewFolder { mode: 0o700, files: vec![] }))
-        .map_err(|not| Refusal::new(ErrorCode::NotReadable, format!("Cannot create temporary staging folder: {:?}.", not.why)))?;
-
-    let write_res = (|| -> Result<(), Refusal> {
-        let mut made_dirs = BTreeSet::new();
-        for f in expected {
-            if let Some((parent_rel, _)) = f.rel.rsplit_once('/') {
-                let mut cur = tmp_dir.clone();
-                for seg in parent_rel.split('/') {
-                    cur = cur.inside(seg).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Staged file path too long."))?;
-                    if made_dirs.insert(cur.clone()) {
-                        let _ = files.make(&cur, &New::Folder(NewFolder { mode: 0o700, files: vec![] }));
-                    }
-                }
-            }
-            let file_at = tmp_dir.inside(&f.rel).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Staged file path too long."))?;
-            let mode = if f.executable { 0o700 } else { 0o600 };
-            files
-                .make(&file_at, &New::File(NewFile { text: f.bytes.clone(), mode }))
-                .map_err(|not| Refusal::new(ErrorCode::NotReadable, format!("Cannot write staged file {}: {:?}.", f.rel, not.why)))?;
-        }
-        // Verify inside `.tmp-*` before publishing.
-        verify_staged_tree(files, &tmp_dir, expected)?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        remove_tree_best_effort(files, &tmp_dir);
-        return Err(PublishError::Refusal(err));
+/// Publish an entire staged tree in a single batched `NewFolder` act (at most 1 `Sync::Kept` per publish).
+fn publish_new_tree(files: &mut dyn Files, target: &Place, expected: &[ExportFile]) -> Result<(), PublishError> {
+    let mut new_files = Vec::with_capacity(expected.len());
+    for f in expected {
+        let way = Way::new(&f.rel).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, format!("Invalid staged relative path: {}", f.rel)))?;
+        let mode = if f.executable { 0o700 } else { 0o600 };
+        new_files.push((way, NewFile { text: f.bytes.clone(), mode }));
     }
-
-    match files.move_to(&tmp_item, target) {
-        Ok(_) => Ok(()),
-        Err(not) if not.why == Hitch::Taken => {
-            remove_tree_best_effort(files, &tmp_dir);
-            Err(PublishError::AlreadyThere)
-        }
-        Err(not) => {
-            remove_tree_best_effort(files, &tmp_dir);
-            Err(PublishError::Refusal(Refusal::new(ErrorCode::NotReadable, format!("Cannot publish staged library: {:?}.", not.why))))
-        }
+    match files.make(target, &New::Folder(NewFolder { mode: 0o700, files: new_files })) {
+        Ok(item) if item.at == *target => Ok(()),
+        Ok(_) => Err(PublishError::Refusal(Refusal::new(ErrorCode::Stale, "Staged library directory moved while publishing."))),
+        Err(not) if not.why == Hitch::Taken => Err(PublishError::AlreadyThere),
+        Err(not) => Err(PublishError::Refusal(Refusal::new(ErrorCode::NotReadable, format!("Cannot publish staged library: {:?}.", not.why)))),
     }
 }
 
@@ -1927,8 +2273,16 @@ fn gc_harness_dir(files: &mut dyn Files, harness_dir: &Place, keep: &BTreeSet<St
         return 0;
     }
     let now_secs = now.ms().max(0) as u64 / 1_000;
+    let mut existing_folders: BTreeSet<String> = BTreeSet::new();
+    for entry in &listed.entries {
+        if entry.is.kind == Kind::Folder
+            && let Some(name) = entry.way.text()
+        {
+            existing_folders.insert(name.to_owned());
+        }
+    }
     let mut removed = 0usize;
-    for entry in listed.entries {
+    for entry in &listed.entries {
         if entry.is.kind != Kind::Folder {
             continue;
         }
@@ -1937,7 +2291,9 @@ fn gc_harness_dir(files: &mut dyn Files, harness_dir: &Place, keep: &BTreeSet<St
             continue;
         }
         let mtime_secs = entry.is.written.max(0) as u64 / 1_000_000_000;
-        let age = now_secs.saturating_sub(mtime_secs);
+        let lease_secs = if is_stage_dir_name(name) { read_stage_lease(files, harness_dir, name).unwrap_or(0) } else { 0 };
+        let effective_ts = mtime_secs.max(lease_secs);
+        let age = now_secs.saturating_sub(effective_ts);
         let expired = if is_stage_dir_name(name) {
             age >= grace_secs
         } else if is_unfinished(std::ffi::OsStr::new(name)) {
@@ -1950,9 +2306,42 @@ fn gc_harness_dir(files: &mut dyn Files, harness_dir: &Place, keep: &BTreeSet<St
             && remove_tree_best_effort(files, &dir)
         {
             removed += 1;
+            existing_folders.remove(name);
+            if let Some(lease_at) = harness_dir.inside(&format!(".lease-{name}")) {
+                remove_file_best_effort(files, &lease_at);
+            }
+        }
+    }
+    // Clean up orphaned `.lease-<stage>` files whose folder no longer exists.
+    for entry in &listed.entries {
+        if entry.is.kind != Kind::File {
+            continue;
+        }
+        let Some(name) = entry.way.text() else { continue };
+        let Some(stage_name) = name.strip_prefix(".lease-") else { continue };
+        if !is_stage_dir_name(stage_name) || keep.contains(stage_name) || existing_folders.contains(stage_name) {
+            continue;
+        }
+        let lease_secs = read_stage_lease(files, harness_dir, stage_name).unwrap_or(0);
+        let mtime_secs = entry.is.written.max(0) as u64 / 1_000_000_000;
+        if now_secs.saturating_sub(mtime_secs.max(lease_secs)) >= grace_secs
+            && let Some(lease_at) = harness_dir.inside(name)
+        {
+            remove_file_best_effort(files, &lease_at);
         }
     }
     removed
+}
+
+fn remove_file_best_effort(files: &mut dyn Files, at: &Place) {
+    if let Ok(found) = files.at(at, Last::Itself)
+        && found.real == *at
+        && let Some(is) = found.is
+        && is.kind == Kind::File
+    {
+        let item = crate::engine::io::files::Item { at: at.clone(), is };
+        let _ = files.remove(&Listed::only(item));
+    }
 }
 
 fn remove_tree_best_effort(files: &mut dyn Files, dir: &Place) -> bool {
@@ -1977,22 +2366,43 @@ fn is_stage_dir_name(name: &str) -> bool {
 // ---- Step 5: Pin at handoff & Agent-reported Loaded ----
 
 /// Pin the verified staged directory to a launching agent and return its final [`LaunchDelivery`].
-/// Rechecks ledger holds and stored trust at handoff. NEVER sets `Loaded`.
+/// Revalidates request/revision binding, folders, workspace snapshot, ledger holds, and stored trust at handoff.
+/// NEVER sets `Loaded`.
 pub fn pin_delivery(cx: &mut Cx<'_>, agent: AgentId, req: &GiveRequest, given: Given, plan: ExportPlan, staged: &StagedGive) -> Result<LaunchDelivery, Refusal> {
-    if staged.tree_hash != plan.tree_hash {
-        return Err(Refusal::new(ErrorCode::Stale, "Staged delivery hash does not match the export plan."));
+    // Always consume the in-flight pending mount reservation for this staging attempt.
+    cx.model[Library].pending_mounts.remove(&staged.nonce);
+
+    if given.request != *req || plan.request != *req {
+        return Err(Refusal::new(ErrorCode::Stale, "Launch request does not match prepared delivery."));
+    }
+    if plan.given_digest != given.digest || staged.given_digest != given.digest || staged.input_revision != given.input_revision || staged.tree_hash != plan.tree_hash {
+        return Err(Refusal::new(ErrorCode::Stale, "Staged delivery digest does not match the resolved Given snapshot."));
+    }
+    if given.model_revision != current_revision(cx.model) || given.folders_snapshot != cx.model[Library].folders.get(&()).cloned() || project_snapshot(cx.model, req.project)? != given.project_snapshot
+    {
+        return Err(Refusal::new(ErrorCode::Stale, "Library or workspace state changed before launch handoff."));
     }
     let expected_root = stage_harness_root(cx.model.engine.data(), &given.scope.harness)?;
     if expected_root.way_to(&staged.stage_dir).is_none() {
         return Err(Refusal::new(ErrorCode::NotReadable, "Staged directory is outside Deckhand's library-give root."));
     }
-    // Recheck ledger holds and trust at handoff so no stale/held delivery ever leaves.
+    // Recheck ledger holds and stored trust at handoff so no stale/held delivery ever leaves.
     for path in &given.config_paths {
         if ledger::is_open(cx.model, path) {
             return Err(Refusal::new(ErrorCode::NotNow, "A library configuration file changed before launch."));
         }
     }
+    for input in &given.watch_inputs {
+        if ledger::is_open(cx.model, &input.path) {
+            return Err(Refusal::new(ErrorCode::NotNow, "A library source file is under a ledger change."));
+        }
+    }
     let removed_skills: BTreeSet<&Place> = ledger::removed_folders(cx.model, LedgerKind::Skill).collect();
+    for (id, expected) in &given.expected_trust {
+        if cx.model[Library].skill_trust.get(id) != expected.as_ref() {
+            return Err(Refusal::new(ErrorCode::Stale, format!("Skill {} companion file trust changed before launch.", id)));
+        }
+    }
     for s in &given.skills {
         if ledger::is_open(cx.model, &s.source_at) || ledger::is_open(cx.model, &s.source_dir) || removed_skills.contains(&s.source_dir) {
             return Err(Refusal::new(ErrorCode::Stale, format!("Skill {} is under a ledger change.", s.name)));
@@ -2036,12 +2446,14 @@ pub fn pin_delivery(cx: &mut Cx<'_>, agent: AgentId, req: &GiveRequest, given: G
         LiveMount {
             harness: given.scope.harness.clone(),
             project: given.scope.project,
+            tool_place: given.scope.tool_place(),
             account: given.scope.account.clone(),
             scope_key: given.scope_key,
             stage_dir: staged.stage_dir.clone(),
             stage_name: staged.stage_name.clone(),
             given_digest: given.digest,
             selection_digest: given.selection_digest,
+            delivered_tools: given.delivered_tools.clone(),
             pinned_at: now,
         },
     );
@@ -2062,10 +2474,12 @@ pub fn note_loaded(cx: &mut Cx<'_>, agent: AgentId, reported_digest: Sha256) -> 
         LoadedReport {
             harness: mount.harness,
             project: mount.project,
+            tool_place: mount.tool_place,
             account: mount.account,
             scope_key: mount.scope_key,
             given_digest: mount.given_digest,
             selection_digest: mount.selection_digest,
+            delivered_tools: mount.delivered_tools,
             reported_at: now,
         },
     );
@@ -2079,44 +2493,65 @@ pub fn forget_session(cx: &mut Cx<'_>, agent: AgentId) {
 }
 
 /// Apply runtime `Loaded` / `RestartRequired` state to configured `ToolRow`s.
-/// `ToolState::Loaded` is ONLY emitted when an agent actually reported matching evidence!
+/// `ToolState::Loaded` is ONLY emitted for managed enabled tools that were actually delivered and confirmed by an agent report!
 pub(super) fn apply_runtime_state(model: &Model, caller: &Caller, place: &ToolPlace, harness: Option<&HarnessId>, account: Option<&Place>, current_selection_digest: Sha256, rows: &mut [ToolRow]) {
-    let Some(state) = observed_tool_state(model, caller, place, harness, account, current_selection_digest) else {
+    let Some((state, delivered)) = observed_tool_state(model, caller, place, harness, account, current_selection_digest) else {
         return;
     };
     for row in rows {
-        if row.state == ToolState::Configured {
-            row.state = state;
+        if row.state != ToolState::Configured || !row.managed {
+            continue;
+        }
+        match state {
+            ToolState::Loaded => {
+                // Disabled or undelivered items NEVER claim `Loaded` (`tool_catalog.odin:699-704`).
+                if row.on && delivered.as_ref().is_some_and(|set| set.contains(&row.tool)) {
+                    row.state = ToolState::Loaded;
+                }
+            }
+            ToolState::RestartRequired => {
+                row.state = ToolState::RestartRequired;
+            }
+            _ => {}
         }
     }
 }
 
-fn observed_tool_state(model: &Model, caller: &Caller, place: &ToolPlace, harness: Option<&HarnessId>, account: Option<&Place>, current_selection_digest: Sha256) -> Option<ToolState> {
+fn observed_tool_state(
+    model: &Model,
+    caller: &Caller,
+    place: &ToolPlace,
+    harness: Option<&HarnessId>,
+    account: Option<&Place>,
+    current_selection_digest: Sha256,
+) -> Option<(ToolState, Option<BTreeSet<Line>>)> {
     let lib = &model[Library];
-    let want_project = match place {
-        ToolPlace::Project(p) => Some(*p),
-        _ => None,
-    };
 
     if let Caller::Agent { agent, .. } = caller {
         let report = lib.loaded_reports.get(agent)?;
-        if harness.is_some_and(|h| h != &report.harness) || report.project != want_project || account.is_some_and(|a| report.account.as_ref() != Some(a)) {
+        if harness.is_some_and(|h| h != &report.harness) || report.tool_place != *place || account.is_some_and(|a| report.account.as_ref() != Some(a)) {
             return None;
         }
-        return Some(if report.selection_digest == current_selection_digest { ToolState::Loaded } else { ToolState::RestartRequired });
+        return if report.selection_digest == current_selection_digest { Some((ToolState::Loaded, Some(report.delivered_tools.clone()))) } else { Some((ToolState::RestartRequired, None)) };
     }
 
     let harness = harness?;
     let matching_mounts: Vec<AgentId> =
-        lib.live_mounts.iter().filter(|(_, m)| m.harness == *harness && m.project == want_project && (account.is_none() || m.account.as_ref() == account)).map(|(id, _)| *id).collect();
+        lib.live_mounts.iter().filter(|(_, m)| m.harness == *harness && m.tool_place == *place && (account.is_none() || m.account.as_ref() == account)).map(|(id, _)| *id).collect();
     if matching_mounts.is_empty() {
         return None;
     }
     let mut all_loaded_current = true;
     let mut any_stale = false;
+    let mut common_delivered: Option<BTreeSet<Line>> = None;
     for agent in matching_mounts {
         match lib.loaded_reports.get(&agent) {
-            Some(report) if report.selection_digest == current_selection_digest => {}
+            Some(report) if report.selection_digest == current_selection_digest => {
+                common_delivered = Some(match common_delivered {
+                    None => report.delivered_tools.clone(),
+                    Some(prev) => prev.intersection(&report.delivered_tools).cloned().collect(),
+                });
+            }
             Some(_) => {
                 all_loaded_current = false;
                 any_stale = true;
@@ -2127,9 +2562,9 @@ fn observed_tool_state(model: &Model, caller: &Caller, place: &ToolPlace, harnes
         }
     }
     if any_stale {
-        Some(ToolState::RestartRequired)
+        Some((ToolState::RestartRequired, None))
     } else if all_loaded_current {
-        Some(ToolState::Loaded)
+        Some((ToolState::Loaded, common_delivered))
     } else {
         None
     }
@@ -2145,6 +2580,7 @@ pub(super) fn check(model: &Model) {
         assert_eq!(mount.given_digest, report.given_digest, "loaded report digest must match live mount");
         assert_eq!(mount.scope_key, report.scope_key, "loaded report scope must match live mount");
         assert_eq!(mount.selection_digest, report.selection_digest, "loaded report selection must match live mount");
+        assert_eq!(mount.tool_place, report.tool_place, "loaded report tool_place must match live mount");
     }
     // 2. Every LiveMount stays strictly under `<data>/v2/library-give/<harness>` (never user harness folders).
     // 3. No two LiveMounts with different scopes share a staged directory.
@@ -2158,18 +2594,23 @@ pub(super) fn check(model: &Model) {
             }
         }
     }
+    // 4. Every PendingMount has a valid stage directory name and harness.
+    for (_, p) in lib.pending_mounts.iter() {
+        assert!(is_stage_dir_name(&p.stage_name), "invalid pending stage_name: {}", p.stage_name);
+        assert!(is_stage_dir_name(&p.fallback_name), "invalid pending fallback_name: {}", p.fallback_name);
+    }
 }
 
 // ---- Shared pure sanitization & formatting helpers for the five exporters ----
 
-pub(super) fn skill_files_under(prefix: &str, skill: &GivenSkill) -> Vec<ExportFile> {
-    let mut out = vec![ExportFile::new(format!("{prefix}/{}/SKILL.md", skill.name), Arc::from(skill.export_markdown.as_bytes()), false)];
+pub(super) fn skill_files_under(prefix: &str, skill: &GivenSkill) -> Result<Vec<ExportFile>, Refusal> {
+    let mut out = vec![ExportFile::try_new(format!("{prefix}/{}/SKILL.md", skill.name), Arc::from(skill.export_markdown.as_bytes()), false)?];
     if let Some(assets) = &skill.assets {
         for asset in &assets.files {
-            out.push(ExportFile::new(format!("{prefix}/{}/{}", skill.name, asset.way), asset.bytes.clone(), asset.executable));
+            out.push(ExportFile::try_new(format!("{prefix}/{}/{}", skill.name, asset.way), asset.bytes.clone(), asset.executable)?);
         }
     }
-    out
+    Ok(out)
 }
 
 pub(super) fn sanitize_scalar(raw: &str) -> String {

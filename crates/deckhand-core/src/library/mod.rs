@@ -55,8 +55,8 @@ use crate::{
 };
 pub use give::{
     ExportFile, ExportPlan, GatherGive, GatheredGive, GiveRequest, GiveScope, Given, GivenInstructions, GivenProfile, GivenPrompt, GivenSkill, HARNESS_DIFFERENCES, HarnessDiffRow, LaunchDelivery,
-    LiveMount, LoadedReport, Omission, ProfileOrigin, StageGive, StagedGive, TMP_GRACE_SECS, UNTRACKED_GRACE_SECS, export_given, forget_session, gather_for_launch, note_loaded, pin_delivery,
-    preview_profile_export, resolve_given, stage_for_launch,
+    LiveMount, LoadedReport, Omission, PendingMount, ProfileOrigin, StageGive, StagedGive, TMP_GRACE_SECS, UNTRACKED_GRACE_SECS, export_given, forget_session, gather_for_launch, note_loaded,
+    pin_delivery, preview_profile_export, release_stage, resolve_given, stage_for_launch,
 };
 pub use list::{Searchable, for_search, library};
 use profile::{ROLES, role};
@@ -81,6 +81,10 @@ state! {
         skill_uses: Kept<SkillId, skill::Uses> = "skill_uses",
         /// Bounded `(chat, skill)` deduplication rows so each skill counts at most once per chat.
         skill_seen_chats: Kept<(String, SkillId), Wall> = "skill_seen_chats",
+        /// Monotonic revision bumped on library folder, ledger, and workspace changes to invalidate stale launch snapshots.
+        give_revision: Live<(), u64>,
+        /// In-flight staged directories reserved between `stage_for_launch` and `pin_delivery`/`release_stage`.
+        pending_mounts: Live<u64, give::PendingMount>,
         /// Active staged mounts pinned by live sessions so GC never removes an in-use folder.
         live_mounts: Live<AgentId, give::LiveMount>,
         /// Verified agent reports matching a live mount's exact digest (`ToolState::Loaded`).
@@ -132,9 +136,11 @@ pub enum News {
 impl Domain for Library {
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         if let Some(crate::ledger::News::Changed(id)) = news.of() {
+            give::bump_revision(cx);
             scan::profiles_changed(cx, *id);
         }
         if let Some(ledger::News::Undone { .. }) = news.of::<ledger::News>() {
+            give::bump_revision(cx);
             let mut places = Vec::new();
             if let Some(folders) = cx.model[Library].folders.get(&()) {
                 places.extend(folders.skills.clone());
@@ -145,8 +151,17 @@ impl Domain for Library {
             }
         }
         match news.of() {
-            Some(workspace::News::OnDisk(folders)) => scan::changed(cx, folders),
-            Some(workspace::News::Stands { .. }) => scan::stand_otherwise(cx),
+            Some(workspace::News::OnDisk(folders)) => {
+                give::bump_revision(cx);
+                scan::changed(cx, folders);
+            }
+            Some(workspace::News::Stands { .. }) => {
+                give::bump_revision(cx);
+                scan::stand_otherwise(cx);
+            }
+            Some(workspace::News::Added(_) | workspace::News::Moved { .. } | workspace::News::Gone(_)) => {
+                give::bump_revision(cx);
+            }
             _ => {}
         }
         match news.of::<activity::News>() {
@@ -174,10 +189,12 @@ impl Domain for Library {
 
 /// Where all of it is, in place of what was said before. What was read elsewhere is forgotten, and what is still being read there counts no more.
 pub fn reads_from(cx: &mut Cx<'_>, folders: Folders) {
+    give::bump_revision(cx);
     scan::reads_from(cx, folders);
 }
 /// Something changed right in these folders: whoever did it here says so.
 pub fn changed(cx: &mut Cx<'_>, folders: &[Place]) {
+    give::bump_revision(cx);
     scan::changed(cx, folders);
 }
 

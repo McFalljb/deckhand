@@ -161,7 +161,7 @@ fn project_prompt_falls_back_but_global_copy_replaces_everywhere() {
     assert_eq!(disk.get(&atlas).unwrap(), b"protected");
     assert!(disk.get(format!("{HOME}/.pi/agent/prompts/review.md")).is_none());
     assert_eq!(copy.path.as_str(), main_folder("instructions/prompts/review.md"));
-    assert_eq!(disk.get(copy.path.as_str()).unwrap(), include_bytes!("../../../../../integrations/pi/prompts/review.md"));
+    assert_eq!(disk.get(copy.path.as_str()).unwrap(), include_bytes!("../../../../../schema/v2/agent/pi/prompts/review.md"));
     for project in [here, other] {
         assert!(!run(&mut desk, &mut user, tools(ToolPlace::Project(project))).unwrap().tools.iter().any(|r| r.tool.as_str() == "prompt:pi:review"));
     }

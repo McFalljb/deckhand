@@ -18,6 +18,7 @@
 use std::sync::Arc;
 
 use deckhand_files::parsers::frontmatter;
+use deckhand_protocol::error::Refusal;
 
 use crate::model::place::Place;
 
@@ -30,35 +31,35 @@ const SUBAGENTS_PLUGIN_JSON: &str = "{\"name\":\"deckhand-subagents\",\"version\
 const AGY_ALLOWED_TOOLS: [&str; 12] =
     ["read_file", "edit_file", "write_file", "run_command", "search_web", "send_message", "list_resources", "read_resource", "update_steps", "ask_question", "manage_task", "schedule"];
 
-pub(super) fn export(given: &Given, stage_dir: &Place, _req: &GiveRequest) -> ExportOutput {
+pub(super) fn export(given: &Given, stage_dir: &Place, _req: &GiveRequest) -> Result<ExportOutput, Refusal> {
     let mut files = Vec::new();
     let args = Vec::new();
     let mut env = Vec::new();
 
     // 1. Skills plugin: ALWAYS emit `plugin.json` + `hooks.json`, even when 0 skills apply (`skills.odin:1656-1679`).
-    files.push(ExportFile::new("plugin.json".into(), Arc::from(SKILLS_PLUGIN_JSON.as_bytes()), false));
-    files.push(ExportFile::new("hooks.json".into(), Arc::from(SKILLS_HOOKS_JSON.as_bytes()), false));
+    files.push(ExportFile::try_new("plugin.json".into(), Arc::from(SKILLS_PLUGIN_JSON.as_bytes()), false)?);
+    files.push(ExportFile::try_new("hooks.json".into(), Arc::from(SKILLS_HOOKS_JSON.as_bytes()), false)?);
     for skill in given.skills.iter().filter(|s| !s.explicit_only) {
         if given.scope.shared_profile && skill.is_project_scoped {
             continue;
         }
-        files.extend(skill_files_under("skills", skill));
+        files.extend(skill_files_under("skills", skill)?);
     }
 
     // 2. Subagents plugin (`subagents/plugin.json` + `subagents/agents/<slug>.md`).
     //    Shared profiles NEVER receive project `.deckhand/agents/` or `projects:`-restricted global profiles.
     let subagents: Vec<&GivenProfile> = given.profiles.iter().filter(|p| p.staged_eligible && (!given.scope.shared_profile || (p.origin == ProfileOrigin::Global && !p.is_project_scoped))).collect();
     if !subagents.is_empty() {
-        files.push(ExportFile::new("subagents/plugin.json".into(), Arc::from(SUBAGENTS_PLUGIN_JSON.as_bytes()), false));
+        files.push(ExportFile::try_new("subagents/plugin.json".into(), Arc::from(SUBAGENTS_PLUGIN_JSON.as_bytes()), false)?);
         for profile in subagents {
             let rendered = render_profile(profile);
-            files.push(ExportFile::new(format!("subagents/agents/{}.md", profile.role), Arc::from(rendered.into_bytes()), false));
+            files.push(ExportFile::try_new(format!("subagents/agents/{}.md", profile.role), Arc::from(rendered.into_bytes()), false)?);
         }
     }
 
     // 3. Resolved managed instructions (`instructions.md`).
     if !given.instructions.text.is_empty() {
-        files.push(ExportFile::new("instructions.md".into(), Arc::from(given.instructions.text.as_bytes()), false));
+        files.push(ExportFile::try_new("instructions.md".into(), Arc::from(given.instructions.text.as_bytes()), false)?);
         if let Some(at) = stage_dir.inside("instructions.md") {
             env.push(("DECKHAND_INSTRUCTIONS_FILE".into(), at.told().into_string()));
         }
@@ -69,7 +70,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, _req: &GiveRequest) -> Ex
         env.push(("DECKHAND_AGY_MANAGED_ONLY".into(), "1".into()));
     }
 
-    ExportOutput { files, args, env, codex_skills_catalog: None }
+    Ok(ExportOutput { files, args, env, codex_skills_catalog: None })
 }
 
 /// Render one Antigravity subagent markdown file (`subagent_export.odin:1089-1120`).
@@ -187,8 +188,7 @@ fn agy_tools(profile: &GivenProfile) -> (Vec<String>, bool) {
             expand_agy_token(&mut raw_tools, tok);
         }
     } else if profile.read_only {
-        let defaults: &[&str] = if profile.is_builtin && profile.role == "researcher" { &["read", "search", "web", "execute"] } else { &["read", "search", "execute"] };
-        for tok in defaults {
+        for tok in ["read", "search", "execute"] {
             expand_agy_token(&mut raw_tools, tok);
         }
     }

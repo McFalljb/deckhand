@@ -12,8 +12,7 @@ use std::{
     path::{Component, Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     rc::Rc,
-    sync::Arc,
-    thread,
+    sync::{Arc, mpsc},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -68,6 +67,7 @@ use deckhand_serve::{
     launch::system::WAITS,
     link::Links,
 };
+use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use rustix::{
     fs::{Access, access},
     process::Pid,
@@ -300,6 +300,14 @@ struct Reap {
 impl Reap {
     fn spawn_holder(sandbox: &Sandbox) -> Self {
         let holder_exe = holder_bin();
+        let run = sandbox.path("r");
+        let run_v2 = places::run_v2(&run);
+        // Watch `r/v2` BEFORE spawning the holder so socket creation cannot race ahead of watch setup.
+        let (tx, rx) = mpsc::channel();
+        let config = Config::default().with_event_kinds(EventKindMask::CORE).with_follow_symlinks(false);
+        let mut watcher = RecommendedWatcher::new(move |ev| _ = tx.send(ev), config).expect("watch run_v2");
+        watcher.watch(&run_v2, RecursiveMode::NonRecursive).expect("watch run_v2 dir");
+
         let mut cmd = Command::new(PYTHON3);
         cmd.env_clear()
             .envs(&sandbox.env)
@@ -307,7 +315,7 @@ impl Reap {
             .args(["-I", "-c", HOLDER_ALARM_WRAPPER])
             .arg(&holder_exe)
             .args(["hold", "--run"])
-            .arg(sandbox.path("r"))
+            .arg(&run)
             .arg("--data")
             .arg(sandbox.path("d"))
             .arg("--again")
@@ -318,7 +326,6 @@ impl Reap {
         let mut reap = Self { child: Some(child), started: None };
         reap.started = reap.pid().and_then(process::born);
 
-        let run = sandbox.path("r");
         let deadline = Instant::now() + SOON;
         loop {
             if reap.started.is_none() {
@@ -330,9 +337,12 @@ impl Reap {
             if let Some(status) = reap.try_wait() {
                 panic!("holder exited early with {status}");
             }
-            assert!(Instant::now() < deadline, "timed out waiting for holder socket in {}", run.display());
-            thread::sleep(Duration::from_millis(5));
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "timed out waiting for holder socket in {}", run.display());
+            // Event-driven bounded wait: wakes immediately on r/v2 fs events and still catches early exit promptly.
+            let _ = rx.recv_timeout(left.min(Duration::from_millis(100)));
         }
+        drop(watcher);
         assert!(reap.started.is_some(), "holder birth time unreadable");
         reap
     }
@@ -363,29 +373,19 @@ impl Reap {
 impl Drop for Reap {
     fn drop(&mut self) {
         let Some(mut child) = self.child.take() else { return };
-        // Only signal when try_wait positively proves our direct child is still running & unreaped.
+        // Only signal/wait when try_wait positively proves our direct child is still running & unreaped.
         // On Ok(Some(_)) (reaped) or Err(_) (e.g. ECHILD / unknown status), never signal.
         if !matches!(child.try_wait(), Ok(None)) {
             return;
         }
         let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) else { return };
-        let still_ours = |expected: Option<u64>| expected.is_some_and(|born| process::born(pid) == Some(born));
-        if !still_ours(self.started) {
+        if !self.started.is_some_and(|born| process::born(pid) == Some(born)) {
             return;
         }
         let _ = process::signal(pid, libc::SIGTERM);
-        // Exceeds release-default Waits::end (1 s) + Waits::reap (1 s) so end_everything() completes cleanly.
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline {
-            match child.try_wait() {
-                Ok(None) => thread::sleep(Duration::from_millis(10)),
-                Ok(Some(_)) | Err(_) => return,
-            }
-        }
-        if matches!(child.try_wait(), Ok(None)) && still_ours(self.started) {
-            let _ = process::signal(pid, libc::SIGKILL);
-            let _ = child.wait();
-        }
+        // Exclusive unreaped ownership: wait synchronously for end_everything() to finish and reap cleanly.
+        // Independently bounded by the holder's kernel-enforced alarm(25) preserved across execv and SIG_DFL.
+        let _ = child.wait();
     }
 }
 

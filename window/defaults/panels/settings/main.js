@@ -934,8 +934,7 @@ export default class Settings extends View {
   /** @param {string[]} page */
   entry([page, label, icon]) {
     const waits = this.waiting(page);
-    // (as long as the list is wide: the page has all of its name)
-    return railRow({ icon, name: label.replace(/^Notifications, /, "Alerts, "), label, selected: page === this.page, go: (cx) => this.show(page, cx) }, waits > 0 && Badge.new(String(waits)).tone("warning"));
+    return railRow({ icon, name: label, selected: page === this.page, go: (cx) => this.show(page, cx) }, waits > 0 && Badge.new(String(waits)).tone("warning"));
   }
 
   /** How many things on a page wait for the user. */

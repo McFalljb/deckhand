@@ -72,7 +72,7 @@ export default class Work extends View {
     const asked = follow((s) => s.tabs?.items?.find((tab) => tab.comments_ask)?.id, (tab_id) => (tab_id ? this.askComments({ tab_id }) : this.closing?.tab_id && this.unsent.dismiss()));
     if (asked.value) this.askComments({ tab_id: asked.value }); // since before the panel was there
 
-    this.menus = new Menus();
+    this.menus = new Menus(cx);
     follow(changesOf, () => this.menus.palette.is_open() && this.menus.offer()); // counted since the + was pressed
     this.adding = new NewTab();
     /**
@@ -110,7 +110,7 @@ export default class Work extends View {
       .flex()
       .flex_row()
       .child(work)
-      .children(shut ? [div().flex_none().w(1).h_full().bg(this.colors.border), rail(shut, () => this.menus.show(() => railNotices(store.getState())))] : []);
+      .children(shut ? [div().flex_none().w(1).h_full().bg(this.colors.border), rail(shut, () => this.menus.show("notices", () => railNotices(store.getState())))] : []);
     return Area.new(session?.home ? "atlas" : this.place.value.dock ? "dock" : "none")
       .size_full()
       .when(session?.home === true, (it) => it.child(this.atlasBar(session)))
@@ -133,8 +133,8 @@ export default class Work extends View {
         go: (id) => (id === "chat" ? this.bringForward(chat) : setUi({ atlas_open: true, atlas_tab: id })),
         back: () => void send({ type: "set_home", open: false }),
       },
-      IconButton.new("atlas-new-tab", "plus", "New tab").variant("ghost").on_click(() => this.menus.show(() => this.newTabs(session, pane, true))),
-      IconButton.new("session-menu", "ellipsis", "Session actions").variant("ghost").on_click(() => this.menus.show(() => this.sessionActions(this.session.value))),
+      IconButton.new("atlas-new-tab", "plus", "New tab").variant("ghost").on_click(() => this.menus.show("newTab", () => this.newTabs(session, pane, true))),
+      IconButton.new("session-menu", "ellipsis", "Session actions").variant("ghost").on_click(() => this.menus.show("session", () => this.sessionActions(this.session.value))),
       IconButton.new("inspect-ui", "inspector", "Inspect UI").variant("ghost").on_click(() => run("inspect_ui")),
     );
   }
@@ -167,7 +167,7 @@ export default class Work extends View {
           .child(Icon.new(iconOf({ kind: session.agent, harness: harnessOf(session) })).flex_none())
           .when(dock, (row) => row.child(Icon.new("dry-dock").ink("accent").flex_none()))
           .when(project !== "", (row) =>
-            row.child(Button.new("project").label(project).tooltip(where).variant("ghost").size("sm").on_click(() => this.menus.show(() => this.places()))).child(Text.new("/").ink("muted").flex_none().mr(4)),
+            row.child(Button.new("project").label(project).tooltip(where).variant("ghost").size("sm").on_click(() => this.menus.show("project", () => this.places()))).child(Text.new("/").ink("muted").flex_none().mr(4)),
           )
           .child(Tooltip.new(title).min_w_0().child(Text.new(title).weight("semibold").min_w_0()))
           .when(renameOf(session, title) != null, (row) => row.child(IconButton.new("rename", "pencil", "Rename session").variant("ghost").size("sm").on_click(() => this.startRename(session))))
@@ -257,7 +257,7 @@ export default class Work extends View {
             .on_click(() => void send({ type: "set_pinned", pi_session_id: session.pi_session_id, pinned: !session.pinned })),
         ),
       )
-      .child(IconButton.new("session-menu", "ellipsis", "Session actions").variant("ghost").on_click(() => this.menus.show(() => this.sessionActions(this.session.value))));
+      .child(IconButton.new("session-menu", "ellipsis", "Session actions").variant("ghost").on_click(() => this.menus.show("session", () => this.sessionActions(this.session.value))));
   }
 
   /** The `⋯` of the header: what is done with the pane that has the focus, and with the session. @returns {import("./menu.js").Item[]} */
@@ -523,9 +523,9 @@ export default class Work extends View {
       )
       .when(!session.home, (row) => row.child(small("new-tab", "plus", "New tab").on_click(() => {
         if (!session.machine) void command({ type: "changes_list" }); // counts them anew; its number comes in the store
-        this.menus.show(() => this.newTabs(session, pane, focused));
+        this.menus.show("newTab", () => this.newTabs(session, pane, focused));
       })))
-      .child(small("tab-menu", "ellipsis", "Tab actions").on_click(() => this.menus.show(() => this.paneActions(pane.id))));
+      .child(small("tab-menu", "ellipsis", "Tab actions").on_click(() => this.menus.show("pane", () => this.paneActions(pane.id))));
     return [strip, Divider.new()];
   }
 
@@ -570,7 +570,7 @@ export default class Work extends View {
     const place = (one) => one.id !== tab.id && { type: "move_tab", tab_id: one.id, pane: pane.id, index };
     return this.underlined(active, focused)
       .id(`strip-tab-${tab.id}`)
-      .on_mouse_down("right", () => this.menus.show(() => this.tabItems(tab.id)))
+      .on_mouse_down("right", () => this.menus.show("tab", () => this.tabItems(tab.id)))
       .when(Boolean(pane.id) && canArrange(session), (box) => box.drag_paths(dragOf(tab)).on_drop(({ paths }) => this.dropped(paths, place)))
       // Let the title give up space before the close button or the next tab.
       .child(Tooltip.new(tipOf(tab)).id(`tab-tip-${tab.id}`).min_w_0().flex_shrink(1).overflow_hidden().child(label))

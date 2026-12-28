@@ -2933,7 +2933,7 @@ The pages are on the left, in three groups:
 - **Workspace**: **Appearance** (theme, text, motion), **Inspector & Layout** (the columns, your UI
   folder, the [kit gallery](#change-the-window), how fast the window draws), **Sessions & Files**
   (folders, the agents' own files, sessions, setup and repair), **Editor**, and **Notifications,
-  Keys & Updates** (**Alerts, Keys & Updates** in the list).
+  Keys & Updates**.
 - **Agents**: **Harnesses** (accounts, defaults, updates), **Instructions** and **Tool Library**
   (which tools are on where; **Add and edit tools** is there too).
 - **System**: **Atlas & Jobs**, **Safety & Agent Access** and **Web & Machines**.

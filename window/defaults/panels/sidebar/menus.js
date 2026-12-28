@@ -185,7 +185,7 @@ export function savedMenu(view, { places, may }, s) {
   const [title, sid] = [titleOf(s), savedId(s)];
   const file = { project_id: s.project_id, pi_session_id: sid };
   const rename = renameSaved(s);
-  const targets = s.harness === "pi" ? (places.get(s.project_id)?.project.targets ?? []) : [];
+  const targets = s.harness === "pi" && !s.gone ? (places.get(s.project_id)?.project.targets ?? []) : [];
   return [
     ...under(title, [
       ["resume", "Resume", () => void send({ type: "open_session", ...file }), { detail: s.gone ? "Its file is gone" : harness(s)[1], off: !!s.gone }],

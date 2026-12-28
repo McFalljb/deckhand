@@ -317,7 +317,7 @@ export class Memory {
     const { scope, lines = [] } = said;
     return section
       .child(Text.new(scope).size("sm").mono().wrap())
-      .when(said.omitted_entries, (el) => el.child(note(`${plural(said.omitted_entries, "older entry")} not shown`)))
+      .when(said.omitted_entries, (el) => el.child(note(`${said.omitted_entries} older ${said.omitted_entries === 1 ? "entry" : "entries"} not shown`)))
       .when(lines.length === 0, (el) => el.child(note("No entries yet")))
       .children(
         lines.map(({ lo, hi, width, kind, text }) =>

@@ -67,7 +67,7 @@ export default class Services extends View {
     this.search = InputState.new("Search services");
     this.search.on("change", (_, cx) => cx.notify());
     this.order = []; // the rows as they were at the first press, by id
-    this.compact = false;
+    this.areaWidth = Infinity;
     this.showDetail = false;
     this.chosen = "";
     this.log = null; // {id, text, part, error} of the one that is followed
@@ -189,6 +189,10 @@ export default class Services extends View {
 
   // ---- drawing ----
 
+  get compact() {
+    return this.areaWidth < 640;
+  }
+
   render() {
     // a form that is open holds a draft: it is finished first
     if (!this.asked.value && !this.busy()) return div().hidden();
@@ -223,11 +227,9 @@ export default class Services extends View {
     return div()
       .id("services-area")
       .on_size_change(({ width }, cx) => {
-        const compact = width < 640;
-        if (compact !== this.compact) {
-          this.compact = compact;
-          cx.notify();
-        }
+        if (this.areaWidth === width) return;
+        this.areaWidth = width;
+        cx.notify();
       })
       .size_full()
       .on_mouse_down("left", keep)
@@ -262,7 +264,7 @@ export default class Services extends View {
         .child(rows.length ? ScrollArea.new("services-list").child(Stack.new().inset("xs").spacing("xxs").children(rows)) : EmptyState.new("No services match").description(empty));
     }
     const shell = ListDetailShell.new("services-list", "", this.search)
-      .list_width(320, 260, 480)
+      .list_width(320, 260, Math.min(480, this.areaWidth - 320))
       .empty_list("No services match", empty)
       .empty_detail("No service selected")
       .when(chosen, (el) => el.detail(this.detail(chosen, state)));

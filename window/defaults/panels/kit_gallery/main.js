@@ -207,6 +207,7 @@ export default class KitGallery extends View {
     this.appearance = watch((s) => s.settings.appearance);
 
     this.compact = false;
+    this.shortCrumbs = false;
     this.family = FAMILIES[0];
     this.search = InputState.new("Search components");
     this.search.on("change", (_, cx) => cx.notify());
@@ -826,7 +827,7 @@ export default class KitGallery extends View {
     const shown = visibleSections(query, this.family);
     const everything = this.family === FAMILIES[0];
     const count = shown.reduce((sum, section) => sum + section.specimens.length, 0);
-    const page = WorkspacePage.new("kit-gallery", everything ? ["All components"] : this.compact ? [this.family] : ["All components", this.family])
+    const page = WorkspacePage.new("kit-gallery", everything ? ["All components"] : this.shortCrumbs ? [this.family] : ["All components", this.family])
       .on_crumb((_, cx) => this.set(cx, { family: FAMILIES[0] }))
       .status(Badge.new(count === 1 ? "1 specimen" : `${count} specimens`));
     const families = SegmentedControl.new("families", FAMILIES).index(chosenIndex(FAMILIES, this.family)).on_select((index, cx) => this.set(cx, { family: FAMILIES[index] }));
@@ -856,7 +857,8 @@ export default class KitGallery extends View {
       .id("kit-gallery-area")
       .on_size_change(({ width }, cx) => {
         const compact = width < 1100;
-        if (this.compact !== compact) this.set(cx, { compact });
+        const shortCrumbs = width < 1200;
+        if (this.compact !== compact || this.shortCrumbs !== shortCrumbs) this.set(cx, { compact, shortCrumbs });
       })
       .child(Panel.new()
         .child(this.header())

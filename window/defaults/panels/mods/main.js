@@ -31,7 +31,7 @@ export default class Mods extends View {
     this.question = OverlayState.new("modal");
     this.asked = null; // what the question is about
 
-    this.compact = false;
+    this.areaWidth = Infinity;
     /** The order of the list since one of it was used: none moves under the pointer. @type {string[] | null} */
     this.order = null;
     this.busy = new Set(); // what was sent and is not answered
@@ -240,17 +240,19 @@ export default class Mods extends View {
 
   // ---- drawing ----
 
+  get compact() {
+    return this.areaWidth < 680;
+  }
+
   /** What is under the page hears nothing of the mouse, nor of the keys once it has the keyboard. Escape in a question is the question's. */
   page(content) {
     const keep = (_, cx) => cx.stop_propagation();
     return div()
       .id("mods-area")
       .on_size_change(({ width }, cx) => {
-        const compact = width < 680;
-        if (compact !== this.compact) {
-          this.compact = compact;
-          cx.notify();
-        }
+        if (this.areaWidth === width) return;
+        this.areaWidth = width;
+        cx.notify();
       })
       .size_full()
       .on_mouse_down("left", keep)
@@ -343,7 +345,7 @@ export default class Mods extends View {
     }
     const shell = ListDetailShell.new("mods-list", "All mods", this.search)
       .count(shown.length)
-      .list_width(340, 280, 520)
+      .list_width(340, 280, Math.min(520, this.areaWidth - 336))
       .empty_list("No mods match", empty)
       .empty_detail("No mod selected", "Select a mod to review its permissions and features.")
       .when(current, (el) => el.detail(detail(this, current)));

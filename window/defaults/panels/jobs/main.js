@@ -58,7 +58,7 @@ export default class Jobs extends View {
     this.activity = 0;
     this.folded = new Set();
     this.chosen = "";
-    this.compact = false;
+    this.areaWidth = Infinity;
     this.showDetail = false;
     this.tab = 0;
 
@@ -402,6 +402,10 @@ export default class Jobs extends View {
 
   // ---- drawing ----
 
+  get compact() {
+    return this.areaWidth < 600;
+  }
+
   render() {
     const { sheet } = this;
     if (sheet) {
@@ -429,8 +433,7 @@ export default class Jobs extends View {
         .when(this.discard.is_open(), (el) => el.child(this.question())),
     ).id("jobs-area").on_size_change(({ width }, cx) => {
       // Measure the work area, not the whole window: the Bridge can take most of a small window.
-      const compact = width < 600;
-      if (compact !== this.compact) this.set(cx, { compact });
+      if (width !== this.areaWidth) this.set(cx, { areaWidth: width });
     });
   }
 
@@ -539,7 +542,7 @@ export default class Jobs extends View {
         .child(Divider.new())
         .child(rows.length ? ScrollArea.new("jobs-list").child(Stack.new().inset("xs").spacing("xxs").children(rows)) : EmptyState.new("No jobs match").description("Clear the filters to see every job."));
     }
-    const shell = ListDetailShell.new("jobs-list", "All jobs", this.search).count(shown.length).list_width(300, 296, 420)
+    const shell = ListDetailShell.new("jobs-list", "All jobs", this.search).count(shown.length).list_width(300, 296, Math.min(420, this.areaWidth - 300))
       .empty_list("No jobs match", "Clear the filters to see every job.")
       .empty_detail("No job selected", "Choose one to see its runs.")
       .when(editing || current, (el) => el.detail(detail()));

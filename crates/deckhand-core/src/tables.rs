@@ -14,7 +14,7 @@ use crate::{
     },
     harness, launch, ledger, machines, mail,
     model::{Domains, Part},
-    policy, sessions, settings, tabhost, terminal, toolset, usage,
+    policy, sessions, settings, tabhost, toolset, usage,
     views::See,
     web, workspace,
 };
@@ -220,7 +220,7 @@ pub(crate) const OF_ALL: Domains = Domains {
     above: Above {
         keeping: settings::FOR_ENGINE,
         rights: policy::FOR_ENGINE,
-        terminals: terminal::FOR_ENGINE,
+        terminals: machines::TERMINALS,
         programs: launch::FOR_ENGINE,
         folders: workspace::FOR_ENGINE,
         texts: docs::FOR_ENGINE,

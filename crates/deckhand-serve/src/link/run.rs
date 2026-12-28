@@ -71,6 +71,7 @@ pub fn live(core: &mut Core, links: &Links, around: &mut Around) -> Result<Endin
         if let Some(edge) = &mut around.edge {
             edge.sync(core.model());
             links.fence_machines(core, edge).map_err(broken)?;
+            has_more |= edge.outbound(core).map_err(broken)?;
         }
         let ControlFlow::Continue(next) = around.gives_way.as_mut().map_or(ControlFlow::Continue(None), |way| way.looks(core)) else { return Ok(Ending::Successor) };
         let edge_due = around.edge.as_ref().and_then(crate::edge::machine::Runner::retry_after);

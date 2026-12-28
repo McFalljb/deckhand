@@ -2,6 +2,10 @@
 //! runs the lazy R2 QUIC/TCP listener only while enabled and reachable with authorized peers,
 //! and pumps authenticated control frames to the writer alongside R7 pairing probes.
 
+mod outbound;
+mod terminals;
+mod views;
+
 use std::{
     fs::File,
     io,
@@ -18,7 +22,15 @@ use std::{
 #[cfg(test)]
 use std::sync::atomic::AtomicU32;
 
-use deckhand_core::{engine::inbox::Said, limits::HELLO_WAIT, machines as records, model::Model};
+use deckhand_core::{
+    engine::{
+        inbox::Said,
+        outbox::{Next, Outbox, Sending},
+    },
+    limits::HELLO_WAIT,
+    machines as records,
+    model::Model,
+};
 use deckhand_os::wake::Waker;
 use deckhand_protocol::id::MachineId;
 use tokio::{
@@ -89,13 +101,34 @@ pub(crate) struct Mailbox {
     accepted: AuthSnapshot,
     pub(crate) input: mpsc::Receiver<Said>,
     output: Option<mpsc::Sender<Vec<u8>>>,
+    pub(crate) views: Outbox,
+    view_tx: mpsc::Sender<Sending>,
+    pub(crate) terminals: terminals::Outputs,
+}
+
+struct Deliveries {
+    control: mpsc::Receiver<Vec<u8>>,
+    views: mpsc::Receiver<Sending>,
+    terminals: mpsc::Sender<terminals::Port>,
 }
 
 impl Mailbox {
-    fn pair(key: PublicKey, accepted: AuthSnapshot) -> (Self, mpsc::Sender<Said>, mpsc::Receiver<Vec<u8>>) {
+    fn pair(key: PublicKey, accepted: AuthSnapshot) -> (Self, mpsc::Sender<Said>, Deliveries) {
         let (from, input) = mpsc::channel(1);
-        let (output, to) = mpsc::channel(1);
-        (Self { key, accepted, input, output: Some(output) }, from, to)
+        let (output, control) = mpsc::channel(1);
+        let (view_tx, views) = mpsc::channel(1);
+        let (terminals, offers) = terminals::Outputs::new();
+        (Self { key, accepted, input, output: Some(output), views: Outbox::default(), view_tx, terminals }, from, Deliveries { control, views, terminals: offers })
+    }
+
+    pub(crate) fn flush_views(&mut self) -> bool {
+        let Ok(room) = self.view_tx.try_reserve() else { return false };
+        match self.views.take() {
+            Next::Send(next) => room.send(next),
+            Next::AskForView => return true,
+            Next::Nothing => (),
+        }
+        false
     }
 
     pub(crate) fn write(&self, bytes: &[u8]) -> io::Result<usize> {
@@ -128,7 +161,7 @@ impl Mailbox {
 struct Pump {
     link: Link,
     input: mpsc::Sender<Said>,
-    output: mpsc::Receiver<Vec<u8>>,
+    output: Deliveries,
     waker: Option<Waker>,
 }
 
@@ -171,15 +204,23 @@ impl Pump {
         let outgoing = async {
             let mut write = write_half;
             // Nothing is sent until the engine answers the first bounded message.
-            let Ok(Some(mut bytes)) = tokio::time::timeout(HELLO_WAIT, self.output.recv()).await else { return false };
+            let Ok(Some(mut bytes)) = tokio::time::timeout(HELLO_WAIT, self.output.control.recv()).await else { return false };
             loop {
                 wake(); // room for the writer again, even if this write stalls
                 if self.input.is_closed() || !auth.borrow().still_valid(&accepted, &key) || write.write_all(&bytes).await.is_err() {
                     return false;
                 }
-                let Some(next) = self.output.recv().await else { return write.shutdown().await.is_ok() };
+                let Some(next) = self.output.control.recv().await else { return write.shutdown().await.is_ok() };
                 bytes = next;
             }
+        };
+        // The initiating viewer chooses the heartbeat cadence in both directions.
+        let mut cadence = self.link.monitor();
+        let follow = async {
+            while let Some(fast) = cadence.changed().await {
+                cadence.viewer(fast);
+            }
+            std::future::pending::<()>().await;
         };
         let mut changes = auth.clone();
         let until_closed = async {
@@ -188,6 +229,12 @@ impl Pump {
                 probe = incoming => if probe { true } else { return },
                 _ = self.input.closed() => return,
                 finished = outgoing => if finished { false } else { return },
+                // Auxiliary EOF is never control EOF. In particular it must not cancel
+                // a last refusal or the FIN drain if both data queues closed first.
+                _ = async {
+                    let _ = tokio::join!(views::send(&self.link, self.output.views, &self.waker), terminals::send(&self.link, self.output.terminals, &self.waker));
+                    std::future::pending::<()>().await;
+                } => unreachable!(),
             };
             // A probe already half-closed. Replacement may retire its provisional mailbox,
             // but must not abort its FIN. Revocation cancels either drain immediately.
@@ -204,6 +251,7 @@ impl Pump {
             biased;
             _ = changes.wait_for(|now| !now.still_valid(&accepted, &key)) => {}
             _ = until_closed => {}
+            _ = follow => {}
         }
     }
 }
@@ -216,6 +264,7 @@ struct EdgeState {
     shutting_down: bool,
     accepted: u64,
     incoming: Vec<Mailbox>,
+    starts: Option<mpsc::Sender<outbound::Start>>,
     start_failures: u32,
     next_start_retry: Option<Instant>,
     retry_min: Duration,
@@ -271,6 +320,7 @@ impl MachineEdge {
                 shutting_down: false,
                 accepted: 0,
                 incoming: vec![],
+                starts: None,
                 start_failures: 0,
                 next_start_retry: None,
                 retry_min: START_RETRY_MIN,
@@ -310,7 +360,7 @@ impl MachineEdge {
         self.bound_addr().is_some()
     }
 
-    /// True while the lazy edge listener thread is running.
+    /// True while incoming or outgoing machine links need the edge thread.
     pub fn has_worker(&self) -> bool {
         self.state.lock().unwrap().running
     }
@@ -419,11 +469,15 @@ impl MachineEdge {
         state.worker_gen = epoch;
         state.running = true;
         let edge = self.clone();
+        let (send, starts) = mpsc::channel(records::MACHINES_MAX);
         match thread::Builder::new().name("machine-edge".into()).spawn(move || {
             let old = prev_for_thread.lock().unwrap().take();
-            edge.run_listener(epoch, old);
+            edge.run_edge(epoch, old, starts);
         }) {
-            Ok(handle) => state.worker = Some(handle),
+            Ok(handle) => {
+                state.starts = Some(send);
+                state.worker = Some(handle);
+            }
             Err(_) => {
                 state.running = false;
                 state.worker = prev.lock().unwrap().take();
@@ -447,7 +501,7 @@ impl MachineEdge {
         self.notify.notify_all();
     }
 
-    /// Stop the listener, revoke all active links and in-flight handshakes, and join the edge thread.
+    /// Stop the runtime, revoke all active links and in-flight handshakes, and join the edge thread.
     pub fn shutdown(&self) {
         self.stopped.store(true, Ordering::Release);
         let worker = {
@@ -478,7 +532,7 @@ impl MachineEdge {
         tokio::runtime::Builder::new_current_thread().enable_all().build()
     }
 
-    fn run_listener(self: Arc<Self>, epoch: u64, prev: Option<thread::JoinHandle<()>>) {
+    fn run_edge(self: Arc<Self>, epoch: u64, prev: Option<thread::JoinHandle<()>>, starts: mpsc::Receiver<outbound::Start>) {
         struct Cleanup<'a>(&'a MachineEdge, u64);
         impl Drop for Cleanup<'_> {
             fn drop(&mut self) {
@@ -504,8 +558,12 @@ impl MachineEdge {
                 rt
             }
             Err(_) => {
+                drop(starts);
                 let mut state = self.state.lock().unwrap();
                 if state.worker_gen == epoch {
+                    if let Some(waker) = &state.waker {
+                        waker.wake();
+                    }
                     state.bound = None;
                     state.running = false;
                     if !state.shutting_down && !self.authorized.borrow().is_empty() {
@@ -517,7 +575,7 @@ impl MachineEdge {
                 return;
             }
         };
-        rt.block_on(self.listener_loop());
+        rt.block_on(self.runtime(starts));
     }
 
     async fn listener_loop(&self) {
@@ -531,7 +589,6 @@ impl MachineEdge {
                 if !state.shutting_down && !self.authorized.borrow().is_empty() {
                     continue;
                 }
-                state.running = false;
                 self.notify.notify_all();
                 return;
             }
@@ -765,11 +822,12 @@ impl crate::machines::Edge for MachineEdge {
 pub struct Runner {
     edge: Arc<MachineEdge>,
     last: AuthSnapshot,
+    outgoing: outbound::Outgoing,
 }
 
 impl Runner {
     pub fn new(edge: Arc<MachineEdge>) -> Self {
-        Self { edge, last: AuthSnapshot::default() }
+        Self { edge, last: AuthSnapshot::default(), outgoing: outbound::Outgoing::default() }
     }
 
     pub fn set_waker(&self, waker: Waker) {
@@ -1083,7 +1141,7 @@ mod tests {
         }
         links.waker().wake();
         live(&mut core, &links, &mut around).unwrap();
-        assert!(second.is_closed() && output.try_recv().is_err());
+        assert!(second.is_closed() && output.control.try_recv().is_err());
         assert_eq!(core.model().engine.links().count(), 0);
     }
 
@@ -1195,7 +1253,7 @@ mod tests {
             let n = mailbox.write(&large).unwrap();
             assert!(n > 0 && n <= 64 << 10, "one chunk, not a whole large message");
             assert_eq!(mailbox.write(&large).unwrap_err().kind(), io::ErrorKind::WouldBlock);
-            assert_eq!(rx.try_recv().unwrap().len(), n);
+            assert_eq!(rx.control.try_recv().unwrap().len(), n);
             links.incoming(core.model(), vec![mailbox]);
             tx.try_send(Said::Message(hello(machine))).unwrap();
             assert!(matches!(tx.try_send(Said::Message(vec![])), Err(mpsc::error::TrySendError::Full(_))));
@@ -1231,7 +1289,7 @@ mod tests {
         assert!(matches!(closed, Event::Closed { link, .. } if link == id));
         links.dispatch(&mut core, closed).unwrap();
         links.wait(Some(Duration::ZERO), None).unwrap();
-        assert!(replies.try_recv().is_err() && core.model().engine.links().next().is_none());
+        assert!(replies.control.try_recv().is_err() && core.model().engine.links().next().is_none());
         links.check();
     }
 

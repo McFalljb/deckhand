@@ -13,13 +13,13 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    sync::{Mutex, mpsc, oneshot},
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
     task::JoinHandle,
 };
 
 pub(super) struct Mux {
-    open: mpsc::Sender<oneshot::Sender<yamux::Stream>>,
-    incoming: Mutex<mpsc::Receiver<yamux::Stream>>,
+    open: mpsc::Sender<oneshot::Sender<io::Result<Stream>>>,
+    incoming: Mutex<mpsc::Receiver<Stream>>,
     closed: Arc<AtomicBool>,
     driver: JoinHandle<()>,
 }
@@ -33,9 +33,12 @@ impl Mux {
     pub(super) fn new(tls: Raw, mode: yamux::Mode) -> Self {
         let mut config = yamux::Config::default();
         // Keep a full data stream to one window and give control a turn every 8 KiB.
-        config.set_max_num_streams(STREAMS).set_max_connection_receive_window(Some(STREAMS * 256 * 1024)).set_split_send_size(8192).set_read_after_close(false);
+        // yamux closes the entire connection on TooManyStreams. Reserve a slot before
+        // opening in either direction. Dropped pipes can still be retiring inside yamux.
+        let slots = Arc::new(Semaphore::new(STREAMS));
+        config.set_max_num_streams(2 * STREAMS).set_max_connection_receive_window(Some(2 * STREAMS * 256 * 1024)).set_split_send_size(8192).set_read_after_close(false);
         let mut conn = yamux::Connection::new(Compat(tls), config, mode);
-        let (open, mut requests) = mpsc::channel::<oneshot::Sender<yamux::Stream>>(1);
+        let (open, mut requests) = mpsc::channel::<oneshot::Sender<io::Result<Stream>>>(1);
         let (send, incoming) = mpsc::channel(STREAMS);
         let closed = Arc::new(AtomicBool::new(false));
         let mark_closed = closed.clone();
@@ -54,19 +57,29 @@ impl Mux {
                 {
                     pending = reply;
                 }
-                if pending.is_some()
-                    && let Poll::Ready(stream) = conn.poll_new_outbound(cx)
-                {
-                    let reply = pending.take().unwrap();
-                    let Ok(stream) = stream else { return Poll::Ready(None) };
-                    let _ = reply.send(stream);
-                    cx.waker().wake_by_ref();
+                if let Some(reply) = pending.take() {
+                    if let Ok(slot) = slots.clone().try_acquire_owned() {
+                        match conn.poll_new_outbound(cx) {
+                            Poll::Ready(Ok(stream)) => {
+                                let _ = reply.send(Ok(Stream { stream, _slot: slot }));
+                            }
+                            Poll::Ready(Err(_)) => return Poll::Ready(None), // yamux has entered cleanup
+                            Poll::Pending => pending = Some(reply),
+                        }
+                    } else {
+                        let _ = reply.send(Err(io::ErrorKind::WouldBlock.into()));
+                    }
+                    if pending.is_none() {
+                        cx.waker().wake_by_ref();
+                    }
                 }
                 conn.poll_next_inbound(cx)
             })
             .await
             {
-                let _ = send.try_send(stream);
+                if let Ok(slot) = slots.clone().try_acquire_owned() {
+                    let _ = send.try_send(Stream { stream, _slot: slot });
+                }
             }
         });
         Self { open, incoming: Mutex::new(incoming), closed, driver }
@@ -80,10 +93,10 @@ impl Mux {
     pub(super) async fn open(&self) -> io::Result<Raw> {
         let (tx, rx) = oneshot::channel();
         self.open.send(tx).await.map_err(|_| bad())?;
-        Ok(Box::new(Compat(rx.await.map_err(|_| bad())?)))
+        Ok(Box::new(rx.await.map_err(|_| bad())??))
     }
     pub(super) async fn accept(&self) -> io::Result<Raw> {
-        Ok(Box::new(Compat(self.incoming.lock().await.recv().await.ok_or_else(bad)?)))
+        Ok(Box::new(self.incoming.lock().await.recv().await.ok_or_else(bad)?))
     }
 }
 
@@ -107,21 +120,25 @@ impl Write for Compat<Raw> {
         Pin::new(&mut self.0).poll_shutdown(cx)
     }
 }
-impl AsyncRead for Compat<yamux::Stream> {
+struct Stream {
+    stream: yamux::Stream,
+    _slot: OwnedSemaphorePermit,
+}
+impl AsyncRead for Stream {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        let n = ready!(Pin::new(&mut self.0).poll_read(cx, buf.initialize_unfilled()))?;
+        let n = ready!(Pin::new(&mut self.stream).poll_read(cx, buf.initialize_unfilled()))?;
         buf.advance(n);
         Poll::Ready(Ok(()))
     }
 }
-impl AsyncWrite for Compat<yamux::Stream> {
+impl AsyncWrite for Stream {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, b: &[u8]) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write(cx, b)
+        Pin::new(&mut self.stream).poll_write(cx, b)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
+        Pin::new(&mut self.stream).poll_flush(cx)
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_close(cx)
+        Pin::new(&mut self.stream).poll_close(cx)
     }
 }

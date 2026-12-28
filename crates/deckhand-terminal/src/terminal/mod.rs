@@ -35,11 +35,13 @@ use deckhand_holder_wire::{
 use deckhand_protocol::{
     activity::Exit,
     caller::Caller,
+    frame::{Channel, Frame, SnapshotFormat},
     id::{PaneId, TabId},
     message::Panes,
     settings::SettingName,
 };
 
+pub use crate::limits::PICTURE_FOR_MACHINE_MAX;
 use adopt::{Arrived, Returns};
 use child::Child;
 use picture::{For, Later};
@@ -225,6 +227,21 @@ pub const FOR_ENGINE: above::Terminals = above::Terminals {
     panes,
     keeps_screens: checkpoint::keeps_screens,
 };
+/// Forward only what a viewer can read, and only on its own local channel.
+pub fn relay(cx: &mut Cx<'_>, link: LinkId, channel: Channel, frame: Frame<'_>) {
+    let local = match frame {
+        Frame::Data { offset, bytes, .. } => Frame::Data { channel, offset, bytes },
+        Frame::Snapshot { offset, grid, format: SnapshotFormat::Vt, bytes, .. } => Frame::Snapshot { channel, offset, grid, format: SnapshotFormat::Vt, bytes },
+        Frame::Resize { offset, grid, .. } => Frame::Resize { channel, offset, grid },
+        Frame::Scroll { offset, .. } => Frame::Scroll { channel, offset },
+        Frame::Credit { bytes, .. } => Frame::Credit { channel, bytes },
+        _ => unreachable!("only checked viewer frames"),
+    };
+    let mut wire = Vec::new();
+    local.write(&mut wire);
+    cx.show(Sole(()), link, wire);
+}
+
 /// Says that it is `terminal` that speaks to the holder: nobody else can make one.
 pub struct Sole(());
 impl above::SpeaksForTerminals for Sole {}
@@ -476,6 +493,11 @@ pub struct Front {
 }
 
 impl Terminals {
+    /// A stale machine stream must not receive anything after detach or channel replacement.
+    pub fn has_viewer(&self, link: LinkId, channel: Channel) -> bool {
+        self.viewers.get(&(link, channel)).is_some()
+    }
+
     /// This terminal, if it is there.
     fn screen(&self, child: ChildKey) -> Option<&Screen> {
         self.children.get(&child).and_then(|_| self.screens.get(&child))

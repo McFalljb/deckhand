@@ -369,6 +369,12 @@ pub(crate) struct Candidate {
     control: Raw,
 }
 impl Candidate {
+    /// Select exactly one authenticated path. Its dialer stays with the live monitor.
+    pub(super) async fn elect_live(self) -> io::Result<(Link, Dialer)> {
+        let link = self._dialer.elect((self.path, self.control)).await?;
+        Ok((link, self._dialer))
+    }
+
     /// Transmit selection (`1u8`), half-close the probe control stream, and wait until the peer
     /// admits the link and closes or answers the control stream while the transport stays open.
     pub(crate) async fn elect_probe(mut self) -> io::Result<Transport> {

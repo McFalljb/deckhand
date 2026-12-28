@@ -290,7 +290,7 @@ impl ViewGate {
         GateAction::Applied { whole: true }
     }
 
-    fn fail_full(&mut self, now: Moment) {
+    pub(super) fn fail_full(&mut self, now: Moment) {
         self.want_full = true;
         self.full_retry_at = Some(now.after(FULL_RETRY_WAIT));
     }

@@ -840,6 +840,40 @@ fn view_rev_barrier_holds_same_link_and_old_link_results_across_rollback() {
 }
 
 #[test]
+fn broken_view_stream_freezes_only_its_current_generation_until_a_whole_retry() {
+    use crate::machines::{LinkEffect, on_view_broken, take_pending_effects};
+    let mut cores = TwoCores::new();
+    cores.pair_both_and_reach();
+    let machine = cores.id_b;
+    let old = cores.connect_a_to_b();
+    let live = cores.connect_a_to_b();
+    let at = |n| ViewRev { epoch: Serial::MAX, rev: count(n) };
+    let full = |n, views| CoreMessage::ViewFull(ViewFull { at: at(n), views });
+    let delta = |n, before: &Views, after: &Views| CoreMessage::ViewDelta(ViewDelta { at: at(n), after: count(n - 1), moved: before.diff(after).unwrap() });
+    let a = session_views(None, 1, "first");
+    let b = session_views(None, 1, "second");
+    let send = |cores: &mut TwoCores, msg| cores.a.tries(|cx| on_core_message(cx, machine, live, msg, 128).map_err(|e| e.0)).unwrap();
+    assert!(send(&mut cores, full(1, a.clone())).mirror_updated);
+    cores.a.does(|cx| on_view_broken(cx, machine, old));
+    assert!(send(&mut cores, delta(2, &a, &b)).mirror_updated);
+    cores.a.does(|cx| on_view_broken(cx, machine, live));
+    let ignored = send(&mut cores, delta(3, &b, &a));
+    assert!(!ignored.mirror_updated && ignored.send.is_empty());
+    assert_eq!(views_of(cores.a.model(), machine), Some(&session_views(Some(machine), 1, "second")));
+    for second in 1..=FULL_RETRY_WAIT.as_secs() {
+        cores.a.there.0.borrow_mut().now += 1_000;
+        send(&mut cores, CoreMessage::Pong(deckhand_protocol::message::Pong { n: count(second) }));
+        cores.a.turn(Event::Deadline);
+        if second < FULL_RETRY_WAIT.as_secs() {
+            assert!(!crate::machines::has_pending_effects(cores.a.model()));
+        }
+    }
+    assert_eq!(cores.a.tries(|cx| Ok(take_pending_effects(cx, machine))).unwrap(), vec![LinkEffect::SubscribeWhole { machine, conn_gen: live }]);
+    assert!(send(&mut cores, full(4, a.clone())).mirror_updated);
+    assert!(send(&mut cores, delta(5, &a, &b)).mirror_updated);
+}
+
+#[test]
 fn view_bounds_large_full_bad_delta_requests_once_and_bad_full_waits_30s() {
     let peer = MachineId([4; 8]);
     let mut gate = ViewGate::new(peer, ConnGen::FIRST);

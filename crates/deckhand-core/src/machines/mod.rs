@@ -63,7 +63,7 @@ pub use self::{
         ProgressOutcome, ReleasedResult, RequestResume, ResumeBatch, SavedSlot, Slot, SlotState, TERMINAL_CREDIT_MAX, TerminalOutcome, sanitize_final,
     },
     shown::{in_settings, in_start, workspaces},
-    terminals::{TerminalChange, TerminalCredit, TerminalInput, TerminalOutput, TerminalReceipt, TerminalStream, close_terminal, open_terminal},
+    terminals::{TerminalChange, TerminalCredit, TerminalInput, TerminalOutput, TerminalReceipt, TerminalStream, close_terminal, on_terminal_frame, open_terminal},
 };
 use crate::{
     engine::{self, Cx, Handle, Now, Outcome, Warning, above, command::stubs},
@@ -72,7 +72,7 @@ use crate::{
 };
 
 /// Concrete link effect queued by domain timers or commands for R2/transport to execute.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum LinkEffect {
     /// Dial / reconnect `MachineId` now.
     Reconnect(MachineId),
@@ -80,18 +80,33 @@ pub enum LinkEffect {
     SubscribeWhole { machine: MachineId, conn_gen: ConnGen },
     /// Send follow-up outbound protocol messages on the active `ConnGen` (e.g. `request.outcome` poll for restored `Running`).
     Send { machine: MachineId, conn_gen: ConnGen, messages: Vec<ClientMessage> },
+    /// Already framed and checked against the current attachment at drain time.
+    Terminal { machine: MachineId, conn_gen: ConnGen, stream: TerminalStream, frame: Vec<u8> },
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+// Frames can contain keystrokes and messages can contain a command's arguments.
+impl std::fmt::Debug for LinkEffect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Reconnect(machine) => f.debug_tuple("Reconnect").field(machine).finish(),
+            Self::SubscribeWhole { machine, conn_gen } => f.debug_tuple("SubscribeWhole").field(machine).field(conn_gen).finish(),
+            Self::Send { machine, conn_gen, .. } => f.debug_tuple("Send").field(machine).field(conn_gen).finish(),
+            Self::Terminal { stream, .. } => f.debug_tuple("Terminal").field(stream).finish(),
+        }
+    }
+}
+
+#[derive(Clone, Default, PartialEq)]
 struct PendingLinkEffects {
     reconnect_due: bool,
     subscribe_whole: Option<ConnGen>,
     send: Option<(ConnGen, Vec<ClientMessage>)>,
+    frames: Vec<(TerminalStream, Vec<u8>)>,
 }
 
 impl PendingLinkEffects {
     fn is_empty(&self) -> bool {
-        !self.reconnect_due && self.subscribe_whole.is_none() && self.send.is_none()
+        !self.reconnect_due && self.subscribe_whole.is_none() && self.send.is_none() && self.frames.is_empty()
     }
     fn to_vec(&self, machine: MachineId) -> Vec<LinkEffect> {
         let mut out = Vec::new();
@@ -126,6 +141,7 @@ state! {
         journal: Kept<MachineId, MachineJournal> = "machines_journal",
         /// Live link state per paired machine, anchored to its active `ConnGen`.
         links: Live<MachineId, LiveLink>,
+        screens: Live<deckhand_protocol::id::TabId, terminals::Screens>,
         /// Never reuse an in-process dial number, even after a peer is removed and paired again.
         last_dial: Live<(), u64>,
         /// Pending domain-emitted link effects (reconnect due / 30 s whole-view retry due) for transport/R2.
@@ -217,6 +233,7 @@ impl Domain for Machines {
         }
         if let Some(engine::links::News::Went(link)) = news.of() {
             cx.model[Machines].consent.remove_each(|_, q| q.window == *link);
+            terminals::went(cx, *link);
         }
         if let Some(engine::links::News::Left(client)) = news.of() {
             mirror::clear(cx, sessions::Viewer::Client(*client));
@@ -293,6 +310,9 @@ impl Domain for Machines {
             }
         }
         pairing::check(model, &state.pending, &state.records);
+        for (tab, screens) in state.screens.iter() {
+            screens.check(model, *tab);
+        }
         if let Some(q) = state.consent.get(&()) {
             assert!(q.ask.machine.is_none() && state.questions.get(&q.ask).is_none());
             assert_eq!(model.engine.window(), Some(q.window));
@@ -311,6 +331,8 @@ impl Domain for Machines {
         }
     }
 }
+
+pub(crate) const TERMINALS: above::Terminals = terminals::FOR_ENGINE;
 
 /// What it does for the engine.
 pub const FOR_ENGINE: above::Machines =
@@ -477,7 +499,13 @@ pub fn take_pending_effects(cx: &mut Cx<'_>, machine: MachineId) -> Vec<LinkEffe
         messages.retain(|msg| pass_on::leaving(cx, machine, msg));
         envelope::prune(cx, machine, messages);
     }
-    batch.to_vec(machine)
+    let mut out = batch.to_vec(machine);
+    for (stream, frame) in batch.frames {
+        if stream.is_current(cx.model) {
+            out.push(LinkEffect::Terminal { machine, conn_gen: stream.generation(), stream, frame });
+        }
+    }
+    out
 }
 
 /// Drains and returns all pending link effects across every paired machine.
@@ -519,6 +547,7 @@ pub fn set_machine_enabled(cx: &mut Cx<'_>, machine: MachineId, enabled: bool) -
         end_incoming(cx, Some(machine), "Connections from this machine are turned off.");
         let wall = cx.now().wall;
         cx.model[Machines].pending_effects.remove(&machine);
+        terminals::removed(cx, machine);
         let old = cx.model[Machines].links.change(&machine).and_then(|link| link.stop_for_disabled(wall));
         if let Some(old_gen) = old {
             publish_disconnect(cx, machine, old_gen, MachineState::Offline);
@@ -1032,8 +1061,22 @@ pub fn on_core_message(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, m
         alerts::refreshed(cx, machine);
         tell_news(cx, News::MirrorUpdated(machine, conn_gen));
     }
+    if let Some(change) = &effects.terminal {
+        terminals::changed(cx, change);
+    }
     pass_on::delivered(cx, machine, conn_gen, &effects);
     Ok(effects)
+}
+
+/// A damaged view pipe has no revision to acknowledge. Keep the frozen picture, and use
+/// the existing whole-view retry timer. Neither a heartbeat nor a disconnect happened.
+pub fn on_view_broken(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen) {
+    let Some(link) = cx.model[Machines].links.get(&machine) else { return };
+    if !link.is_current(conn_gen) || !link.subscribed_views || link.gate.full_retry_at().is_some() {
+        return;
+    }
+    let now = cx.now().mono;
+    cx.model[Machines].links.change(&machine).expect("checked").gate.fail_full(now);
 }
 
 /// Processes a completed `ViewLarge` payload from `machine` on `conn_gen`.
@@ -1273,6 +1316,7 @@ impl Handle<Machines> for MachineSetEnabled {
             let ids: Vec<MachineId> = cx.model[Machines].links.iter().map(|(id, _)| *id).collect();
             for id in ids {
                 cx.model[Machines].pending_effects.remove(&id);
+                terminals::removed(cx, id);
                 let old = cx.model[Machines].links.change(&id).and_then(|link| link.stop_for_disabled(wall));
                 if let Some(old_gen) = old {
                     publish_disconnect(cx, id, old_gen, MachineState::Offline);
@@ -1433,6 +1477,7 @@ impl Handle<Machines> for MachineRemove {
 
         pass_on::cut(cx, self.machine, true);
         mirror::remove(cx, self.machine);
+        terminals::removed(cx, self.machine);
         cx.model[Machines].alerts.remove(&self.machine);
         cx.model[Machines].visited.remove_each(|(machine, _), _| *machine == self.machine);
         envelope::withdraw(cx, self.machine);
@@ -1551,6 +1596,9 @@ fn sync_journal(cx: &mut Cx<'_>, machine: MachineId) {
 }
 
 fn publish_disconnect(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, next_state: MachineState) {
+    if matches!(next_state, MachineState::Refused | MachineState::NeedsLogin) {
+        terminals::removed(cx, machine);
+    }
     pass_on::cut(cx, machine, false);
     clear_conn_effects(cx, machine, conn_gen);
     sync_journal(cx, machine);
@@ -1591,7 +1639,8 @@ fn queue_send(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, messages: 
 
 fn clear_conn_effects(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen) {
     if let Some(mut eff) = cx.model[Machines].pending_effects.get(&machine).cloned() {
-        let mut changed = false;
+        let mut changed = eff.frames.iter().any(|(stream, _)| stream.generation() == conn_gen);
+        eff.frames.retain(|(stream, _)| stream.generation() != conn_gen);
         if eff.subscribe_whole == Some(conn_gen) {
             eff.subscribe_whole = None;
             changed = true;

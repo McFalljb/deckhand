@@ -19,14 +19,18 @@ use std::{
 
 use deckhand_core::{
     engine::{
-        Core, HOLDER_NEEDS, Handle, Setup,
-        io::{BeganWith, Holder, LinkId, Mark, MessageBus, Peer, ProcessId, Sent, Signed},
+        Core, Event, HOLDER_NEEDS, Handle, Setup,
+        io::{BeganWith, FromHolder, Holder, LinkId, Mark, MessageBus, Peer, ProcessId, Sent, Signed},
     },
     machines::{self as records, PairCommit, PairHandle, PairOffer, PairedHow, PublicKey},
     model::place::Place,
+    terminal,
 };
 use deckhand_files::{credentials::Places, system::Trash};
-use deckhand_holder_wire::Moment;
+use deckhand_holder_wire::{
+    ChildKey, Moment,
+    message::{Piece, ToCore},
+};
 use deckhand_os::{machine, places, sock, wake};
 use deckhand_protocol::{
     caller::Caller,
@@ -36,7 +40,7 @@ use deckhand_protocol::{
     },
     frame::{Channel, Frame},
     hello::{Client as HelloClient, ClientRun, Hello, MachineHello, WindowHello, write_hello},
-    id::{ClientId, MachineId, RequestId, StoreEpoch},
+    id::{ClientId, MachineId, RequestId, StoreEpoch, TabId},
     limits::FRAME_BYTES_MAX,
     message::{ClientMessage, CoreMessage, Final, FromCore, Ping, Request, Said, read_core, write as write_client},
     number::Count,
@@ -51,7 +55,7 @@ use deckhand_serve::{
     handover,
     io::{HolderLink, World, logs::Logs, store::Store, watch::Eyes, workers::Workers},
     launch::system::{Manager, Names, System, WAITS, Waits},
-    link::{Around, ByteStream, Door, End, Parts, serve as link_serve, the_lock},
+    link::{Around, ByteStream, Door, End, Links, Parts, live, serve as link_serve, the_lock},
     machines::{Edge, Failure, Hub, Identity, Service, pair, ssh::Ssh},
 };
 use serde::{Deserialize, Serialize};
@@ -362,6 +366,9 @@ impl WindowClient {
     fn open(door: &Door, run: &Path, ready_rx: &mpsc::Receiver<()>) -> Self {
         ready_rx.recv_timeout(Duration::from_secs(2)).expect("live() loop did not become ready after publishing window.token");
         let tok_path = places::run_v2(run).join(places::WINDOW_TOKEN);
+        Self::with_token(door, Secret::new(fs::read_to_string(&tok_path).unwrap()))
+    }
+    fn with_token(door: &Door, token: Secret) -> Self {
         let (here, there) = sock::pair().unwrap();
         let self_proc = ProcessId { pid: std::process::id(), started: 1 };
         assert!(door.open(ByteStream::socket(here).unwrap(), Peer::Program { line: vec![self_proc], ours: Some(Signed { version: None }) }));
@@ -369,7 +376,6 @@ impl WindowClient {
         stream.set_nonblocking(false).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         stream.set_write_timeout(Some(Duration::from_secs(1))).unwrap();
-        let token = Secret::new(fs::read_to_string(&tok_path).unwrap());
         let client_run = 1;
         let mut client = Self { stream, buf: Vec::new(), epoch: StoreEpoch(0), client_run, seq: 0 };
         let hello = write_hello(&Hello {
@@ -397,25 +403,31 @@ impl WindowClient {
         self.stream.write_all(&out).unwrap();
     }
 
-    fn read_msg(&mut self) -> CoreMessage {
+    fn frame(&mut self, frame: Frame<'_>) {
+        let mut bytes = vec![];
+        frame.write(&mut bytes);
+        self.stream.write_all(&bytes).unwrap();
+    }
+    fn read_frame(&mut self) -> Vec<u8> {
         let mut chunk = [0u8; 4096];
         loop {
-            if let Some((frame, consumed)) = Frame::split(&self.buf, FRAME_BYTES_MAX).unwrap() {
-                let payload = match frame {
-                    Frame::Message(m) => Some(m.to_vec()),
-                    _ => None,
-                };
-                self.buf.drain(..consumed);
-                if let Some(bytes) = payload
-                    && let Ok(FromCore::Message(msg)) = read_core(&bytes)
-                {
-                    return msg;
-                }
-                continue;
+            if let Some((_, consumed)) = Frame::split(&self.buf, FRAME_BYTES_MAX).unwrap() {
+                return self.buf.drain(..consumed).collect();
             }
             let n = self.stream.read(&mut chunk).expect("core.sock read failed");
             assert!(n > 0, "core.sock closed unexpectedly");
             self.buf.extend_from_slice(&chunk[..n]);
+        }
+    }
+
+    fn read_msg(&mut self) -> CoreMessage {
+        loop {
+            let wire = self.read_frame();
+            if let Some((Frame::Message(bytes), _)) = Frame::split(&wire, FRAME_BYTES_MAX).unwrap()
+                && let Ok(FromCore::Message(msg)) = read_core(bytes)
+            {
+                return msg;
+            }
         }
     }
 
@@ -428,6 +440,9 @@ impl WindowClient {
         let id = self.next_request_id();
         let bytes = write_client(&ClientMessage::Command(Request { id, command: command.into() }));
         self.write_frame(&bytes);
+        self.answer(id);
+    }
+    fn answer(&mut self, id: RequestId) {
         loop {
             match self.read_msg() {
                 CoreMessage::Result(r) if r.id == id => match r.result {
@@ -794,75 +809,50 @@ async fn exchange(control: &mut deckhand_serve::edge::quic::Pipe, message: &[u8]
     .expect("the writer must wake up and answer")
 }
 
-#[test]
-fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
-    let tmp = tempfile::tempdir().unwrap();
-    let home = tmp.path().join("home");
-    let data = tmp.path().join("data");
-    let run = tmp.path().join("run");
-    for dir in [&home, &data, &run] {
-        fs::create_dir_all(dir).unwrap();
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+fn make_setup(data: &Path, run: &Path, window: Sha256) -> Setup {
+    let text = |s: &str| Line::new(s).unwrap();
+    let socket = places::run_v2(run).join(places::CORE_SOCKET);
+    Setup {
+        home: Place::new(data.to_str().unwrap()).unwrap(),
+        data: Place::new(data.to_str().unwrap()).unwrap(),
+        home_said: None,
+        name: text("desk"),
+        os: text("linux"),
+        arch: text("x86_64"),
+        version: None,
+        managed: true,
+        runs_without_login: true,
+        window,
+        large_view: FRAME_BYTES_MAX as usize,
+        holder_needs: HOLDER_NEEDS,
+        began_with: BeganWith::default(),
+        installed: None,
+        integrations: None,
+        failed_version: None,
+        is_tried: false,
+        gives_way: false,
+        temporary: vec![],
+        socket: Place::new(socket.to_str().unwrap()).unwrap(),
+        boot: "boot-1".into(),
     }
-    let system = synthetic_system(tmp.path(), &home);
+}
 
-    // Reserve a fixture-injected loopback listen address (never 0.0.0.0:7434 in tests).
-    let listen = SocketAddr::from(([127, 0, 0, 1], TcpListener::bind(loopback_zero()).unwrap().local_addr().unwrap().port()));
-    let peer_home = tempfile::tempdir().unwrap();
-    let peer_a = QuicIdentity::load_or_create(peer_home.path()).unwrap();
-    let probe = MachineEdge::open(peer_home.path(), loopback_zero(), false).unwrap();
-    let peer_c = quic_id();
-    let id_a = MachineId([31; 8]);
-
-    // Pre-seed committed Peer A (reachable=false) into Store on disk.
-    let own_pub = {
-        let mut setup_core = make_core(&data);
-        let edge = MachineEdge::open(&places::data_v2(&data), listen, false).unwrap();
-        let own_key = PublicKey(edge.public());
-        setup_core
-            .try_unit(|cx| {
-                records::set_local_public_key(cx, own_key);
-                Ok(())
-            })
-            .unwrap()
-            .unwrap();
-        commit_remote_peer(&mut setup_core, own_key, id_a, PublicKey(peer_a.public()), "peer-a", 1);
-        own_key
-    };
-
-    let make_setup = |data: &Path, run: &Path, window: Sha256| {
-        let text = |s: &str| Line::new(s).unwrap();
-        let socket = places::run_v2(run).join(places::CORE_SOCKET);
-        Setup {
-            home: Place::new(data.to_str().unwrap()).unwrap(),
-            data: Place::new(data.to_str().unwrap()).unwrap(),
-            home_said: None,
-            name: text("desk"),
-            os: text("linux"),
-            arch: text("x86_64"),
-            version: None,
-            managed: true,
-            runs_without_login: true,
-            window,
-            large_view: FRAME_BYTES_MAX as usize,
-            holder_needs: HOLDER_NEEDS,
-            began_with: BeganWith::default(),
-            installed: None,
-            integrations: None,
-            failed_version: None,
-            is_tried: false,
-            gives_way: false,
-            temporary: vec![],
-            socket: Place::new(socket.to_str().unwrap()).unwrap(),
-            boot: "boot-1".into(),
+struct Stop(mpsc::Sender<()>, wake::Waker, Option<thread::JoinHandle<Result<End, String>>>);
+impl Drop for Stop {
+    fn drop(&mut self) {
+        if let Some(server) = self.2.take() {
+            let _ = self.0.send(());
+            self.1.wake();
+            let _ = server.join();
         }
-    };
+    }
+}
 
-    // Part A: Real `link::serve` + `live()` loop with production `Service` + `MachineEdge` + `Runner`.
+fn serving(system: &System, run: &Path, data: &Path, listen: SocketAddr) -> (Stop, Arc<MachineEdge>, WindowClient) {
     let (door_tx, door_rx) = mpsc::sync_channel(1);
     let (edge_tx, edge_rx) = mpsc::sync_channel(1);
     let (live_tx, live_rx) = mpsc::sync_channel(1);
-    let (sys1, run1, data1) = (system.clone(), run.clone(), data.clone());
+    let (sys1, run1, data1) = (system.clone(), run.to_owned(), data.to_owned());
     let (stop_tx, stop_rx) = mpsc::channel();
     let server_thread = thread::spawn(move || {
         let lock = the_lock(&data1, Duration::from_secs(1)).unwrap().unwrap();
@@ -906,19 +896,405 @@ fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
     });
 
     let edge = edge_rx.recv().unwrap();
-    struct Stop(mpsc::Sender<()>, wake::Waker, Option<thread::JoinHandle<Result<End, String>>>);
-    impl Drop for Stop {
-        fn drop(&mut self) {
-            if let Some(server) = self.2.take() {
-                let _ = self.0.send(());
-                self.1.wake();
-                let _ = server.join();
+    let (door, waker) = door_rx.recv().unwrap();
+    let stop = Stop(stop_tx, waker, Some(server_thread));
+    let win = WindowClient::open(&door, run, &live_rx);
+    (stop, edge, win)
+}
+
+fn watch(win: &mut WindowClient, view: deckhand_protocol::view::ViewName, until: impl Fn(&deckhand_protocol::view::Views) -> bool) {
+    use deckhand_protocol::{
+        message::ViewSubscribe,
+        view::{OneView, Replica, Selector},
+    };
+    win.write_frame(&write_client(&ClientMessage::ViewSubscribe(ViewSubscribe { views: vec![Selector::View(OneView { view })] })));
+    let mut replica = Replica::default();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !until(replica.views()) {
+        assert!(Instant::now() < deadline, "waiting for {view:?}");
+        match win.read_msg() {
+            CoreMessage::ViewFull(full) => replica.full(full),
+            CoreMessage::ViewLarge(large) => {
+                use deckhand_protocol::{limits::VIEWS_BYTES_MAX, stream::Incoming};
+                let channel = large.views.channel;
+                let mut transfer = Incoming::new(large.views, VIEWS_BYTES_MAX).unwrap();
+                loop {
+                    let wire = win.read_frame();
+                    match Frame::split(&wire, FRAME_BYTES_MAX).unwrap().unwrap().0 {
+                        Frame::Data { channel: c, offset, bytes } if c == channel => transfer.piece(offset, bytes).unwrap(),
+                        Frame::Close { channel: c } if c == channel => break,
+                        _ => panic!("unexpected frame in the local view"),
+                    }
+                }
+                replica.large(large.at, &transfer.done().unwrap()).unwrap();
             }
+            CoreMessage::ViewDelta(delta) => replica.delta(delta).unwrap(),
+            _ => (),
         }
     }
-    let (door, waker) = door_rx.recv().unwrap();
-    let mut stop = Stop(stop_tx, waker, Some(server_thread));
-    let mut win = WindowClient::open(&door, &run, &live_rx);
+}
+
+// A real serving core with a synthetic holder. Stall only its machine view at MessageBus's
+// normal backpressure boundary; Event::Room releases a fresh whole view.
+struct Paused {
+    links: Links,
+    peer: Option<LinkId>,
+    blocked: mpsc::SyncSender<LinkId>,
+    stop_once: bool,
+}
+impl MessageBus for Paused {
+    fn send(&mut self, to: LinkId, message: Vec<u8>) -> Sent {
+        if let Ok(FromCore::Message(CoreMessage::Welcome(w))) = read_core(&message)
+            && matches!(w.caller, Caller::UserElsewhere { .. })
+        {
+            self.peer = Some(to);
+        }
+        self.links.send(to, message)
+    }
+    fn view(&mut self, to: LinkId, message: Vec<u8>, beside: Option<(Channel, Arc<[u8]>)>) -> Sent {
+        if Some(to) != self.peer {
+            return self.links.view(to, message, beside);
+        }
+        let Ok(FromCore::Message(CoreMessage::ViewLarge(mut large))) = read_core(&message) else { panic!("forced a streamed view") };
+        let (channel, bytes) = beside.unwrap();
+        if self.stop_once && bytes.windows(9).any(|s| s == b"sent-here") {
+            self.stop_once = false;
+            self.blocked.try_send(to).unwrap();
+            return Sent::No;
+        }
+        if !self.stop_once && bytes.windows(9).any(|s| s == b"sent-here") {
+            // Legal JSON bigger than the entire delta budget; several pieces, one verified hash.
+            let mut all = bytes.to_vec();
+            all.resize(records::MIRROR_DELTA_BUDGET_MAX + 1, b' ');
+            large.views = deckhand_protocol::stream::Streamed::new(channel, &all);
+            return self.links.view(to, write_client(&CoreMessage::ViewLarge(large)), Some((channel, all.into())));
+        }
+        self.links.view(to, message, Some((channel, bytes)))
+    }
+    fn call(&mut self, to: LinkId, message: Vec<u8>) -> Sent {
+        self.links.call(to, message)
+    }
+    fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent {
+        self.links.stream(to, channel, bytes)
+    }
+    fn frame(&mut self, to: LinkId, bytes: Vec<u8>) -> Sent {
+        self.links.frame(to, bytes)
+    }
+    fn flows(&self, to: LinkId, beside: usize) -> bool {
+        self.links.flows(to, beside)
+    }
+    fn no_views(&mut self, to: LinkId) {
+        self.links.no_views(to)
+    }
+    fn end_link(&mut self, to: LinkId, bytes: Vec<u8>) {
+        self.links.end_link(to, bytes)
+    }
+}
+
+struct TestPeer {
+    stop: Stop,
+    edge: Arc<MachineEdge>,
+    blocked: mpsc::Receiver<LinkId>,
+    events: mpsc::SyncSender<Event>,
+    refuse: mpsc::SyncSender<LinkId>,
+}
+impl TestPeer {
+    fn send(&self, event: Event) {
+        self.events.try_send(event).unwrap();
+        self.stop.1.wake();
+    }
+    fn print(&self, tab: u64, offset: u64, bytes: &[u8]) {
+        let mut offset = offset;
+        for bytes in bytes.chunks(deckhand_holder_wire::limits::PIECE_MAX) {
+            let mut wire = vec![];
+            ToCore::Output { key: ChildKey::new(tab).unwrap(), piece: Piece { offset, bytes } }.put(&mut wire).unwrap();
+            self.send(Event::Holder(FromHolder::Said(wire)));
+            offset += bytes.len() as u64;
+        }
+    }
+}
+fn data_peer(data: &Path, run: &Path) -> (TestPeer, WindowClient) {
+    use deckhand_holder_wire::{
+        launch::{Kind, Size},
+        record::{ChildRecord, Input, InputState, Process, Program},
+    };
+    let (data, run) = (data.to_owned(), run.to_owned());
+    let (ready, listener) = mpsc::sync_channel(1);
+    let (stop, stops) = mpsc::channel();
+    let (blocked_tx, blocked) = mpsc::sync_channel(1);
+    let (events, received) = mpsc::sync_channel(32);
+    let (refuse, closing) = mpsc::sync_channel(1);
+    let token = Secret::new(["synthetic-", "viewer"].concat());
+    let hash = deckhand_core::engine::tokens::hash(&token);
+    let join = thread::spawn(move || {
+        let lock = the_lock(&data, Duration::from_secs(1)).unwrap().unwrap();
+        let edge = MachineEdge::open_with_lock(&places::data_v2(&data), &lock, loopback_zero(), false).unwrap();
+        let links = Links::new().unwrap();
+        let runner = Runner::new(edge.clone());
+        runner.set_waker(links.waker());
+        let workers = Workers::new(Places { data: data.clone(), ..Places::default() }, Trash::Folder(data.join("Trash")), links.waker());
+        let eyes = Eyes::new(links.waker(), |_| {});
+        let bus = Paused { links: links.clone(), peer: None, blocked: blocked_tx, stop_once: true };
+        let world = World { store: Store::of(&data), found: None, workers: workers.clone(), logs: Logs::new(&data, &run), eyes: eyes.clone(), bus, holder: NoHolder };
+        let mut core = Core::start(Box::new(world), Setup { large_view: 0, ..make_setup(&data, &run, hash) }, &deckhand_core::ALL).unwrap();
+        for n in 1..=2 {
+            let key = ChildKey::new(n).unwrap();
+            let record = ChildRecord {
+                label: "shell".into(),
+                process: Process::Running,
+                program: Some(Program { pid: 101, born: n, file: None }),
+                input: Input { state: InputState::Open, accepted: 0, written: 0 },
+                output_base: 0,
+                told: 0,
+                errors_end: 0,
+                age_ms: 0,
+                size: Some(Size { columns: 80, rows: 24, width: 640, height: 384 }),
+                adopted: false,
+            };
+            core.try_unit(|cx| {
+                terminal::starts_with(cx, key, None);
+                terminal::shows(cx, TabId::here(n), Some(key), false);
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+            let mut frame = vec![];
+            ToCore::Child { key, kind: Kind::Terminal, record }.put(&mut frame).unwrap();
+            core.turn(Event::Holder(FromHolder::Said(frame))).unwrap();
+        }
+        ready.send((links.waker(), links.door(), edge)).unwrap();
+        let (jobs, watch) = (workers.clone(), eyes.clone());
+        let mut bus = links.clone();
+        let mut around = Around {
+            now: || Moment(machine::awake()),
+            ended: Box::new(move || {
+                if let Ok(link) = closing.try_recv() {
+                    use deckhand_protocol::{
+                        error::{ErrorCode, Refusal},
+                        hello::Refused,
+                    };
+                    let refusal = Refusal::new(ErrorCode::CoreOutdated, "Upgrade required.");
+                    bus.end_link(link, write_client(&CoreMessage::Refused(Refused { protocol: PROTOCOL, refusal })));
+                }
+                received.try_recv().ok().or_else(|| jobs.take()).or_else(|| watch.take())
+            }),
+            is_told_to_end: Box::new(move || stops.try_recv().is_ok()),
+            gives_way: None,
+            holder: None,
+            machines: None,
+            edge: Some(runner),
+        };
+        let result = live(&mut core, &links, &mut around);
+        assert!(workers.end(Duration::from_secs(1)) && eyes.end(Duration::from_secs(1)));
+        result.map(|_| End::Over)
+    });
+    let (waker, door, edge) = listener.recv_timeout(Duration::from_secs(2)).unwrap();
+    let peer = TestPeer { stop: Stop(stop, waker, Some(join)), edge, blocked, events, refuse };
+    (peer, WindowClient::with_token(&door, token))
+}
+
+#[test]
+fn restored_one_way_hub_tcp() {
+    live_data(Transport::Tcp);
+}
+#[test]
+fn restored_one_way_hub_quic() {
+    live_data(Transport::Quic);
+}
+
+fn live_data(via: Transport) {
+    use deckhand_protocol::{
+        command::desk::{FolderProject, NewProject, ProjectAdd},
+        text::FileArg,
+        view::{MachineState, ViewName},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let system = synthetic_system(root.path(), root.path());
+    let here = root.path().join("hub");
+    let there = root.path().join("peer");
+    let (mut hub, mut remote) = (make_core(&here), make_core(&there));
+    let key = |core: &mut Core, path: &Path| {
+        let edge = MachineEdge::open(&places::data_v2(path), loopback_zero(), false).unwrap();
+        let key = PublicKey(edge.public());
+        core.try_unit(|cx| {
+            records::set_local_public_key(cx, key);
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+        key
+    };
+    key(&mut hub, &here);
+    let peer = key(&mut remote, &there);
+    let machine = remote.model().engine.machine();
+    let (local, offer) = hub.try_unit(|cx| records::begin_pair_with_identity(cx, machine, peer, "remote", PairedHow::Ssh { target: Line::cleaned("remote.invalid") }, &[])).unwrap().unwrap();
+    let (other, mut commit) = remote
+        .try_unit(|cx| {
+            MachineSetReachable { on: true }.run(cx).map(drop)?;
+            records::accept_pair_offer(cx, offer, peer, &[])
+        })
+        .unwrap()
+        .unwrap();
+    remote.try_unit(|cx| records::commit_pair_remote(cx, &other, commit.responder_removal_rev)).unwrap().unwrap();
+    drop(remote);
+    let (remote, mut local_win) = data_peer(&there, &root.path().join("r"));
+    let listener = &remote.edge;
+    let backend = listener.wait_listening(Duration::from_secs(1)).unwrap();
+    let (tcp, quic);
+    let address = match via {
+        Transport::Tcp => {
+            tcp = TcpOnlyProxy::start(backend);
+            tcp.addr()
+        }
+        Transport::Quic => {
+            quic = QuicOnlyProxy::start(backend);
+            quic.addr()
+        }
+    };
+    commit.responder_addresses = vec![Line::cleaned(&address.to_string())];
+    hub.try_unit(|cx| records::commit_pair_local(cx, &local, commit)).unwrap().unwrap();
+    drop(hub);
+    let (_stop_hub, edge, mut win) = serving(&system, &root.path().join("h"), &here, loopback_zero());
+    assert!(listener.wait_accepted(1, Duration::from_secs(1)), "restored initiator must dial via {via:?}");
+    watch(&mut win, ViewName::Workspaces, |v| v.workspaces.as_ref().is_some_and(|w| w.machines.iter().any(|m| m.machine == machine && m.state == MachineState::Online)));
+    assert!(!edge.is_listening());
+    let folder = root.path().join("sent-here");
+    fs::create_dir(&folder).unwrap();
+    let add = ProjectAdd { what: NewProject::Folder(FolderProject { folder: FileArg::new(folder.to_str().unwrap()).unwrap(), machine: Some(machine) }) };
+    use deckhand_protocol::message::{PictureFormat, TerminalAttach, TerminalDetach, TerminalTo};
+    let attach = |win: &mut WindowClient, n| {
+        win.write_frame(&write_client(&ClientMessage::TerminalAttach(TerminalAttach { tab: TabId::on(machine, n), attach: Count::new(n).unwrap(), formats: vec![PictureFormat::Vt], have: None })))
+    };
+    let id = win.next_request_id();
+    win.write_frame(&write_client(&ClientMessage::Command(Request { id, command: add.into() })));
+    let link = remote.blocked.recv_timeout(Duration::from_secs(1)).expect("command committed and its view stalled");
+    watch(&mut local_win, ViewName::Projects, |v| v.projects.as_ref().is_some_and(|p| p.0.values().any(|row| row.name.as_str() == "sent-here")));
+    // A refusal sent after the command's result must pass the blocked view. The result cannot.
+    attach(&mut win, 99);
+    loop {
+        match win.read_msg() {
+            CoreMessage::TerminalGone(gone) if gone.tab == TabId::on(machine, 99) => break,
+            CoreMessage::Finished(it) if it.id == id => panic!("result overtook the view"),
+            CoreMessage::Result(it) if it.id == id => assert!(matches!(it.result, Said::Pending(_))),
+            _ => (),
+        }
+    }
+    remote.send(Event::Room { link });
+    win.answer(id);
+    watch(&mut win, ViewName::Projects, |v| v.projects.as_ref().is_some_and(|p| p.0.values().any(|row| row.name.as_str() == "sent-here" && row.project.machine == Some(machine))));
+    win.write_frame(&write_client(&ClientMessage::ViewUnsubscribe(deckhand_protocol::message::ViewUnsubscribe {})));
+    let mut open = |n| {
+        attach(&mut win, n);
+        let channel = loop {
+            match win.read_msg() {
+                CoreMessage::TerminalAttached(it) => {
+                    assert_eq!(it.tab, TabId::on(machine, n));
+                    break it.channel;
+                }
+                CoreMessage::TerminalGone(it) => panic!("{:?}", it.refusal),
+                _ => (),
+            }
+        };
+        assert!(matches!(Frame::split(&win.read_frame(),FRAME_BYTES_MAX).unwrap(),Some((Frame::Snapshot{channel:c,format:deckhand_protocol::frame::SnapshotFormat::Vt,..},_)) if c==channel));
+        channel
+    };
+    let slow = open(1);
+    let echo = open(2);
+    remote.print(1, 0, b"unread");
+    assert!(matches!(Frame::split(&win.read_frame(),FRAME_BYTES_MAX).unwrap(),Some((Frame::Data{channel,offset:0,bytes:b"unread"},_)) if channel==slow));
+    win.frame(Frame::Data { channel: echo, offset: 0, bytes: b"key" });
+    assert!(matches!(Frame::split(&win.read_frame(),FRAME_BYTES_MAX).unwrap(),Some((Frame::Credit{channel,bytes:3},_)) if channel==echo));
+    win.write_frame(&write_client(&ClientMessage::TerminalDetach(TerminalDetach { tab: TabId::on(machine, 2) })));
+
+    assert_eq!(listener.accepted_count(), 1);
+    // The remote closes its data streams and sends its final control reply. A local
+    // disable deliberately forgets viewers; a remote FIN must preserve them.
+    remote.refuse.try_send(link).unwrap();
+    remote.stop.1.wake();
+    watch(&mut win, ViewName::Workspaces, |v| v.workspaces.as_ref().is_some_and(|w| w.machines.iter().any(|m| m.machine == machine && m.state == MachineState::NeedsUpdate)));
+    win.write_frame(&write_client(&ClientMessage::ViewUnsubscribe(deckhand_protocol::message::ViewUnsubscribe {})));
+    win.run_ok(deckhand_protocol::command::desk::MachineConnect { machine });
+    assert!(listener.wait_accepted(2, Duration::from_secs(1)));
+    let resumed = loop {
+        match win.read_msg() {
+            CoreMessage::TerminalAttached(it) => {
+                assert_eq!(it.tab, TabId::on(machine, 1));
+                assert_eq!(it.to, TerminalTo::Channel(slow));
+                assert_eq!(it.output.get(), 6, "the client has already seen these bytes");
+                break it.channel;
+            }
+            CoreMessage::TerminalGone(it) => panic!("{:?}", it.refusal),
+            _ => (),
+        }
+    };
+    assert_ne!(resumed, slow);
+    // Fill the entire new window, leaving seven bytes queued. Ordered typing receipts
+    // on this pipe prove stale credit releases none, and six new credits release only six.
+    let limit = records::TERMINAL_CREDIT_MAX as usize;
+    remote.print(1, 6, &vec![0; limit + 7]);
+    let mut count = 0;
+    while count < limit {
+        let wire = win.read_frame();
+        let Some((Frame::Data { channel, offset, bytes }, _)) = Frame::split(&wire, FRAME_BYTES_MAX).unwrap() else { panic!("missing data") };
+        assert_eq!((channel, offset), (resumed, 6 + count as u64));
+        count += bytes.len();
+    }
+    assert_eq!(count, limit);
+    win.frame(Frame::Credit { channel: slow, bytes: 6 });
+    win.frame(Frame::Data { channel: resumed, offset: 0, bytes: b"x" });
+    assert!(matches!(Frame::split(&win.read_frame(), FRAME_BYTES_MAX).unwrap(), Some((Frame::Credit { channel, bytes: 1 }, _)) if channel == resumed));
+    win.frame(Frame::Credit { channel: resumed, bytes: 6 });
+    win.frame(Frame::Data { channel: resumed, offset: 1, bytes: b"y" });
+    assert!(matches!(Frame::split(&win.read_frame(), FRAME_BYTES_MAX).unwrap(), Some((Frame::Data { channel, offset, bytes: [0,0,0,0,0,0] }, _)) if channel == resumed && offset == 6 + limit as u64));
+    assert!(matches!(Frame::split(&win.read_frame(), FRAME_BYTES_MAX).unwrap(), Some((Frame::Credit { channel, bytes: 1 }, _)) if channel == resumed));
+    win.frame(Frame::Credit { channel: resumed, bytes: 1 });
+    assert!(matches!(Frame::split(&win.read_frame(), FRAME_BYTES_MAX).unwrap(), Some((Frame::Data { channel, offset, bytes: [0] }, _)) if channel == resumed && offset == 12 + limit as u64));
+    win.run_ok(MachineSetEnabled { on: false });
+    assert!(edge.wait_stopped(Duration::from_secs(1)), "idle runtime stayed up");
+    win.run_ok(MachineSetEnabled { on: true });
+    assert!(listener.wait_accepted(3, Duration::from_secs(1)));
+    watch(&mut win, ViewName::Workspaces, |v| v.workspaces.as_ref().is_some_and(|w| w.machines.iter().any(|m| m.machine == machine && m.state == MachineState::Online)));
+    assert!(!edge.is_listening());
+}
+
+#[test]
+fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    let run = tmp.path().join("run");
+    for dir in [&home, &data, &run] {
+        fs::create_dir_all(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let system = synthetic_system(tmp.path(), &home);
+
+    // Reserve a fixture-injected loopback listen address (never 0.0.0.0:7434 in tests).
+    let listen = SocketAddr::from(([127, 0, 0, 1], TcpListener::bind(loopback_zero()).unwrap().local_addr().unwrap().port()));
+    let peer_home = tempfile::tempdir().unwrap();
+    let peer_a = QuicIdentity::load_or_create(peer_home.path()).unwrap();
+    let probe = MachineEdge::open(peer_home.path(), loopback_zero(), false).unwrap();
+    let peer_c = quic_id();
+    let id_a = MachineId([31; 8]);
+
+    // Pre-seed committed Peer A (reachable=false) into Store on disk.
+    let own_pub = {
+        let mut setup_core = make_core(&data);
+        let edge = MachineEdge::open(&places::data_v2(&data), listen, false).unwrap();
+        let own_key = PublicKey(edge.public());
+        setup_core
+            .try_unit(|cx| {
+                records::set_local_public_key(cx, own_key);
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+        commit_remote_peer(&mut setup_core, own_key, id_a, PublicKey(peer_a.public()), "peer-a", 1);
+        own_key
+    };
+
+    // Part A: Real `link::serve` + `live()` loop with production `Service` + `MachineEdge` + `Runner`.
+    let (mut stop, edge, mut win) = serving(&system, &run, &data, listen);
     assert!(places::run_v2(&run).join("pair.sock").exists(), "Service::prepare must open pair.sock");
     assert!(!edge.is_listening() && TcpStream::connect(listen).is_err(), "listener must stay closed while reachable=false");
 

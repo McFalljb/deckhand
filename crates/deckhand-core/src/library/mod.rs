@@ -39,7 +39,7 @@ mod scan;
 mod scope;
 mod skill;
 
-use deckhand_holder_wire::Moment;
+use deckhand_holder_wire::{ChildKey, Moment};
 use deckhand_protocol::{
     activity::ActivityState,
     command::library::ProfileFields,
@@ -51,7 +51,7 @@ use deckhand_protocol::{
 use crate::{
     activity::{self, Account},
     engine::{Cx, Now, UnitNo},
-    ledger,
+    launch, ledger,
     model::{self, Domain, Model, place::Place, rows::state},
     workspace,
 };
@@ -92,8 +92,8 @@ state! {
         give_reservation_seq: Live<(), u64>,
         /// In-flight staged directories reserved between `stage_for_launch` and `pin_delivery`/`release_stage`.
         pending_mounts: Live<give::StageReservationId, give::PendingMount>,
-        /// Active staged mounts pinned by live sessions so GC never removes an in-use folder.
-        live_mounts: Live<AgentId, give::LiveMount>,
+        /// One per child, committed with its launch. An older writer can outlive its agent's replacement.
+        live_mounts: Kept<ChildKey, give::LiveMount> = "library_mounts",
         /// Verified agent reports matching a live mount's exact digest (`ToolState::Loaded`).
         loaded_reports: Live<AgentId, give::LoadedReport>,
     }
@@ -141,6 +141,12 @@ pub enum News {
     Read,
 }
 impl Domain for Library {
+    fn start(cx: &mut Cx<'_>) {
+        let gone: Vec<_> = cx.model[Library].live_mounts.iter().filter_map(|(child, _)| (launch::may_run(cx.model, *child) == launch::MayRun::No).then_some(*child)).collect();
+        for child in gone {
+            give::gone(cx, child);
+        }
+    }
     fn hear(cx: &mut Cx<'_>, news: &model::News) {
         if let Some(event) = news.of::<ledger::News>() {
             adopt::hear(cx, event);
@@ -174,6 +180,9 @@ impl Domain for Library {
             }
             _ => {}
         }
+        if let Some(launch::News::Gone(child)) = news.of() {
+            give::gone(cx, *child);
+        }
         match news.of::<activity::News>() {
             Some(activity::News::Gone(agent)) | Some(activity::News::Changed { agent, to: ActivityState::Exited(_), .. }) => {
                 give::forget_session(cx, *agent);
@@ -198,9 +207,22 @@ impl Domain for Library {
 
 // ---- what others tell
 
+/// Setup owns Main and publishes Chats to workspace. Each native library belongs to the account folder, not its label.
+pub(crate) fn publish_roots(cx: &mut Cx<'_>, main: Option<&Place>, homes: Vec<(HarnessId, Option<Account>, Place)>) {
+    let mut own = Vec::new();
+    for (harness, account, home) in homes {
+        let (skills, profiles) = match harness.as_str() {
+            "antigravity" => ("antigravity/skills", "antigravity/agents"),
+            "claude" | "codex" | "copilot" | "pi" => ("skills", "agents"),
+            _ => continue,
+        };
+        let can_change = harness.as_str() != "copilot";
+        own.push(Own { harness, account, skills: home.inside(skills).into_iter().collect(), profiles: home.inside(profiles).into_iter().collect(), can_change });
+    }
+    reads_from(cx, Folders { skills: main.and_then(|at| at.inside("skills")), instructions: main.and_then(|at| at.inside("instructions")), own });
+}
 /// Where all of it is, in place of what was said before. What was read elsewhere is forgotten, and what is still being read there counts no more.
 pub fn reads_from(cx: &mut Cx<'_>, folders: Folders) {
-    give::bump_revision(cx);
     scan::reads_from(cx, folders);
 }
 /// Something changed right in these folders: whoever did it here says so.

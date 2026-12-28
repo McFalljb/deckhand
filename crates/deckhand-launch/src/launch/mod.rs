@@ -70,6 +70,8 @@ state! {
     pub struct Launches {
         /// Every start that somebody wants.
         starts: Kept<ChildKey, Start> = "starts",
+        /// Only for checking what was submitted during a handoff. Rolls back with the unit.
+        submitted: Live<(), (u64, ChildKey)>,
         /// What ran, or can have run, when nobody wanted it any more, or when its holder was gone: `to_end`.
         to_end: Kept<ChildKey, to_end::ToEnd> = "to_end",
         /// How it stands with each of those.
@@ -209,6 +211,26 @@ fn users(cx: &Cx<'_>) -> Result<Arc<UsersOwn>, Refusal> {
     cx.model[Launches].users.get(&()).cloned().ok_or_else(|| why::not_now("Deckhand doesn't know the environment of your shell yet."))
 }
 
+/// Bind a handoff to the one start it submitted, never to an earlier Sent row or a different owner.
+/// A preflight must submit nothing. Propagate refusals so the engine rolls back any new launches.
+pub fn submission<T>(cx: &mut Cx<'_>, owner: &Owner, submit: impl FnOnce(&mut Cx<'_>) -> Result<(Option<ChildKey>, T), Refusal>) -> Result<(Option<(ChildKey, Speaker)>, T), Refusal> {
+    let before = cx.model[Launches].submitted.get(&()).copied();
+    let (claimed, result) = submit(cx)?;
+    let after = cx.model[Launches].submitted.get(&()).copied();
+    if claimed.is_none() && before == after {
+        return Ok((None, result));
+    }
+    if let Some((sequence, child)) = after
+        && Some(child) == claimed
+        && before.map_or(0, |(n, _)| n).checked_add(1) == Some(sequence)
+        && let Some(Start { how: How::Sent, owner: actual, speaker: Some(speaker), .. }) = cx.model[Launches].get(child)
+        && actual == owner
+    {
+        return Ok((Some((child, *speaker)), result));
+    }
+    Err(Refusal::new(ErrorCode::Stale, "The handoff did not name exactly its own new start."))
+}
+
 /// Has a program started. Write its key down in the same unit; `News` says what became of it.
 ///
 /// Refused, and nothing was begun: also if the holder can't be told now. So nothing ever waits here, with yesterday's rights: a
@@ -225,6 +247,7 @@ pub fn plain_terminal(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan, agent: Ag
 }
 
 fn start_as(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan, plain: Option<AgentId>) -> Result<ChildKey, Refusal> {
+    let sequence = cx.model[Launches].submitted.get(&()).map_or(0, |(n, _)| *n).checked_add(1).ok_or_else(|| why::not_now("The launch sequence is exhausted."))?;
     let (child, speaks) = (cx.new_child(), plan.speaks);
     let secret = match speaks {
         None => None,
@@ -247,6 +270,7 @@ fn start_as(cx: &mut Cx<'_>, owner: Owner, plan: LaunchPlan, plain: Option<Agent
     let boot = Some(cx.model.engine.boot().into());
     let speaker = Some(speaks.map_or_else(|| plain.map_or(Speaker::Script, Speaker::Agent), |it| it.speaker));
     cx.model[Launches].starts.insert(child, Start { owner, how: How::Sent, holder, epoch, boot, speaker, token });
+    cx.model[Launches].submitted.insert((), (sequence, child));
     Ok(child)
 }
 /// Whether `start` would do it just now, for whoever ends another program first. Nothing has begun. (What an agent may by then,

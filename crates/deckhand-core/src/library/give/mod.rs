@@ -33,6 +33,7 @@ use deckhand_files::{
     secrets,
     tree::is_unfinished,
 };
+use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     caller::Caller,
     command::{
@@ -45,6 +46,7 @@ use deckhand_protocol::{
     version::Release,
     which::{OrAll, ToolPlace, Yes},
 };
+use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
 use super::{
@@ -58,14 +60,16 @@ use super::{
     skill::{Trusted, VerifiedAssets, load_trusted_assets},
 };
 use crate::{
+    activity,
     engine::{
-        Cx,
+        Cx, GivenUp, On, Outcome, Step, Unasked,
         io::{
             Effect, Outside, Pool, Save, Work,
             files::{Files, Hitch, Inside, Kind, Last, Listed, New, NewFile, NewFolder, Reach},
         },
+        on::EndOf,
     },
-    ledger,
+    launch, ledger,
     model::{
         Model,
         place::{Place, Way},
@@ -451,6 +455,60 @@ pub struct LaunchDelivery {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StageReservationId(u64);
 
+/// Use these in place of `cx.wait` / `cx.begin` from staging through verification. A successful
+/// continuation either consumes the pin or passes it to the next wait, never to a retry.
+impl StageReservationId {
+    pub fn wait<S: Step>(self, cx: &mut Cx<'_>, on: On<S::Came>, step: S) -> Outcome<S::Reply> {
+        self.queue(cx)?;
+        cx.wait(on, Reserved(self, step)).inspect_err(|_| release_stage(cx, self))
+    }
+    pub fn begin<S: Unasked>(self, cx: &mut Cx<'_>, on: On<S::Came>, step: S) -> Result<(), Refusal> {
+        self.queue(cx)?;
+        cx.begin(on, Reserved(self, step)).inspect_err(|_| release_stage(cx, self))
+    }
+    fn queue(self, cx: &mut Cx<'_>) -> Result<(), Refusal> {
+        let pending = cx.model[Library].pending_mounts.change(&self).ok_or_else(|| Refusal::new(ErrorCode::Stale, "The staging reservation is gone."))?;
+        if pending.queued {
+            return Err(Refusal::new(ErrorCode::Busy, "A worker already holds this staging reservation."));
+        }
+        pending.queued = true;
+        Ok(())
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+struct Reserved<S>(StageReservationId, S);
+impl<S: Step> Step for Reserved<S> {
+    type Came = S::Came;
+    type Reply = S::Reply;
+    fn go_on(self, cx: &mut Cx<'_>, came: Result<Self::Came, Refusal>) -> Outcome<Self::Reply> {
+        let Some(pending) = cx.model[Library].pending_mounts.change(&self.0) else {
+            return Err(Refusal::new(ErrorCode::Cancelled, "This launch was cancelled."));
+        };
+        pending.queued = false;
+        let result = self.1.go_on(cx, came);
+        if cx.model[Library].pending_mounts.get(&self.0).is_some_and(|p| !p.queued) {
+            release_stage(cx, self.0);
+        }
+        result
+    }
+    fn given_up(self, cx: &mut Cx<'_>, why: GivenUp, said: &Refusal) {
+        // A refused unit rolls back its own cleanup. The engine calls this in a separate unit.
+        release_stage(cx, self.0);
+        self.1.given_up(cx, why, said);
+    }
+}
+impl<S: Unasked> Unasked for Reserved<S> {
+    fn still(&self, cx: &Cx<'_>) -> bool {
+        cx.model[Library].pending_mounts.get(&self.0).is_some() && self.1.still(cx)
+    }
+    fn is_for(&self) -> Option<EndOf> {
+        self.1.is_for()
+    }
+    fn is_for_the_end(&self) -> bool {
+        self.1.is_for_the_end()
+    }
+}
+
 /// In-flight reservation held between [`stage_for_launch`] and [`pin_delivery`] / [`release_stage`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingMount {
@@ -462,11 +520,14 @@ pub struct PendingMount {
     pub given_digest: Sha256,
     pub delivery_digest: Sha256,
     pub reserved_at: Wall,
+    queued: bool,
 }
 
 /// Pinned staged directory held alive for a running session (`Library::live_mounts`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LiveMount {
+    /// A restricted job has no speaking agent and can never acknowledge this delivery.
+    pub agent: Option<AgentId>,
     pub harness: HarnessId,
     pub project: Option<ProjectId>,
     pub tool_place: ToolPlace,
@@ -483,6 +544,7 @@ pub struct LiveMount {
 /// Agent-reported confirmation that a session loaded a specific [`LaunchDelivery`] digest (`Library::loaded_reports`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoadedReport {
+    pub child: ChildKey,
     pub harness: HarnessId,
     pub project: Option<ProjectId>,
     pub tool_place: ToolPlace,
@@ -618,7 +680,7 @@ pub struct GatheredGive {
 pub fn gather_for_launch(model: &Model, req: &GiveRequest) -> Result<GatherGive, Refusal> {
     let harness = supported_harness(&req.harness)?;
     let folders_snapshot = model[Library].folders.get(&()).cloned();
-    let folders = folders_snapshot.clone().unwrap_or_default();
+    let folders = folders_snapshot.clone().ok_or_else(|| Refusal::new(ErrorCode::NotNow, "The library roots have not been published yet."))?;
     let proj_snap = project_snapshot(model, req.project)?;
     let project_owner = if let Some(project) = req.project {
         workspace::is_listed(model, project)?;
@@ -660,7 +722,7 @@ pub fn gather_for_launch(model: &Model, req: &GiveRequest) -> Result<GatherGive,
     let trust = model[Library].skill_trust.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     let uses = model[Library].skill_uses.iter().map(|(k, v)| (k.clone(), v.count)).collect();
     let removed_skill_dirs = ledger::removed_folders(model, LedgerKind::Skill).cloned().collect();
-    let home = model.engine.home().cloned().unwrap_or_else(|| Place::new("/").expect("root"));
+    let home = model.engine.home().cloned().ok_or_else(|| Refusal::new(ErrorCode::NotNow, "The home folder is not known yet."))?;
     let catalog_paths = catalog_paths(model)?;
 
     Ok(GatherGive {
@@ -1956,7 +2018,7 @@ pub struct StageGive {
     given_digest: Sha256,
     input_revision: Sha256,
     files: Vec<ExportFile>,
-    keep_dirs: BTreeSet<String>,
+    keep_dirs: Option<BTreeSet<String>>,
     now: Wall,
     grace_secs: u64,
     tmp_grace_secs: u64,
@@ -1986,7 +2048,8 @@ impl StagedGive {
 
 /// Reserve the target stage directory in `pending_mounts` under a fresh writer-minted
 /// [`StageReservationId`] and prepare the worker job that writes and verifies a staged session
-/// delivery. Call [`verify_for_handoff`] + [`pin_delivery`] on handoff or [`release_stage`] on abort.
+/// delivery. Queue this and [`verify_for_handoff`] through [`StageReservationId::wait`] or
+/// [`StageReservationId::begin`]. The final step calls [`pin_delivery`]; release an unqueued job with [`release_stage`].
 pub fn stage_for_launch(cx: &mut Cx<'_>, plan: &ExportPlan, now: Wall) -> Result<StageGive, Refusal> {
     stage_for_launch_with_grace(cx, plan, now, UNTRACKED_GRACE_SECS)
 }
@@ -2014,6 +2077,7 @@ pub(super) fn stage_for_launch_with_grace(cx: &mut Cx<'_>, plan: &ExportPlan, no
             given_digest: plan.given_digest,
             delivery_digest: plan.delivery_digest,
             reserved_at: now,
+            queued: false,
         },
     );
     let mut keep_dirs: BTreeSet<String> = cx.model[Library].live_mounts.iter().filter(|(_, m)| m.harness == plan.harness).map(|(_, m)| m.stage_name.clone()).collect();
@@ -2033,7 +2097,7 @@ pub(super) fn stage_for_launch_with_grace(cx: &mut Cx<'_>, plan: &ExportPlan, no
         given_digest: plan.given_digest,
         input_revision: plan.input_revision,
         files: plan.files.clone(),
-        keep_dirs,
+        keep_dirs: (!cx.model[Library].live_mounts.has_unread()).then_some(keep_dirs),
         now,
         grace_secs,
         tmp_grace_secs: TMP_GRACE_SECS,
@@ -2087,10 +2151,8 @@ impl Work for StageGive {
         verify_staged_tree(files, &published_dir, &self.files)?;
 
         // Crash-safe GC: keep live mounts, pending mounts, newly published dir, requested dir, and untracked < grace_secs.
-        let mut keep = self.keep_dirs;
-        keep.insert(self.stage_key.clone());
-        keep.insert(published_name.clone());
-        let gc_removed = gc_harness_dir(files, &harness_dir, &keep, self.now, self.grace_secs, self.tmp_grace_secs);
+        // An unreadable pin may name any of these folders. Staging is safe; collection is not.
+        let gc_removed = self.keep_dirs.map_or(0, |keep| gc_harness_dir(files, &harness_dir, &keep, self.now, self.grace_secs, self.tmp_grace_secs));
 
         Ok(StagedGive {
             reservation_id: self.reservation_id,
@@ -2148,7 +2210,12 @@ impl VerifiedDelivery {
 
 /// Prepare the single post-publish `Pool::Files` verification pass before [`pin_delivery`].
 pub fn verify_for_handoff(model: &Model, req: &GiveRequest, staged: &StagedGive, plan: &ExportPlan) -> Result<VerifyDelivery, Refusal> {
-    if plan.request != *req || staged.tree_hash != plan.tree_hash || staged.given_digest != plan.given_digest || staged.input_revision != plan.input_revision {
+    if plan.request != *req
+        || staged.tree_hash != plan.tree_hash
+        || hash_export_files(&plan.files) != plan.tree_hash
+        || staged.given_digest != plan.given_digest
+        || staged.input_revision != plan.input_revision
+    {
         return Err(Refusal::new(ErrorCode::Stale, "Staged delivery does not match the launch request or export plan."));
     }
     let Some(pending) = model[Library].pending_mounts.get(&staged.reservation_id) else {
@@ -2160,7 +2227,8 @@ pub fn verify_for_handoff(model: &Model, req: &GiveRequest, staged: &StagedGive,
         && pending.given_digest == plan.given_digest
         && pending.delivery_digest == plan.delivery_digest
         && (staged.stage_name == pending.stage_name || staged.stage_name == pending.fallback_name);
-    if !matches_pending {
+    let root = stage_harness_root(model.engine.data(), &plan.harness)?;
+    if !matches_pending || root.inside(&staged.stage_name).as_ref() != Some(&staged.stage_dir) {
         return Err(Refusal::new(ErrorCode::Stale, "Staged delivery does not match the active staging reservation."));
     }
     let gather = gather_for_launch(model, req)?;
@@ -2508,8 +2576,17 @@ fn is_stage_dir_name(name: &str) -> bool {
 
 /// Consume the opaque post-publish [`VerifiedDelivery`] once against its matching live reservation,
 /// re-resolve against the live model/ledger/trust, verify exact delivery agreement, and pin the staged
-/// directory to the launching agent. NEVER sets `Loaded`.
-pub fn pin_delivery(cx: &mut Cx<'_>, agent: AgentId, req: &GiveRequest, given: Given, plan: ExportPlan, verified: VerifiedDelivery) -> Result<LaunchDelivery, Refusal> {
+/// directory in the same unit as the actual launch. Return `None` for restart preflight without a launch.
+/// The caller must propagate any error to roll back the unit. NEVER sets `Loaded`.
+pub fn pin_delivery<T>(
+    cx: &mut Cx<'_>,
+    owner: &launch::Owner,
+    req: &GiveRequest,
+    given: Given,
+    plan: ExportPlan,
+    verified: VerifiedDelivery,
+    launch: impl FnOnce(&mut Cx<'_>, &LaunchDelivery) -> Result<(Option<ChildKey>, T), Refusal>,
+) -> Result<T, Refusal> {
     // Validate the live reservation BEFORE removing anything so a stale/cancelled verification
     // can never disturb another launch's reservation.
     let Some(pending) = cx.model[Library].pending_mounts.get(&verified.reservation_id) else {
@@ -2551,61 +2628,82 @@ pub fn pin_delivery(cx: &mut Cx<'_>, agent: AgentId, req: &GiveRequest, given: G
     }
 
     let expected_root = stage_harness_root(cx.model.engine.data(), &given.scope.harness)?;
-    if expected_root.way_to(&verified.stage_dir).is_none() {
+    if expected_root.inside(&verified.stage_name).as_ref() != Some(&verified.stage_dir) {
         return Err(Refusal::new(ErrorCode::NotReadable, "Staged directory is outside Deckhand's library-give root."));
     }
 
     // Never share a staged directory across distinct scopes!
-    if cx.model[Library].live_mounts.iter().any(|(other, m)| *other != agent && m.stage_dir == verified.stage_dir && m.scope_key != given.scope_key) {
+    if cx.model[Library].live_mounts.iter().any(|(_, m)| m.stage_dir == verified.stage_dir && m.scope_key != given.scope_key) {
         return Err(Refusal::new(ErrorCode::Stale, "Staged directory collision across distinct scopes."));
     }
 
-    // If a collision forced a fallback stage_dir, re-render pure argv/env against the actual published `verified.stage_dir`.
-    let (args, env, codex_skills_catalog, emitted_tools) = if verified.stage_dir == plan.stage_dir {
-        (plan.args, plan.env, plan.codex_skills_catalog, plan.emitted_tools)
-    } else {
-        let rerendered = dispatch_export(&given, &verified.stage_dir, req)?;
-        if rerendered.emitted_tools != plan.emitted_tools {
-            return Err(Refusal::new(ErrorCode::Stale, "Fallback export emitted a different tool set."));
-        }
-        (rerendered.args, rerendered.env, rerendered.codex_skills_catalog, rerendered.emitted_tools)
+    // Render from the freshly resolved selection, not caller-mutable argv, and only for the actual (possibly fallback) path.
+    let mut output = dispatch_export(&fresh, &verified.stage_dir, req)?;
+    output.files.sort_by(|a, b| a.rel.cmp(&b.rel));
+    if hash_export_files(&output.files) != verified.tree_hash || compute_delivery_digest(fresh.digest, verified.tree_hash, &output.emitted_tools) != verified.delivery_digest {
+        return Err(Refusal::new(ErrorCode::Stale, "The verified export changed before launch."));
+    }
+    let delivery = LaunchDelivery {
+        given: fresh,
+        stage_dir: verified.stage_dir,
+        args: output.args,
+        env: output.env,
+        codex_skills_catalog: output.codex_skills_catalog,
+        emitted_tools: output.emitted_tools,
+        delivery_digest: verified.delivery_digest,
     };
-    let delivery_digest = plan.delivery_digest;
-
-    // Pin live mount; clear any prior loaded report (new launch is NEVER pre-Loaded!).
+    let (submitted, result) = launch::submission(cx, owner, |cx| launch(cx, &delivery))?;
+    let Some((child, speaker)) = submitted else { return Ok(result) };
+    let agent = match speaker {
+        launch::Speaker::Agent(agent) => Some(agent),
+        launch::Speaker::Script if matches!(owner, launch::Owner::Run(_)) => None,
+        launch::Speaker::Script => return Err(Refusal::new(ErrorCode::Unsupported, "Only a job may receive a library without an agent.")),
+    };
+    if cx.model[Library].live_mounts.find(&child).is_some() {
+        return Err(Refusal::new(ErrorCode::Stale, "This child already has a library delivery."));
+    }
+    let given = delivery.given;
     let now = cx.now().wall;
-    cx.model[Library].loaded_reports.remove(&agent);
+    if let Some(agent) = agent {
+        cx.model[Library].loaded_reports.remove(&agent);
+    }
     cx.model[Library].live_mounts.insert(
-        agent,
+        child,
         LiveMount {
+            agent,
             harness: given.scope.harness.clone(),
             project: given.scope.project,
             tool_place: given.scope.tool_place(),
             account: given.scope.account.clone(),
             scope_key: given.scope_key,
-            stage_dir: verified.stage_dir.clone(),
+            stage_dir: delivery.stage_dir,
             stage_name: verified.stage_name,
-            delivery_digest,
+            delivery_digest: delivery.delivery_digest,
             selection_digest: given.selection_digest,
-            delivered_tools: emitted_tools.clone(),
+            delivered_tools: delivery.emitted_tools,
             pinned_at: now,
         },
     );
-
-    Ok(LaunchDelivery { given, stage_dir: verified.stage_dir, args, env, codex_skills_catalog, emitted_tools, delivery_digest })
+    Ok(result)
 }
 
 /// Record that a running agent actually reported loading `reported_digest`.
 /// Refuses any spurious report for an unknown agent or mismatched digest (NEVER marks `Loaded` falsely!).
-pub fn note_loaded(cx: &mut Cx<'_>, agent: AgentId, reported_digest: Sha256) -> Result<(), Refusal> {
-    let mount = cx.model[Library].live_mounts.get(&agent).cloned().ok_or_else(|| Refusal::new(ErrorCode::NotFound, "No active library delivery is pinned for this agent."))?;
-    if mount.delivery_digest != reported_digest {
+pub fn note_loaded(cx: &mut Cx<'_>, agent: AgentId, child: ChildKey, reported_digest: Sha256) -> Result<(), Refusal> {
+    let mount = cx.model[Library].live_mounts.get(&child).cloned().ok_or_else(|| Refusal::new(ErrorCode::NotFound, "No active library delivery is pinned for this agent."))?;
+    if mount.agent != Some(agent)
+        || !activity::is_at(cx.model, agent, child)
+        || activity::does(cx.model, agent).is_none()
+        || !launch::runs_now(cx.model, child)
+        || mount.delivery_digest != reported_digest
+    {
         return Err(Refusal::new(ErrorCode::Stale, "Reported library digest does not match what this session was given."));
     }
     let now = cx.now().wall;
     cx.model[Library].loaded_reports.insert(
         agent,
         LoadedReport {
+            child,
             harness: mount.harness,
             project: mount.project,
             tool_place: mount.tool_place,
@@ -2620,10 +2718,20 @@ pub fn note_loaded(cx: &mut Cx<'_>, agent: AgentId, reported_digest: Sha256) -> 
     Ok(())
 }
 
-/// Release a session's pinned mount and loaded report when the agent exits or is forgotten.
+/// Activity can disappear or be replaced while the holder still has a writer.
 pub fn forget_session(cx: &mut Cx<'_>, agent: AgentId) {
-    cx.model[Library].live_mounts.remove(&agent);
     cx.model[Library].loaded_reports.remove(&agent);
+}
+
+/// Only `launch` knows when the last possible writer of this child is gone.
+pub(super) fn gone(cx: &mut Cx<'_>, child: ChildKey) {
+    assert_eq!(launch::may_run(cx.model, child), launch::MayRun::No);
+    if let Some(mount) = cx.model[Library].live_mounts.remove(&child)
+        && let Some(agent) = mount.agent
+        && cx.model[Library].loaded_reports.get(&agent).is_some_and(|report| report.child == child)
+    {
+        cx.model[Library].loaded_reports.remove(&agent);
+    }
 }
 
 /// Apply runtime `Loaded` / `RestartRequired` state to configured `ToolRow`s.
@@ -2661,8 +2769,9 @@ fn observed_tool_state(
 ) -> Option<(ToolState, Option<BTreeSet<Line>>)> {
     let lib = &model[Library];
 
+    let current = |agent, child| activity::is_at(model, agent, child) && activity::does(model, agent).is_some() && launch::runs_now(model, child);
     if let Caller::Agent { agent, .. } = caller {
-        let report = lib.loaded_reports.get(agent)?;
+        let report = lib.loaded_reports.get(agent).filter(|report| current(*agent, report.child))?;
         if harness.is_some_and(|h| h != &report.harness) || report.tool_place != *place || account.is_some_and(|a| report.account.as_ref() != Some(a)) {
             return None;
         }
@@ -2670,16 +2779,22 @@ fn observed_tool_state(
     }
 
     let harness = harness?;
-    let matching_mounts: Vec<AgentId> =
-        lib.live_mounts.iter().filter(|(_, m)| m.harness == *harness && m.tool_place == *place && (account.is_none() || m.account.as_ref() == account)).map(|(id, _)| *id).collect();
+    let matching_mounts: Vec<_> = lib
+        .live_mounts
+        .iter()
+        .filter_map(|(child, m)| {
+            let agent = m.agent?;
+            (m.harness == *harness && m.tool_place == *place && (account.is_none() || m.account.as_ref() == account) && activity::is_at(model, agent, *child)).then_some((*child, agent))
+        })
+        .collect();
     if matching_mounts.is_empty() {
         return None;
     }
     let mut all_loaded_current = true;
     let mut any_stale = false;
     let mut common_delivered: Option<BTreeSet<Line>> = None;
-    for agent in matching_mounts {
-        match lib.loaded_reports.get(&agent) {
+    for (child, agent) in matching_mounts {
+        match lib.loaded_reports.get(&agent).filter(|it| it.child == child && current(agent, child)) {
             Some(report) if report.selection_digest == current_selection_digest => {
                 common_delivered = Some(match common_delivered {
                     None => report.delivered_tools.clone(),
@@ -2710,7 +2825,8 @@ pub(super) fn check(model: &Model) {
     let data = model.engine.data();
     // 1. Every LoadedReport must correspond to an active LiveMount with the exact same digest and scope_key.
     for (agent, report) in lib.loaded_reports.iter() {
-        let mount = lib.live_mounts.get(agent).expect("loaded report without live mount");
+        let mount = lib.live_mounts.get(&report.child).expect("loaded report without live mount");
+        assert_eq!(mount.agent, Some(*agent));
         assert_eq!(mount.delivery_digest, report.delivery_digest, "loaded report digest must match live mount");
         assert_eq!(mount.scope_key, report.scope_key, "loaded report scope must match live mount");
         assert_eq!(mount.selection_digest, report.selection_digest, "loaded report selection must match live mount");
@@ -2719,10 +2835,10 @@ pub(super) fn check(model: &Model) {
     }
     // 2. Every LiveMount stays strictly under `<data>/v2/library-give/<harness>` (never user harness folders).
     // 3. No two LiveMounts with different scopes share a staged directory.
-    let mounts: Vec<(&AgentId, &LiveMount)> = lib.live_mounts.iter().collect();
+    let mounts: Vec<(&ChildKey, &LiveMount)> = lib.live_mounts.iter().collect();
     for (i, (_, m)) in mounts.iter().enumerate() {
         let root = stage_harness_root(data, &m.harness).expect("valid stage root");
-        assert!(root.way_to(&m.stage_dir).is_some(), "live mount escaped library-give root: {:?}", m.stage_dir);
+        assert_eq!(root.inside(&m.stage_name).as_ref(), Some(&m.stage_dir));
         for (_, other) in &mounts[i + 1..] {
             if m.scope_key != other.scope_key {
                 assert_ne!(m.stage_dir, other.stage_dir, "distinct scopes must never share a staged directory");

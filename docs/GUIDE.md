@@ -63,7 +63,7 @@ On desktop, **⌘B** collapses the Bridge to a narrow strip of icons. Use **Show
 or press **⌘B** again to expand it. New, Atlas, Quick switch, Projects, Fleet, Notifications
 and Settings stay within reach. Hover over an icon for its name or a shortened session title
 to read it in full. In two-line rows, the status appears below the title so more of the name fits.
-In the native window, a continuous tint runs down both sidebars. Navigation icons keep their
+In the native window, the theme tint runs across the top bar and down both sidebars. Navigation icons keep their
 individual colors. Dialog headers pick up the theme accent, while Dry Docks keeps its own color.
 Drag a column divider to resize it; double-click to reset its width.
 

@@ -94,14 +94,15 @@ impl RenderOnce for WorkspacePage {
                 None => item,
             }
         });
-        let header = header_bar(Some(p.bg.panel), cx)
-            .h(px(44.))
+        let header = header_bar(None, cx)
+            .h(px(45.))
             .px(px(s.lg))
             .gap(px(s.md))
             .child(h_flex().flex_1().min_w_0().gap(px(s.sm)).font_weight(FontWeight::MEDIUM).child(Breadcrumb::new().children(crumbs)).children(self.status))
             .children(self.modes)
             .child(h_flex().flex_1().justify_end().gap(px(s.xs)).children(self.actions));
-        v_flex().id(self.id).size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)).child(self.header.unwrap_or_else(|| header.into_any_element())).child(
+        let top = v_flex().flex_none().w_full().bg(p.title_gradient()).child(self.header.unwrap_or_else(|| header.into_any_element()));
+        v_flex().id(self.id).size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)).child(top).child(
             div().flex().flex_1().min_h_0().child(div().flex_1().min_w_0().h_full().overflow_hidden().children(self.main)).when_some(self.rail, |this, (rail, width)| {
                 this.child(div().flex_none().w(width).h_full().overflow_hidden().bg(p.bg.panel.hsla()).border_l_1().border_color(p.border.subtle.hsla()).child(rail))
             }),

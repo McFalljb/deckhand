@@ -1047,7 +1047,7 @@ impl Shell {
             let drag = titlebar_drag().absolute().top_0().left_0().w_full();
             match node.kind() {
                 Kind::Slot("update_bar") => this.child(drag.h_full()),
-                Kind::Row(_) => this.child(drag.h(LIGHTS_HEIGHT)),
+                Kind::Row(_) => this.child(drag.h(LIGHTS_HEIGHT).bg(cx.kit().palette().title_gradient())),
                 _ => this,
             }
         } else {

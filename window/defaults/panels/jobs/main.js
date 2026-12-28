@@ -2,7 +2,7 @@
 // that writes a job. It is over the work area while `ui.jobs_open` is set, the core's focus is on Jobs, or
 // its left column is Jobs' (the sidebar and the menus open it that way).
 
-import { Background, View, div } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import {
   Badge, Button, Card, ConfirmModal, DataTable, Divider, EmptyState, FormModal, HeaderBar, Icon, IconButton, InputState, KeyValueRow, ListDetailShell, OverlayState, Row, ScrollArea, SearchInput, Section, SegmentedControl, Select, SelectState,
   Stack, StatusPill, Switch, TableState, Tabs, Text, Tooltip, WorkspacePage,
@@ -449,8 +449,7 @@ export default class Jobs extends View {
   }
 
   header(jobs) {
-    const { primary, surface } = this.cx.theme().colors;
-    const header = HeaderBar.new().when(!!this.titleHere.value, (el) => el.child(titleSpace(this.titleHere.value)));
+    const header = HeaderBar.new().min_h(45).when(!!this.titleHere.value, (el) => el.child(titleSpace(this.titleHere.value)));
     if (this.compact && (this.form.editing || (this.showDetail && this.chosen && keyOf(this.current() ?? {}) === this.chosen))) {
       return header.child(Row.new().flex_1().inset("md", "xs").justify("between")
         .child(Button.new("jobs-back").icon("arrow-left").label("Back to jobs").variant("ghost").on_click((_, cx) => this.leave(cx, (cx) => this.set(cx, { showDetail: false }))))
@@ -471,7 +470,7 @@ export default class Jobs extends View {
         : Button.new("jobs-pause").label("Pause all").icon("pause").tooltip(PAUSING).variant("ghost").on_click((_, cx) => ask(cx, { type: "jobs_pause" })))
       .when(!this.homeless(), (el) => el.child(Button.new("jobs-new").label("New job").icon("plus").variant("primary").on_click((_, cx) => this.create(cx))));
     return header.child(
-      Row.new().flex_1().min_w_0().inset("lg", "sm").spacing("sm").bg(Background.linear_gradient(110, primary, surface).opacity(0.1))
+      Row.new().flex_1().min_w_0().inset("lg", "sm").spacing("sm")
         .child(Row.new().flex_1().min_w_0().flex_wrap().justify("between").spacing("sm").child(summary).child(actions))
         .child(this.closeButton().flex_none()),
     );

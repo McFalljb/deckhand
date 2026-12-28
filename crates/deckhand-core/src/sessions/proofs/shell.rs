@@ -285,6 +285,15 @@ fn terminal_send_text_enforces_self_atlas_agent_and_prompt_protection() {
     assert_eq!(desk.answer(&mut other_agent), finished(Done));
     assert_eq!(desk.there.0.borrow().holder.got(child).0, b"echo user\rls\r");
 
+    // The accepted conditional Enter consumes this prompt too, including while Front is in flight.
+    desk.asks(&mut other_agent, TerminalSendText { tab: shell.tab, text: Text::new("too soon").unwrap(), submit: Some(true), generated: None });
+    assert_eq!(desk.answer(&mut other_agent), Refused(ErrorCode::NotNow));
+    desk.holder(|h| {
+        h.reads_all();
+        h.prints(child, b"\x1b]133;A\x07");
+        h.sends(child)
+    });
+
     // Even if shell only emitted OSC 133;A (prompt-only OSC shell without 133;C!),
     // when a foreground program runs (`own: false`), holder's InputIfIdle returns Busy -> refused!
     desk.there.0.borrow_mut().holder.set_front(child, record::Front { group: 2, own: false, same_program: true, line_editing: false });
@@ -293,6 +302,7 @@ fn terminal_send_text_enforces_self_atlas_agent_and_prompt_protection() {
     desk.holder(|h| h.reads_all());
     assert_eq!(desk.answer(&mut other_agent), finished(Refused(ErrorCode::NotNow)), "holder InputIfIdle refuses foreground program even on prompt-only OSC shell");
 
+    assert_eq!(super::super::shell::state(desk.model(), shell.tab), ShellState::Running, "a refused write cannot resurrect a consumed prompt");
     // Once shell enters Running (OSC 133;C), outside agent is refused immediately!
     desk.holder(|h| {
         h.prints(child, b"\x1b]133;C\x07");
@@ -485,15 +495,47 @@ fn repro_shell_open_focuses_tab_and_osc7_uses_setup_hostname() {
 
 #[test]
 fn repro_terminal_send_text_file_drop_paste_sanitization_and_retry_needs_user() {
-    // Subcase A: user dropping a file onto an agent tab (`generated: true`) succeeds!
-    let mut hand = super::agents::Hand::new();
-    let started = hand.starts(super::agents::start(None));
-    let agent_tab = started.tab.unwrap();
-    let agent_child = crate::harness::started(hand.desk.model(), started.agent).unwrap().child;
-    hand.desk.asks(&mut hand.window, TerminalSendText { tab: agent_tab, text: Text::new("src/main.rs").unwrap(), submit: None, generated: Some(true) });
-    assert_eq!(hand.desk.answer(&mut hand.window), Done, "user file drop onto agent tab must succeed");
-    hand.desk.holder(|h| h.reads_all());
-    assert_eq!(hand.desk.there.0.borrow().holder.got(agent_child).0, b"src/main.rs");
+    for (blocked, question) in [(false, true), (true, true), (false, false), (true, false)] {
+        let mut hand = super::agents::Hand::new();
+        let main = hand.starts(super::agents::start(None));
+        let started = hand.starts(super::agents::start(main.session));
+        let child = crate::harness::started(hand.desk.model(), started.agent).unwrap().child;
+        hand.turn(started.agent, true);
+        hand.turn(started.agent, false);
+        hand.desk.holder(|h| {
+            h.reads_all();
+            h.prints(child, b"\x1b[?2004h");
+            h.sends(child)
+        });
+        let drop_file = TerminalSendText { tab: started.tab.unwrap(), text: Text::new("src/main.rs").unwrap(), submit: None, generated: Some(true) };
+        if blocked {
+            hand.desk.there.0.borrow_mut().holder.full = true;
+            assert_eq!(hand.asks(drop_file.clone()), Pending);
+        }
+        if question {
+            let fact = serde_json::from_value(serde_json::json!({"fact":"dialog_opened", "dialog":"confirm", "question":"Proceed?"})).unwrap();
+            hand.desk.does(|cx| drop(crate::activity::saw(cx, started.agent, child, deckhand_protocol::activity::Seen { began: None, conversation: None, facts: vec![fact] }).unwrap()));
+        }
+        let answer = if blocked {
+            hand.desk.hears(&mut hand.window); // The question can also ring the bell.
+            hand.desk.there.0.borrow_mut().holder.full = false;
+            hand.desk.happens(terminal::holder_has_room);
+            hand.desk.answer(&mut hand.window)
+        } else {
+            hand.asks(drop_file)
+        };
+        hand.desk.holder(|h| h.reads_all());
+        let world = hand.desk.there.0.borrow();
+        let bytes = world.holder.got(child).0;
+        if question {
+            assert!(bytes.is_empty(), "{bytes:?}");
+            assert_eq!(answer, if blocked { finished(Refused(ErrorCode::NotNow)) } else { Refused(ErrorCode::NotNow) });
+        } else {
+            assert_eq!(answer, if blocked { finished(Done) } else { Done });
+            assert_eq!(bytes, b"\x1b[200~src/main.rs\x1b[201~");
+            assert!(!crate::harness::line_is_free(hand.desk.model(), started.agent));
+        }
+    }
 
     // Subcase B: bracketed-paste mode wraps `\r` even without `\n` and rejects embedded `\x1b[201~`!
     let (mut desk, mut window, session) = shell_desk();
@@ -701,6 +743,11 @@ fn repro_reach_same_project_and_atlas_copy_selection() {
     desk.answers(&window, call, Final::ok::<TerminalCopySelection>(&Done {}));
     assert_eq!(desk.heard(&mut same_project_agent), [Pending, finished(Done)]);
 
+    desk.holder(|h| {
+        h.reads_all();
+        h.prints(child, b"\x1b]133;A\x07");
+        h.sends(child)
+    });
     // 4. Reach::SameProject agent CAN close sibling session s2 in the SAME project!
     desk.asks(&mut same_project_agent, SessionClose { session: s2, comments: None, unsaved: None });
     assert_eq!(desk.answer(&mut same_project_agent), Done, "SameProject agent must reach sibling session in same project for SessionClose");
@@ -737,19 +784,28 @@ fn repro_prompt_only_osc_shell_running_command_and_restart_startup_clock() {
     let shows = &window.views.views().tabs.as_ref().unwrap().0[&shell.tab].shows;
     assert!(matches!(shows, TabShows::Shell(s) if s.state == ShellState::AtPrompt), "{shows:?}");
 
-    // User runs a command in the prompt-only shell -> foreground process group changes (`own: false`).
-    desk.there.0.borrow_mut().holder.set_front(child, record::Front { group: 99, own: false, same_program: true, line_editing: false });
+    // The holder samples before the shell hands the terminal over, and no more output comes.
+    desk.there.0.borrow_mut().holder.set_front(child, record::Front { group: 1, own: true, same_program: true, line_editing: true });
     desk.asks(&mut window, TerminalSendText { tab: shell.tab, text: Text::new("sleep 30").unwrap(), submit: Some(true), generated: None });
     assert_eq!(desk.answer(&mut window), Done);
     desk.holder(|h| h.reads_all());
+    desk.there.0.borrow_mut().holder.set_front(child, record::Front { group: 99, own: false, same_program: true, line_editing: false });
     desk.hears(&mut window);
     let shows = &window.views.views().tabs.as_ref().unwrap().0[&shell.tab].shows;
-    assert!(matches!(shows, TabShows::Shell(s) if s.state == ShellState::Running), "FrontIs own=false must override prompt-only OSC 133;A: {shows:?}");
+    assert!(matches!(shows, TabShows::Shell(s) if s.state == ShellState::Running), "Enter must consume the previous prompt despite a delayed foreground handoff: {shows:?}");
 
     // CloseRule::Auto MUST ask confirmation (cannot silently kill running command in prompt-only OSC shell!).
     desk.asks(&mut window, TabClose { tab: shell.tab, comments: None, unsaved: None });
     let Asks(_, words, Some(_)) = desk.answer(&mut window) else { panic!("Auto must confirm closing prompt-only shell with foreground program") };
     assert!(words.contains("still runs"), "{words}");
+
+    desk.holder(|h| {
+        h.set_front(child, record::Front { group: 1, own: true, same_program: true, line_editing: true });
+        h.prints(child, b"\x1b]133;A\x07$ ");
+        h.sends(child)
+    });
+    desk.hears(&mut window);
+    assert!(matches!(&window.views.views().tabs.as_ref().unwrap().0[&shell.tab].shows,TabShows::Shell(s) if s.state==ShellState::AtPrompt));
 
     // Restart core when holder reports child age_ms >= 3000ms -> restarted core must NOT reset startup clock!
     let (mut desk2, mut window2, session2) = shell_desk();
@@ -773,4 +829,35 @@ fn repro_prompt_only_osc_shell_running_command_and_restart_startup_clock() {
     desk2.hears(&mut window2);
     let shows3 = &window2.views.views().tabs.as_ref().unwrap().0[&shell2.tab].shows;
     assert!(matches!(shows3, TabShows::Shell(s) if s.state == ShellState::AtPrompt), "own+same_program+line_editing must report AtPrompt without OSC 133: {shows3:?}");
+}
+
+#[test]
+fn viewer_enter_fences_prompt_replay_and_stale_front_after_restart() {
+    for lost in [false, true] {
+        let (mut desk, mut window, session) = shell_desk();
+        desk.asks(&mut window, ShellOpen { session, folder: None, pane: None, size: None });
+        let (shell, child) = finish_shell_start(&mut desk, &mut window);
+        desk.holder(|h| {
+            h.reads_all();
+            h.prints(child, b"\x1b]133;A\x07");
+            h.sends(child)
+        });
+        desk.happens(|cx| terminal::testing::user_types(cx, child, "run\r"));
+        desk.holder(|h| h.reads_all());
+        assert_eq!(super::super::shell::state(desk.model(), shell.tab), ShellState::Running);
+        assert_eq!(desk.there.0.borrow().holder.got(child).0, b"run\r");
+        if lost {
+            // As when the drive could not record viewer input already accepted by the holder.
+            assert!(desk.there.0.borrow_mut().store.remove(&("shell_submitted".into(), child.get().to_string())).is_some());
+        }
+        desk.restart(Ends::Killed);
+        desk.attaches();
+        desk.holder(|h| h.reads_all());
+        assert_eq!(super::super::shell::state(desk.model(), shell.tab), ShellState::Running);
+        desk.holder(|h| {
+            h.prints(child, b"\x1b]133;A\x07");
+            h.sends(child)
+        });
+        assert_eq!(super::super::shell::state(desk.model(), shell.tab), ShellState::AtPrompt);
+    }
 }

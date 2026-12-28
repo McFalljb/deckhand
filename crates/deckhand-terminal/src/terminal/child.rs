@@ -237,18 +237,22 @@ fn reads(cx: &mut Cx<'_>, key: ChildKey) {
         let alt = vt.terminal().dec_mode(1049) == Some(true) || vt.terminal().dec_mode(47) == Some(true);
         (vt.terminal().dec_mode(2004) == Some(true), alt, vt.marks().prompt(), vt.terminal().pwd(), [Working, Waiting, Idle, Done, Error].map(|state| vt.marks().says(state)))
     };
+    let mut fresh_prompt = false;
     let before = status(&cx.model[Terminals].screen(key).expect("it is there").vt);
     let Child { told, record, .. } = cx.model[Terminals].children.get(&key).expect("whoever asks has looked").clone();
     loop {
         let read = cx.model[Terminals].read(key);
+        let fence = cx.model[Terminals].submitted.get(&key).copied().unwrap_or_default();
         let Some(waits) = cx.model[Terminals].waits.get_mut(&key) else { break };
         let (how, most) = if read < told { (Read::Again, told - read) } else { (Read::First, u64::MAX) };
+        let most = if read < fence { most.min(fence - read) } else { most };
         let slice: Vec<u8> = waits.drain(..a_slice(waits).min(most as usize)).collect();
         if waits.is_empty() {
             cx.model[Terminals].waits.remove(&key);
         }
         let screen = cx.model[Terminals].screen_mut(key).expect("whoever asks has looked");
         let heard = screen.vt.feed(&slice, how, now);
+        fresh_prompt |= heard.prompt && how == Read::First && read >= fence;
         screen.tail.printed(&slice);
         screen.answers(&heard.answers);
         typing::send(cx, key);
@@ -260,7 +264,10 @@ fn reads(cx: &mut Cx<'_>, key: ChildKey) {
     if after.1 || after.2.is_some() {
         cx.model[Terminals].settled.insert(key, ());
     }
-    if before != after {
+    if fresh_prompt && after.2 == Some(super::Prompt::Shown) {
+        cx.model[Terminals].submitted.remove(&key);
+    }
+    if before != after || fresh_prompt {
         cx.tell(super::News::Status(key));
     }
     viewers::show(cx, key);

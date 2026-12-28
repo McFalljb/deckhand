@@ -23,7 +23,7 @@ use deckhand_protocol::{
     },
     error::{ErrorCode, Refusal},
     frame::Grid,
-    id::{PaneId, SessionId, TabId},
+    id::{AgentId, PaneId, SessionId, TabId},
     message::{CallWhat, CopySelection},
     text::Line,
     view::{ShellState, ShellTab},
@@ -39,6 +39,7 @@ use super::{
 use crate::{
     activity,
     engine::{Cx, GivenUp, Handle, LinkId, Outcome, Step, UnitNo, on},
+    harness,
     launch::{self, Env, For, How, LaunchPlan, Launches, MayRun, Owner, Speaker, Speaks, Spec},
     limits::holder::PIECE_MAX,
     model::{
@@ -79,6 +80,9 @@ pub(super) fn state(model: &Model, tab: TabId) -> ShellState {
     }
     if model[Launches].get(child).is_some() && launch::may_run(model, child) == MayRun::No {
         return ShellState::Exited;
+    }
+    if terminals.submitted(child) {
+        return ShellState::Running;
     }
     let front = terminals.front(child);
     let prompt = terminals.prompt(child);
@@ -453,17 +457,6 @@ fn needs_for_shell(model: &Model, tab: TabId, child: ChildKey) -> Needs {
     if state(model, tab) == ShellState::AtPrompt && model[Terminals].prompt(child) != Some(Prompt::Shown) { Needs::LineEditing } else { Needs::InFront }
 }
 
-fn send_controlled(cx: &mut Cx<'_>, tab: TabId, child: ChildKey, payload: String) -> Outcome<Done> {
-    let needs = needs_for_shell(cx.model, tab, child);
-    if let Some(ask) = terminal::type_if_idle(cx, child, needs, &payload) {
-        return cx.wait(on::word(TYPE_WAIT), WaitInputResult { tab, child, ask });
-    }
-    if cx.model[Terminals].is_live(child) {
-        return cx.wait(on::word(TYPE_WAIT), SendTextWait { tab, child, payload, submit: false });
-    }
-    Err(not_now("This shell is not accepting input."))
-}
-
 #[derive(Debug, Clone, PartialEq)]
 struct WaitForPrompt {
     tab: TabId,
@@ -476,24 +469,7 @@ impl Step for WaitForPrompt {
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
         came.map_err(|why| if why.code() == ErrorCode::Timeout { not_now("This shell did not reach a prompt in time.") } else { why })?;
-        let tab = agents::tab(cx, self.tab)?;
-        if tab.child() != Some(self.child) || state(cx.model, self.tab) == ShellState::Exited {
-            return Err(Refusal::new(ErrorCode::Gone, "This shell has exited."));
-        }
-        if agent_needs_user(cx.model, tab.session) {
-            return Err(not_now("This session's agent is waiting for the user."));
-        }
-        match state(cx.model, self.tab) {
-            ShellState::AtPrompt | ShellState::Unknown => {
-                let stands = terminal::stands(cx.model, self.child).ok_or_else(|| not_now("This shell's terminal is not ready."))?;
-                let payload = payload_for(&self.text, self.submit, stands.takes_pastes)?;
-                send_controlled(cx, self.tab, self.child, payload)
-            }
-            ShellState::Starting => Err(not_now("This shell is still starting.")),
-            ShellState::Running => Err(not_now("A program is running in this shell. Wait for its prompt.")),
-            ShellState::Exited => Err(Refusal::new(ErrorCode::Gone, "This shell has exited.")),
-            ShellState::NotStarted => Err(not_now("This shell has not started yet.")),
-        }
+        SendTextWait { tab: self.tab, child: self.child, agent: None, text: self.text, submit: self.submit }.write(cx, true)
     }
 }
 
@@ -523,7 +499,8 @@ impl Step for WaitInputResult {
 struct SendTextWait {
     tab: TabId,
     child: ChildKey,
-    payload: String,
+    agent: Option<AgentId>,
+    text: String,
     submit: bool,
 }
 impl Step for SendTextWait {
@@ -531,28 +508,57 @@ impl Step for SendTextWait {
     type Reply = Done;
     fn go_on(self, cx: &mut Cx<'_>, came: Result<(), Refusal>) -> Outcome<Done> {
         came.map_err(|_| Refusal::new(ErrorCode::Busy, "This shell is busy reading earlier input."))?;
-        let tab = agents::tab(cx, self.tab)?;
-        let (kind, session) = (tab.kind, tab.session);
-        if tab.child() != Some(self.child) {
-            return Err(Refusal::new(ErrorCode::Gone, "This terminal has exited."));
+        self.write(cx, false)
+    }
+}
+impl SendTextWait {
+    fn write(self, cx: &mut Cx<'_>, wait: bool) -> Outcome<Done> {
+        let row = agents::tab(cx, self.tab)?;
+        if row.child() != Some(self.child) || row.agent.as_ref().map(|it| it.agent) != self.agent {
+            return Err(Refusal::new(ErrorCode::Gone, "This terminal has changed."));
         }
-        if kind == Kind::Shell && state(cx.model, self.tab) == ShellState::Exited {
-            return Err(Refusal::new(ErrorCode::Gone, "This shell has exited."));
+        if let Some(agent) = self.agent {
+            if !cx.caller.is_user() || self.submit || harness::started(cx.model, agent).is_none_or(|it| it.child != self.child) {
+                return Err(not_now("This agent has no running terminal."));
+            }
+            harness::may_give(cx.model, agent).map_err(|why| not_now(harness::words_for(why)))?;
+            if self.text.contains('\x1b') || self.text.len() + 12 > PIECE_MAX {
+                return Err(Refusal::new(ErrorCode::BadArguments, "This path cannot be pasted safely."));
+            }
+            let paste = format!("\x1b[200~{}\x1b[201~", self.text);
+            if terminal::types(cx, self.child, &paste) {
+                cx.tell(terminal::News::Typed { child: self.child, by: cx.caller.clone(), sent_off: None });
+                return Ok(Done {}.into());
+            }
+        } else {
+            let st = state(cx.model, self.tab);
+            if st == ShellState::Exited {
+                return Err(Refusal::new(ErrorCode::Gone, "This shell has exited."));
+            }
+            let stands = terminal::stands(cx.model, self.child).ok_or_else(|| not_now("This shell's terminal is not ready."))?;
+            let payload = payload_for(&self.text, self.submit, stands.takes_pastes)?;
+            let enter = self.submit || !stands.takes_pastes && self.text.contains(['\r', '\n']);
+            if !cx.caller.is_user() {
+                if agent_needs_user(cx.model, row.session) || !matches!(st, ShellState::AtPrompt | ShellState::Unknown) {
+                    return Err(not_now("This shell is no longer ready for input."));
+                }
+                let needs = needs_for_shell(cx.model, self.tab, self.child);
+                if let Some(ask) = terminal::type_if_idle(cx, self.child, needs, &payload) {
+                    if enter {
+                        terminal::submitted(cx, self.child);
+                    }
+                    return cx.wait(on::word(TYPE_WAIT), WaitInputResult { tab: self.tab, child: self.child, ask });
+                }
+            } else if terminal::types(cx, self.child, &payload) {
+                if enter {
+                    terminal::submitted(cx, self.child);
+                    terminal::ask_front(cx, self.child);
+                }
+                return Ok(Done {}.into());
+            }
         }
-        if !cx.caller.is_user() {
-            if agent_needs_user(cx.model, session) {
-                return Err(not_now("This session's agent is waiting for the user."));
-            }
-            if !matches!(state(cx.model, self.tab), ShellState::AtPrompt | ShellState::Unknown) {
-                return Err(not_now("This shell is no longer at its prompt."));
-            }
-            return send_controlled(cx, self.tab, self.child, self.payload);
-        }
-        if terminal::types(cx, self.child, &self.payload) {
-            if kind == Kind::Shell && self.submit {
-                terminal::ask_front(cx, self.child);
-            }
-            return Ok(Done {}.into());
+        if wait && cx.model[Terminals].is_live(self.child) {
+            return cx.wait(on::word(TYPE_WAIT), self);
         }
         Err(Refusal::new(ErrorCode::Busy, "This terminal is not accepting input right now."))
     }
@@ -583,53 +589,23 @@ impl Handle<Sessions> for TerminalSendText {
     }
     fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
         let tab = agents::tab(cx, self.tab)?;
-        let session = tab.session;
-        let kind = tab.kind;
-        let child = tab.child();
+        let agent = tab.agent.as_ref().map(|it| it.agent);
+        if tab.kind == Kind::Agent && agent.is_none() {
+            return Err(not_now("This agent has no running terminal."));
+        }
+        let child = tab.child().ok_or_else(|| not_now("This terminal has not started yet."))?;
         let submit = self.submit == Some(true);
-        if kind == Kind::Agent || tab.agent.is_some() {
-            let child = child.ok_or_else(|| not_now("This agent has no running terminal."))?;
-            let stands = terminal::stands(cx.model, child).ok_or_else(|| not_now("This terminal is not ready."))?;
-            let payload = payload_for(self.text.as_str(), false, stands.takes_pastes)?;
-            if terminal::types(cx, child, &payload) {
-                return Ok(Done {}.into());
-            }
-            if cx.model[Terminals].is_live(child) {
-                return cx.wait(on::word(TYPE_WAIT), SendTextWait { tab: self.tab, child, payload, submit: false });
-            }
-            return Err(not_now("This terminal is not accepting input."));
-        }
-        if !cx.caller.is_user() && agent_needs_user(cx.model, session) {
-            return Err(not_now("This session's agent is waiting for the user."));
-        }
-        let st = state(cx.model, self.tab);
-        match st {
-            ShellState::Exited => return Err(Refusal::new(ErrorCode::Gone, "This shell has exited.")),
-            ShellState::NotStarted => return Err(not_now("This shell has not started yet.")),
-            ShellState::Starting if !cx.caller.is_user() => {
-                let child = child.ok_or_else(|| not_now("This shell is still starting."))?;
-                let wait = cx.model[Sessions].shell_startup.get(&self.tab).map_or(STARTUP_LIMIT, |deadline| deadline.since(cx.now().mono).max(Duration::from_millis(100)));
-                return cx.wait(on::word(wait), WaitForPrompt { tab: self.tab, child, text: self.text.as_str().to_owned(), submit });
-            }
-            ShellState::Running if !cx.caller.is_user() => return Err(not_now("A program is running in this shell. Wait for its prompt.")),
-            _ => {}
-        }
-        let child = child.ok_or_else(|| not_now("This shell has not started yet."))?;
-        let stands = terminal::stands(cx.model, child).ok_or_else(|| not_now("This shell's terminal is not ready."))?;
-        let payload = payload_for(self.text.as_str(), submit, stands.takes_pastes)?;
+        let text = self.text.as_str().to_owned();
         if !cx.caller.is_user() {
-            return send_controlled(cx, self.tab, child, payload);
-        }
-        if terminal::types(cx, child, &payload) {
-            if submit {
-                terminal::ask_front(cx, child);
+            if agent_needs_user(cx.model, tab.session) {
+                return Err(not_now("This session's agent is waiting for the user."));
             }
-            return Ok(Done {}.into());
+            if state(cx.model, self.tab) == ShellState::Starting {
+                let wait = cx.model[Sessions].shell_startup.get(&self.tab).map_or(STARTUP_LIMIT, |deadline| deadline.since(cx.now().mono).max(Duration::from_millis(100)));
+                return cx.wait(on::word(wait), WaitForPrompt { tab: self.tab, child, text, submit });
+            }
         }
-        if cx.model[Terminals].is_live(child) {
-            return cx.wait(on::word(TYPE_WAIT), SendTextWait { tab: self.tab, child, payload, submit });
-        }
-        Err(not_now("This shell is not accepting input."))
+        SendTextWait { tab: self.tab, child, agent, text, submit }.write(cx, true)
     }
 }
 
@@ -735,7 +711,7 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
         cx.end(&(), |step: &LaidOutShell<PaneReply>| step.link == link && ready.contains(&step.job.tab));
     }
     if let Some(terminal::News::Attached { children, .. }) = news.of() {
-        let live: Vec<(TabId, ChildKey, u64)> = cx.model[Sessions]
+        let live: Vec<_> = cx.model[Sessions]
             .tabs
             .iter()
             .filter_map(|(id, row)| {
@@ -744,11 +720,15 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
                 }
                 let child = row.child()?;
                 let (_, _, rec) = children.iter().find(|(k, _, r)| *k == child && r.process == Process::Running)?;
-                Some((*id, child, rec.age_ms))
+                Some((*id, child, rec))
             })
             .collect();
-        for (tab, child, age_ms) in live {
-            begin_startup_clock_with_age(cx, tab, child, Duration::from_millis(age_ms));
+        for (tab, child, record) in live {
+            // Viewer keys still reach the holder on a full disk. Its count outlives a lost submission row.
+            if record.input.accepted != 0 {
+                terminal::submitted(cx, child);
+            }
+            begin_startup_clock_with_age(cx, tab, child, Duration::from_millis(record.age_ms));
             terminal::ask_front(cx, child);
         }
     }
@@ -763,6 +743,7 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
         let why = not_now("The user typed in this shell before it reached a prompt.");
         cx.end_with(&why, |step: &WaitForPrompt| step.tab == tab);
         if sent_off.is_some() {
+            terminal::submitted(cx, *child);
             terminal::ask_front(cx, *child);
         }
     }

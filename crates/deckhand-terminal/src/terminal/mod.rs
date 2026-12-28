@@ -108,6 +108,10 @@ state! {
         fronts: Live<ChildKey, Front>,
         /// What the holder last reported for a terminal's foreground group and termios (`ToCore::FrontIs`).
         front_seen: Live<ChildKey, HolderFront>,
+        /// Only the latest sample requested since Enter can tell us who has the terminal.
+        front_ask: Live<ChildKey, u64>,
+        /// Output already here at submission. An old prompt, including replay after a crash, cannot clear it.
+        submitted: Kept<ChildKey, u64> = "shell_submitted",
         /// How old the child already was (in ms) when this core first saw it from the holder.
         initial_age_ms: Live<ChildKey, u64>,
         /// Terminals that have observed OSC 133 or alternate screen (startup is one-way).
@@ -278,6 +282,8 @@ pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: im
     cx.model[Terminals].children.remove_each(|key, _| is_gone(key));
     cx.model[Terminals].typed.remove_each(|key, _| is_gone(key));
     cx.model[Terminals].front_seen.remove_each(|key, _| is_gone(key));
+    cx.model[Terminals].front_ask.remove_each(|key, _| is_gone(key));
+    cx.model[Terminals].submitted.remove_each(|key, _| is_gone(key));
     cx.model[Terminals].initial_age_ms.remove_each(|key, _| is_gone(key));
     cx.model[Terminals].settled.remove_each(|key, _| is_gone(key));
     cx.model[Terminals].shown.remove_each(|_, shown| is_gone(&shown.child));
@@ -301,6 +307,7 @@ pub fn holder_gone(cx: &mut Cx<'_>) {
     cx.model[Terminals].holder.remove(&());
     cx.model[Terminals].stdio.remove_each(|_, _| true);
     cx.model[Terminals].front_seen.remove_each(|_, _| true);
+    cx.model[Terminals].front_ask.remove_each(|_, _| true);
     cx.model[Terminals].all().into_iter().for_each(|child| stops_listening(cx, child));
     cx.tell(News::HolderGone);
     adopt::begins_next(cx);
@@ -341,10 +348,16 @@ pub fn holder_said(cx: &mut Cx<'_>, said: ToCore<'_>) {
             }
         }
         ToCore::FrontIs { key, ask, front } => {
-            if cx.model[Terminals].children.get(&key).is_some() {
-                cx.model[Terminals].front_seen.insert(key, front);
+            let terminals = &mut cx.model[Terminals];
+            if terminals.front_ask.get(&key) == Some(&ask) && (terminals.is_live(key) || terminals.is_coming_back(key)) {
+                terminals.front_ask.remove(&key);
+                // An immediate sample of the shell itself may precede foreground handoff.
+                if front.own && front.same_program && front.line_editing && terminals.front(key).is_some_and(|was| !was.own && was.group > 0) {
+                    terminals.submitted.remove(&key);
+                }
+                terminals.front_seen.insert(key, front);
+                cx.tell(News::Front { child: key, ask, front });
             }
-            cx.tell(News::Front { child: key, ask, front });
         }
         ToCore::InputResult { key, ask, result } => {
             if result == InputResult::Written {
@@ -491,6 +504,8 @@ pub fn is_let_go(cx: &mut Cx<'_>, child: ChildKey) {
     cx.model[Terminals].children.remove(&child);
     cx.model[Terminals].typed.remove(&child);
     cx.model[Terminals].front_seen.remove(&child);
+    cx.model[Terminals].front_ask.remove(&child);
+    cx.model[Terminals].submitted.remove(&child);
     cx.model[Terminals].initial_age_ms.remove(&child);
     cx.model[Terminals].settled.remove(&child);
 }
@@ -550,6 +565,9 @@ impl Terminals {
     /// Whether any connected client has reported a laid-out size for this pane.
     pub fn any_shows_pane(&self, pane: PaneId) -> bool {
         self.panes.iter().any(|(_, it)| it.sizes.contains_key(&pane))
+    }
+    pub fn submitted(&self, child: ChildKey) -> bool {
+        self.submitted.find(&child).is_some()
     }
     /// Foreground process group and termios state last reported by the holder (`ToCore::FrontIs`).
     pub fn front(&self, child: ChildKey) -> Option<HolderFront> {
@@ -628,12 +646,22 @@ fn next_ask(cx: &mut Cx<'_>) -> u64 {
     next
 }
 
+/// Consume the prompt in the same unit as the input. Neither timing nor an own-shell sample proves it is back.
+pub fn submitted(cx: &mut Cx<'_>, child: ChildKey) {
+    let terminals = &mut cx.model[Terminals];
+    let offset = terminals.returns.get(&child).map_or_else(|| terminals.has(child), |it| it.record.told);
+    terminals.front_seen.remove(&child);
+    terminals.front_ask.remove(&child);
+    terminals.submitted.insert(child, offset);
+}
+
 /// Asks the holder for this terminal's foreground group and termios state (`ToCore::FrontIs` follows).
 pub fn ask_front(cx: &mut Cx<'_>, child: ChildKey) -> Option<u64> {
     if cx.model[Terminals].holder().is_none() || !cx.holder_has_room() {
         return None;
     }
     let ask = next_ask(cx);
+    cx.model[Terminals].front_ask.insert(child, ask);
     cx.tell_holder(Sole(()), &ToHolder::Front { key: child, ask }, Effect::Looks).expect("it always fits");
     Some(ask)
 }

@@ -110,6 +110,19 @@ export function inIde(s) {
   return s.tabs?.items?.find((tab) => tab.id === session.active_tab)?.set === "ide";
 }
 
+/** What the open drawer is beside. A full work page can cover the IDE without changing its panes. */
+export function ideHostOf(s) {
+  const { ui, navigation, desk } = s;
+  if (ui.ide_open !== true) return null;
+  // Jobs and Mods open before their left tab arrives. Closing over Files would make overlays.sync
+  // send a second tab change back to Sessions, undoing the request.
+  if (desk.left_tab === "files" && ((ui.jobs_open && ui.jobs_pending) || (ui.mods_open && ui.mods_pending))) return "ide";
+  if (desk.home_open || s.atlas.open || ui.atlas_open || ui.jobs_open || ui.mods_open ||
+      ["jobs", "all_jobs", "mods", "services"].includes(navigation.left_tab ?? desk.left_tab) ||
+      ["atlas", "jobs", "services"].includes(navigation.focus_widget)) return "page";
+  return inIde(s) ? "ide" : sessionIdOf(s);
+}
+
 /** The pane tree on screen: `{ active, focused, zoomed, panes, layout }`. */
 export function treeOf(s) {
   const entry = s.panes?.sessions?.find((one) => one.session === sessionIdOf(s));

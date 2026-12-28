@@ -2613,7 +2613,9 @@ When space is tight, the native IDE shows icons for Explorer, Changes, History a
 Hover over an icon for its name. Search results that no longer match the query cannot be replaced.
 
 Choose **IDE** (⇧⌘E, View › Files) to browse the active session's project, or the selected
-project when no session is open. Use **Session** to go back.
+project when no session is open. Use **Session** to go back. Switching to a regular session or
+another work page closes the IDE sidebar without closing your files. You can still open Explorer
+or Search alongside the session you're working in.
 
 - **Open in IDE…** (⌘O, **File › Open in IDE…** or the palette) lists your projects and the folders
   you opened lately. Type part of a name, use ↑ and ↓ to move, Enter to open and Esc to cancel.

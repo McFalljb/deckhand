@@ -12,7 +12,7 @@ import { deck, deckOf } from "./deck.js";
 import { Handoff } from "./handoff.js";
 import { Menus } from "./menu.js";
 import {
-  canArrange, describe, dragOf, droppedOf, harnessOf, iconOf, inIde, isAgent, isAway, isLoose, machineOf, markOf, modPanesOf, modesOf, panesOf, placeOf, placesOf, renameOf, restartOf, sessionOf,
+  canArrange, describe, dragOf, droppedOf, harnessOf, iconOf, ideHostOf, inIde, isAgent, isAway, isLoose, machineOf, markOf, modPanesOf, modesOf, panesOf, placeOf, placesOf, renameOf, restartOf, sessionOf,
   splitOf, surfaceKindOf, tabActionsOf, tabsOf, tipOf, titleOf, treeOf,
 } from "./model.js";
 import { NewTab } from "./new_tab.js";
@@ -43,7 +43,19 @@ export default class Work extends View {
     this.mainTab = watch((s) => s.tabs?.main_tab ?? 0);
     this.backSession = watch((s) => s.desk.back_session ?? 0);
     this.rail = watch(railOf, shallow); // the agent sidebar, while it is shut
-    this.ideOpen = watch((s) => s.ui.ide_open === true);
+    // Close only on leaving, never on opening a drawer beside a session (or before Files arrives).
+    // Wait until the store has finished notifying watchers; a reopen cancels the pending close.
+    let move = 0;
+    watch(ideHostOf, (was, now) => {
+      if (was === now) return true;
+      const here = ++move;
+      if (was !== null && now !== null && now !== "ide") {
+        void Promise.resolve().then(() => {
+          if (move === here) setUi({ ide_open: false });
+        });
+      }
+      return false;
+    });
     this.modes = watch(modesOf, shallow);
     this.machine = watch(machineOf, shallow);
     this.sessions = watch(deckOf, sameRows); // while none of them is on screen

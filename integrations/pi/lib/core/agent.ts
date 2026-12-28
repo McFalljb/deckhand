@@ -294,8 +294,11 @@ export class Agent {
 		let isLate = !takesNews, reply: Reply | null | undefined;
 		this.reports.say(facts, takesNews, (it) => {
 			reply = it;
-			if (it?.news) this.takes(it.news);
-			if (isLate) this.offers();
+			// An empty report reply must not take deferred news away from a queued turn.
+			if (it?.news?.length) {
+				this.takes(it.news);
+				if (isLate) this.offers();
+			}
 			this.stirs();
 		});
 		if (!waitForReply) return { reply: null, news: null };

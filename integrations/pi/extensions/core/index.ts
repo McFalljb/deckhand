@@ -287,7 +287,7 @@ export default function core(pi: sdk.ExtensionAPI, opts: Options = {}) {
 	pi.on("session_tree", () => { news.abandon(); attach.clear(); report(todos()); });
 	// A queued notice can stall without an error. Replace its copy only once Pi's queue is empty.
 	function retryNotices() {
-		if (current() && !compacting && !turn && ctx.isIdle() && !ctx.hasPendingMessages()) news.retryNotices();
+		if (current() && !compacting) news.retryNotices(!turn && ctx.isIdle() && !ctx.hasPendingMessages());
 	}
 	pi.on("session_before_compact", () => { compacting = true; news.abandon({ keepNotices: true }); });
 	pi.on("session_compact_failed", () => { compacting = false; retryNotices(); });

@@ -269,6 +269,29 @@ test("v2 stalled answers and shell notices coalesce after compaction, settle ret
 	assert.match((await f.fire("before_agent_start")).find((r) => r?.message).message.content, /command 3/);
 });
 
+for (const queued of [true, false]) test(`v2 deferred notices join the ${queued ? "queued prompt" : "next steer"} in order after compaction`, async (t) => {
+	const { server, mount, heard } = standIn(t), f = await mount();
+	await f.begin();
+	if (queued) f.ctx.hasPendingMessages = () => true;
+	else await f.fire("before_agent_start");
+	const notice = (seq) => server.says({ type: "news", news: [{ seq, at: 1, news: { kind: "left_out", count: seq } }] });
+	await f.fire("session_before_compact");
+	notice(1);
+	server.says({ type: "call", call: 8, what: prompt(8) });
+	await waitUntil(() => heard().some((it) => it.type === "answer" && it.call === 8 && it.answer.refusal?.code === "not_now"));
+	assert.equal(f.sent.length, 0);
+	await f.fire(queued ? "session_compact" : "session_compact_failed");
+	if (queued) {
+		const start = await f.fire("before_agent_start");
+		assert.match(start.find((r) => r?.message)?.message.content ?? "", /"seq":1/);
+		assert.equal(f.sent.length, 0);
+	} else {
+		notice(2);
+		await waitUntil(() => f.sent.length);
+		assert.match(f.sent[0].content, /"seq":1.*"seq":2/);
+	}
+});
+
 test("v2 idle wait keeps its answer through settle and a compaction starting its notice cannot wake Pi twice", async (t) => {
 	const { server, mount, heard } = standIn(t), f = await mount();
 	await f.begin();
@@ -293,8 +316,9 @@ test("v2 idle wait keeps its answer through settle and a compaction starting its
 	server.reply = (c) => c.type === "wait" ? { running: [], news: [{ ...piece, seq: 3, news: { ...piece.news, mail: "mail_3" } }] } : {};
 	await f.tool("wait", {}, "cut");
 	await f.fire("session_before_compact");
-	await f.fire("session_compact");
 	await f.fire("agent_end", { messages: [] });
+	f.setIdle(true);
+	await f.fire("session_compact");
 	await f.fire("agent_settled", { aborted: false });
 	assert.equal(f.sent.length, 1);
 	assert.match((await f.fire("before_agent_start")).find((r) => r?.message)?.message.content ?? "", /mail_3/);

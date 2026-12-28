@@ -772,8 +772,13 @@ test("direct MCP bridge protocol: initialize names omitted tools, no deckhand_to
 			assert.deepEqual(calls, [{ name: "todo", args: { action: "list" } }, { name: "browser_screenshot", args: {} }]);
 			W.hit("direct_calls_and_images");
 
-			// Calling omitted tool or deckhand_tool returns clear error without invoking callback
 			calls.length = 0;
+			const invalid = [{ name: ["todo"], arguments: { action: "list" } }, { name: 123 }, "todo"];
+			const errors = await Promise.all(invalid.map((params) => client.send("tools/call", params)));
+			assert.deepEqual(errors.map((answer) => answer.error?.code), [-32602, -32602, -32602]);
+			assert.deepEqual(calls, []);
+
+			// Calling omitted tool or deckhand_tool returns clear error without invoking callback
 			const omitCall = await client.send("tools/call", { name: omitted[0], arguments: {} });
 			assert.equal(omitCall.result.isError, true);
 			assert.match(omitCall.result.content[0].text, /omitted.*schema budget/i);

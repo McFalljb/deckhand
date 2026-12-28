@@ -1364,8 +1364,10 @@ export async function createPiToolBridge(
 			return;
 		}
 		if (method === "tools/call") {
-			const name = String(msg?.params?.name ?? "");
-			const args = msg?.params?.arguments;
+			if (!isRecord(msg?.params) || typeof msg.params.name !== "string") {
+				return send(sock, { jsonrpc: "2.0", id, error: { code: -32602, message: "Tool name must be a string" } });
+			}
+			const { name, arguments: args } = msg.params;
 			if (args !== undefined && !isRecord(args)) {
 				return send(sock, { jsonrpc: "2.0", id, error: { code: -32602, message: "Tool arguments must be an object" } });
 			}

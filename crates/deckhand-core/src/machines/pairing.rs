@@ -57,6 +57,8 @@ pub enum PairSide {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PairStage {
+    /// Waiting for the user to pair this machine over SSH; holds no public key or trust.
+    NeedsPairing,
     /// Initiator started pairing over SSH; peer identity not committed yet.
     Started,
     /// Responder wrote down the pending exchange by both identities and returned its commit.
@@ -199,17 +201,20 @@ pub fn target_taken(records: &Kept<MachineId, Record>, pending: &Kept<PairKey, P
     None
 }
 
-/// Validates capacity before adding a new paired machine record.
-pub fn check_capacity(records: &Kept<MachineId, Record>, machine: MachineId) -> Result<(), Refusal> {
-    if records.get(&machine).is_none() && records.len() >= MACHINES_MAX {
-        return Err(Refusal::new(ErrorCode::TooLarge, format!("There are {MACHINES_MAX} paired machines already, and no more.")));
+/// Validates combined capacity (`paired + awaiting`) before admitting or committing a new paired machine record.
+pub fn check_capacity(records: &Kept<MachineId, Record>, pending: &Kept<PairKey, PendingPair>, machine: MachineId) -> Result<(), Refusal> {
+    let awaiting = pending.iter().filter(|(_, p)| p.stage == PairStage::NeedsPairing).count();
+    if records.get(&machine).is_none() && records.len() + awaiting >= MACHINES_MAX {
+        return Err(Refusal::new(ErrorCode::TooLarge, format!("There are {MACHINES_MAX} machines already, and no more.")));
     }
     Ok(())
 }
 
-/// Validates capacity before adding a pending pairing exchange.
+/// Validates capacity before adding or starting an active pending pairing exchange.
 pub fn check_pending_capacity(pending: &Kept<PairKey, PendingPair>, key: &PairKey) -> Result<(), Refusal> {
-    if pending.get(key).is_none() && pending.len() >= PENDING_PAIRS_MAX {
+    let already_active = pending.get(key).is_some_and(|p| p.stage != PairStage::NeedsPairing);
+    let active = pending.iter().filter(|(_, p)| p.stage != PairStage::NeedsPairing).count();
+    if !already_active && active >= PENDING_PAIRS_MAX {
         return Err(Refusal::new(ErrorCode::QueueFull, "Too many machine pairings are under way already."));
     }
     Ok(())
@@ -296,14 +301,34 @@ pub fn clean_pair_addresses(addresses: &[Line]) -> Vec<Line> {
 /// Checks all pairing invariants on the model.
 pub fn check(model: &Model, pending: &Kept<PairKey, PendingPair>, records: &Kept<MachineId, Record>) {
     let self_id = model.engine.machine();
-    assert!(pending.len() <= PENDING_PAIRS_MAX, "too many pending pairings");
+    let active_count = pending.iter().filter(|(_, p)| p.stage != PairStage::NeedsPairing).count();
+    let awaiting_count = pending.len() - active_count;
+    assert!(active_count <= PENDING_PAIRS_MAX, "too many pending pairings");
+    assert!(records.len() + awaiting_count <= MACHINES_MAX, "too many paired and awaiting-pairing machines");
     let mut seen_pending_keys = BTreeSet::new();
+    let mut seen_awaiting_names: BTreeSet<String> = records.iter().map(|(_, r)| name_key(r.name.as_str())).collect();
+    let mut seen_awaiting_targets: BTreeSet<&str> = records.iter().filter_map(|(_, r)| r.how.target().map(Line::as_str)).collect();
     for (key, pair) in pending.iter() {
         assert_eq!(&pair.key, key, "pending pair key mismatch");
         assert_eq!(pair.key.local, self_id, "pending pair local identity must match this core");
         assert_ne!(pair.key.peer, self_id, "self-pairing must never be recorded");
         assert!(!pair.name.as_str().trim().is_empty(), "pending pair must have a name");
         assert!(pair.name.as_str().len() <= super::record::NAME_BYTES_MAX, "pending pair name too long");
+        if pair.stage == PairStage::NeedsPairing {
+            assert_eq!(pair.side, PairSide::Initiator, "awaiting-pairing entry must be initiator");
+            assert!(pair.peer_key.is_none(), "awaiting-pairing entry must never hold a public key");
+            assert!(pair.addresses.is_empty(), "awaiting-pairing entry must not hold direct addresses");
+            let target = pair.how.target().expect("awaiting-pairing entry must have an SSH target");
+            assert!(records.get(&key.peer).is_none(), "awaiting-pairing entry must not also be paired");
+            assert!(seen_awaiting_names.insert(name_key(pair.name.as_str())), "duplicate awaiting-pairing machine name: {}", pair.name);
+            assert!(seen_awaiting_targets.insert(target.as_str()), "duplicate awaiting-pairing SSH target: {target}");
+            if let Some(os) = &pair.os {
+                assert!(super::record::is_known_os(os.as_str()), "unvalidated os on awaiting-pairing entry: {os}");
+            }
+            if let Some(arch) = &pair.arch {
+                assert!(super::record::is_known_arch(arch.as_str()), "unvalidated arch on awaiting-pairing entry: {arch}");
+            }
+        }
         if let Some((bound_peer, peer_key)) = pair.bound_peer() {
             assert!(seen_pending_keys.insert(peer_key), "duplicate public key across identity-bound pending pairings");
             for (rec_id, rec) in records.iter() {

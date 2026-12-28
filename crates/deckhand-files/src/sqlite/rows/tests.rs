@@ -762,3 +762,31 @@ fn in_memory_draft_seals_verifies_and_preserves_copied_store_detection() {
     let err = over_budget.seal_into(&temp_meta, 4096).expect_err("store larger than max_bytes must refuse before serialize");
     assert!(err.to_string().contains("exceeds serialization budget"), "unexpected error: {err}");
 }
+
+#[test]
+fn open_existing_refuses_missing_or_mismatched_identity_without_creating() {
+    let folder = tempfile::tempdir().unwrap();
+    let dir = folder.path().canonicalize().unwrap();
+    let missing = dir.join("missing.db");
+
+    // Missing store must fail closed with NotFound and NEVER create a database file.
+    let err = Rows::open_existing(&missing, "boot-1", None).expect_err("open_existing must refuse missing file");
+    assert!(matches!(err, OpenError::Io(ref io_err) if io_err.kind() == io::ErrorKind::NotFound), "unexpected error: {err}");
+    assert!(!missing.exists(), "open_existing must never create a missing database");
+
+    // Create a real store, commit a row, and verify open_existing succeeds for matching identity and refuses wrong identity.
+    let db = dir.join("core.db");
+    {
+        let (mut rows, _) = Rows::open(&db, "boot-1").unwrap();
+        rows.commit([("projects", "\"p1\"", Some("\"ok\""))], Lasts::PowerCut).unwrap();
+    }
+    let meta = db.symlink_metadata().unwrap();
+    let id = (meta.dev(), meta.ino());
+
+    let wrong = Rows::open_existing(&db, "boot-1", Some((id.0, id.1.wrapping_add(1)))).expect_err("mismatched expected identity must refuse");
+    assert!(wrong.to_string().contains("identity changed"), "unexpected error: {wrong}");
+
+    let (mut existing, loaded) = Rows::open_existing(&db, "boot-1", Some(id)).unwrap();
+    assert_eq!(loaded, vec![["projects".to_owned(), "\"p1\"".to_owned(), "\"ok\"".to_owned()]]);
+    existing.commit([("projects", "\"p2\"", Some("\"ok2\""))], Lasts::PowerCut).unwrap();
+}

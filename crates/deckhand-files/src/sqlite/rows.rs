@@ -30,6 +30,7 @@
 use super::{OpenError, Schema, begin, beside, connect, is_full, open_foreign, remove, without_links};
 use crate::write::{Lasts, rename};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, config::DbConfig, ffi, params};
+use rustix::fs::{Mode, OFlags};
 use std::{
     fs::File,
     io,
@@ -73,6 +74,9 @@ const WAIT: Duration = Duration::from_secs(2);
 const LOG_MOST: u64 = 4 << 20;
 /// And when before any other one.
 const LOG_MOST_EVER: u64 = 32 << 20;
+
+/// Expected `(dev, ino)` identity of an already-existing store file.
+pub type FileId = (u64, u64);
 
 /// A row, or that there is none any more: its table, its key and its text.
 pub type Change<'a> = (&'a str, &'a str, Option<&'a str>);
@@ -145,17 +149,41 @@ impl Rows {
     pub fn open(path: &Path, start: &str) -> Result<(Self, Vec<[String; 3]>), OpenError> {
         Self::open_within(path, start, WAIT)
     }
+
+    /// Opens an already-existing store without creating one if missing. When `expected` is provided,
+    /// verifies the file's `(dev, ino)` before opening and confirms via `SQLITE_FCNTL_HAS_MOVED`
+    /// that SQLite's open handle still matches that identity before entering the writable [`begin`] phase.
+    pub fn open_existing(path: &Path, start: &str, expected: Option<FileId>) -> Result<(Self, Vec<[String; 3]>), OpenError> {
+        Self::open_mode(path, start, WAIT, false, expected)
+    }
+
     fn open_within(path: &Path, start: &str, wait: Duration) -> Result<(Self, Vec<[String; 3]>), OpenError> {
+        Self::open_mode(path, start, wait, true, None)
+    }
+
+    fn open_mode(path: &Path, start: &str, wait: Duration, create_if_missing: bool, expected: Option<FileId>) -> Result<(Self, Vec<[String; 3]>), OpenError> {
         let path = &without_links(path)?;
         let log = beside(path, "-wal");
         let has_log = length(&log)?.is_some_and(|length| length > 0);
         match length(path)? {
-            None if !has_log => make(path, start)?,
+            None if !has_log && create_if_missing => make(path, start)?,
+            None if !create_if_missing => return Err(io::Error::new(io::ErrorKind::NotFound, format!("store does not exist: {}", path.display())).into()),
             // (it gets its name once it is whole. And SQLite would take it for a new one, and delete the log)
             None | Some(0) => return Err(OpenError::Damaged),
             // (SQLite would open one that can't be written to only to read it, and then say that the disk is broken)
             Some(_) => {
-                let (file, mut kind) = (File::options().read(true).write(true).open(path)?, [0; 2]);
+                let fd = rustix::fs::open(path, OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).map_err(io::Error::from)?;
+                let file = File::from(fd);
+                let meta = file.metadata()?;
+                if !meta.is_file() {
+                    return Err(io::Error::other("store is not a regular file").into());
+                }
+                if let Some(want) = expected
+                    && (meta.dev(), meta.ino()) != want
+                {
+                    return Err(io::Error::other("store file identity changed before open").into());
+                }
+                let mut kind = [0; 2];
                 file.read_at(&mut kind, 18)?;
                 // SQLite's format says here whether it has a log. One that says no is a copy that SQLite made (`VACUUM INTO`): it
                 // says the same of itself, but its rows are on other pages, and SQLite would read some of each
@@ -176,6 +204,15 @@ impl Rows {
         }
         let all = Self::load(&connection).map_err(unreadable)?;
         let file = name_of(path)?;
+        if let Some(want) = expected {
+            // Confirm SQLite opened the exact expected file BEFORE entering the writable `begin` phase.
+            check_not_moved(&connection)?;
+            let now = path.symlink_metadata()?;
+            if now.is_symlink() || !now.is_file() || (now.dev(), now.ino()) != want {
+                return Err(io::Error::other("store file identity changed before writable phase").into());
+            }
+            check_not_moved(&connection)?;
+        }
         let may_lack = last_start != start || last_file != file;
         connection.pragma_update_and_check(None, "wal_autocheckpoint", 0, |_| Ok(()))?;
         let connection = begin(connection, path, &SCHEMA, Lasts::PowerCut)?;
@@ -442,6 +479,22 @@ fn configure_memory_bounds(connection: &Connection, max_bytes: usize) -> Result<
     }
     let max_pages = (max_bytes / page_size).min(i32::MAX as usize) as i64;
     connection.pragma_update(None, "max_page_count", max_pages)?;
+    Ok(())
+}
+
+/// Fails closed if SQLite's open handle for `main` no longer refers to the file at its path,
+/// or if `SQLITE_FCNTL_HAS_MOVED` is unavailable on the active VFS.
+fn check_not_moved(connection: &Connection) -> Result<(), OpenError> {
+    let mut moved: std::os::raw::c_int = 1;
+    // SAFETY: `connection.handle()` is a live `sqlite3*`, `c"main"` is NUL-terminated, and
+    // `SQLITE_FCNTL_HAS_MOVED` writes a single `c_int` to the provided non-null pointer.
+    let rc = unsafe { ffi::sqlite3_file_control(connection.handle(), c"main".as_ptr(), ffi::SQLITE_FCNTL_HAS_MOVED, std::ptr::from_mut(&mut moved).cast()) };
+    if rc != ffi::SQLITE_OK {
+        return Err(io::Error::other(format!("SQLITE_FCNTL_HAS_MOVED unavailable (rc={rc})")).into());
+    }
+    if moved != 0 {
+        return Err(io::Error::other("store file moved or was replaced during open").into());
+    }
     Ok(())
 }
 

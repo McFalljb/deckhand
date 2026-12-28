@@ -65,7 +65,7 @@ impl Package {
     pub fn proposed(id: &PluginId, files: BTreeMap<String, String>) -> Result<Self, Refusal> {
         Self::of(id, files.into_iter().map(|(name, text)| (name, NewFile { text: Arc::from(text.into_bytes()), mode: 0o600 })).collect())
     }
-    fn of(id: &PluginId, files: BTreeMap<String, NewFile>) -> Result<Self, Refusal> {
+    pub(super) fn of(id: &PluginId, files: BTreeMap<String, NewFile>) -> Result<Self, Refusal> {
         if files.len() > PLUGIN_FILES_MAX || files.values().map(|f| f.text.len()).sum::<usize>() > PLUGIN_BYTES_MAX {
             return Err(large());
         }

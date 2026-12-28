@@ -1223,3 +1223,125 @@ fn unread_machine_rows_allow_less_and_stay_intact_in_store() {
     assert_eq!(store.get(&("machines_settings".into(), "null".into())).map(String::as_str), Some(r#"{"enabled":"not-a-bool"}"#));
     assert_eq!(store.get(&("machines_removed".into(), unread_key)).map(String::as_str), Some(r#""not-a-number""#));
 }
+
+#[test]
+fn awaiting_pairing_refuses_connect_auth_and_sync_until_genuinely_paired() {
+    use crate::machines::{AwaitingPairing, PairStage, add_awaiting_pairing, allowed_peers, awaiting_pairings, begin_dial, bind_ssh, machine_for_key, outbound_peer, seed_reconnects, take_ssh};
+    use deckhand_protocol::command::desk::MachineRepair;
+
+    let mut t = TwoCores::new();
+    enable_reachable(&mut t.a, &mut t.win_a);
+    let mut browser = t.a.browser();
+    watch_machines(&mut t.a, &mut t.win_a);
+    watch_machines(&mut t.a, &mut browser);
+
+    let row = t.a.commits(|cx| add_awaiting_pairing(cx, AwaitingPairing { name: "Lab Box".into(), target: "alice@lab.local".into(), os: Some(line("linux")), arch: Some(line("x86_64")) })).unwrap();
+    let placeholder = row.machine;
+    assert_eq!(row.name.as_str(), "Lab Box");
+    assert_eq!(row.target.as_str(), "alice@lab.local");
+    assert_eq!(row.os.as_ref().map(Line::as_str), Some("linux"));
+    assert_eq!(row.arch.as_ref().map(Line::as_str), Some("x86_64"));
+
+    // NO fake public key, NO record, NO outbound/inbound auth, NO reconnect, NO auto-SSH!
+    assert!(record_of(t.a.model(), placeholder).is_none());
+    assert!(outbound_peer(t.a.model(), placeholder).is_none());
+    assert!(lets_in(t.a.model(), placeholder).is_err());
+    assert!(machine_for_key(t.a.model(), PublicKey([0u8; 32])).is_none());
+    assert!(allowed_peers(t.a.model()).is_empty());
+    assert!(link_state(t.a.model(), placeholder).is_none());
+    t.a.does(seed_reconnects);
+    assert!(pending_effects_of(t.a.model(), placeholder).is_empty());
+    assert!(t.a.commits(|cx| Ok(begin_dial(cx, placeholder))).unwrap().is_none());
+    assert!(t.a.commits(|cx| Ok(take_ssh(cx))).unwrap().is_none());
+    assert!(t.a.tries(|cx| adopt_connection(cx, placeholder)).is_err());
+
+    // MachineConnect refuses with NotAccepting until genuinely paired.
+    t.a.asks(&mut t.win_a, MachineConnect { machine: placeholder });
+    assert!(matches!(t.a.answer(&mut t.win_a), Heard::Refused(ErrorCode::NotAccepting)));
+
+    // Local view exposes name, SSH target, OS, arch, and "Pair again" prompt; browser never sees SSH target.
+    let _ = t.a.hears(&mut t.win_a);
+    let _ = t.a.hears(&mut browser);
+    let win_row = t.win_a.views.views().workspaces.as_ref().unwrap().machines.iter().find(|m| m.machine == placeholder).unwrap();
+    assert_eq!(win_row.name.as_str(), "Lab Box");
+    assert_eq!(win_row.state, MachineState::Offline);
+    assert_eq!(win_row.os.as_str(), "linux");
+    assert_eq!(win_row.arch.as_str(), "x86_64");
+    assert_eq!(win_row.address.as_ref().map(Line::as_str), Some("alice@lab.local"));
+    assert!(win_row.problem.as_ref().is_some_and(|p| p.as_str().contains("Pair again")));
+    let browser_row = browser.views.views().workspaces.as_ref().unwrap().machines.iter().find(|m| m.machine == placeholder).unwrap();
+    assert_eq!(browser_row.name.as_str(), "Lab Box");
+    assert!(browser_row.address.is_none(), "browser must never see local SSH target");
+
+    // Survives restart without starting SSH or creating a paired record.
+    t.a.restart(Ends::Killed);
+    t.a.does(|cx| crate::machines::set_local_public_key(cx, t.key_a));
+    t.win_a = t.a.window();
+    assert_eq!(awaiting_pairings(t.a.model()), vec![row]);
+    assert!(record_of(t.a.model(), placeholder).is_none());
+    assert!(t.a.commits(|cx| Ok(take_ssh(cx))).unwrap().is_none());
+    let key = crate::machines::PairKey { local: t.id_a, peer: placeholder };
+    assert_eq!(pending_pair_of(t.a.model(), &key).unwrap().stage, PairStage::NeedsPairing);
+
+    // Explicit Pair again (`MachineRepair`) transitions NeedsPairing -> Started -> genuine two-sided pair.
+    t.a.asks(&mut t.win_a, MachineRepair { machine: placeholder, cancel: None });
+    assert_eq!(t.a.answer(&mut t.win_a), Heard::Done);
+    let job = t.a.commits(|cx| Ok(take_ssh(cx).unwrap())).unwrap();
+    assert_eq!(job.stage, PairStage::Started);
+    let start_handle = crate::machines::PairHandle { key: job.key, attempt: job.attempt };
+    let (handle, offer) = t.a.commits(|cx| bind_ssh(cx, &start_handle, t.id_b, t.key_b)).unwrap();
+    let (remote, commit) = t.b.commits(|cx| accept_pair_offer(cx, offer, t.key_b, &[line("100.64.0.9:7434")])).unwrap();
+    let rev = commit.responder_removal_rev;
+    t.a.commits(|cx| commit_pair_local(cx, &handle, commit)).unwrap();
+    t.b.commits(|cx| commit_pair_remote(cx, &remote, rev)).unwrap();
+
+    assert!(awaiting_pairings(t.a.model()).is_empty());
+    let paired = record_of(t.a.model(), t.id_b).unwrap();
+    assert_eq!(paired.name.as_str(), "Lab Box");
+    assert_eq!(paired.public_key, t.key_b);
+    assert_eq!(paired.how.target().map(Line::as_str), Some("alice@lab.local"));
+    assert!(outbound_peer(t.a.model(), t.id_b).is_some());
+}
+
+#[test]
+fn responder_pairing_respects_combined_paired_and_awaiting_capacity() {
+    use crate::machines::{AwaitingPairing, MACHINES_MAX, PairOffer, add_awaiting_pairing};
+
+    let mut t = TwoCores::new();
+    enable_reachable(&mut t.b, &mut t.win_b);
+
+    // Fill 63 awaiting-pairing slots on responder `b`.
+    t.b.commits(|cx| {
+        for i in 0..(MACHINES_MAX - 1) {
+            add_awaiting_pairing(cx, AwaitingPairing { name: format!("Box {i}"), target: format!("u@box-{i}.local"), os: Some(line("linux")), arch: Some(line("x86_64")) })?;
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    // Accept an incoming offer at 63 awaiting (allowed), then fill the 64th awaiting slot before remote commit.
+    let offer = PairOffer {
+        initiator_attempt: 1,
+        initiator_machine: t.id_a,
+        initiator_key: t.key_a,
+        initiator_name: line("Peer A"),
+        initiator_addresses: vec![],
+        initiator_os: line("linux"),
+        initiator_arch: line("x86_64"),
+        initiator_version: Some(line("0.33.0")),
+        initiator_managed: false,
+        initiator_runs_without_login: None,
+    };
+    let (remote, commit) = t.b.commits(|cx| accept_pair_offer(cx, offer.clone(), t.key_b, &[line("100.64.0.9:7434")])).unwrap();
+    t.b.commits(|cx| add_awaiting_pairing(cx, AwaitingPairing { name: "Box 63".into(), target: "u@box-63.local".into(), os: Some(line("linux")), arch: Some(line("x86_64")) })).unwrap();
+
+    // Committing the responder pairing at 64 awaiting must refuse cleanly with TooLarge (never panic with 65 > 64!).
+    let err = t.b.tries(|cx| commit_pair_remote(cx, &remote, commit.responder_removal_rev)).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::TooLarge);
+    assert!(record_of(t.b.model(), t.id_a).is_none());
+
+    // A brand-new incoming offer at 64 awaiting is also refused immediately by accept_pair_offer with TooLarge.
+    let other_offer = PairOffer { initiator_machine: MachineId([0xEE; 8]), initiator_key: PublicKey([0x77; 32]), ..offer };
+    let err2 = t.b.tries(|cx| accept_pair_offer(cx, other_offer, t.key_b, &[line("100.64.0.9:7434")])).unwrap_err();
+    assert_eq!(err2.code(), ErrorCode::TooLarge);
+}

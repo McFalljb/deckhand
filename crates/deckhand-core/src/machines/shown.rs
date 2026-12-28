@@ -29,26 +29,27 @@ pub fn workspaces(see: &See<'_>) -> Option<WorkspacesView> {
 
     let mut rows: Vec<MachineRow> = state.records.iter().map(|(_, record)| record_row(see, record, state.links.get(&record.machine), enabled)).collect();
 
-    // Show in-progress initiator pairings so the user sees "Pairing…" and can remove/cancel them.
+    // Show awaiting-pairing and in-progress initiator pairings so the user sees "Pair again" / "Pairing…" and can repair or remove them.
     for (key, pair) in state.pending.iter() {
         if pair.side != PairSide::Initiator || state.records.get(&key.peer).is_some() {
             continue;
         }
+        let awaiting = pair.stage == super::PairStage::NeedsPairing;
         rows.push(MachineRow {
             machine: key.peer,
             name: pair.name.clone(),
-            state: MachineState::Connecting,
+            state: if awaiting { MachineState::Offline } else { MachineState::Connecting },
             os: pair.os.clone().unwrap_or_else(|| Line::new("").expect("empty")),
             arch: pair.arch.clone().unwrap_or_else(|| Line::new("").expect("empty")),
             version: pair.version.clone(),
-            problem: None,
+            problem: awaiting.then(|| Line::cleaned("Pair again to connect this machine.")),
             said: None,
             address: pair.how.target().and_then(|t| see.here(t.clone())),
-            doing: Some(Line::new("Pairing…").expect("static line")),
+            doing: (!awaiting).then(|| Line::new("Pairing…").expect("static line")),
             core: None,
             can_update: None,
             starts_at_login: pair.runs_without_login,
-            seen: Some(pair.created),
+            seen: (!awaiting).then_some(pair.created),
         });
     }
 

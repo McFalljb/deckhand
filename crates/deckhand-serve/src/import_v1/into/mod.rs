@@ -3,9 +3,15 @@
 mod docks;
 mod jobs;
 mod library;
+pub mod machines;
+#[cfg(test)]
+mod machines_tests;
 pub mod notes;
 #[cfg(test)]
 mod notes_tests;
+pub mod plugins_services;
+#[cfg(test)]
+mod plugins_services_tests;
 pub(super) mod recovery;
 mod sessions;
 pub mod settings;

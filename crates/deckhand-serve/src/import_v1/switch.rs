@@ -47,6 +47,10 @@ pub(super) struct Record {
     pub before: String,
     pub backup: Option<String>,
     pub plan: Option<Plan>,
+    /// Last generation that durably recorded profile rewrites (`backups/profiles-<gen>/`).
+    /// Inherited across switch attempts and rollback retries; advanced only when new profile backups are durably saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_generation: Option<u64>,
 }
 
 impl Record {
@@ -58,6 +62,16 @@ impl Record {
         let Some(raw) = raw else { return Ok(None) };
         let record: Self = serde_json::from_slice(&raw)?;
         if record.generation == 0 || record.consent.data != report.data || record.consent.roots != report.roots {
+            return Err(io::Error::other("the chosen folders changed since the switch"));
+        }
+        Ok(Some(record))
+    }
+
+    /// Loads the switch record from `data` while the caller holds `Locks::serialize`.
+    pub fn load_locked(data: &Path) -> io::Result<Option<Self>> {
+        let Some(raw) = look::record_bytes(data)? else { return Ok(None) };
+        let record: Self = serde_json::from_slice(&raw)?;
+        if record.generation == 0 || record.consent.data != data {
             return Err(io::Error::other("the chosen folders changed since the switch"));
         }
         Ok(Some(record))
@@ -443,6 +457,83 @@ impl<'a> VerifiedStage<'a> {
     pub(crate) fn path(&self) -> &Path {
         &self.stage
     }
+    pub(crate) fn data_root(&self) -> &Path {
+        &self.root
+    }
+    pub(crate) fn stage_dev(&self) -> u64 {
+        self.stage_id.0
+    }
+
+    /// Re-verifies that the pinned stage directory descriptor still matches the verified directory entry
+    /// in `root_dir`, is owned by the current user with private permissions, and is neither tainted nor installed.
+    pub(crate) fn verify_stage_dir(&self) -> io::Result<BorrowedFd<'_>> {
+        if self.stage_tainted.is_some_and(Cell::get) {
+            return Err(io::Error::other("stage installation failed; refusing to reuse tainted generation"));
+        }
+        if self.installed.get() || self.installed_db.is_some_and(|slot| slot.borrow().is_some()) {
+            return Err(io::Error::other("stage is not pristine; core.db was already installed"));
+        }
+        if let Some(locks) = self.locks {
+            locks.verify(self.places)?;
+        }
+        let euid = rustix::process::geteuid().as_raw();
+        let entry_st = rustix::fs::statat(&self.root_dir, &self.name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let stage_fd_meta = self.stage_dir.metadata()?;
+        if FileType::from_raw_mode(entry_st.st_mode) != FileType::Directory
+            || stat_id(&entry_st) != self.stage_id
+            || (stage_fd_meta.dev(), stage_fd_meta.ino()) != self.stage_id
+            || stage_fd_meta.uid() != euid
+            || stage_fd_meta.mode() & 0o077 != 0
+        {
+            return Err(io::Error::other("stage directory identity changed during staging"));
+        }
+        Ok(self.stage_dir.as_fd())
+    }
+
+    /// Writes a single-component file exclusively inside the pinned stage directory descriptor using
+    /// `openat(O_CREAT|O_EXCL|O_NOFOLLOW)` + strict `rename_noreplace_in`, then reads the published file
+    /// back through the pinned directory descriptor (never re-resolving the stage pathname).
+    pub(crate) fn write_file_noreplace(&self, name: &str, bytes: &[u8]) -> io::Result<Vec<u8>> {
+        if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.starts_with("core.db") {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid staged filename"));
+        }
+        let dir = self.verify_stage_dir()?;
+        let euid = rustix::process::geteuid().as_raw();
+        let mut raw = [0u8; 8];
+        deckhand_os::machine::random(&mut raw);
+        let nonce: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        let tmp_name = format!(".{name}.tmp-{nonce}");
+        let fd = rustix::fs::openat(dir, &tmp_name, OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::RUSR | Mode::WUSR)?;
+        let mut file = File::from(fd);
+        let write_result = (|| -> io::Result<()> {
+            let meta = file.metadata()?;
+            if !meta.is_file() || meta.nlink() != 1 || meta.uid() != euid || meta.mode() & 0o777 != 0o600 || meta.dev() != self.stage_id.0 {
+                return Err(io::Error::other("created staged temp file failed ownership/mode checks"));
+            }
+            file.write_all(bytes)?;
+            write::sync(&file, write::Sync::InOrder)?;
+            let _ = self.verify_stage_dir()?;
+            rename_noreplace_in(dir, &tmp_name, name)?;
+            write::sync(&self.stage_dir, write::Sync::Kept)?;
+            Ok(())
+        })();
+        if let Err(err) = write_result {
+            let _ = rustix::fs::unlinkat(dir, &tmp_name, AtFlags::empty());
+            return Err(err);
+        }
+        let rd_fd = rustix::fs::openat(dir, name, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
+        let rd = File::from(rd_fd);
+        let rd_meta = rd.metadata()?;
+        if !rd_meta.is_file() || rd_meta.nlink() != 1 || rd_meta.uid() != euid || rd_meta.dev() != self.stage_id.0 {
+            return Err(io::Error::other("staged file failed identity verification on readback"));
+        }
+        let mut out = Vec::with_capacity(bytes.len());
+        rd.take((bytes.len() as u64).saturating_add(1)).read_to_end(&mut out)?;
+        if out.len() != bytes.len() {
+            return Err(io::Error::other("staged file size changed on readback"));
+        }
+        Ok(out)
+    }
 
     /// Re-verifies locks, root/stage directory identity via pinned descriptors, non-alias invariants,
     /// pristine stage contents (allowing at most one in-flight `allowed_temp` nonce file), decode-time
@@ -507,7 +598,7 @@ impl<'a> VerifiedStage<'a> {
 }
 
 #[allow(clippy::unnecessary_cast, reason = "st_dev is i32 on macOS and u64 on Linux")]
-fn stat_id(st: &rustix::fs::Stat) -> Id {
+pub(super) fn stat_id(st: &rustix::fs::Stat) -> Id {
     (st.st_dev as u64, st.st_ino as u64)
 }
 

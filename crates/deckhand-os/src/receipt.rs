@@ -153,14 +153,22 @@ fn open_dir(path: &CStr) -> Result<(OwnedFd, (u64, u64))> {
     if s.st_uid != rustix::process::geteuid().as_raw() || Mode::from_raw_mode(s.st_mode) != Mode::RWXU {
         return Err(Errno::ACCESS);
     }
-    Ok((dir, (s.st_dev as u64, s.st_ino)))
+    Ok((dir, identity(&s)))
+}
+
+fn identity(s: &Stat) -> (u64, u64) {
+    #[cfg(target_os = "macos")]
+    let device = u64::from(s.st_dev.cast_unsigned());
+    #[cfg(not(target_os = "macos"))]
+    let device = s.st_dev;
+    (device, s.st_ino)
 }
 
 fn regular(s: &Stat) -> Result<(u64, u64)> {
     if FileType::from_raw_mode(s.st_mode) != FileType::RegularFile || s.st_uid != rustix::process::geteuid().as_raw() {
         return Err(Errno::INVAL);
     }
-    Ok((s.st_dev as u64, s.st_ino))
+    Ok(identity(s))
 }
 
 // Only the creating open gets write access, even for the witness. Its bytes never contain the decision.

@@ -185,6 +185,9 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &crate::model::News) {
 pub(super) fn check(model: &Model) {
     let state = &model[Machines];
     assert!(state.pages.len() <= MAX);
+    for (tab, _) in state.page_tabs.iter() {
+        assert!(state.pages.get(tab).is_some_and(|lease| lease.state == State::Open));
+    }
     for (tab, lease) in state.pages.iter() {
         assert_eq!(*tab, lease.forward.tab);
         assert_eq!(lease.state == State::Open, state.page_tabs.get(tab).is_some());

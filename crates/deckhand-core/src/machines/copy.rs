@@ -47,7 +47,6 @@ impl CopyTo {
             || row.project != a.project
             || row.missing
             || row.temporary
-            || row.name.as_str().rsplit('/').next() != Some(self.source.folder.name())
             || a.folder.as_ref() != Some(&row.folder)
             || a.core.as_ref().is_none_or(|run| run.as_str() != core.epoch.get().to_string())
         {

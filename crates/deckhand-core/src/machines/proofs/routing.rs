@@ -777,6 +777,54 @@ fn archive_never_downgrades_and_a_cancel_stops_only_its_own_attempt() {
 }
 
 #[test]
+fn only_switching_survives_a_hub_restart() {
+    use crate::machines::{UpdatePeer, switch_update, take_update, update::Stage};
+    use deckhand_protocol::command::desk::MachineUpdate;
+    for stage in [Stage::Queued, Stage::Sending, Stage::Cancelling, Stage::Switching] {
+        let mut c = TwoCores::with(Some(line("1.10.0")), Some(line("1.9.0")), true, &crate::engine::testing::ALL);
+        c.pair_both_and_reach();
+        c.connect_a_to_b();
+        c.a.watch(&mut c.win_a, &[ViewName::Workspaces]);
+        let machine = c.id_b;
+        let start = MachineUpdate { machine, cancel: None };
+        let row = |c: &TwoCores| c.win_a.views.views().workspaces.as_ref().unwrap().machines[0].clone();
+        let before = row(&c);
+        assert_eq!(before.can_update, Some(true));
+        c.a.asks(&mut c.win_a, start.clone());
+        assert_eq!(c.a.answer(&mut c.win_a), Heard::Done);
+        if stage != Stage::Queued {
+            let job = c.a.tries(|cx| Ok(take_update(cx).unwrap())).unwrap();
+            if stage == Stage::Cancelling {
+                c.a.asks(&mut c.win_a, MachineUpdate { machine, cancel: Some(true) });
+                assert_eq!(c.a.answer(&mut c.win_a), Heard::Done);
+            } else if stage == Stage::Switching {
+                let peer = UpdatePeer { key: c.key_b, managed: true, os: job.os.clone(), arch: job.arch.clone(), version: Some(job.running) };
+                c.a.tries(|cx| switch_update(cx, &job, &peer)).unwrap();
+            }
+        }
+        c.a.hears(&mut c.win_a);
+        let active = row(&c);
+        assert!(active.doing.is_some());
+        assert_eq!(active.can_update, Some(false));
+        // Kill without a disconnect, which would clean up the live transfer.
+        c.a.restart(Ends::Killed);
+        c.win_a = c.a.window();
+        c.a.watch(&mut c.win_a, &[ViewName::Workspaces]);
+        let switched = stage == Stage::Switching;
+        assert_eq!(row(&c).doing, if switched { active.doing } else { None }, "{stage:?}");
+        c.connect_a_to_b();
+        c.a.hears(&mut c.win_a);
+        let after = row(&c);
+        assert_eq!(after.version, before.version);
+        assert_eq!(after.doing, None);
+        assert_eq!(after.can_update, Some(true));
+        assert_eq!(after.problem, if switched { Some(line("The other machine did not confirm the requested update.")) } else { before.problem });
+        c.a.asks(&mut c.win_a, start);
+        assert_eq!(c.a.answer(&mut c.win_a), Heard::Done);
+    }
+}
+
+#[test]
 fn page_leases_are_loopback_only_and_close_with_their_generation() {
     use crate::machines::{page_bound, page_current, page_ended, take_page};
     use deckhand_protocol::{
@@ -835,26 +883,17 @@ fn page_leases_are_loopback_only_and_close_with_their_generation() {
     }
 }
 
-#[test]
-fn a_whole_pi_copy_is_private_and_retries_reuse_the_dormant_session() {
+fn pi_copy_source(text: &str) -> TwoCores {
     use crate::{
         model::place::Place,
         sessions::{self, ConversationsIn},
         workspace::testing::{adds, files, looks},
     };
-    use deckhand_protocol::{
-        command::desk::{ConversationReceiveCopy, ConversationResumeCopy},
-        id::ProjectId,
-    };
     let mut c = TwoCores::pi();
     c.pair_both_and_reach();
     files(&c.a).folder("/work/site");
     adds(&mut c.a, &mut c.win_a, "/work/site").unwrap();
-    files(&c.b).folder("/else/site");
-    let local = adds(&mut c.b, &mut c.win_b, "/else/site").unwrap();
     let file = "/accounts/main/sessions/site/one.jsonl";
-    let header = "{\"type\":\"session\",\"id\":\"one\",\"cwd\":\"/work/site\",\"timestamp\":\"2026-02-03T01:02:03Z\"}\n";
-    let text = format!("{header}{{\"type\":\"message\",\"text\":\"private-transcript-{}\"}}\n", "z".repeat(1 << 20));
     files(&c.a).put(file, format!("{text}partial"));
     let root = ConversationsIn { harness: "pi".parse().unwrap(), account: None, folder: Place::new("/accounts/main/sessions").unwrap(), format: deckhand_files::transcript::Harness::Pi };
     c.a.does(|cx| sessions::conversations_in(cx, vec![root]));
@@ -863,6 +902,59 @@ fn a_whole_pi_copy_is_private_and_retries_reuse_the_dormant_session() {
         c.a.works("ReadChats(");
     }
     looks(&mut c.a);
+    c
+}
+
+#[test]
+fn pi_copy_matches_the_folder_not_the_renamed_project() {
+    use crate::workspace::testing::{adds, files};
+    use deckhand_protocol::{
+        command::desk::{ConversationResumeCopy, ProjectRename},
+        error::ErrorCode,
+        id::ProjectId,
+    };
+    let header = "{\"type\":\"session\",\"id\":\"one\",\"cwd\":\"/work/site\",\"timestamp\":\"2026-02-03T01:02:03Z\"}\n";
+    for (path, name, expected) in [("/else/site", "Site (Linux)", Heard::Done), ("/else/docs", "site", Heard::Refused(ErrorCode::BadArguments))] {
+        let mut c = pi_copy_source(header);
+        files(&c.b).folder(path);
+        let local = adds(&mut c.b, &mut c.win_b, path).unwrap();
+        c.b.asks(&mut c.win_b, ProjectRename { project: local, name: line(name) });
+        assert_eq!(c.b.answer(&mut c.win_b), Heard::Done);
+        c.connect_a_to_b();
+        c.a.watch(&mut c.win_a, &[ViewName::Projects]);
+        let project = ProjectId::on(c.id_b, local.local);
+        let row = &c.win_a.views.views().projects.as_ref().unwrap().0[&project];
+        assert_eq!(row.name, line(name));
+        let args = ConversationResumeCopy {
+            conversation: ConversationId::named("one").unwrap(),
+            project,
+            to: c.id_b,
+            folder: Some(row.folder.clone()),
+            core: Some(line(&c.b.model().engine.run().get().to_string())),
+        };
+        c.a.asks(&mut c.win_a, args);
+        assert_eq!(c.a.answer(&mut c.win_a), Heard::Pending);
+        c.a.works("ReadPi");
+        let [msg] = &take(&mut c)[..] else { panic!("one piece") };
+        c.b.turn(Event::Said { link: c.b_link_for_a.unwrap(), bytes: write(msg) });
+        c.b.works("SavePi");
+        c.pump_b_to_a();
+        assert_eq!(c.a.answer(&mut c.win_a), Heard::Finished(Box::new(expected)));
+    }
+}
+
+#[test]
+fn a_whole_pi_copy_is_private_and_retries_reuse_the_dormant_session() {
+    use crate::workspace::testing::{adds, files, looks};
+    use deckhand_protocol::{
+        command::desk::{ConversationReceiveCopy, ConversationResumeCopy},
+        id::ProjectId,
+    };
+    let header = "{\"type\":\"session\",\"id\":\"one\",\"cwd\":\"/work/site\",\"timestamp\":\"2026-02-03T01:02:03Z\"}\n";
+    let text = format!("{header}{{\"type\":\"message\",\"text\":\"private-transcript-{}\"}}\n", "z".repeat(1 << 20));
+    let mut c = pi_copy_source(&text);
+    files(&c.b).folder("/else/site");
+    let local = adds(&mut c.b, &mut c.win_b, "/else/site").unwrap();
     c.connect_a_to_b();
     c.a.watch(&mut c.win_a, &[ViewName::Projects, ViewName::Sessions]);
     let project = ProjectId::on(c.id_b, local.local);

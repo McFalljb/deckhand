@@ -28,7 +28,7 @@ use deckhand_protocol::{
     text::Sha256,
 };
 use sha2::{Digest, Sha256 as Hash};
-use std::{sync::Arc, time::Duration};
+use std::{borrow::Cow, sync::Arc, time::Duration};
 
 pub(crate) const PART: usize = 1 << 20;
 const MAX: usize = 256 << 20;
@@ -56,7 +56,7 @@ pub(crate) struct ReadPi {
     file: Place,
     root: Place,
     id: ConversationId,
-    pub folder: Place,
+    folder: Place,
 }
 pub(crate) fn export(see: &See<'_>, id: &ConversationId) -> Result<ReadPi, Refusal> {
     let chat = history::find(see, id)?;
@@ -81,15 +81,17 @@ fn validate(bytes: &[u8], id: &ConversationId, folder: &Place) -> Result<(), Ref
     // transcript would multiply the byte budget. Duplicate identity fields are invalid.
     #[derive(serde::Deserialize)]
     struct Entry<'a> {
-        #[serde(rename = "type")]
-        kind: &'a str,
-        id: Option<&'a str>,
-        cwd: Option<&'a str>,
+        #[serde(rename = "type", borrow)]
+        kind: Cow<'a, str>,
+        id: Option<Cow<'a, str>>,
+        cwd: Option<Cow<'a, str>>,
     }
     let text = std::str::from_utf8(bytes).map_err(|_| bad())?;
     for (i, line) in text.lines().enumerate() {
         let row: Entry<'_> = serde_json::from_str(line).map_err(|_| bad())?;
-        if (row.kind == "session") != (i == 0) || i == 0 && (row.id != Some(id.local.as_str()) || row.cwd.and_then(|s| Place::new(s).ok()).as_ref().map(Place::name) != Some(folder.name())) {
+        if (row.kind == "session") != (i == 0)
+            || i == 0 && (row.id.as_deref() != Some(id.local.as_str()) || row.cwd.as_deref().and_then(|s| Place::new(s).ok()).as_ref().map(Place::name) != Some(folder.name()))
+        {
             return Err(bad());
         }
         if deckhand_files::secrets::hidden(line) != line {
@@ -174,10 +176,10 @@ impl Handle<Sessions> for ConversationReceiveCopy {
         let id = ConversationId::named(self.conversation.as_str()).map_err(|_| bad())?;
         let target = Target { link: cx.link().ok_or_else(stale)?, project: self.project, folder: workspace::folder_of(cx.model, self.project)?.clone(), id };
         target.check(cx)?;
-        let offset = self.offset.get() as usize;
-        if self.data.len() > PART.div_ceil(3) * 4 || offset >= MAX {
+        if self.data.len() > PART.div_ceil(3) * 4 || self.offset.get() >= MAX as u64 {
             return Err(large());
         }
+        let offset = self.offset.get() as usize;
         let part = STANDARD.decode(self.data).map_err(|_| bad())?;
         if part.is_empty() {
             return Err(bad());
@@ -346,6 +348,7 @@ fn a_copy_has_one_whole_matching_pi_header_and_no_credentials() {
     let header = "{\"type\":\"session\",\"id\":\"one\",\"cwd\":\"/work/site\"}\n";
     let accepts = |text: &str| validate(text.as_bytes(), &id, &folder).is_ok();
     assert!(accepts(header));
+    assert!(accepts(&header.replace("one", r"\u006fne").replace("work", r#"wo\\r\"k"#)));
     for wrong in [
         header.trim().to_owned(),
         header.repeat(2),

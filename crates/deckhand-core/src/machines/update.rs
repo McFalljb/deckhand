@@ -31,6 +31,16 @@ pub(super) enum Stage {
     Cancelling,
     Switching,
 }
+impl Stage {
+    pub(super) fn label(self) -> Line {
+        Line::cleaned(match self {
+            Self::Queued => "Waiting to send update…",
+            Self::Sending => "Sending signed update…",
+            Self::Cancelling => "Cancelling update…",
+            Self::Switching => "Waiting for the updated core…",
+        })
+    }
+}
 
 /// From the pinned update door's hello (no ordinary Welcome, commands or views).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,34 +106,29 @@ impl Handle<Machines> for MachineUpdate {
             match cx.model[Machines].updates.get(&machine).map(|(_, s)| *s) {
                 Some(Stage::Queued) => {
                     cx.model[Machines].updates.remove(&machine);
-                    set_update_progress(cx, machine, None)?;
                 }
-                Some(Stage::Sending | Stage::Cancelling) => stage(cx, machine, Stage::Cancelling, "Cancelling update…"),
+                Some(Stage::Sending | Stage::Cancelling) => cx.model[Machines].updates.change(&machine).expect("update").1 = Stage::Cancelling,
                 _ => return Err(Refusal::new(ErrorCode::NotNow, "There is no update that can still be cancelled.")),
             }
             return Ok(Done {}.into());
         }
         let generation = generation(cx.model, machine)?;
-        if record.update.is_some() || matches!(cx.model[Machines].ssh.get(&machine), Some(super::SshStatus::Queued | super::SshStatus::Running(_))) {
+        if cx.model[Machines].updates.get(&machine).is_some()
+            || record.update.is_some()
+            || matches!(cx.model[Machines].ssh.get(&machine), Some(super::SshStatus::Queued | super::SshStatus::Running(_)))
+        {
             return Err(Refusal::new(ErrorCode::Busy, "This machine is already being updated or repaired."));
         }
         let (running, version) = versions(cx.model, machine).ok_or_else(|| Refusal::new(ErrorCode::NotNow, "A managed, older release for a supported system is required."))?;
         let attempt = ArchiveUpdate { machine, generation, request: cx.request().expect("command"), os: record.os.clone(), arch: record.arch.clone(), running, version };
         cx.model[Machines].updates.insert(machine, (attempt, Stage::Queued));
-        stage(cx, machine, Stage::Queued, "Waiting to send update…");
         Ok(Done {}.into())
     }
-}
-fn stage(cx: &mut Cx<'_>, machine: MachineId, next: Stage, words: &str) {
-    let (attempt, state) = cx.model[Machines].updates.change(&machine).expect("update");
-    *state = next;
-    let version = Line::cleaned(&attempt.version.to_string());
-    set_update_progress(cx, machine, Some(UpdateProgress { version, stage: Line::cleaned(words) })).expect("paired");
 }
 /// The edge takes a committed job once. Fetch the release's signed archive, never pack the hub.
 pub fn take_update(cx: &mut Cx<'_>) -> Option<ArchiveUpdate> {
     let job = cx.model[Machines].updates.iter().find(|(_, (_, s))| *s == Stage::Queued).map(|(_, (j, _))| j.clone())?;
-    stage(cx, job.machine, Stage::Sending, "Sending signed update…");
+    cx.model[Machines].updates.change(&job.machine).expect("queued").1 = Stage::Sending;
     Some(job)
 }
 /// Check before each send. False means stop only this attempt, then acknowledge with `update_stopped`.
@@ -144,30 +149,30 @@ pub fn switch_update(cx: &mut Cx<'_>, job: &ArchiveUpdate, peer: &UpdatePeer) ->
     {
         return Err(Refusal::new(ErrorCode::Stale, "The update or the running version changed."));
     }
-    stage(cx, job.machine, Stage::Switching, "Waiting for the updated core…");
-    Ok(())
+    cx.model[Machines].updates.change(&job.machine).expect("current").1 = Stage::Switching;
+    let version = Line::cleaned(&job.version.to_string());
+    set_update_progress(cx, job.machine, Some(UpdateProgress { version, stage: Stage::Switching.label() }))
 }
 pub fn update_stopped(cx: &mut Cx<'_>, job: &ArchiveUpdate) -> bool {
     if !cx.model[Machines].updates.get(&job.machine).is_some_and(|(active, s)| active == job && *s != Stage::Switching) {
         return false;
     }
     cx.model[Machines].updates.remove(&job.machine);
-    set_update_progress(cx, job.machine, None).expect("paired");
     true
 }
 pub(super) fn cut(cx: &mut Cx<'_>, machine: MachineId) {
-    if let Some((_, stage)) = cx.model[Machines].updates.remove(&machine)
-        && stage != Stage::Switching
-        && record_of(cx.model, machine).is_some()
-    {
-        set_update_progress(cx, machine, None).expect("paired");
-    }
+    cx.model[Machines].updates.remove(&machine);
 }
 pub(super) fn check(model: &Model) {
-    for (machine, (job, _)) in model[Machines].updates.iter() {
+    for (machine, (job, stage)) in model[Machines].updates.iter() {
         assert_eq!(*machine, job.machine);
         assert_eq!(current_gen(model, *machine), Some(job.generation));
         assert!(job.version > job.running);
-        assert_eq!(record_of(model, *machine).unwrap().update.as_ref().unwrap().version.as_str(), job.version.to_string());
+        let progress = record_of(model, *machine).unwrap().update.as_ref();
+        assert_eq!(progress.is_some(), *stage == Stage::Switching);
+        if let Some(progress) = progress {
+            assert_eq!(progress.version.as_str(), job.version.to_string());
+            assert_eq!(progress.stage, stage.label());
+        }
     }
 }

@@ -864,6 +864,13 @@ impl Machine {
                         self.desired = DesiredAction::None;
                         self.slot = GenerationSlot::Unresolved { generation, boot, holder, child: Some(child), leader: None, approved_hash, approved_short };
                     }
+                    GenerationSlot::Draining { proven_gone: true, .. } if self.receipt.is_some() => {
+                        // A retirement worker may already have removed the decision. Keep its proof.
+                        self.desired = DesiredAction::None;
+                        if let GenerationSlot::Draining { stopping, .. } = &mut self.slot {
+                            *stopping = false;
+                        }
+                    }
                     GenerationSlot::Draining { generation, boot, holder, child, leader, approved_hash, approved_short, leader_live, .. } => {
                         self.desired = DesiredAction::None;
                         if leader_live {
@@ -1752,6 +1759,10 @@ impl Machine {
                         if self.kill_at.is_none() {
                             self.kill_at = Some(now.saturating_add(STOP_GRACE_MS));
                         }
+                    } else if first_boot && self.receipt.is_some() {
+                        // The prior core may have committed absence but not yet removed the gate.
+                        // Run normal boot policy behind that barrier, not only on a vacant slot.
+                        fx = fx.union(self.policy(f));
                     }
                     fx = fx.union(Effects::CLEANUP);
                 } else if first_boot {
@@ -1864,9 +1875,12 @@ impl Machine {
         // Failed/Missing is authoritative for the holder, not a substitute for
         // winning cancellation. Prepared can win even when exec failed.
         if self.receipt.is_some()
-            && let GenerationSlot::Draining { proven_never_ran, proven_gone, control_owed, want_kill, .. } = &mut self.slot
+            && let GenerationSlot::Draining { stopping, proven_never_ran, proven_gone, control_owed, want_kill, .. } = &mut self.slot
         {
             if *proven_never_ran {
+                if *stopping && self.kill_at.is_none() {
+                    self.kill_at = Some(self.stop_all_kill_at.unwrap_or_else(|| f.now.saturating_add(STOP_GRACE_MS)));
+                }
                 *proven_never_ran = false;
                 *control_owed = true;
                 *want_kill = true;

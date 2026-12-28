@@ -1154,7 +1154,7 @@ fn receipts_are_required_on_the_current_attachment() {
 
 #[test]
 fn receipt_recovers_before_runs_only_after_replacement_holder() {
-    for prepared in [false, true] {
+    for (prepared, crash_after_proof) in [(false, false), (true, false), (false, true), (true, true)] {
         let (mut desk, mut window) = a_desk();
         desk.attaches();
         let id = save(&mut desk, &mut window, DECKHAND_SPEC, None, None).unwrap().service;
@@ -1182,6 +1182,14 @@ fn receipt_recovers_before_runs_only_after_replacement_holder() {
         desk.restart(Ends::Killed);
         set_env(&mut desk, &[("HOME", HOME), ("PATH", "/usr/bin:/bin")]);
         desk.attaches();
+        if crash_after_proof {
+            desk.works("Recover");
+            assert!(desk.is_at_work("Retire"));
+            assert!(desk.there.0.borrow().services.attempts.contains_key(&gate.attempt.directory));
+            desk.restart(Ends::Killed);
+            set_env(&mut desk, &[("HOME", HOME), ("PATH", "/usr/bin:/bin")]);
+            desk.attaches();
+        }
         pump(&mut desk);
         desk.later(Duration::from_secs(1));
         let next = pump_and_start_child(&mut desk).expect("after cancellation or stopping the verified survivor, policy starts a fresh copy");

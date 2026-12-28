@@ -461,17 +461,24 @@ mod linux {
         Some((meta.dev(), meta.ino()))
     }
 
-    fn fdinfo_has_flock(fdinfo: &str, dev: u64, ino: u64) -> bool {
+    fn fdinfo_has_flock(fdinfo: &str, ino: u64) -> bool {
         // FLOCK WRITE says exclusive, even for a read-only opener. Check the descriptor's own flags too.
         let flags = fdinfo.lines().find_map(|line| u32::from_str_radix(line.strip_prefix("flags:")?.trim(), 8).ok());
         if !flags.is_some_and(|flags| matches!(flags as i32 & libc::O_ACCMODE, libc::O_WRONLY | libc::O_RDWR)) {
             return false;
         }
-        let file = format!("{:02x}:{:02x}:{ino}", rustix::fs::major(dev), rustix::fs::minor(dev));
+        // The lock names the superblock's device, which need not be st_dev (Btrfs subvolumes, OverlayFS).
+        // Check the descriptor's full (st_dev, st_ino) on both sides of this read instead.
         fdinfo.lines().any(|line| {
             // lock: 1: FLOCK ADVISORY WRITE <pid> <maj>:<min>:<ino> 0 EOF
             let mut cols = line.split_ascii_whitespace();
-            cols.next() == Some("lock:") && cols.nth(1) == Some("FLOCK") && cols.nth(1) == Some("WRITE") && cols.nth(1) == Some(file.as_str())
+            if cols.next() != Some("lock:") || cols.nth(1) != Some("FLOCK") || cols.nth(1) != Some("WRITE") {
+                return false;
+            }
+            let Some(file) = cols.nth(1) else { return false };
+            let mut parts = file.split(':');
+            let mut device_part = || parts.next().and_then(|n| u32::from_str_radix(n, 16).ok());
+            device_part().is_some() && device_part().is_some() && parts.next().and_then(|n| n.parse().ok()) == Some(ino) && parts.next().is_none()
         })
     }
 
@@ -486,7 +493,17 @@ mod linux {
         };
         let mut info = String::new();
         const LIMIT: u64 = 4096;
-        file.take(LIMIT).read_to_string(&mut info).is_ok_and(|n| n < LIMIT as usize) && fdinfo_has_flock(&info, dev, ino) && same()
+        file.take(LIMIT).read_to_string(&mut info).is_ok_and(|n| n < LIMIT as usize) && fdinfo_has_flock(&info, ino) && same()
+    }
+
+    #[test]
+    fn fdinfo_reports_the_superblock_not_the_subvolume_device() {
+        let info = "flags:\t0100002\nlock:\t1: FLOCK ADVISORY WRITE 17 00:22:781 0 EOF\n";
+        assert!(fdinfo_has_flock(info, 781));
+        assert!(fdinfo_has_flock(&info.replace("00:22", "ff:123"), 781));
+        assert!(!fdinfo_has_flock(&info.replace("00:22", "bad-device"), 781));
+        assert!(!fdinfo_has_flock(info, 81));
+        assert!(!fdinfo_has_flock(&info.replace("WRITE", "READ"), 781));
     }
 
     fn pidfd_send(pidfd: &OwnedFd, sig: i32, flags: u32) -> io::Result<()> {
@@ -1111,5 +1128,12 @@ fn read_only_reacquisition_is_not_an_inherited_writable_lock() {
     let reopened = std::fs::File::open(file.path()).unwrap();
     let meta = reopened.metadata().unwrap();
     rustix::fs::flock(&reopened, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
-    assert!(!has_fd_flock(rustix::process::getpid(), reopened.as_raw_fd(), file.path(), meta.dev(), meta.ino()));
+    let me = rustix::process::getpid();
+    assert!(!has_fd_flock(me, reopened.as_raw_fd(), file.path(), meta.dev(), meta.ino()));
+    drop(reopened);
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    let fd = file.as_raw_fd();
+    assert!(has_fd_flock(me, fd, file.path(), meta.dev(), meta.ino()));
+    assert!(!has_fd_flock(me, fd, file.path(), meta.dev() ^ 1, meta.ino()));
+    assert!(!has_fd_flock(me, fd, file.path(), meta.dev(), meta.ino() ^ 1));
 }

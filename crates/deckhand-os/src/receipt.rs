@@ -62,7 +62,7 @@ impl Attempt {
         }
         let directory = CString::new(path.as_os_str().as_bytes()).map_err(|_| Errno::INVAL)?;
         fs::mkdir(path, Mode::RWXU)?;
-        let (dir, (device, inode)) = open_dir(&directory)?;
+        let (dir, (device, inode)) = open_dir(&directory, true)?;
         let this = Self { directory, device, inode, attempt };
         write(&dir, CANCEL, this.cancel_record())?;
         Ok(this)
@@ -73,15 +73,15 @@ impl Attempt {
     }
 
     fn open(&self) -> Result<OwnedFd> {
-        let (dir, identity) = open_dir(&self.directory)?;
+        let (dir, identity) = open_dir(&self.directory, false)?;
         if identity != (self.device, self.inode) || self.attempt == 0 || read(&dir, CANCEL)? != self.cancel_record() {
             return Err(Errno::INVAL);
         }
         Ok(dir)
     }
 
-    /// In the child after fork, with its exclusive run lock. No allocation. Only success permits exec;
-    /// install the returned descriptor at `WITNESS_FD` without close-on-exec first.
+    /// In the child after fork, before taking the run lock. No allocation. Only success permits proceeding:
+    /// inherit the witness at `WITNESS_FD` and exclusively lock this same `run` file before exec.
     pub fn prepare(&self, child: u64, born: u64, run: BorrowedFd<'_>) -> Result<OwnedFd> {
         if child == 0 || born == 0 {
             return Err(Errno::INVAL);
@@ -147,10 +147,17 @@ impl Prepared {
     }
 }
 
-fn open_dir(path: &CStr) -> Result<(OwnedFd, (u64, u64))> {
+fn open_dir(path: &CStr, fresh: bool) -> Result<(OwnedFd, (u64, u64))> {
     let dir = fs::open(path, OPEN | OFlags::RDONLY | OFlags::DIRECTORY, Mode::empty())?;
     let s = fs::fstat(&dir)?;
-    if s.st_uid != rustix::process::geteuid().as_raw() || Mode::from_raw_mode(s.st_mode) != Mode::RWXU {
+    if s.st_uid != rustix::process::geteuid().as_raw() {
+        return Err(Errno::ACCESS);
+    }
+    let mode = Mode::from_raw_mode(s.st_mode);
+    if fresh && mode == Mode::RWXU | Mode::SGID {
+        // Linux propagates a parent's setgid bit to a new subdirectory. Strip only that bit, only at creation.
+        fs::fchmod(&dir, Mode::RWXU)?;
+    } else if mode != Mode::RWXU {
         return Err(Errno::ACCESS);
     }
     Ok((dir, identity(&s)))
@@ -200,6 +207,25 @@ fn read(dir: &OwnedFd, name: &CStr) -> Result<Record> {
 mod tests {
     use super::*;
     use std::fs as disk;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_new_attempt_loses_inherited_setgid() {
+        let root = tempfile::tempdir().unwrap();
+        let inherited = Mode::RWXU | Mode::SGID;
+        fs::chmod(root.path(), inherited).unwrap();
+        let path = root.path().join("try");
+        let attempt = Attempt::create(&path, 1).unwrap();
+        let mode = |path: &Path| Mode::from_raw_mode(fs::stat(path).unwrap().st_mode);
+        assert_eq!(mode(&path), Mode::RWXU);
+        assert_eq!(mode(root.path()), inherited);
+        assert_eq!(attempt.read(1), Ok(None));
+        for changed in [inherited, Mode::RWXU | Mode::RGRP] {
+            fs::chmod(&path, changed).unwrap();
+            assert_eq!(attempt.cancel(1), Err(Errno::ACCESS));
+            assert_eq!(mode(&path), changed);
+        }
+    }
 
     #[test]
     fn either_publisher_can_be_lost_at_every_record_boundary() {

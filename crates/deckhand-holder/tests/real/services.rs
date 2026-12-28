@@ -100,24 +100,39 @@ fn receipt_fences_exec() {
     let mut core = Core::new(&mut rig);
     assert!(core.attached.as_ref().unwrap().holder.revision >= launch::SERVICE_RECEIPT_REVISION);
     let log = "data/services/proof/current.log";
-    for n in 1..=4 {
+    for n in 1..=5 {
         let (attempt, mut launch) = receipted(&rig, n, &["about"]);
         let path = rig.path(&format!("data/attempt-{n}"));
+        let _occupant = if n == 1 || n == 4 {
+            let lock = std::fs::File::create(rig.path("data/services/proof/run.lock")).unwrap();
+            flock(&lock, FlockOperation::NonBlockingLockExclusive).unwrap();
+            Some(lock)
+        } else {
+            None
+        };
         match n {
-            1 => assert_eq!(attempt.cancel(n), Ok(Decision::Cancelled)), // loss before a late child can publish
+            1 => {
+                assert_eq!(attempt.cancel(n), Ok(Decision::Cancelled));
+                std::fs::write(rig.path(log), "replacement\n").unwrap();
+            }
             2 => std::fs::write(path.join("prepared"), "partial").unwrap(),
             3 => {
                 std::fs::rename(&path, rig.path("data/old")).unwrap();
                 Attempt::create(&path, n).unwrap();
             }
+            4 => {}
             _ => launch.argv[0] = rig.text("data/no-program"),
         }
         core.spawn(n, launch);
         core.until("failed before exec", |core| core.kids[&n].process() != Process::Starting);
         let Process::Failed { step, .. } = core.kids[&n].process() else { panic!("attempt {n} ran") };
         if n < 4 {
+            assert_eq!(rig.read(log), "replacement\n", "an unpublished attempt touched the log");
             assert_eq!(step, Step::Prepare);
-            assert!(rig.read(log).is_empty());
+        } else if n == 4 {
+            assert_eq!(step, Step::Lock);
+            assert!(rig.read(log).contains("already running"));
+            assert!(matches!(attempt.read(n), Ok(Some(Decision::Prepared(_)))));
         } else {
             assert_eq!(step, Step::Program);
             assert!(matches!(attempt.cancel(n), Ok(Decision::Prepared(_))), "publication before even a failed exec");

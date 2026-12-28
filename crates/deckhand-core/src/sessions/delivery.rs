@@ -2,7 +2,11 @@
 //! The owner rechecks its intent in the final turn, before consuming the reservation.
 
 use deckhand_protocol::{
-    command::{Wire, agents::AgentStarted, desk::{Done, SessionReply}},
+    command::{
+        Wire,
+        agents::AgentStarted,
+        desk::{Done, SessionReply},
+    },
     error::Refusal,
 };
 

@@ -320,6 +320,23 @@ fn atlas_light_crosses_the_two_header_seams() {
     }
     rig.delta(3, home(false));
     assert_eq!(sample(&mut rig), plain);
+
+    // A custom column can put content anywhere, with or without the integrated titlebar.
+    let header = |rig: &mut Rig| {
+        let image = rig.cx.capture_screenshot(rig.window).unwrap();
+        let scale = image.width() / 1200;
+        (0..110 * scale).map(|y| image.get_pixel(400 * scale, y).0).collect::<Vec<_>>()
+    };
+    for (i, name) in ["inspector", "work"].into_iter().enumerate() {
+        let path = format!("panels/{name}/main.js");
+        rig.edit(&[(&path, &panel("", "ui.Panel.new().size_full()"))]);
+        let custom = header(&mut rig);
+        rig.delta(4 + i as u64 * 2, home(true));
+        assert_eq!(header(&mut rig), custom, "glow over custom {name}");
+        rig.edit(&[(&path, "")]);
+        assert_eq!(sample(&mut rig), atlas, "restoring {name} restores the glow");
+        rig.delta(5 + i as u64 * 2, home(false));
+    }
 }
 
 /// What an edge looks like, in each look.

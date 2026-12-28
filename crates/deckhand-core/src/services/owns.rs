@@ -176,6 +176,20 @@ impl Work for PreSpawnWork {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiscardAttempt(pub Attempt);
+
+impl Work for DiscardAttempt {
+    type Made = ();
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Writes;
+    const AT_MOST: Duration = Duration::from_secs(10);
+
+    fn work(self, outside: &mut dyn Outside) -> Result<(), Refusal> {
+        outside.discard_service_attempt(&self.0)
+    }
+}
+
 /// Removes a user service's `<data>/services/<slug>` folder only after proving its `run.lock` is NOT held.
 /// Never unlinks a held lock or signals an external/low-fd lock holder.
 #[derive(Debug, Clone, PartialEq, Eq)]

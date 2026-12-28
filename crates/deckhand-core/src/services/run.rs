@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use deckhand_holder_wire::{
     ChildKey, Instance, Moment,
-    launch::{Kind, Role, SERVICE_RECEIPT_REVISION, Service as HolderService},
+    launch::{Attempt, Kind, Role, SERVICE_RECEIPT_REVISION, Service as HolderService},
     record::ChildRecord,
 };
 use deckhand_protocol::{
@@ -48,7 +48,7 @@ use super::{
         ALIVE_MS, BACKOFF_RESET_MS, CLEANUP_RETRY_MS, DAEMON_MS, ExitPortCheckWork, HealthProbeWork, KILL_AGAIN_MS, LOOP_FAILS, LOOP_WINDOW_MS, PROBE_EVERY_MS, PROBE_RUNNING_TIMEOUT,
         PROBE_STARTING_MS, PROBE_STARTING_TIMEOUT, ProbeResult, START_TIMEOUT_MS, STOP_ALL_BUDGET_MS, STOP_GRACE_MS, UNHEALTHY_AFTER, backoff_ms,
     },
-    owns::{DeleteFilesWork, DeleteOutcome, InspectWork, PreSpawn, PreSpawnWork, SignalWork},
+    owns::{DeleteFilesWork, DeleteOutcome, DiscardAttempt, InspectWork, PreSpawn, PreSpawnWork, SignalWork},
     spec::{self, Secrets},
 };
 
@@ -1476,7 +1476,11 @@ impl Machine {
 
         // A different holder has no authority to speak for the old key. Settle the
         // pre-exec race before inferring anything from an empty process list.
-        if self.receipt.is_some() && self.slot.holder() != Some(attached_holder) && matches!(self.slot, GenerationSlot::Submitted { .. } | GenerationSlot::Unresolved { .. }) {
+        if let Some(receipt) = &self.receipt
+            && matches!(self.slot, GenerationSlot::Submitted { .. } | GenerationSlot::Unresolved { .. })
+            && (receipt.holder != attached_holder || self.slot.child().is_none())
+        {
+            let replaced = receipt.holder != attached_holder;
             release = self.slot.child();
             self.slot = GenerationSlot::Draining {
                 generation: self.generation,
@@ -1494,6 +1498,12 @@ impl Machine {
                 needs_inspect: false,
                 want_kill: true,
             };
+            // A released child is no longer in the holder list. Recheck its fence,
+            // but a reconnect isn't a new loss and cannot override its exit policy.
+            if !replaced {
+                let fx = if self.desired.is_stop_like() || self.shutting_down { self.begin_drain(self.desired, now, self.why) } else { Effects::CLEANUP };
+                return (fx, release);
+            }
             return (self.after_reconciled_dead_on_holder(first_boot, f), release);
         }
 
@@ -1547,32 +1557,7 @@ impl Machine {
                             };
                             (if stopping { Effects::NONE } else { Effects::CLEANUP }, release)
                         }
-                        AttachFate::Failed | AttachFate::Missing => {
-                            // Exact same holder reports Failed or never received `child`: proven never ran!
-                            release = Some(child);
-                            let stopping = self.desired.is_stop_like() || self.shutting_down;
-                            self.slot = GenerationSlot::Draining {
-                                generation,
-                                boot,
-                                holder: None,
-                                child: None,
-                                leader: None,
-                                approved_hash,
-                                approved_short,
-                                leader_live: false,
-                                stopping,
-                                proven_never_ran: true,
-                                proven_gone: false,
-                                control_owed: false,
-                                needs_inspect: false,
-                                want_kill: false,
-                            };
-                            let mut fx = self.try_retire(control_active, f);
-                            if matches!(self.slot, GenerationSlot::Vacant) && first_boot && !stopping {
-                                fx = fx.union(self.reconcile_vacant(first_boot, f));
-                            }
-                            (fx, release)
-                        }
+                        AttachFate::Failed | AttachFate::Missing => (self.retire_failed_attach(first_boot, control_active, f), Some(child)),
                     }
                 } else {
                     // REPLACEMENT HOLDER (`attached_holder != slot.holder`) on SAME boot with UNKNOWN PID!
@@ -1622,31 +1607,7 @@ impl Machine {
                             };
                             (self.after_reconciled_dead_on_holder(first_boot, f), release)
                         }
-                        AttachFate::Failed => {
-                            release = Some(ck);
-                            let stopping = self.desired.is_stop_like() || self.shutting_down;
-                            self.slot = GenerationSlot::Draining {
-                                generation,
-                                boot,
-                                holder: None,
-                                child: None,
-                                leader: None,
-                                approved_hash,
-                                approved_short,
-                                leader_live: false,
-                                stopping,
-                                proven_never_ran: true,
-                                proven_gone: false,
-                                control_owed: false,
-                                needs_inspect: false,
-                                want_kill: false,
-                            };
-                            let mut fx = self.try_retire(control_active, f);
-                            if matches!(self.slot, GenerationSlot::Vacant) && first_boot && !stopping {
-                                fx = fx.union(self.reconcile_vacant(first_boot, f));
-                            }
-                            (fx, release)
-                        }
+                        AttachFate::Failed => (self.retire_failed_attach(first_boot, control_active, f), Some(ck)),
                         AttachFate::Missing => {
                             release = Some(ck);
                             if let Some(pid) = leader {
@@ -1669,29 +1630,7 @@ impl Machine {
                                 };
                                 (self.after_reconciled_dead_on_holder(first_boot, f), release)
                             } else {
-                                // Same holder never spawned `ck`: proven never ran.
-                                let stopping = self.desired.is_stop_like() || self.shutting_down;
-                                self.slot = GenerationSlot::Draining {
-                                    generation,
-                                    boot,
-                                    holder: None,
-                                    child: None,
-                                    leader: None,
-                                    approved_hash,
-                                    approved_short,
-                                    leader_live: false,
-                                    stopping,
-                                    proven_never_ran: true,
-                                    proven_gone: false,
-                                    control_owed: false,
-                                    needs_inspect: false,
-                                    want_kill: false,
-                                };
-                                let mut fx = self.try_retire(control_active, f);
-                                if matches!(self.slot, GenerationSlot::Vacant) && first_boot && !stopping {
-                                    fx = fx.union(self.reconcile_vacant(first_boot, f));
-                                }
-                                (fx, release)
+                                (self.retire_failed_attach(first_boot, control_active, f), release)
                             }
                         }
                     }
@@ -1773,6 +1712,69 @@ impl Machine {
         }
     }
 
+    fn retire_failed_attach(&mut self, first_boot: bool, control_active: bool, f: Facts) -> Effects {
+        let stopping = self.desired.is_stop_like() || self.shutting_down;
+        if first_boot && !stopping && !self.stopped_by_user && matches!(self.start, StartPolicy::Deckhand | StartPolicy::Login) {
+            self.desired = DesiredAction::Start;
+        }
+        self.clear_timers();
+        self.slot = GenerationSlot::Draining {
+            generation: self.generation,
+            boot: self.slot.boot().unwrap_or_default().to_owned(),
+            holder: None,
+            child: None,
+            leader: None,
+            approved_hash: self.slot.approved_hash().copied(),
+            approved_short: self.slot.approved_short(),
+            leader_live: false,
+            stopping,
+            proven_never_ran: true,
+            proven_gone: false,
+            control_owed: false,
+            needs_inspect: false,
+            want_kill: false,
+        };
+        self.try_retire(control_active, f)
+    }
+
+    pub(super) fn next_control(&self, attached: Option<Instance>) -> Option<(u64, ControlKind, Option<ProcessId>)> {
+        let receipt = self.receipt.as_ref()?;
+        let leader = self.slot.leader();
+        let kind = match &self.slot {
+            GenerationSlot::Draining { proven_gone: true, .. } => ControlKind::Retire,
+            GenerationSlot::Unresolved { leader: Some(_), .. } => ControlKind::Inspect,
+            GenerationSlot::Draining { control_owed: true, needs_inspect, want_kill, leader_live, .. } => {
+                if *leader_live && leader.is_none() {
+                    return None;
+                }
+                if leader.is_none() || (*want_kill && attached.is_some_and(|h| h != receipt.holder)) {
+                    ControlKind::Recover
+                } else if *want_kill {
+                    ControlKind::Kill
+                } else if *needs_inspect {
+                    ControlKind::Inspect
+                } else {
+                    ControlKind::Term
+                }
+            }
+            _ => return None,
+        };
+        Some((self.slot.generation()?, kind, leader))
+    }
+
+    pub(super) fn accepts_control(&self, generation: u64, child: ChildKey, kind: ControlKind, leader: Option<ProcessId>) -> bool {
+        if self.slot.generation() != Some(generation) || self.receipt.as_ref().map(|r| r.child) != Some(child) || self.slot.leader() != leader {
+            return false;
+        }
+        match (&self.slot, kind) {
+            (GenerationSlot::Draining { proven_gone: true, .. }, ControlKind::Retire) => true,
+            (_, ControlKind::Retire) => false,
+            (GenerationSlot::Unresolved { leader: Some(_), .. }, ControlKind::Inspect) => true,
+            (GenerationSlot::Draining { proven_never_ran: false, proven_gone: false, .. }, _) => true,
+            _ => false,
+        }
+    }
+
     /// Records the result of one serialized control worker (`Inspect`, `Term`, `Kill`) for `generation`.
     /// Updates evidence ONLY; retirement happens exclusively inside `try_retire`.
     /// When the verified leader is gone but `run.lock` is still held by an unverified holder
@@ -1788,6 +1790,13 @@ impl Machine {
         f: Facts,
     ) -> (Effects, Option<ChildKey>) {
         if self.slot.generation() != Some(generation) || self.slot.leader() != leader_checked {
+            return (Effects::NONE, None);
+        }
+        if kind == ControlKind::Retire {
+            if !control_active && outcome == ControlOutcome::Gone && matches!(self.slot, GenerationSlot::Draining { proven_gone: true, .. }) {
+                self.receipt = None;
+                return (self.try_retire(false, f), None);
+            }
             return (Effects::NONE, None);
         }
         let mut release = None;
@@ -1835,14 +1844,13 @@ impl Machine {
                     needs_inspect: false,
                     want_kill: false,
                 };
-                if !self.desired.is_stop_like() && !self.shutting_down {
+                if child.is_some() && !self.desired.is_stop_like() && !self.shutting_down {
                     self.why = Why::HolderGone;
+                    if !self.stopped_by_user && self.restart != RestartPolicy::Never {
+                        self.desired = DesiredAction::Start;
+                    }
                 }
-                let mut fx = self.try_retire(control_active, f);
-                if matches!(self.slot, GenerationSlot::Vacant) && !self.stopped_by_user && !self.shutting_down && self.desired == DesiredAction::None {
-                    fx = fx.union(self.policy_again(f));
-                }
-                (fx, release)
+                (self.try_retire(control_active, f), release)
             }
             GenerationSlot::Draining { leader_live, leader, child, .. } => {
                 // If `leader_live` was still true, require a concrete `leader` check before declaring the live leader gone!
@@ -1877,10 +1885,10 @@ impl Machine {
         if self.receipt.is_some()
             && let GenerationSlot::Draining { stopping, proven_never_ran, proven_gone, control_owed, want_kill, .. } = &mut self.slot
         {
+            if *stopping && self.kill_at.is_none() {
+                self.kill_at = Some(self.stop_all_kill_at.unwrap_or_else(|| f.now.saturating_add(STOP_GRACE_MS)));
+            }
             if *proven_never_ran {
-                if *stopping && self.kill_at.is_none() {
-                    self.kill_at = Some(self.stop_all_kill_at.unwrap_or_else(|| f.now.saturating_add(STOP_GRACE_MS)));
-                }
                 *proven_never_ran = false;
                 *control_owed = true;
                 *want_kill = true;
@@ -2541,6 +2549,7 @@ pub enum ControlKind {
     Inspect,
     Term,
     Kill,
+    Recover,
     Retire,
 }
 
@@ -3019,7 +3028,7 @@ fn release_delete_reservation(cx: &mut Cx<'_>, service: &ServiceId) {
     cx.model[Services].deleting.remove(service);
     cx.model[Services].deleting_drain.remove(service);
     if let Some(mut rt) = cx.model[Services].runtime.get(service).cloned()
-        && matches!(rt.machine.slot, GenerationSlot::Vacant)
+        && (matches!(rt.machine.slot, GenerationSlot::Vacant) || (matches!(rt.machine.slot, GenerationSlot::Unresolved { .. }) && rt.machine.desired == DesiredAction::Delete))
     {
         let prev_status = rt.machine.status();
         rt.machine.deleted = false;
@@ -3029,6 +3038,7 @@ fn release_delete_reservation(cx: &mut Cx<'_>, service: &ServiceId) {
         let reason = rt.reason;
         cx.model[Services].runtime.insert(service.clone(), rt);
         persist_durable(cx, service, &snapshot, health, reason, prev_status);
+        cx.lasts();
     }
 }
 
@@ -3416,28 +3426,7 @@ fn drive_control_and_retire(cx: &mut Cx<'_>, id: &ServiceId) {
         // Never infer permission from an old, unreceipted life.
         return;
     };
-    let next_op = match &rt.machine.slot {
-        GenerationSlot::Draining { generation, leader, proven_gone: true, .. } => Some((*generation, ControlKind::Retire, *leader)),
-        GenerationSlot::Unresolved { generation, leader: Some(leader), .. } => Some((*generation, ControlKind::Inspect, Some(*leader))),
-        GenerationSlot::Draining { generation, leader, control_owed: true, needs_inspect, want_kill, leader_live, .. } => {
-            if *leader_live && leader.is_none() {
-                // Never signal a live generation whose leader PID is unknown!
-                None
-            } else if leader.is_none() {
-                // Only a settled gate can supply an identity or prove that exec was fenced.
-                Some((*generation, ControlKind::Kill, None))
-            } else if *needs_inspect && !*want_kill {
-                Some((*generation, ControlKind::Inspect, *leader))
-            } else if *want_kill {
-                Some((*generation, ControlKind::Kill, *leader))
-            } else {
-                Some((*generation, ControlKind::Term, *leader))
-            }
-        }
-        _ => None,
-    };
-
-    let Some((generation, kind, leader)) = next_op else {
+    let Some((generation, kind, leader)) = rt.machine.next_control(cx.model[Terminals].holder()) else {
         check_stop_all_complete(cx);
         return;
     };
@@ -3466,7 +3455,7 @@ fn drive_control_and_retire(cx: &mut Cx<'_>, id: &ServiceId) {
                     ServiceControl::Retire
                 }
                 ControlKind::Term => ServiceControl::Signal(ServiceSignal::Term),
-                ControlKind::Kill if leader.is_none() || cx.model[Terminals].holder().is_some_and(|h| h != receipt.holder) => ServiceControl::Recover,
+                ControlKind::Recover => ServiceControl::Recover,
                 ControlKind::Kill => ServiceControl::Signal(ServiceSignal::Kill),
                 ControlKind::Inspect => unreachable!(),
             };
@@ -3537,8 +3526,7 @@ impl Step for AfterControl {
                 cx.model[Services].runtime.insert(self.service, rt);
             } else {
                 let prev_status = rt.machine.status();
-                rt.machine.receipt = None;
-                let fx = rt.machine.try_retire(false, current_facts(cx));
+                let (fx, _) = rt.machine.record_control_result(self.generation, self.kind, self.leader, ControlOutcome::Gone, false, current_facts(cx));
                 commit_runtime_and_effects(cx, &self.service, rt, prev_status, fx);
             }
             return Ok(Done {}.into());
@@ -3603,22 +3591,29 @@ impl Unasked for AfterControl {
         let Some(rt) = cx.model[Services].runtime.get(&self.service) else {
             return false;
         };
-        if rt.unread_life || rt.machine.slot.generation() != Some(self.generation) || rt.machine.receipt.as_ref().map(|r| r.child) != Some(self.child) {
-            return false;
-        }
-        match (&rt.machine.slot, self.kind) {
-            (GenerationSlot::Draining { proven_gone: true, .. }, ControlKind::Retire) => true,
-            (_, ControlKind::Retire) => false,
-            (GenerationSlot::Unresolved { leader: Some(l), .. }, ControlKind::Inspect) => Some(*l) == self.leader,
-            (GenerationSlot::Draining { leader, proven_never_ran: false, proven_gone: false, .. }, _) => *leader == self.leader,
-            _ => false,
-        }
+        !rt.unread_life && rt.machine.accepts_control(self.generation, self.child, self.kind, self.leader)
     }
 }
 
 // ---- pre-spawn, probe, and early-exit port check workers
 
+fn wait_for_holder_room(cx: &mut Cx<'_>, id: &ServiceId) {
+    if let Some(mut rt) = cx.model[Services].runtime.get(id).cloned() {
+        let prev_status = rt.machine.status();
+        rt.machine.slot = GenerationSlot::Vacant;
+        rt.machine.clear_timers();
+        rt.machine.desired = DesiredAction::Start;
+        rt.waiting_retry = true;
+        assert_eq!(rt.machine.check(), Ok(()));
+        commit_runtime_and_effects(cx, id, rt, prev_status, Effects::NONE);
+    }
+}
+
 fn queue_pre_spawn(cx: &mut Cx<'_>, id: &ServiceId, generation: u64) {
+    if !cx.holder_has_room() {
+        wait_for_holder_room(cx, id);
+        return;
+    }
     let Some(rec) = cx.model[Services].services.get(id).cloned() else {
         return;
     };
@@ -3683,21 +3678,14 @@ impl Step for AfterPreSpawn {
     type Reply = Done;
 
     fn go_on(self, cx: &mut Cx<'_>, came: Result<PreSpawn, Refusal>) -> Outcome<Done> {
-        let Some(rt) = cx.model[Services].runtime.get(&self.service).cloned() else {
-            return Ok(Done {}.into());
-        };
-        if rt.unread_life || !matches!(rt.machine.slot, GenerationSlot::Preparing { generation: g, .. } if g == self.generation) {
-            return Ok(Done {}.into());
-        }
-        if cx.model[Services].stop_all_deadline.get(&()).is_some() {
+        if !self.still(cx) {
+            if let Ok(PreSpawn::Ready(attempt)) = came {
+                discard_unused(cx, attempt);
+            }
             return Ok(Done {}.into());
         }
-        let Some(rec) = cx.model[Services].services.get(&self.service).cloned() else {
-            return Ok(Done {}.into());
-        };
-        if rec.approved.hash() != self.expected_hash {
-            return Ok(Done {}.into());
-        }
+        let rt = cx.model[Services].runtime.get(&self.service).expect("validated preflight").clone();
+        let rec = cx.model[Services].services.get(&self.service).expect("validated service").clone();
         let outcome = match came {
             Ok(outcome) => outcome,
             Err(why) => PreSpawn::Error(Words::new(why.message())),
@@ -3726,10 +3714,12 @@ impl Step for AfterPreSpawn {
             PreSpawn::Ready(attempt) => {
                 if !supports_receipts(cx.model) {
                     let _ = dispatch_event(cx, &self.service, Event::HolderAway);
+                    discard_unused(cx, attempt);
                     return Ok(Done {}.into());
                 }
                 let Some(home) = cx.model.engine.home().cloned() else {
                     let _ = dispatch_event(cx, &self.service, Event::SpawnFailed { matches: true, generation: self.generation });
+                    discard_unused(cx, attempt);
                     return Ok(Done {}.into());
                 };
                 let folder = match spec::resolve_cwd(&home, &home, parsed.cwd.as_deref()) {
@@ -3737,12 +3727,14 @@ impl Step for AfterPreSpawn {
                     Err(why) => {
                         set_note(cx, &self.service, Some(Words::new(&secrets.hide(why.message()))));
                         let _ = dispatch_event(cx, &self.service, Event::SpawnFailed { matches: true, generation: self.generation });
+                        discard_unused(cx, attempt);
                         return Ok(Done {}.into());
                     }
                 };
                 let data = cx.model.engine.data().clone();
                 let (Some(log), Some(run_lock)) = (spec::log_path(&data, &rec.slug), spec::lock_path(&data, &rec.slug)) else {
                     let _ = dispatch_event(cx, &self.service, Event::SpawnFailed { matches: true, generation: self.generation });
+                    discard_unused(cx, attempt);
                     return Ok(Done {}.into());
                 };
                 let (program, args) = spec::launch_argv(&parsed.command, rec.approved.program());
@@ -3775,18 +3767,11 @@ impl Step for AfterPreSpawn {
                         cx.lasts();
                     }
                     Err(why) if why.code() == ErrorCode::NotNow => {
-                        // Holder detached or backpressured between PreSpawn and launch::start: wait cleanly without burning crash-loop budget.
-                        if let Some(mut cur) = cx.model[Services].runtime.get(&self.service).cloned() {
-                            let prev_status = cur.machine.status();
-                            cur.machine.slot = GenerationSlot::Vacant;
-                            cur.machine.clear_timers();
-                            cur.machine.desired = DesiredAction::Start;
-                            cur.waiting_retry = true;
-                            assert_eq!(cur.machine.check(), Ok(()));
-                            commit_runtime_and_effects(cx, &self.service, cur, prev_status, Effects::NONE);
-                        }
+                        discard_unused(cx, attempt);
+                        wait_for_holder_room(cx, &self.service);
                     }
                     Err(why) => {
+                        discard_unused(cx, attempt);
                         set_note(cx, &self.service, Some(Words::new(&secrets.hide(why.message()))));
                         let _ = dispatch_event(cx, &self.service, Event::SpawnFailed { matches: true, generation: self.generation });
                     }
@@ -3811,6 +3796,23 @@ impl Unasked for AfterPreSpawn {
         !rt.unread_life && matches!(rt.machine.slot, GenerationSlot::Preparing { generation: g, .. } if g == self.generation) && rec.approved.hash() == self.expected_hash
     }
 }
+
+// Best effort: no holder has ever been given this gate. Never retry a rejected
+// cleanup using a name alone, nor do file work on the writer thread.
+fn discard_unused(cx: &mut Cx<'_>, attempt: Attempt) {
+    let _ = cx.begin(on::work(DiscardAttempt(attempt)), AfterDiscard);
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct AfterDiscard;
+impl Step for AfterDiscard {
+    type Came = ();
+    type Reply = Done;
+    fn go_on(self, _: &mut Cx<'_>, _: Result<(), Refusal>) -> Outcome<Done> {
+        Ok(Done {}.into())
+    }
+}
+impl Unasked for AfterDiscard {}
 
 fn queue_probe(cx: &mut Cx<'_>, id: &ServiceId, generation: u64) {
     let Some(rec) = cx.model[Services].services.get(id) else {

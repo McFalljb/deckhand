@@ -643,6 +643,13 @@ impl Outside for Worker {
         assert!(world.services.attempts.insert(directory, record.clone()).is_none());
         Ok(record)
     }
+    fn discard_service_attempt(&mut self, attempt: &Attempt) -> Result<(), Refusal> {
+        let mut world = self.there.0.borrow_mut();
+        if world.services.attempts.get(&attempt.directory) == Some(attempt) {
+            world.services.attempts.remove(&attempt.directory);
+        }
+        Ok(())
+    }
     fn service_control(&mut self, lock: &Place, leader: Option<ProcessId>, receipt: &ServiceReceipt, action: ServiceControl) -> Result<ServiceProcess, Refusal> {
         let mut world = self.there.0.borrow_mut();
         let lock = lock.told();

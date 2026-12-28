@@ -438,6 +438,8 @@ pub trait Outside {
     fn service_inspect(&mut self, lock: &Place, leader: Option<ProcessId>) -> Result<ServiceProcess, Refusal>;
     /// Creates a fresh, private launch gate. Never reopens an existing attempt for another start.
     fn service_attempt(&mut self, directory: &Place, attempt: u64) -> Result<deckhand_holder_wire::launch::Attempt, Refusal>;
+    /// Removes a pristine preflight only when its start was never submitted.
+    fn discard_service_attempt(&mut self, attempt: &deckhand_holder_wire::launch::Attempt) -> Result<(), Refusal>;
     /// Verifies the committed launch gate before any generation-bound inspection, signal or retirement.
     fn service_control(&mut self, lock: &Place, leader: Option<ProcessId>, receipt: &ServiceReceipt, action: ServiceControl) -> Result<ServiceProcess, Refusal>;
     /// When the day began that this moment is in, where the user is. (Their time zone can change, and a day can have 23 hours or 25.)

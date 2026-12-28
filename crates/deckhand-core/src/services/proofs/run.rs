@@ -265,6 +265,14 @@ fn crash_backoff_crash_loop_bell_redaction_and_daemonized_detection() {
         world.services.port_owners.insert(18790, PortBusy::Held { pid: Some(9090), name: Some("forker-bg".into()), every_interface: false });
     }
     desk.holder(|h| vec![h.ends(dkey, Some(0))]);
+    desk.works("ExitPortCheckWork");
+    // An unrelated occupant keeps the fence up even after cleanup ends the genuine daemon.
+    desk.there.0.borrow_mut().services.locks.get_mut(&daemon_lock).unwrap().external_lock_holder = Some("outsider".into());
+    pump(&mut desk);
+    assert!(desk.there.0.borrow().services.locks[&daemon_lock].processes.is_empty());
+    assert_eq!(row(&mut desk, &mut window, &daemon_id).status, ServiceStatus::Failed);
+    desk.cuts(usize::MAX);
+    desk.attaches();
     pump(&mut desk);
     let drow = row(&mut desk, &mut window, &daemon_id);
     assert_eq!(drow.status, ServiceStatus::Failed, "quick exit 0 with port held by own group must be marked Failed (daemonized)");
@@ -1129,6 +1137,108 @@ fn p1_10_daemonization_requires_owned_group_or_lock_holder_not_unrelated_listene
 }
 
 // ---- R2 pivot regression tests (RED on c14b6a144, GREEN after bounded pivot)
+
+#[test]
+fn same_holder_rechecks_an_exited_one_shot_without_restarting_it() {
+    let (mut desk, mut window) = a_desk();
+    desk.attaches();
+    let id = save(&mut desk, &mut window, NEVER_RESTART_SPEC, None, None).unwrap().service;
+    let key = start_service_up(&mut desk, &mut window, &id);
+    let lock = lock_str(&desk, "oneshot");
+    desk.there.0.borrow_mut().services.locks.entry(lock.clone()).or_default().external_lock_holder = Some("outsider".into());
+    desk.holder(|h| vec![h.ends(key, Some(0))]);
+    pump(&mut desk);
+    assert_eq!(row(&mut desk, &mut window, &id).status, ServiceStatus::Away);
+    desk.cuts(usize::MAX);
+    desk.there.0.borrow_mut().services.locks.remove(&lock);
+    desk.attaches();
+    pump(&mut desk);
+    desk.later(Duration::from_secs(2));
+    assert!(pump_and_start_child(&mut desk).is_none());
+    assert_eq!(row(&mut desk, &mut window, &id).status, ServiceStatus::Stopped);
+    assert!(desk.there.0.borrow().services.signals.is_empty());
+}
+
+#[test]
+fn boot_policy_survives_missing_or_failed_start_and_receipt_retirement() {
+    for failed in [false, true] {
+        let (mut desk, mut window) = a_desk();
+        desk.attaches();
+        let id = save(&mut desk, &mut window, DECKHAND_SPEC, None, None).unwrap().service;
+        let key = desk.model()[Services].lives.get(&id).unwrap().child.unwrap();
+        if failed {
+            desk.holder(|h| {
+                h.reads_all();
+                h.fails(key, deckhand_holder_wire::record::Step::Program, 2);
+                vec![]
+            });
+        }
+        desk.restart(Ends::Killed);
+        set_env(&mut desk, &[("HOME", HOME), ("PATH", "/usr/bin:/bin")]);
+        desk.attaches();
+        pump(&mut desk);
+        desk.later(Duration::from_secs(2));
+        assert!(pump_and_start_child(&mut desk).is_some_and(|new| new != key), "failed={failed}");
+        assert!(desk.there.0.borrow().services.cancelled.contains(&key));
+        assert_eq!(desk.there.0.borrow().holder.ran.len(), 1);
+    }
+}
+
+#[test]
+fn disconnected_exit_resumes_restart_only_after_retirement() {
+    let (mut desk, mut window) = a_desk();
+    desk.attaches();
+    let id = save(&mut desk, &mut window, &format!("{NO_PROBE_SPEC}restart = \"always\"\n"), None, None).unwrap().service;
+    let key = start_service_up(&mut desk, &mut window, &id);
+    desk.cuts(0);
+    desk.holder(|h| {
+        h.stops(key, Some(0));
+        vec![]
+    });
+    pump(&mut desk);
+    assert!(desk.there.0.borrow().services.attempts.is_empty());
+    desk.attaches();
+    desk.later(Duration::from_secs(2));
+    assert!(pump_and_start_child(&mut desk).is_some_and(|new| new != key));
+}
+
+#[test]
+fn refused_fenced_delete_preserves_files_and_releases_durable_intent() {
+    let (mut desk, mut window) = a_desk();
+    desk.attaches();
+    let id = save(&mut desk, &mut window, NO_PROBE_SPEC, None, None).unwrap().service;
+    start_service_up(&mut desk, &mut window, &id);
+    let lock = lock_str(&desk, "worker");
+    desk.there.0.borrow_mut().services.locks.entry(lock.clone()).or_default().external_lock_holder = Some("outsider".into());
+    assert_eq!(send(&mut desk, &mut window, ServiceDelete { service: id.clone() }).unwrap_err().code(), ErrorCode::Busy);
+    assert_eq!(row(&mut desk, &mut window, &id).status, ServiceStatus::Away);
+    desk.there.0.borrow_mut().services.locks.remove(&lock);
+    desk.restart(Ends::PowerCut);
+    set_env(&mut desk, &[("HOME", HOME), ("PATH", "/usr/bin:/bin")]);
+    desk.attaches();
+    let mut next = desk.window();
+    start_service_up(&mut desk, &mut next, &id);
+}
+
+#[test]
+fn unused_preflight_does_not_accumulate_under_backpressure_or_stop() {
+    for (full_before, stop) in [(true, false), (false, true), (false, false)] {
+        let (mut desk, mut window) = a_desk();
+        desk.attaches();
+        let id = save(&mut desk, &mut window, NO_PROBE_SPEC, None, None).unwrap().service;
+        desk.there.0.borrow_mut().holder.full = full_before;
+        send_without_pumping(&mut desk, &mut window, ServiceStart { service: id.clone() }).unwrap();
+        assert_eq!(desk.is_at_work("PreSpawnWork"), !full_before);
+        if stop {
+            send_without_pumping(&mut desk, &mut window, ServiceStop { service: id }).unwrap();
+        } else {
+            desk.there.0.borrow_mut().holder.full = true;
+        }
+        pump(&mut desk);
+        assert!(desk.there.0.borrow().services.attempts.is_empty());
+        assert!(desk.there.0.borrow().holder.on_its_way().is_empty());
+    }
+}
 
 #[test]
 fn receipts_are_required_on_the_current_attachment() {

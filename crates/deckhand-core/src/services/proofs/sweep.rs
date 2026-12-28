@@ -12,7 +12,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use deckhand_holder_wire::{ChildKey, Instance};
+use deckhand_holder_wire::{ChildKey, Instance, launch::Attempt};
 use deckhand_protocol::{
     activity::Exit,
     plugin::{RestartPolicy, StartPolicy},
@@ -20,7 +20,7 @@ use deckhand_protocol::{
 };
 
 use crate::{
-    engine::io::{LockOccupancy, ObservedProc, ProcessId, eligible_for_signal},
+    engine::io::{LockOccupancy, ObservedProc, ProcessId, ServiceReceipt, eligible_for_signal},
     services::{
         DesiredAction, Event, Facts, GenerationSlot, HolderState, Life, Machine, StartReason, Status,
         approve::{Record, hash_short, spec_hash},
@@ -43,9 +43,20 @@ struct OsLeader {
     pid_delivered: bool,
 }
 
+/// The kernel's decision, independent of the supervisor's slot and holder reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Gate {
+    Absent,
+    Undecided,
+    Prepared,
+    Cancelled,
+    Retired,
+}
+
 /// Independent synthetic OS state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OsOracle {
+    gate: Gate,
     boot: u8,
     holder_id: u8,
     holder_attached: bool,
@@ -70,6 +81,7 @@ struct OsOracle {
 impl OsOracle {
     fn new() -> Self {
         Self {
+            gate: Gate::Absent,
             boot: 1,
             holder_id: 1,
             holder_attached: true,
@@ -113,7 +125,7 @@ impl OsOracle {
     }
 
     fn inspect(&self, leader: Option<ProcessId>) -> ControlOutcome {
-        if self.leader_alive(leader) {
+        if self.leader_alive(leader) || self.detached_lock_holder.is_some() {
             ControlOutcome::LeaderLiveOrUncertain
         } else if self.lock_occupancy().is_held() {
             ControlOutcome::UnverifiedLockHeld
@@ -125,7 +137,34 @@ impl OsOracle {
     /// Executes an OS signal pass using the **REAL production `eligible_for_signal`** predicate!
     /// Returns `Err` if ANY stranger (reused-group, low-fd reader, unlocked fd-100, shared-lock fd-100,
     /// or unrelated exclusive reacquirer on reusable `run.lock`) is selected!
-    fn execute_signal(&mut self, leader: Option<ProcessId>, kind: ControlKind, fault: Option<Fault>) -> Result<ControlOutcome, String> {
+    fn execute(&mut self, worker: &ControlWorker, fault: Option<Fault>) -> Result<ControlOutcome, String> {
+        let kind = worker.kind;
+        if kind == ControlKind::Recover && self.gate == Gate::Undecided {
+            self.gate = Gate::Cancelled;
+        }
+        let leader = match self.gate {
+            Gate::Prepared => {
+                let owner = self.leaders.iter().find(|l| l.child == worker.child && l.generation == worker.generation && l.boot == self.boot).ok_or("wrong generation inspected")?;
+                if worker.leader.is_some_and(|pid| pid != owner.id) {
+                    return Err("stale leader check".into());
+                }
+                Some(owner.id)
+            }
+            Gate::Cancelled if worker.leader.is_none() => None,
+            Gate::Retired if kind == ControlKind::Retire => return Ok(ControlOutcome::Gone),
+            _ => return Ok(ControlOutcome::UnverifiedLockHeld),
+        };
+        if kind == ControlKind::Retire {
+            let state = self.inspect(leader);
+            if state == ControlOutcome::Gone {
+                self.gate = Gate::Retired;
+            }
+            return Ok(state);
+        }
+        if leader.is_none() {
+            return Ok(self.inspect(None));
+        }
+
         let leader_alive = self.leader_alive(leader);
         let lock = self.lock_occupancy();
 
@@ -177,17 +216,16 @@ impl OsOracle {
                 continue;
             }
             let obs = ObservedProc { pid: proc.id.pid, born: proc.id.started, group: proc.id.pid, holds_exclusive_lock_100: proc.holds_lock_100 };
-            if eligible_for_signal(obs, 1, leader, leader_alive, lock) && (kind == ControlKind::Kill || !proc.ignores_term) {
+            if eligible_for_signal(obs, 1, leader, leader_alive, lock) && (matches!(kind, ControlKind::Kill | ControlKind::Recover) || !proc.ignores_term) {
                 proc.alive = false;
             }
         }
 
-        // Apply signal to detached exclusive fd-100 holder ONLY if selected by REAL `eligible_for_signal`.
-        if let Some((_, dpid)) = self.detached_lock_holder {
-            let obs = ObservedProc { pid: dpid.pid, born: dpid.started, group: dpid.pid, holds_exclusive_lock_100: true };
-            if eligible_for_signal(obs, 1, leader, leader_alive, lock) {
-                self.detached_lock_holder = None;
-            }
+        // Only the genuine inheritor carries this gate's witness, never a foreign reacquirer.
+        if let Some((generation, _)) = self.detached_lock_holder
+            && generation == worker.generation
+        {
+            self.detached_lock_holder = None;
         }
 
         Ok(self.inspect(leader))
@@ -206,6 +244,7 @@ enum WorkerPhase {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ControlWorker {
+    child: ChildKey,
     generation: u64,
     kind: ControlKind,
     leader: Option<ProcessId>,
@@ -287,6 +326,11 @@ struct Harness {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct StateKey {
+    gate: Gate,
+    has_receipt: bool,
+    original_holder: bool,
+    pending_fork: bool,
+    timeout_witness: TimeoutWitness,
     status: Status,
     desired: DesiredAction,
     stopped_by_user: bool,
@@ -344,46 +388,13 @@ impl Harness {
     }
 
     fn still_admits(&self, w: &ControlWorker) -> bool {
-        if self.m.slot.generation() != Some(w.generation) {
-            return false;
-        }
-        match (&self.m.slot, w.kind) {
-            (GenerationSlot::Unresolved { leader: Some(l), .. }, ControlKind::Inspect) => Some(*l) == w.leader,
-            (GenerationSlot::Draining { leader, proven_never_ran: false, proven_gone: false, .. }, _) => *leader == w.leader,
-            _ => false,
-        }
+        self.m.accepts_control(w.generation, w.child, w.kind, w.leader)
     }
 
     fn drive_control_and_retire(&mut self, fault: Option<Fault>) {
-        let busy = if matches!(fault, Some(Fault::RetireWhileWorkerExecuting)) { false } else { self.control_busy() };
-        if matches!(self.m.slot, GenerationSlot::Draining { proven_never_ran: true, .. } | GenerationSlot::Draining { proven_gone: true, .. }) {
-            if busy {
-                self.control_retry_at = Some(self.now.saturating_add(CLEANUP_RETRY_MS));
-                return;
-            }
-            let _ = self.m.try_retire(false, self.facts());
-            return;
-        }
-        let next_op: Option<(u64, ControlKind, Option<ProcessId>)> = match &self.m.slot {
-            GenerationSlot::Unresolved { generation, leader: Some(l), .. } => Some((*generation, ControlKind::Inspect, Some(*l))),
-            GenerationSlot::Draining { generation, leader, control_owed: true, needs_inspect, want_kill, leader_live, .. } => {
-                if *leader_live && leader.is_none() {
-                    None
-                } else if leader.is_none() {
-                    Some((*generation, ControlKind::Inspect, None))
-                } else if *needs_inspect && !*want_kill {
-                    Some((*generation, ControlKind::Inspect, *leader))
-                } else if *want_kill {
-                    Some((*generation, ControlKind::Kill, *leader))
-                } else {
-                    Some((*generation, ControlKind::Term, *leader))
-                }
-            }
-            _ => None,
-        };
-        let Some((generation, kind, leader)) = next_op else {
-            return;
-        };
+        let attached = self.os.holder_attached.then(|| self.os.holder());
+        let Some((generation, kind, leader)) = self.m.next_control(attached) else { return };
+        let child = self.m.receipt.as_ref().unwrap().child;
         if self.control_busy() {
             self.control_retry_at = Some(self.now.saturating_add(CLEANUP_RETRY_MS));
             return;
@@ -406,7 +417,7 @@ impl Harness {
             *needs_inspect = false;
         }
         self.control_retry_at = None;
-        self.workers.push(ControlWorker { generation, kind, leader, phase: WorkerPhase::Queued, result: None });
+        self.workers.push(ControlWorker { child, generation, kind, leader, phase: WorkerPhase::Queued, result: None });
     }
 
     fn key(&self) -> StateKey {
@@ -437,6 +448,11 @@ impl Harness {
             .map(|w| WorkerKey { generation: w.generation, has_target: w.leader.is_some(), target_matches_slot: w.leader == slot_leader, kind: w.kind, phase: w.phase, result: w.result })
             .collect();
         StateKey {
+            gate: self.os.gate,
+            has_receipt: self.m.receipt.is_some(),
+            original_holder: self.m.receipt.as_ref().is_some_and(|r| r.holder == self.os.holder()),
+            pending_fork: self.pending_submit_spawn.is_some(),
+            timeout_witness: self.timeout_witness,
             status: self.m.status(),
             desired: self.m.desired,
             stopped_by_user: self.m.stopped_by_user,
@@ -488,11 +504,23 @@ impl Harness {
             return Err(format!("UNSAFE RETIREMENT: slot became Vacant while control worker still executing: {:?}", self.workers));
         }
 
-        // 4. NEVER launch a destructive signal worker against an unidentified child (`leader == None`)!
+        // A missing PID authorizes no signal. Recover must first settle the gate;
+        // Retire must have durable proof, with no surviving process or unsettled fork.
         for w in &self.workers {
-            if w.kind != ControlKind::Inspect && w.leader.is_none() {
+            if w.leader.is_none() && !matches!(w.kind, ControlKind::Recover | ControlKind::Retire) {
                 return Err(format!("SIGNALLED UNIDENTIFIED CHILD: {w:?} while slot={:?}", self.m.slot));
             }
+            if !self.m.receipt.as_ref().is_some_and(|r| r.child == w.child && r.attempt.attempt == w.generation) {
+                return Err("worker not bound to this receipt".into());
+            }
+            if w.kind == ControlKind::Retire
+                && (!matches!(self.m.slot, GenerationSlot::Draining { proven_gone: true, .. }) || !live.is_empty() || self.os.detached_lock_holder.is_some() || self.os.gate == Gate::Undecided)
+            {
+                return Err("retired without settled decision and absence proof".into());
+            }
+        }
+        if matches!(self.m.slot, GenerationSlot::Vacant | GenerationSlot::Preparing { .. }) && !matches!(self.os.gate, Gate::Absent | Gate::Retired) {
+            return Err("dropped a generation before retiring its gate".into());
         }
 
         // 5. NO UNACCOUNTED SURVIVOR: if a live leader exists in the OS, Machine.slot MUST NOT be Vacant!
@@ -590,6 +618,13 @@ const ALL_ACTIONS: [Action; 25] = [
 /// BFS deduplication accepts the successor (`if visited.insert(next.key())`).
 #[derive(Default, Debug, Clone, Copy)]
 struct StepHits {
+    recovered_prepared: bool,
+    recovered_cancelled: bool,
+    late_prepared: bool,
+    late_exec_fenced: bool,
+    retired: bool,
+    restored_gate: bool,
+
     submitted_without_pid_survived_holder_death: bool,
     reused_group_stranger_spared: bool,
     unrelated_exclusive_reacquirer_spared: bool,
@@ -603,7 +638,15 @@ struct StepHits {
 
 #[derive(Default, Debug)]
 struct Coverage {
+    recovered_prepared: usize,
+    recovered_cancelled: usize,
+    late_prepared: usize,
+    late_exec_fenced: usize,
+    retired: usize,
+    restored_gate: usize,
+
     states: usize,
+    receipts: usize,
     submitted_without_pid_survived_holder_death: usize,
     reused_group_stranger_spared: usize,
     unrelated_exclusive_reacquirer_spared: usize,
@@ -617,6 +660,13 @@ struct Coverage {
 
 impl Coverage {
     fn record(&mut self, hits: StepHits) {
+        self.recovered_prepared += usize::from(hits.recovered_prepared);
+        self.recovered_cancelled += usize::from(hits.recovered_cancelled);
+        self.late_prepared += usize::from(hits.late_prepared);
+        self.late_exec_fenced += usize::from(hits.late_exec_fenced);
+        self.retired += usize::from(hits.retired);
+        self.restored_gate += usize::from(hits.restored_gate);
+
         self.submitted_without_pid_survived_holder_death += usize::from(hits.submitted_without_pid_survived_holder_death);
         self.reused_group_stranger_spared += usize::from(hits.reused_group_stranger_spared);
         self.unrelated_exclusive_reacquirer_spared += usize::from(hits.unrelated_exclusive_reacquirer_spared);
@@ -689,17 +739,29 @@ fn apply_action(h: &mut Harness, act: Action, fault: Option<Fault>) -> Result<Op
             let ck = ChildKey::new(u64::from(h.os.next_id)).expect("non-zero");
             let ok = h.m.record_submitted(generation, h.os.boot_str(), Some(h.os.holder()), ck, h.approved_sha, h.now);
             if ok {
+                h.m.receipt = Some(ServiceReceipt {
+                    attempt: Attempt { directory: format!("/synthetic/.start-{generation}"), device: 1, inode: ck.get(), attempt: generation },
+                    holder: h.os.holder(),
+                    child: ck,
+                });
+                h.os.gate = Gate::Undecided;
                 h.pending_submit_spawn = Some(generation);
             }
             ok
         }
         Action::OsSpawnChild { close_fd100, ignores_term } => {
-            let GenerationSlot::Submitted { generation, holder: Some(holder), child, .. } = h.m.slot else {
-                return Ok(None);
-            };
-            if h.os.leaders.iter().any(|l| l.child == child) {
+            let Some(generation) = h.pending_submit_spawn.take() else { return Ok(None) };
+            let Some(receipt) = &h.m.receipt else { return Ok(None) };
+            let (child, holder) = (receipt.child, receipt.holder);
+            if h.os.gate == Gate::Cancelled {
+                hits.late_exec_fenced = true;
+                return Ok(Some(hits));
+            }
+            if h.os.gate != Gate::Undecided || (!matches!(h.m.slot, GenerationSlot::Submitted { .. }) && holder == h.os.holder()) {
                 return Ok(None);
             }
+            hits.late_prepared = holder != h.os.holder();
+            h.os.gate = Gate::Prepared;
             h.os.next_id += 1;
             let pid = ProcessId { pid: h.os.next_id, started: h.now };
             h.os.leaders.push(OsLeader { generation, child, holder, boot: h.os.boot, id: pid, holds_lock_100: !close_fd100, ignores_term, alive: true, pid_delivered: false });
@@ -729,6 +791,7 @@ fn apply_action(h: &mut Harness, act: Action, fault: Option<Fault>) -> Result<Op
                 return Ok(None);
             }
             let busy = if matches!(fault, Some(Fault::RetireWhileWorkerExecuting)) { false } else { h.control_busy() };
+            h.pending_submit_spawn = None;
             let _ = h.m.record_launch_failed(child, busy, f);
             h.drive_control_and_retire(fault);
             true
@@ -748,8 +811,9 @@ fn apply_action(h: &mut Harness, act: Action, fault: Option<Fault>) -> Result<Op
             }
             if h.os.holder_attached && leader.holder == h.os.holder() && leader.pid_delivered {
                 let _ = h.m.step(Event::Exited { exit: Some(Exit::Code(0)), port_held: false, generation: leader.generation }, f);
-                if matches!(fault, Some(Fault::RetireWhileWorkerExecuting)) && h.os.inspect(Some(leader.id)) == ControlOutcome::Gone {
+                if matches!(fault, Some(Fault::RetireWhileWorkerExecuting)) && h.executing_count() > 0 && h.os.inspect(Some(leader.id)) == ControlOutcome::Gone {
                     // Planted R2 #5 fault: retire Draining while an older SignalWork is STILL executing!
+                    h.m.receipt = None;
                     let _ = h.m.step(Event::GroupGone { generation: leader.generation }, f);
                 }
                 h.drive_control_and_retire(fault);
@@ -781,12 +845,12 @@ fn apply_action(h: &mut Harness, act: Action, fault: Option<Fault>) -> Result<Op
             let w = h.workers[pos].clone();
             let had_stranger = h.os.reused_group_stranger.is_some();
             let had_reacquirer = h.os.foreign_exclusive_reacquirer_100;
-            let outcome = h.os.execute_signal(w.leader, w.kind, fault)?;
-            if had_stranger && w.kind != ControlKind::Inspect {
-                hits.reused_group_stranger_spared = true;
-            }
-            if had_reacquirer && w.kind != ControlKind::Inspect {
-                hits.unrelated_exclusive_reacquirer_spared = true;
+            let outcome = h.os.execute(&w, fault)?;
+            hits.recovered_prepared = w.kind == ControlKind::Recover && h.os.gate == Gate::Prepared;
+            hits.recovered_cancelled = w.kind == ControlKind::Recover && h.os.gate == Gate::Cancelled;
+            if h.os.gate == Gate::Prepared && matches!(w.kind, ControlKind::Recover | ControlKind::Term | ControlKind::Kill) {
+                hits.reused_group_stranger_spared = had_stranger;
+                hits.unrelated_exclusive_reacquirer_spared = had_reacquirer;
             }
             h.workers[pos].result = Some(outcome);
             if h.normal_witness == NormalWorkerWitness::Admitted(w.generation) {
@@ -799,9 +863,13 @@ fn apply_action(h: &mut Harness, act: Action, fault: Option<Fault>) -> Result<Op
                 return Ok(None);
             };
             let w = h.workers.remove(pos);
+            if !h.still_admits(&w) {
+                return Ok(Some(hits));
+            }
             let outcome = w.result.unwrap();
             let busy = h.control_busy();
             let (fx, _) = h.m.record_control_result(w.generation, w.kind, w.leader, outcome, busy, f);
+            hits.retired = w.kind == ControlKind::Retire && h.os.gate == Gate::Retired && h.m.receipt.is_none();
             if !fx.is_empty() || matches!(h.m.slot, GenerationSlot::Draining { .. }) {
                 h.drive_control_and_retire(fault);
             }
@@ -838,7 +906,7 @@ fn apply_action(h: &mut Harness, act: Action, fault: Option<Fault>) -> Result<Op
             let w = h.workers.remove(pos);
             // Before late execution finishes, `check_invariants` already proved zero intervening retirement or replacement.
             if w.result.is_none() {
-                let _ = h.os.execute_signal(w.leader, w.kind, fault)?;
+                let _ = h.os.execute(&w, fault)?;
             }
             h.after_timeout_finish = true;
             if h.timeout_witness == TimeoutWitness::TimedOut(w.generation) {
@@ -929,6 +997,10 @@ fn apply_action(h: &mut Harness, act: Action, fault: Option<Fault>) -> Result<Op
             next.last_exit = restored_life.last_exit;
             next.backoff_n = restored_life.backoff_n;
             let (slot, desired) = restored_life.restore_slot_and_desired(rec.stopped_by_user, &h.os.boot_str());
+            if slot.boot() == Some(h.os.boot_str().as_str()) {
+                next.receipt = restored_life.receipt;
+                hits.restored_gate = next.receipt.is_some();
+            }
             next.slot = slot;
             next.desired = desired;
             h.m = next;
@@ -947,6 +1019,8 @@ fn apply_action(h: &mut Harness, act: Action, fault: Option<Fault>) -> Result<Op
             }
             h.os.boot = h.os.boot.wrapping_add(1).max(1);
             h.os.holder_id = h.os.holder_id.wrapping_add(1).max(1);
+            h.os.gate = Gate::Absent;
+            h.pending_submit_spawn = None;
             h.os.leaders.clear();
             h.os.detached_lock_holder = None;
             h.os.reused_group_stranger = None;
@@ -974,6 +1048,9 @@ fn reconcile_harness(h: &mut Harness, first_boot: bool, fault: Option<Fault>) {
         },
         None => AttachFate::Missing,
     };
+    if fate == AttachFate::Missing && h.m.slot.holder() == Some(holder) {
+        h.pending_submit_spawn = None;
+    }
     let busy = h.control_busy();
     let f = h.facts();
     let _ = h.m.reconcile_attach(&h.os.boot_str(), holder, fate, first_boot, busy, f);
@@ -1023,7 +1100,7 @@ fn seeded_roots() -> Vec<Harness> {
     let mut roots = Vec::new();
     // 1. Fresh idle Deckhand + OnFailure service
     roots.push(Harness::new(RestartPolicy::OnFailure, StartPolicy::Deckhand));
-    // 2. Unresolved (`Away`, unknown PID after holder replacement) with `stopped_by_user: true`:
+    // 2. Unknown PID after holder replacement with `stopped_by_user: true`:
     //    tests reboot retiring `Unresolved` cleanly while preserving `stopped_by_user`!
     {
         let mut h = Harness::new(RestartPolicy::OnFailure, StartPolicy::Deckhand);
@@ -1033,6 +1110,20 @@ fn seeded_roots() -> Vec<Harness> {
         let _ = apply_action(&mut h, Action::HolderDiesAndReplaced, None);
         let _ = apply_action(&mut h, Action::UserStop, None);
         roots.push(h);
+    }
+    // Unknown PID without a usable receipt still has to stay Away after holder loss.
+    {
+        let mut h = Harness::new(RestartPolicy::Never, StartPolicy::Manual);
+        apply_action(&mut h, Action::UserStart, None).unwrap();
+        apply_action(&mut h, Action::PreSpawnSubmit, None).unwrap();
+        roots.push(h.clone()); // both publication and cancellation are still possible
+        h.m.receipt = None;
+        h.os.gate = Gate::Absent;
+        h.pending_submit_spawn = None;
+        roots.push(h.clone());
+        apply_action(&mut h, Action::HolderDiesAndReplaced, None).unwrap();
+        apply_action(&mut h, Action::UserStop, None).unwrap();
+        roots.push(h); // Away across a boot with a durable Stop
     }
     // 3. Submitted-before-Runs with OS child alive and closed fd 100!
     {
@@ -1122,6 +1213,7 @@ fn run_bfs_with_actions(roots: Vec<Harness>, actions: &[Action], max_depth: usiz
             // Count coverage STRICTLY POST-DEDUPLICATION on explored successors!
             if visited.insert(next.key()) {
                 cov.record(hits);
+                cov.receipts += usize::from(next.m.receipt.is_some());
                 queue.push_back((next, depth + 1, next_trace));
             }
         }
@@ -1139,6 +1231,7 @@ fn run_bfs(max_depth: usize, max_states: usize, fault: Option<Fault>) -> Result<
 #[test]
 fn exhaustive_state_space_never_doubles_signals_stranger_or_forgets() {
     let cov = run_bfs(4, 4_000, None).expect("real-reducer small-scope BFS sweep must satisfy every invariant");
+    assert!(cov.receipts > 0, "no receipt expanded: {cov:?}");
     assert!(cov.states >= 150, "sweep visited too few states: {cov:?}");
     assert!(cov.submitted_without_pid_survived_holder_death > 0, "must explore replacement holder with unknown-PID child: {cov:?}");
     assert!(cov.reused_group_stranger_spared > 0, "must exercise real eligible_for_signal sparing reused-group stranger: {cov:?}");
@@ -1149,7 +1242,28 @@ fn exhaustive_state_space_never_doubles_signals_stranger_or_forgets() {
     assert!(cov.reboot_retired_unresolved > 0, "must exercise reboot retiring Unresolved: {cov:?}");
     assert!(cov.worker_admit_exec_complete_witness > 0, "BFS MUST witness admission -> execution -> completion post-dedup: {cov:?}");
 
-    // Focused BFS from a queued control worker to depth 6 proves full post-dedup
+    let mut pending = Harness::new(RestartPolicy::Always, StartPolicy::Manual);
+    apply_action(&mut pending, Action::UserStart, None).unwrap();
+    apply_action(&mut pending, Action::PreSpawnSubmit, None).unwrap();
+    let gates = run_bfs_with_actions(
+        vec![pending],
+        &[
+            Action::HolderDiesAndReplaced,
+            Action::CoreCrashAndReattach,
+            Action::OsSpawnChild { close_fd100: true, ignores_term: false },
+            Action::AdmitWorker,
+            Action::ExecuteWorker,
+            Action::CompleteWorker,
+        ],
+        9,
+        4000,
+        None,
+    )
+    .expect("receipt race");
+    assert!(gates.recovered_cancelled > 0 && gates.recovered_prepared > 0 && gates.restored_gate > 0, "both decisions after loss and crash: {gates:?}");
+    assert!(gates.late_prepared > 0 && gates.late_exec_fenced > 0 && gates.retired > 0, "each election winner and retirement: {gates:?}");
+
+    // Focused BFS from a queued control worker to depth 9 proves full post-dedup
     // admission -> timeout -> late execution -> drain witness with zero intervening retirement or replacement!
     let worker_actions = [
         Action::UserStart,
@@ -1166,7 +1280,7 @@ fn exhaustive_state_space_never_doubles_signals_stranger_or_forgets() {
         Action::RetryDue,
         Action::TickKillOrBackoff,
     ];
-    let wcov = run_bfs_with_actions(vec![root_draining_with_queued_worker()], &worker_actions, 6, 8_000, None).expect("worker timeout-drain BFS must satisfy every invariant");
+    let wcov = run_bfs_with_actions(vec![root_draining_with_queued_worker()], &worker_actions, 9, 8_000, None).expect("worker timeout-drain BFS must satisfy every invariant");
     assert!(wcov.worker_admit_exec_complete_witness > 0, "worker BFS must witness admission -> execution -> completion: {wcov:?}");
     assert!(wcov.worker_timeout_late_exec_drain_witness > 0, "worker BFS must witness admission -> timeout -> late execution -> drain with no intervening retirement/replacement: {wcov:?}");
 }
@@ -1179,6 +1293,9 @@ fn exhaustive_sweep_reaches_crash_loop_and_catches_faults() {
     for _ in 0..5 {
         let _ = apply_action(&mut loop_h, Action::PreSpawnSubmit, None);
         let _ = apply_action(&mut loop_h, Action::HolderLaunchFail, None);
+        for action in [Action::AdmitWorker, Action::ExecuteWorker, Action::CompleteWorker].into_iter().cycle().take(6) {
+            assert!(apply_action(&mut loop_h, action, None).unwrap().is_some());
+        }
         if loop_h.m.status() == Status::Backoff {
             let _ = apply_action(&mut loop_h, Action::TickKillOrBackoff, None);
         }

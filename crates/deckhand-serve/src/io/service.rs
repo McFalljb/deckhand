@@ -12,7 +12,7 @@ use std::{
 
 use deckhand_core::engine::io::{LockOccupancy, ObservedProc, PortBusy, ProcessId, RUN_LOCK_FD, ServiceControl, ServiceProcess, ServiceReceipt, ServiceSignal, eligible_for_signal, owns_service_port};
 use deckhand_core::{
-    engine::io::files::{Files, Item, Kind, Last, Listed},
+    engine::io::files::{Files, Item, Kind, Last, Listed, Reach},
     model::place::Place,
 };
 use deckhand_holder_wire::launch::Attempt;
@@ -166,9 +166,14 @@ fn unknown() -> ServiceProcess {
 }
 
 fn gate_at<'a>(lock: &Path, gate: &'a ServiceReceipt) -> Option<(&'a Path, receipt::Attempt)> {
-    let Attempt { directory, device, inode, attempt } = &gate.attempt;
+    let (dir, attempt) = open_attempt(&gate.attempt)?;
+    (dir.parent() == lock.parent()).then_some((dir, attempt))
+}
+
+fn open_attempt(value: &Attempt) -> Option<(&Path, receipt::Attempt)> {
+    let Attempt { directory, device, inode, attempt } = value;
     let dir = Path::new(directory);
-    if dir.parent() != lock.parent() || !dir.file_name().is_some_and(|s| s.as_encoded_bytes().starts_with(b".start-")) {
+    if !dir.file_name().is_some_and(|s| s.as_encoded_bytes().starts_with(b".start-")) {
         return None;
     }
     let directory = CString::new(directory.as_str()).ok()?;
@@ -234,22 +239,22 @@ fn control_prepared(lock: &Path, dir: &Path, owner: ProcessId, ready: Prepared, 
     {
         sent += 1;
     }
-    if state.lock_held
-        && let Ok(all) = process::all()
-    {
-        let witness = dir.join(WITNESS);
-        for p in all {
+    let inheritors = || {
+        process::all().into_iter().flatten().filter_map(|p| {
             if p.pid <= 1 || p.pid == my_pid || p.pid == owner.pid {
-                continue;
+                return None;
             }
-            let Some(pid) = i32::try_from(p.pid).ok().and_then(Pid::from_raw) else { continue };
-            if !ready.inherited_by(pid, p.born, lock, dir) {
-                continue;
-            }
+            let pid = i32::try_from(p.pid).ok().and_then(Pid::from_raw)?;
+            ready.inherited_by(pid, p.born, lock, dir).then_some((pid, p.born))
+        })
+    };
+    if state.lock_held {
+        let witness = dir.join(WITNESS);
+        for (pid, born) in inheritors() {
             state.inherited = true;
             // At delivery recheck the unique generation witness under pidfd/audit-token protection.
             if let Some(sig) = raw
-                && process::signal_fd_flock_holder(pid, p.born, WITNESS_FD, &witness, ready.witness.0, ready.witness.1, sig).is_ok()
+                && process::signal_fd_flock_holder(pid, born, WITNESS_FD, &witness, ready.witness.0, ready.witness.1, sig).is_ok()
             {
                 sent += 1;
             }
@@ -266,11 +271,36 @@ fn control_prepared(lock: &Path, dir: &Path, owner: ProcessId, ready: Prepared, 
         let mut after = inspect_both(lock, dir, leader)?;
         after.signaled = sent;
         if !after.may_run() || round + 1 == rounds {
-            after.inherited = state.inherited && after.lock_held;
+            after.inherited = remaining_inheritor(&after, || inheritors().next().is_some());
             return Ok(after);
         }
     }
     unreachable!()
+}
+
+// A TERM handler can fork after the first scan. Conversely a new occupant
+// can acquire the reusable lock after the last genuine inheritor is gone.
+fn remaining_inheritor(after: &ServiceProcess, rescan: impl FnOnce() -> bool) -> bool {
+    after.lock_held && !after.leader_alive && !after.uncertain && rescan()
+}
+
+/// Only for a preflight never submitted to a holder. The whole directory must
+/// still be exactly the original gate, with no decision, witness or staged child.
+pub fn discard_attempt(files: &mut dyn Files, value: &Attempt) -> Result<(), Refusal> {
+    let Some((_, attempt)) = open_attempt(value) else { return Ok(()) };
+    let Ok(path) = Place::new(&value.directory) else { return Ok(()) };
+    let found = files.at(&path, Last::Itself)?;
+    let listed = files.list(&found.real, &Reach { entries: 2, depth: 1, enters: &|_| false })?;
+    if (listed.item.is.id.dev, listed.item.is.id.ino) == (value.device, value.inode)
+        && let [cancel] = listed.entries.as_slice()
+        && cancel.way.text() == Some("cancel")
+        && cancel.is.kind == Kind::File
+        && cancel.is.names == 1
+        && attempt.read(0) == Ok(None)
+    {
+        files.remove(&listed).map_err(|_| Refusal::new(ErrorCode::NoAccess, "Could not discard an unused service gate."))?;
+    }
+    Ok(())
 }
 
 fn retire(files: &mut dyn Files, lock: &Path, dir: &Path, attempt: &receipt::Attempt) -> Result<ServiceProcess, Refusal> {
@@ -419,7 +449,7 @@ mod tests {
         }
     }
 
-    fn control(lock: &Path, leader: Option<ProcessId>, receipt: &ServiceReceipt, action: ServiceControl) -> Result<ServiceProcess, Refusal> {
+    fn test_files(lock: &Path) -> impl Files + use<> {
         use deckhand_files::{
             acts::{Acts, Gate},
             credentials::Places,
@@ -441,8 +471,39 @@ mod tests {
         }
         let root = lock.parent().unwrap().to_owned();
         let places = Places { data: root.clone(), home: Some(root.clone()), ..Places::default() };
-        let mut files = Acts { drive: System::new(&places, Trash::Folder(root)), gate: Go };
-        super::control(&mut files, lock, leader, receipt, action)
+        Acts { drive: System::new(&places, Trash::Folder(root)), gate: Go }
+    }
+
+    fn control(lock: &Path, leader: Option<ProcessId>, receipt: &ServiceReceipt, action: ServiceControl) -> Result<ServiceProcess, Refusal> {
+        super::control(&mut test_files(lock), lock, leader, receipt, action)
+    }
+
+    #[test]
+    fn after_signal_uses_a_fresh_witness_only_while_a_lock_remains() {
+        for inherited in [true, false] {
+            let state = ServiceProcess { lock_held: true, inherited: !inherited, ..ServiceProcess::default() };
+            assert_eq!(remaining_inheritor(&state, || inherited), inherited);
+        }
+        assert!(!remaining_inheritor(&ServiceProcess::default(), || panic!("no scan after both locks went away")));
+    }
+
+    #[test]
+    fn unused_attempt_cleanup_requires_the_original_pristine_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = test_files(&dir.path().join("run.lock"));
+        for cut in 0..4 {
+            let path = dir.path().join(format!(".start-{cut}"));
+            let mut a = create_attempt(&path, 1).unwrap();
+            match cut {
+                1 => a.inode += 1,
+                2 => std::fs::hard_link(path.join("cancel"), path.join("decision")).unwrap(),
+                3 => std::fs::write(path.join("prepared"), []).unwrap(),
+                _ => (),
+            }
+            let _ = discard_attempt(&mut files, &a);
+            assert_eq!(path.exists(), cut != 0);
+            assert_eq!(path.join("cancel").exists(), cut != 0);
+        }
     }
 
     fn command(dir: &tempfile::TempDir, program: &str) -> Command {

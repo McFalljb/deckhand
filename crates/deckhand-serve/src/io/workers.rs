@@ -315,6 +315,9 @@ impl Outside for Worker {
     fn service_attempt(&mut self, directory: &Place, attempt: u64) -> Result<deckhand_holder_wire::launch::Attempt, Refusal> {
         super::service::create_attempt(directory.path(), attempt)
     }
+    fn discard_service_attempt(&mut self, attempt: &deckhand_holder_wire::launch::Attempt) -> Result<(), Refusal> {
+        super::service::discard_attempt(self.files(), attempt)
+    }
     fn service_control(&mut self, lock: &Place, leader: Option<ProcessId>, receipt: &ServiceReceipt, action: ServiceControl) -> Result<ServiceProcess, Refusal> {
         super::service::control(self.files(), lock.path(), leader, receipt, action)
     }

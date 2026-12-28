@@ -633,6 +633,8 @@ impl MachineEdge {
                     changed = rx.changed() => {
                         let next = rx.borrow_and_update().clone();
                         if changed.is_err() || next.is_empty() || self.stopped.load(Ordering::Acquire) {
+                            self.state.lock().unwrap().bound = None;
+                            self.notify.notify_all();
                             handshakes.abort_all();
                             drop(server);
                             tokio::task::yield_now().await;
@@ -641,6 +643,8 @@ impl MachineEdge {
                         let any_revoked = next.has_revocation_since(&current);
                         let keys = next.keys();
                         if server.refresh(&self.identity, &keys).is_err() {
+                            self.state.lock().unwrap().bound = None;
+                            self.notify.notify_all();
                             handshakes.abort_all();
                             drop(server);
                             tokio::task::yield_now().await;
@@ -705,6 +709,8 @@ impl MachineEdge {
                             }
                             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                             Err(_) => {
+                                self.state.lock().unwrap().bound = None;
+                                self.notify.notify_all();
                                 handshakes.abort_all();
                                 drop(server);
                                 tokio::task::yield_now().await;

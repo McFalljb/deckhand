@@ -240,11 +240,27 @@ fn json_body(bytes: &[u8]) -> serde_json::Value {
     serde_json::from_slice(bytes).unwrap_or_default()
 }
 
+async fn finish(mut socket: TcpStream) {
+    let _ = socket.shutdown().await;
+    let mut junk = [0u8; 1024];
+    let _ = timeout(Duration::from_millis(50), async {
+        let mut drained = 0usize;
+        while drained < BODY_MAX {
+            match socket.read(&mut junk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => drained += n,
+            }
+        }
+    })
+    .await;
+}
+
 pub(super) async fn serve(mut socket: TcpStream, deadline: Instant, bridge: Bridge, http: OwnedSemaphorePermit, relays: Arc<Semaphore>) {
     let req = match timeout_at(deadline, Request::read(&mut socket)).await.unwrap_or(Err(408)) {
         Ok(req) => req,
         Err(code) => {
             let _ = timeout(WAIT, Reply::status(code).send(&mut socket, "")).await;
+            finish(socket).await;
             return;
         }
     };
@@ -265,6 +281,7 @@ pub(super) async fn serve(mut socket: TcpStream, deadline: Instant, bridge: Brid
         reply = Reply::status(503);
     }
     let _ = timeout(WAIT, reply.send(&mut socket, &req.host)).await;
+    finish(socket).await;
 }
 
 #[cfg(test)]

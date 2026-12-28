@@ -6,7 +6,7 @@ use crate::{
         Cx, Handle, Outcome, Step, Warning,
         io::{
             Effect, Outside, Pool, Work,
-            files::{self, Files, Found, Id, Item, Kind, Last, New, NewFile, NewFolder, SignIn, Thing},
+            files::{self, Files, Found, Id, Inside, Item, Kind, Last, New, NewFile, NewFolder, SignIn, Thing},
         },
         on,
     },
@@ -146,6 +146,29 @@ struct Put {
     from: Option<Spot>,
     to: Spot,
     folder: bool,
+    here: bool,
+}
+/// A project-local sign-in may be protected only by where it is. A folder's own stamp doesn't
+/// tell us if a descendant changed during confirmation, so check again before moving it.
+fn check_contents(files: &mut dyn Files, from: &Spot) -> Result<(), Refusal> {
+    if !from.is.as_ref().is_some_and(|it| it.kind == Kind::Folder) {
+        return Ok(());
+    }
+    let list = files.list(&from.at, &files::Reach { entries: 100_000, depth: files::DEPTH_MAX, enters: &|_| true })?;
+    if list.item != from.item() {
+        return Err(stale());
+    }
+    if list.inside != Inside::All || list.entries.iter().any(|entry| entry.inside.is_some_and(|inside| inside != Inside::All)) {
+        return Err(Refusal::new(ErrorCode::NoAccess, "Could not check the whole folder before moving it."));
+    }
+    if list.entries.iter().any(|entry| match entry.is.sign_in {
+        SignIn::Is | SignIn::Holds | SignIn::Agents => true,
+        SignIn::Private => entry.way.from(&from.at).is_none_or(|at| files.is_secret(&at)),
+        SignIn::No => false,
+    }) {
+        return Err(secret());
+    }
+    Ok(())
 }
 impl Work for Inspect {
     type Made = Put;
@@ -166,11 +189,14 @@ impl Work for Inspect {
             if old.at.way_to(&to.at).is_some() {
                 return Err(Refusal::new(ErrorCode::BadArguments, "A folder cannot be moved into itself."));
             }
-            if !self.to.is_here() && files.is_secret(&old.at) && !files.is_secret(&to.at) {
-                return Err(secret());
+            if !self.to.is_here() {
+                if files.is_secret(&old.at) && !files.is_secret(&to.at) {
+                    return Err(secret());
+                }
+                check_contents(files, old)?;
             }
         }
-        Ok(Put { from, to, folder: self.folder })
+        Ok(Put { from, to, folder: self.folder, here: self.to.is_here() })
     }
 }
 impl Step for Inspect {
@@ -200,6 +226,9 @@ impl Work for Put {
         let files = outside.files();
         if let Some(from) = &self.from {
             from.verify(files)?;
+            if !self.here {
+                check_contents(files, from)?;
+            }
         }
         self.to.verify(files)?;
         let at = &self.to.at;

@@ -1414,22 +1414,35 @@ fn pi_before_load() -> (Desk, Someone, AgentStart) {
     (desk, window, start_cmd)
 }
 
-#[test]
-fn restart_pickers_belong_to_each_pi_tab_and_not_to_a_missing_pi() {
+fn pick_model(agent: AgentId) -> deckhand_protocol::command::agents::AgentResume {
     use deckhand_protocol::command::agents::{AgentResume, Ended};
+    let what = Ended::Agent(OneAgent { agent: deckhand_protocol::agent::AgentRef::Agent(agent) });
+    AgentResume { what, pick_model: Some(true), model: None, size: None, prompt: None, anew: None }
+}
+
+#[test]
+fn restart_picker_is_unavailable_for_a_missing_pi() {
+    use deckhand_protocol::activity::{Exited, Failed, Outcome};
+    let (mut desk, mut window, start) = pi_before_load();
+    let agent = start_real_pi(&mut desk, &mut window, start).agent;
+    let child = harness::started(desk.model(), agent).unwrap().child;
+    desk.holder(|h| vec![h.ends(child, Some(127))]);
+    desk.hears(&mut window);
+    desk.asks(&mut window, pick_model(agent));
+    assert_eq!(desk.heard(&mut window), [Heard::Refused(ErrorCode::Unsupported)]);
+    assert_eq!(activity::does(desk.model(), agent).unwrap().0, ActivityState::Exited(Exited { outcome: Outcome::Failed(Failed { code: ErrorCode::NotInstalled, message: None }) }));
+}
+
+#[test]
+fn restart_pickers_belong_to_each_pi_tab_and_wait_for_input() {
     let (mut desk, mut window, start) = pi_before_load();
     let mut pending = vec![];
-    for code in [1, 2, 127] {
+    for code in [1, 2] {
         let agent = start_real_pi(&mut desk, &mut window, start.clone()).agent;
         let child = harness::started(desk.model(), agent).unwrap().child;
         desk.holder(|h| vec![h.ends(child, Some(code))]);
         desk.hears(&mut window); // the exit notification
-        let what = Ended::Agent(OneAgent { agent: deckhand_protocol::agent::AgentRef::Agent(agent) });
-        desk.asks(&mut window, AgentResume { what, pick_model: Some(true), model: None, size: None, prompt: None, anew: None });
-        if code == 127 {
-            assert_eq!(desk.heard(&mut window), [Heard::Refused(ErrorCode::Unsupported)]);
-            continue;
-        }
+        desk.asks(&mut window, pick_model(agent));
         assert_eq!(desk.heard(&mut window), [Heard::Pending]);
         drain_pi_jobs(&mut desk);
         desk.holder(|h| h.reads_all());
@@ -1438,17 +1451,34 @@ fn restart_pickers_belong_to_each_pi_tab_and_not_to_a_missing_pi() {
         assert_eq!(desk.answer(&mut window), crate::engine::testing::finished(Heard::Done));
         pending.push((next, connect_pi_bridge(&mut desk, agent, vec![])));
     }
+    // A ready status can arrive while the program hasn't read an earlier key.
+    let blocked = pending[1].0;
+    desk.does(|cx| assert!(crate::terminal::types(cx, blocked, "a")));
+    desk.holder(|h| h.reads_all());
     for n in [1, 0] {
         send_now(&mut desk, &mut pending[n].1);
         send_now(&mut desk, &mut pending[n].1);
         desk.later(Duration::ZERO);
+        if n == 1 {
+            desk.holder(|h| h.reads_all());
+            assert_eq!(desk.there.0.borrow().holder.got(blocked).0, b"a");
+            desk.holder(|h| h.reads_input(blocked, 1));
+            desk.later(Duration::ZERO);
+        }
         for (i, (child, _)) in pending.iter().enumerate() {
             desk.holder(|h| {
                 let mut news = h.reads_all();
                 news.extend(h.reads_input(*child, usize::MAX));
                 news
             });
-            assert_eq!(desk.there.0.borrow().holder.got(*child).0, if i >= n { b"\x0c".as_slice() } else { b"" });
+            let expected: &[u8] = if *child == blocked {
+                b"a\x0c"
+            } else if i >= n {
+                b"\x0c"
+            } else {
+                b""
+            };
+            assert_eq!(desk.there.0.borrow().holder.got(*child).0, expected);
         }
     }
 }

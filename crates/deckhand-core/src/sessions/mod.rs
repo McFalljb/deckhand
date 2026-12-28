@@ -492,7 +492,7 @@ impl Domain for Sessions {
     }
     fn next(model: &Model, now: Now) -> Option<Moment> {
         let rested = start::rested(model).next().map(|_| now.mono);
-        let picker = model[Sessions].pickers.iter().map(|(_, it)| if it.ready { now.mono } else { it.until }).min();
+        let picker = model[Sessions].pickers.iter().map(|(_, it)| it.next(now.mono)).min();
         [rested, picker, again::next(model, now), children::next(model), open::next(model), shell::next(model)].into_iter().flatten().min()
     }
     fn due(cx: &mut Cx<'_>) {

@@ -255,7 +255,7 @@ impl Start {
         children::began(cx, wish);
         if self.pick_model {
             let until = cx.now().mono.after(Duration::from_secs(15));
-            cx.model[Sessions].pickers.insert(self.agent, Picker { child: begun.child, until, ready: false });
+            cx.model[Sessions].pickers.insert(self.agent, Picker { child: begun.child, until, state: Pick::WaitingForPi });
         }
         let sessions = &mut cx.model[Sessions];
         sessions.going.remove(&self.agent);
@@ -536,18 +536,30 @@ pub(super) fn is_there(cx: &Cx<'_>, agent: AgentId, runs: bool) -> AgentStarted 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Picker {
     child: ChildKey,
-    pub until: Moment,
-    pub ready: bool,
+    until: Moment,
+    state: Pick,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pick {
+    WaitingForPi,
+    Ready,
+    WaitingForInput,
+}
+impl Picker {
+    pub(super) fn next(self, now: Moment) -> Moment {
+        if self.state == Pick::Ready { now } else { self.until }
+    }
 }
 
 /// Input is an effect of its own turn, never of an owed report. A late report cannot type into another launch.
 pub(super) fn pick_models(cx: &mut Cx<'_>) {
     let now = cx.now().mono;
-    let due: Vec<_> = cx.model[Sessions].pickers.iter().filter(|(_, it)| it.ready || now >= it.until).map(|(agent, it)| (*agent, *it)).collect();
+    let due: Vec<_> = cx.model[Sessions].pickers.iter().filter(|(_, it)| it.next(now) <= now).map(|(agent, it)| (*agent, *it)).collect();
     for (agent, it) in due {
-        cx.model[Sessions].pickers.remove(&agent);
-        if it.ready && now < it.until && harness::started(cx.model, agent).is_some_and(|run| run.child == it.child) {
-            terminal::types(cx, it.child, "\x0c");
+        if now >= it.until || harness::started(cx.model, agent).is_none_or(|run| run.child != it.child) || terminal::types(cx, it.child, "\x0c") {
+            cx.model[Sessions].pickers.remove(&agent);
+        } else {
+            cx.model[Sessions].pickers.insert(agent, Picker { state: Pick::WaitingForInput, ..it });
         }
     }
 }
@@ -560,7 +572,14 @@ pub(super) fn hear(cx: &mut Cx<'_>, news: &model::News) {
         && let Some(it) = cx.model[Sessions].pickers.change(agent)
         && let Some(status) = seen.facts.iter().rev().find_map(|fact| if let Fact::Now(now) = fact { Some(now) } else { None })
     {
-        it.ready = !status.turn && status.dialogs.is_empty();
+        it.state = if !status.turn && status.dialogs.is_empty() { Pick::Ready } else { Pick::WaitingForPi };
+    }
+    if let Some(event @ (terminal::News::Accepted(_) | terminal::News::HolderHasRoom)) = news.of() {
+        cx.model[Sessions].pickers.change_each(|_, it| {
+            if it.state == Pick::WaitingForInput && !matches!(event, terminal::News::Accepted(child) if *child != it.child) {
+                it.state = Pick::Ready;
+            }
+        });
     }
     match news.of() {
         Some(launch::News::Runs { child, owner, .. }) => {

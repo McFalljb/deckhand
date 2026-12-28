@@ -732,6 +732,7 @@ impl Activity {
             _ if self.has_result() => done(),
             (_, Some(by)) => Outcome::Stopped(Stopped { by: Some(by.clone()), why: self.kept.why_stopped.clone() }),
             (None, None) => self.kept.never_ran.clone().map_or(Outcome::Lost(Lost {}), Outcome::Failed),
+            (Some(Exit::Code(127)), None) => failed(ErrorCode::NotInstalled),
             (Some(_), None) if self.kept.quota.is.is_some() => failed(ErrorCode::QuotaExhausted),
             (Some(exit), None) if !exit.is_good() => failed(ErrorCode::ProgramFailed),
             (Some(_), None) if self.kept.who.answers => failed(ErrorCode::NoResult),

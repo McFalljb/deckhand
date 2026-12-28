@@ -42,7 +42,7 @@ use deckhand_protocol::{
     catalogue::tools::{self, Profile, Tool},
     error::{Detail, ErrorCode, HeldDetail, Refusal},
     id::{AgentId, ConversationId, ProjectId, SessionId, TabId},
-    policy::Bounds,
+    policy::{AgentRights, Bounds},
     text::{AccountName, HarnessId, Line, Sha256, Text, Wall},
     version::Release,
 };
@@ -229,6 +229,8 @@ pub struct EffectiveLaunch {
     pub folder: Place,
     pub harness: HarnessId,
     pub account: Option<Place>,
+    /// Copy this unchanged into `GiveRequest`, including on revalidation. Jobs do not inherit the interactive Pi override.
+    pub pi_home: Option<Place>,
     pub resolved_home: Option<Place>,
     pub model: Option<Line>,
     pub user_args: Vec<String>,
@@ -300,8 +302,12 @@ impl Looks {
     }
     fn of(model: &Model, wish: &Wish, Asked { adapter, settled, .. }: &Asked) -> Result<Self, Refusal> {
         let account = settled.account.as_ref();
-        let home = account.map(|it| &it.account).map(|it| it.folder.clone()).or_else(|| model.engine.home()?.inside(adapter.facts().home));
-        let home = home.ok_or_else(|| not_now("Deckhand doesn't know your home folder."))?;
+        let home = if let Some(account) = account {
+            account.account.folder.clone()
+        } else {
+            let inherits = adapter.facts().home_var.is_some() && launch_rights(model, wish)?.1 == For::User;
+            super::effective_home(model, adapter.facts(), inherits)?
+        };
         let places = Places::of(model, adapter.facts())?;
         let conversation = if let Talk::GoesOn { conversation, .. } | Talk::CopyOf(conversation) = &wish.talk { Some(conversation.clone()) } else { None };
         let own = model[Harnesses].started.get(&wish.agent).and_then(Row::last).map(|its| (its.child, its.conversation.clone()));
@@ -678,6 +684,7 @@ impl Selected {
             folder: wish.folder.clone(),
             harness: wish.harness.clone(),
             account,
+            pi_home: adapter.facts().home_var.map(|_| saw.looked.home.clone()),
             resolved_home: saw.resolved_home.clone(),
             model: wish.chosen.model.clone(),
             user_args: wish.chosen.flags.clone(),
@@ -767,6 +774,11 @@ fn select(see: &See<'_>, wish: &Wish, saw: &Saw) -> Result<Selected, Refusal> {
     }
     Ok(Selected { asked, now, applied, way, program: program.clone() })
 }
+fn launch_rights(model: &Model, wish: &Wish) -> Result<(AgentRights, For), Refusal> {
+    let may = policy::would(model, &wish.agent, &Origin::new(wish.by.clone(), wish.project, Confinement::None, true))?;
+    let is_for = if may.role == AgentRole::Job { For::Nobody { path: None, passes: vec![] } } else { For::User };
+    Ok((may, is_for))
+}
 fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str, delivery: Delivery<'_>) -> Result<Planned, Refusal> {
     let selected = select(see, wish, saw)?;
     if let Some((expected, _)) = delivery
@@ -779,7 +791,7 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str, delivery: Delivery<'
     let looks = &saw.looked;
     let on_disk = saw.conversation.as_ref();
     // What it may have, whoever has it go on: as `policy` will say it once this agent has begun.
-    let may = policy::would(see.model, &wish.agent, &Origin::new(wish.by.clone(), wish.project, Confinement::None, true))?;
+    let (may, is_for) = launch_rights(see.model, wish)?;
     let (mut confine, mut shell) = (may.all().confinement, may.all().shell);
     let prompt = wish.prompt.as_ref().filter(|_| way.can.first_prompt == Can::Yes);
     if let Some(before) = policy::origin(see.model, &wish.agent).filter(|_| asked.settled.is_bare) {
@@ -826,7 +838,6 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str, delivery: Delivery<'
         return Err(Refusal::new(ErrorCode::MissingTools, format!("{} doesn't have {}.", facts.name, lacks.join(", "))));
     }
     let speaks = Speaks { speaker: Speaker::Agent(wish.agent), tab: wish.tab(), session: wish.session };
-    let is_for = if may.role == AgentRole::Job { For::Nobody { path: None, passes: vec![] } } else { For::User };
     // (an adapter that says a `PATH` has a reason)
     if let (false, Some(path)) = (own.sets.contains_key("PATH"), launch::users_have(see.model, "PATH").and_then(|path| node::first_on(path, &program.at))) {
         own.sets.insert("PATH".into(), Some(path));

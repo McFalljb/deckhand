@@ -38,7 +38,7 @@ impl Prompts {
                 "claude" => "commands",
                 _ => continue,
             };
-            if let Some(dir) = own.folder().or_else(|| own.skills.first().and_then(Place::folder)) {
+            if let Some(dir) = own.home_dir() {
                 self.0.insert((None, Some(own.harness.clone()), inside(&dir, name)?));
             }
             if let Some(p) = reader.project {

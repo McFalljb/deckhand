@@ -1,5 +1,5 @@
 //! Per-session library delivery: one resolved [`Given`] per launch, five pure harness exporters,
-//! content-and-scope-addressed staging verified by read-back hash, crash-safe GC, and agent-reported `Loaded`.
+//! content-and-scope-addressed staging verified by read-back hash, scratch cleanup, and agent-reported `Loaded`.
 //!
 //! **The one place where library rights are handed out:**
 //! - Every launch resolves one [`Given`] scoped to `(project, folder, account, harness, model)` from
@@ -11,7 +11,7 @@
 //! - Staging writes strictly under `<data>/v2/library-give/<harness>/<stage_key>/` (ZERO writes to
 //!   `~/.pi`, `~/.claude`, `~/.codex`, `~/.gemini`, `~/.copilot`, or any account folder), reads every
 //!   published file back by SHA-256 and executable bit, never shares a directory across distinct scopes,
-//!   and protects live sessions' mounts and untracked directories within the 7-day crash-recovery grace window.
+//!   and only collects unfinished writes, never a published directory.
 //! - `ToolState::Loaded` is NEVER inferred from toggles or staging: only an actual agent report matching
 //!   its live mount's exact digest establishes `Loaded`.
 
@@ -65,7 +65,7 @@ use crate::{
         Cx, GivenUp, On, Outcome, Step, Unasked,
         io::{
             Effect, Outside, Pool, Save, Work,
-            files::{Files, Hitch, Inside, Kind, Last, Listed, New, NewFile, NewFolder, Reach},
+            files::{Files, Hitch, Inside, Kind, Last, New, NewFile, NewFolder, Reach},
         },
         on::EndOf,
     },
@@ -87,8 +87,6 @@ const SKILLS_MAX: usize = 1_000;
 const PROMPTS_MAX: usize = 512;
 const STAGE_FILES_MAX: usize = 2_048;
 
-/// Crash-recovery grace window for untracked staged directories (7 days, matching v1 `CLAUDE_STAGED_GC_MAX_AGE_SECS`).
-pub const UNTRACKED_GRACE_SECS: u64 = 7 * 24 * 3600;
 /// Grace window before cleaning leftover `.tmp-*` staging directories after a crash (1 hour).
 pub const TMP_GRACE_SECS: u64 = 3600;
 
@@ -200,6 +198,8 @@ pub struct GiveRequest {
     pub folder: Place,
     /// Actual account folder for this session (`None` = harness default account).
     pub account: Option<Place>,
+    /// The directory inherited by this Pi child, which need not be the interactive home.
+    pub pi_home: Option<Place>,
     pub harness: HarnessId,
     /// Effective model string (e.g. `"antigravity/gemini-2.5-pro"`), if known at launch.
     pub model: Option<Line>,
@@ -231,6 +231,8 @@ pub struct GiveScope {
     pub place: Option<Place>,
     pub folder: Place,
     pub account: Option<Place>,
+    /// The directory inherited by this Pi child, which need not be the interactive home.
+    pub pi_home: Option<Place>,
     pub harness: HarnessId,
     pub model: Option<Line>,
     pub is_atlas: bool,
@@ -256,6 +258,9 @@ impl GiveScope {
         feed_opt(&mut h, Some(self.harness.as_str().as_bytes()));
         feed_opt(&mut h, self.model.as_ref().map(|m| m.as_str().as_bytes()));
         h.update([u8::from(self.is_atlas), u8::from(self.is_chat), u8::from(self.shared_profile)]);
+        if let Some(home) = &self.pi_home {
+            feed_opt(&mut h, Some(home.path().as_os_str().as_encoded_bytes()));
+        }
         Sha256(h.finalize().into())
     }
     fn tool_place(&self) -> ToolPlace {
@@ -688,6 +693,9 @@ pub struct GatheredGive {
 /// Prepare the single-read worker job for a session launch.
 pub fn gather_for_launch(model: &Model, req: &GiveRequest) -> Result<GatherGive, Refusal> {
     let harness = supported_harness(&req.harness)?;
+    if (harness.as_str() == "pi") != req.pi_home.is_some() {
+        return Err(Refusal::new(ErrorCode::BadArguments, "Supply the effective Pi home for Pi launches only."));
+    }
     let folders_snapshot = model[Library].folders.get(&()).cloned();
     let folders = folders_snapshot.clone().ok_or_else(|| Refusal::new(ErrorCode::NotNow, "The library roots have not been published yet."))?;
     let proj_snap = project_snapshot(model, req.project)?;
@@ -708,23 +716,22 @@ pub fn gather_for_launch(model: &Model, req: &GiveRequest) -> Result<GatherGive,
         if !own.is_of(&harness, req.account.as_ref()) {
             continue;
         }
-        own_skill_dirs.extend(own.discovered_skills().cloned());
-        if let Some(dir) = own.folder().or_else(|| own.skills.first().and_then(Place::folder)) {
+        // Jobs inherit no Pi override. Use the actual launch home, not the accountless UI's home.
+        let dir = if let Some(home) = &req.pi_home {
+            own_skill_dirs.extend(home.inside("skills"));
+            own_skill_dirs.extend(own.shared_skills.clone().filter(|shared| !own_skill_dirs.contains(shared)));
+            Some(home.clone())
+        } else {
+            own_skill_dirs.extend(own.discovered_skills().cloned());
+            own.home_dir()
+        };
+        if let Some(dir) = dir {
             match harness.as_str() {
-                "pi" => {
-                    if let Some(p) = dir.inside("prompts") {
-                        own_prompt_dirs.push(p);
-                    }
-                }
-                "claude" => {
-                    if let Some(p) = dir.inside("commands") {
-                        own_prompt_dirs.push(p);
-                    }
-                }
+                "pi" => own_prompt_dirs.extend(dir.inside("prompts")),
+                "claude" => own_prompt_dirs.extend(dir.inside("commands")),
                 _ => {}
             }
-            let inst_base = if harness.as_str() == "antigravity" && dir.name() == "antigravity" { dir.folder().unwrap_or(dir) } else { dir };
-            own_instruction_dirs.push(inst_base);
+            own_instruction_dirs.push(dir);
         }
     }
 
@@ -1317,6 +1324,7 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
         place: gathered.verified_place.clone(),
         folder: gathered.real_folder.clone(),
         account: req.account.clone(),
+        pi_home: req.pi_home.clone(),
         harness: harness.clone(),
         model: req.model.clone(),
         is_atlas: req.is_atlas,
@@ -1391,7 +1399,7 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
         if req.shared_profile && is_project_scoped {
             def.restricted = Some("Shared profile delivers global skills only");
         }
-        if harness.as_str() == "pi" && gathered.native_skills.contains(&raw.name) {
+        if super::pi_native_skills_active(&harness, &managed_only, req.is_atlas) && gathered.native_skills.contains(&raw.name) {
             def.restricted = Some("The harness has its own skill");
         }
 
@@ -2017,10 +2025,10 @@ fn compute_stage_key(scope_key: Sha256, tree_hash: Sha256) -> String {
     digest[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-// ---- Step 4: Write, read back by hash, and crash-safe GC (`StageGive`) ----
+// ---- Step 4: Write, read back by hash, and clean unfinished writes (`StageGive`) ----
 
 /// Worker job that stages `plan` under `<data>/v2/library-give/<harness>/`, verifies every published
-/// file by reading it back by hash and executable bit, and runs crash-safe GC on expired untracked dirs.
+/// file by reading it back by hash and executable bit, and removes expired unfinished writes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StageGive {
     reservation_id: StageReservationId,
@@ -2032,10 +2040,7 @@ pub struct StageGive {
     given_digest: Sha256,
     input_revision: Sha256,
     files: Vec<ExportFile>,
-    keep_dirs: Option<BTreeSet<String>>,
     now: Wall,
-    grace_secs: u64,
-    tmp_grace_secs: u64,
 }
 impl StageGive {
     pub fn reservation_id(&self) -> StageReservationId {
@@ -2052,6 +2057,7 @@ pub struct StagedGive {
     pub given_digest: Sha256,
     pub input_revision: Sha256,
     pub verified_files: usize,
+    /// Unfinished writes only. No age or lease proves that a published tree has no readers.
     pub gc_removed: usize,
 }
 impl StagedGive {
@@ -2065,16 +2071,6 @@ impl StagedGive {
 /// delivery. Queue this and [`verify_for_handoff`] through [`StageReservationId::wait`] or
 /// [`StageReservationId::begin`]. The final step calls [`pin_delivery`]; release an unqueued job with [`release_stage`].
 pub fn stage_for_launch(cx: &mut Cx<'_>, plan: &ExportPlan, now: Wall) -> Result<StageGive, Refusal> {
-    stage_for_launch_with_grace(cx, plan, now, UNTRACKED_GRACE_SECS)
-}
-
-/// Release an in-flight staging reservation when a launch fails or is cancelled before [`pin_delivery`].
-pub fn release_stage(cx: &mut Cx<'_>, reservation_id: StageReservationId) {
-    cx.model[Library].pending_mounts.remove(&reservation_id);
-}
-
-/// Same as [`stage_for_launch`], with an explicit untracked GC grace window (useful for deterministic proofs).
-pub(super) fn stage_for_launch_with_grace(cx: &mut Cx<'_>, plan: &ExportPlan, now: Wall, grace_secs: u64) -> Result<StageGive, Refusal> {
     let reservation_id = next_reservation_id(cx)?;
     // Use `cx.nonce()` (16 lowercase hex chars from the core's RNG) strictly for the collision-fallback
     // directory name so fallback publishes remain unique across core restarts while `StageReservationId`
@@ -2094,16 +2090,6 @@ pub(super) fn stage_for_launch_with_grace(cx: &mut Cx<'_>, plan: &ExportPlan, no
             queued: false,
         },
     );
-    let mounts = &cx.model[Library].live_mounts;
-    // After a restore the holder may know a child whose start and pin this store never saw.
-    let can_collect = !mounts.has_unread() && !launch::agents(cx.model).iter().any(|(child, agent, _)| agent.is_none() && mounts.get(child).is_none());
-    let mut keep_dirs: BTreeSet<String> = mounts.iter().filter(|(_, m)| m.harness == plan.harness).map(|(_, m)| m.stage_name.clone()).collect();
-    for (_, p) in cx.model[Library].pending_mounts.iter() {
-        if p.harness == plan.harness {
-            keep_dirs.insert(p.stage_name.clone());
-            keep_dirs.insert(p.fallback_name.clone());
-        }
-    }
     Ok(StageGive {
         reservation_id,
         data_dir: plan.data_dir.clone(),
@@ -2114,11 +2100,13 @@ pub(super) fn stage_for_launch_with_grace(cx: &mut Cx<'_>, plan: &ExportPlan, no
         given_digest: plan.given_digest,
         input_revision: plan.input_revision,
         files: plan.files.clone(),
-        keep_dirs: can_collect.then_some(keep_dirs),
         now,
-        grace_secs,
-        tmp_grace_secs: TMP_GRACE_SECS,
     })
+}
+
+/// Release an in-flight staging reservation when a launch fails or is cancelled before [`pin_delivery`].
+pub fn release_stage(cx: &mut Cx<'_>, reservation_id: StageReservationId) {
+    cx.model[Library].pending_mounts.remove(&reservation_id);
 }
 
 impl Work for StageGive {
@@ -2167,9 +2155,7 @@ impl Work for StageGive {
         // Mandatory post-publish read-back verification by hash & executable bit before handing off!
         verify_staged_tree(files, &published_dir, &self.files)?;
 
-        // Crash-safe GC: keep live mounts, pending mounts, newly published dir, requested dir, and untracked < grace_secs.
-        // An unreadable pin may name any of these folders. Staging is safe; collection is not.
-        let gc_removed = self.keep_dirs.map_or(0, |keep| gc_harness_dir(files, &harness_dir, &keep, self.now, self.grace_secs, self.tmp_grace_secs));
+        let gc_removed = clean_unfinished(files, &harness_dir, now_secs);
 
         Ok(StagedGive {
             reservation_id: self.reservation_id,
@@ -2299,11 +2285,6 @@ fn inspect_stage_lease(files: &mut dyn Files, harness_dir: &Place, lease_at: &Pl
     let ts = std::str::from_utf8(&read.bytes).ok().and_then(|s| s.trim().parse::<u64>().ok()).ok_or_else(|| Refusal::new(ErrorCode::NotReadable, "Stage lease file is corrupt."))?;
     let hash = ledger::Image::of_text(&read.bytes).hash();
     Ok(Some((read.is.is, ts, hash)))
-}
-
-fn read_stage_lease(files: &mut dyn Files, harness_dir: &Place, stage_name: &str) -> Result<Option<u64>, Refusal> {
-    let lease_at = harness_dir.inside(&format!(".lease-{stage_name}")).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Stage lease path is too long."))?;
-    Ok(inspect_stage_lease(files, harness_dir, &lease_at)?.map(|(_, ts, _)| ts))
 }
 
 fn refresh_stage_lease(files: &mut dyn Files, harness_dir: &Place, stage_name: &str, now_secs: u64) -> Result<(), Refusal> {
@@ -2482,92 +2463,26 @@ pub(super) fn verify_staged_tree(files: &mut dyn Files, stage_dir: &Place, expec
     Ok(())
 }
 
-fn gc_harness_dir(files: &mut dyn Files, harness_dir: &Place, keep: &BTreeSet<String>, now: Wall, grace_secs: u64, tmp_grace_secs: u64) -> usize {
+/// A restore can lose both the start and the pin. Even a reconciled replacement holder cannot
+/// account for a detached reader of a shared tree. Only unfinished writes were never handed out.
+fn clean_unfinished(files: &mut dyn Files, harness_dir: &Place, now_secs: u64) -> usize {
     let Ok(listed) = files.list(harness_dir, &Reach { entries: LIST_ENTRIES_MAX, depth: 0, enters: &|_| false }) else { return 0 };
     if listed.item.at != *harness_dir {
         return 0;
     }
-    let now_secs = now.ms().max(0) as u64 / 1_000;
-    let mut existing_folders: BTreeSet<String> = BTreeSet::new();
+    let mut removed = 0;
     for entry in &listed.entries {
         if entry.is.kind == Kind::Folder
             && let Some(name) = entry.way.text()
-        {
-            existing_folders.insert(name.to_owned());
-        }
-    }
-    let mut removed = 0usize;
-    for entry in &listed.entries {
-        if entry.is.kind != Kind::Folder {
-            continue;
-        }
-        let Some(name) = entry.way.text() else { continue };
-        if keep.contains(name) {
-            continue;
-        }
-        let mtime_secs = entry.is.written.max(0) as u64 / 1_000_000_000;
-        let lease_secs = if is_stage_dir_name(name) {
-            match read_stage_lease(files, harness_dir, name) {
-                Ok(Some(ts)) => ts,
-                Ok(None) => 0,
-                // Skip GC on uncertain/unreadable lease files (fail closed: never delete potentially live mount).
-                Err(_) => continue,
-            }
-        } else {
-            0
-        };
-        let effective_ts = mtime_secs.max(lease_secs);
-        let age = now_secs.saturating_sub(effective_ts);
-        let expired = if is_stage_dir_name(name) {
-            age >= grace_secs
-        } else if is_unfinished(std::ffi::OsStr::new(name)) {
-            age >= tmp_grace_secs
-        } else {
-            false
-        };
-        if expired
+            && is_unfinished(std::ffi::OsStr::new(name))
+            && now_secs.saturating_sub(entry.is.written.max(0) as u64 / 1_000_000_000) >= TMP_GRACE_SECS
             && let Some(dir) = harness_dir.inside(name)
             && remove_tree_best_effort(files, &dir)
         {
             removed += 1;
-            existing_folders.remove(name);
-            if let Some(lease_at) = harness_dir.inside(&format!(".lease-{name}")) {
-                remove_file_best_effort(files, &lease_at);
-            }
-        }
-    }
-    // Clean up orphaned `.lease-<stage>` files whose folder no longer exists.
-    for entry in &listed.entries {
-        if entry.is.kind != Kind::File {
-            continue;
-        }
-        let Some(name) = entry.way.text() else { continue };
-        let Some(stage_name) = name.strip_prefix(".lease-") else { continue };
-        if !is_stage_dir_name(stage_name) || keep.contains(stage_name) || existing_folders.contains(stage_name) {
-            continue;
-        }
-        let Ok(Some(lease_secs)) = read_stage_lease(files, harness_dir, stage_name) else {
-            continue;
-        };
-        let mtime_secs = entry.is.written.max(0) as u64 / 1_000_000_000;
-        if now_secs.saturating_sub(mtime_secs.max(lease_secs)) >= grace_secs
-            && let Some(lease_at) = harness_dir.inside(name)
-        {
-            remove_file_best_effort(files, &lease_at);
         }
     }
     removed
-}
-
-fn remove_file_best_effort(files: &mut dyn Files, at: &Place) {
-    if let Ok(found) = files.at(at, Last::Itself)
-        && found.real == *at
-        && let Some(is) = found.is
-        && is.kind == Kind::File
-    {
-        let item = crate::engine::io::files::Item { at: at.clone(), is };
-        let _ = files.remove(&Listed::only(item));
-    }
 }
 
 fn remove_tree_best_effort(files: &mut dyn Files, dir: &Place) -> bool {
@@ -2856,6 +2771,7 @@ pub(super) fn check(model: &Model) {
     let mounts: Vec<(&ChildKey, &LiveMount)> = lib.live_mounts.iter().collect();
     for (i, (_, m)) in mounts.iter().enumerate() {
         let root = stage_harness_root(data, &m.harness).expect("valid stage root");
+        assert!(is_stage_dir_name(&m.stage_name));
         assert_eq!(root.inside(&m.stage_name).as_ref(), Some(&m.stage_dir));
         for (_, other) in &mounts[i + 1..] {
             if m.scope_key != other.scope_key {

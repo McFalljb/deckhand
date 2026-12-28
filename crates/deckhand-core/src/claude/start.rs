@@ -32,6 +32,7 @@ static FACTS: Facts = Facts {
     name: "Claude Code",
     program: "claude",
     home: ".claude",
+    home_var: None,
     installs: &harness::Installs {
         folders: &[harness::Folder { var: None, at: &[".local/bin", ".claude/local"], inside: "", keeps: harness::Keeps::Programs }],
         npm: Some("@anthropic-ai/claude-code"),

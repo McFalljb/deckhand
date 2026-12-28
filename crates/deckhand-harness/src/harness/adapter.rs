@@ -195,6 +195,8 @@ pub struct Facts {
     pub installs: &'static Installs,
     /// Where it keeps everything if no account says otherwise, from the user's home folder.
     pub home: &'static str,
+    /// Overrides the home only for programs that inherit the user's environment. Accounts carry their own variable.
+    pub home_var: Option<&'static str>,
     /// How it can be run. The first is taken that is as wished, and that the installed release has.
     pub ways: &'static [Way],
     pub flags: &'static Flags,

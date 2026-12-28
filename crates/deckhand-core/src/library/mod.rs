@@ -57,8 +57,8 @@ use crate::{
 };
 pub use give::{
     ExportFile, ExportPlan, GatherGive, GatheredGive, GiveRequest, GiveScope, Given, GivenInstructions, GivenProfile, GivenPrompt, GivenSkill, HARNESS_DIFFERENCES, HarnessDiffRow, LaunchDelivery,
-    LiveMount, LoadedReport, Omission, PendingMount, ProfileOrigin, Reserved, StageGive, StageReservationId, StagedGive, TMP_GRACE_SECS, UNTRACKED_GRACE_SECS, VerifiedDelivery, VerifyDelivery,
-    export_given, forget_session, gather_for_launch, note_loaded, pin_delivery, preview_profile_export, release_stage, resolve_given, stage_for_launch, verify_for_handoff,
+    LiveMount, LoadedReport, Omission, PendingMount, ProfileOrigin, Reserved, StageGive, StageReservationId, StagedGive, TMP_GRACE_SECS, VerifiedDelivery, VerifyDelivery, export_given,
+    forget_session, gather_for_launch, note_loaded, pin_delivery, preview_profile_export, release_stage, resolve_given, stage_for_launch, verify_for_handoff,
 };
 pub use list::{Searchable, for_search, library};
 use profile::{ROLES, role};
@@ -128,12 +128,25 @@ impl Own {
     fn folder(&self) -> Option<Place> {
         self.account.as_ref().map(|account| account.folder.clone())
     }
+    fn home_dir(&self) -> Option<Place> {
+        if let Some(account) = &self.account {
+            return Some(account.folder.clone());
+        }
+        // A shared skills directory isn't a second home. The profiles folder still identifies the first.
+        let dir = self.skills.first().or_else(|| self.profiles.first())?.folder()?;
+        if self.harness.as_str() == "antigravity" && dir.name() == "antigravity" { dir.folder() } else { Some(dir) }
+    }
     fn is_of(&self, harness: &HarnessId, account: Option<&Place>) -> bool {
         self.harness == *harness && self.account.as_ref().map(|it| &it.folder) == account
     }
     fn name(&self) -> Option<Line> {
         self.account.as_ref().map(|account| account.name.clone())
     }
+}
+
+/// Pi can shadow a managed skill only if the launcher leaves native discovery enabled.
+fn pi_native_skills_active(harness: &HarnessId, policy: &deckhand_protocol::command::library::ManagedOnly, is_atlas: bool) -> bool {
+    harness.as_str() == "pi" && (is_atlas || !policy.on)
 }
 
 /// The same among skills.
@@ -215,13 +228,13 @@ impl Domain for Library {
 // ---- what others tell
 
 /// Setup owns Main and publishes Chats to workspace. Each native library belongs to the account folder, not its label.
-pub(crate) fn publish_roots(cx: &mut Cx<'_>, main: Option<&Place>, homes: Vec<(HarnessId, Option<Account>, Place, bool)>) {
+pub(crate) fn publish_roots(cx: &mut Cx<'_>, main: Option<&Place>, homes: Vec<(HarnessId, Option<Account>, Option<Place>, bool)>) {
     let mut own = Vec::new();
     let private_profiles = cx.model.engine.data().inside("antigravity/profiles");
     let shared = cx.model.engine.home().and_then(|home| home.inside(".agents/skills"));
     for (harness, account, home, is_default) in homes {
         // These profiles contain private account state, not user-editable library roots.
-        if private_profiles.as_ref().is_some_and(|dir| dir.way_to(&home).is_some()) {
+        if home.as_ref().is_some_and(|home| private_profiles.as_ref().is_some_and(|dir| dir.way_to(home).is_some())) {
             continue;
         }
         let (skills, profiles) = match harness.as_str() {
@@ -231,8 +244,8 @@ pub(crate) fn publish_roots(cx: &mut Cx<'_>, main: Option<&Place>, homes: Vec<(H
         };
         let can_change = harness.as_str() != "copilot";
         let shared_skills = shared.clone().filter(|_| matches!(harness.as_str(), "pi" | "codex"));
-        let skills = home.inside(skills).filter(|at| Some(at) != shared.as_ref()).into_iter().collect();
-        own.push(Own { harness, account, is_default, shared_skills, skills, profiles: home.inside(profiles).into_iter().collect(), can_change });
+        let skills = home.as_ref().and_then(|home| home.inside(skills)).filter(|at| Some(at) != shared.as_ref()).into_iter().collect();
+        own.push(Own { harness, account, is_default, shared_skills, skills, profiles: home.and_then(|home| home.inside(profiles)).into_iter().collect(), can_change });
     }
     reads_from(cx, Folders { skills: main.and_then(|at| at.inside("skills")), instructions: main.and_then(|at| at.inside("instructions")), own });
 }

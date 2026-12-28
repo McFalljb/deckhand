@@ -55,6 +55,7 @@ pub static PI: Scripted = Scripted {
         program: "pi",
         installs: &INSTALLS,
         home: ".pi",
+        home_var: Some("PI_CODING_AGENT_DIR"),
         ways: &[Way { reporter: Reporter::Link, ..TERMINAL }],
         flags: FLAGS,
         accounts: None,
@@ -63,7 +64,18 @@ pub static PI: Scripted = Scripted {
     names: true,
 };
 pub static NAMES: Scripted = Scripted {
-    facts: &Facts { harness: "scripted", name: "Scripted", program: "scripted", installs: &INSTALLS, home: ".scripted", ways: WAYS, flags: FLAGS, accounts: Some(&ACCOUNTS), types: Some(&TYPES) },
+    facts: &Facts {
+        harness: "scripted",
+        name: "Scripted",
+        program: "scripted",
+        installs: &INSTALLS,
+        home: ".scripted",
+        home_var: None,
+        ways: WAYS,
+        flags: FLAGS,
+        accounts: Some(&ACCOUNTS),
+        types: Some(&TYPES),
+    },
     names: true,
 };
 /// This one chooses that itself, and runs only in a terminal.
@@ -74,6 +86,7 @@ pub static SILENT: Scripted = Scripted {
         program: "silent",
         installs: &Installs { folders: &[], npm: None, called: &[], versions: None },
         home: ".silent",
+        home_var: None,
         ways: &[TERMINAL],
         flags: FLAGS,
         accounts: None,
@@ -90,6 +103,7 @@ pub static SHARES: Scripted = Scripted {
         program: "shares",
         installs: &Installs { folders: &[], npm: None, called: &[], versions: None },
         home: ".gemini",
+        home_var: None,
         ways: &[Way { can: Cans { thinking: Can::Yes, ..ALL }, ..TERMINAL }],
         flags: &flags::ANTIGRAVITY,
         accounts: Some(&accounts::ANTIGRAVITY),

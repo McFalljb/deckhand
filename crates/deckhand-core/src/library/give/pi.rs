@@ -111,7 +111,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Res
     }
 
     // 6. Managed-only isolation (non-Atlas tabs only; never `--no-extensions`).
-    if !req.is_atlas && given.managed_only.on {
+    if !super::super::pi_native_skills_active(&given.scope.harness, &given.managed_only, req.is_atlas) {
         args.extend(managed_only_args(&req.user_args));
     }
     if !req.is_atlas && given.managed_only.everywhere {

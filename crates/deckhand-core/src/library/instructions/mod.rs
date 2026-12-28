@@ -142,7 +142,7 @@ fn natives(cx: &Cx<'_>) -> Result<Vec<Native>, Refusal> {
     let all_accounts = skill::is_user_or_core(cx.caller) || skill::is_local_atlas(cx.model, cx.caller);
     let own = if let Caller::Agent { agent, .. } = cx.caller { activity::harness_of(cx.model, *agent) } else { None };
     for root in cx.model[Library].folders.iter().flat_map(|(_, f)| &f.own) {
-        if !all_accounts && !own.as_ref().is_some_and(|(h, a)| h == &root.harness && a == &root.account) {
+        if !all_accounts && !own.as_ref().is_some_and(|(h, a)| h == &root.harness && activity::Account::same(a.as_ref(), root.account.as_ref())) {
             continue;
         }
         let Ok(h) = harness(root.harness.as_str()) else { continue };
@@ -153,7 +153,7 @@ fn natives(cx: &Cx<'_>) -> Result<Vec<Native>, Refusal> {
             "copilot" => &["copilot-instructions.md"],
             _ => &["AGENTS.md"],
         };
-        let Some(dir) = root.folder().or_else(|| root.skills.first().and_then(Place::folder).and_then(|p| if key(&h) == "agy" && p.name() == "antigravity" { p.folder() } else { Some(p) })) else {
+        let Some(dir) = root.home_dir() else {
             continue;
         };
         for name in names {

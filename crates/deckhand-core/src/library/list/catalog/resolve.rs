@@ -165,6 +165,8 @@ impl Setup {
             rows.insert(row.tool.clone(), row);
         };
         let native = natives(&reader, |own| (reader.only().is_some() || own.is_default) && (who.harnesses.is_empty() || who.harnesses.contains(&own.harness)));
+        let pi_native =
+            who.harnesses.first().is_some_and(|h| crate::library::pi_native_skills_active(h, &self.catalog.policy(place, Some(h)), crate::library::skill::is_local_atlas(cx.model, cx.caller)));
         for skill in skills(&reader, &Asked::default()) {
             if skill.status() == SkillStatus::Archived {
                 continue;
@@ -195,7 +197,7 @@ impl Setup {
             if skill.unread || skill.status() != SkillStatus::Active || skill.file.is_none_or(|f| ledger::is_open(cx.model, &f.at)) {
                 d.restricted = Some("Not an available active skill");
             }
-            if who.harnesses.first().is_some_and(|h| h.as_str() == "pi") && native.iter().any(|n| n.harnesses().any(|h| h.as_str() == "pi") && skill.is_shadowed_by(n)) {
+            if pi_native && native.iter().any(|n| n.harnesses().any(|h| h.as_str() == "pi") && skill.is_shadowed_by(n)) {
                 d.restricted = Some("The harness has its own skill");
             }
             let content_hash = skill.file.map(|f| f.hash);

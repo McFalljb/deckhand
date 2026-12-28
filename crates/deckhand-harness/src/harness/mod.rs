@@ -212,7 +212,24 @@ impl Domain for Harnesses {
 
 /// The harnesses' own homes, whether their programs are installed here or not.
 pub fn homes(model: &Model) -> impl Iterator<Item = (&'static str, crate::model::place::Place)> + '_ {
-    adapter::all(model).iter().filter_map(|it| Some((it.facts().harness, model.engine.home()?.inside(it.facts().home)?)))
+    adapter::all(model).iter().filter_map(|it| Some((it.facts().harness, effective_home(model, it.facts(), true).ok()?)))
+}
+
+/// Resolve what the child will see. A nonempty override never means the ordinary folder, even if invalid.
+fn effective_home(model: &Model, facts: &Facts, inherits: bool) -> Result<Place, deckhand_protocol::error::Refusal> {
+    use deckhand_protocol::error::{ErrorCode, Refusal};
+    let home = model.engine.home().ok_or_else(|| launch::not_now("Deckhand doesn't know your home folder."))?;
+    if let Some(var) = facts.home_var.filter(|_| inherits)
+        && let Some(raw) = launch::users_have(model, var).filter(|raw| !raw.is_empty())
+    {
+        let at = match raw {
+            "~" => Some(home.clone()),
+            _ if raw.starts_with("~/") => home.inside(&raw[2..]),
+            _ => Place::new(raw).ok(),
+        };
+        return at.ok_or_else(|| Refusal::new(ErrorCode::BadArguments, format!("Set {var} to an absolute folder or one below ~/ before starting {}.", facts.name)));
+    }
+    home.inside(facts.home).ok_or_else(|| launch::not_now("The path to the agent's home folder is too long."))
 }
 
 /// Current account roots, with their names. A removed account never becomes the default here.
@@ -226,23 +243,24 @@ fn accounts_with_default(model: &Model, id: &HarnessId) -> Result<impl Iterator<
 
 /// Every root in the same order for history, usage and the memory index. A name never substitutes for an account folder.
 pub fn account_homes(model: &Model) -> Vec<(HarnessId, Option<activity::Account>, Place)> {
-    account_roots(model).into_iter().map(|(id, account, home, _)| (id, account, home)).collect()
+    account_roots(model).into_iter().filter_map(|(id, account, home, _)| Some((id, account, home?))).collect()
 }
 
 /// The last field marks the harness's own account, even when it has a label or its home was overridden.
 /// Never infer this from the first *remaining* account after removing unavailable ones.
-pub fn account_roots(model: &Model) -> Vec<(HarnessId, Option<activity::Account>, Place, bool)> {
+/// An invalid override leaves no home, but discovery of shared skills is still possible.
+pub fn account_roots(model: &Model) -> Vec<(HarnessId, Option<activity::Account>, Option<Place>, bool)> {
     let mut roots = Vec::new();
-    for (name, home) in homes(model) {
-        let id = name.parse().expect("a harness name");
-        if of(model, &id).is_ok_and(|it| it.facts().accounts.is_some()) {
+    for &adapter in adapter::all(model) {
+        let id = adapter::id(adapter);
+        if adapter.facts().accounts.is_some() {
             if let Ok(accounts) = accounts_with_default(model, &id) {
                 for (account, is_default) in accounts {
-                    roots.push((id.clone(), Some(account.clone()), account.folder, is_default));
+                    roots.push((id.clone(), Some(account.clone()), Some(account.folder), is_default));
                 }
             }
         } else {
-            roots.push((id, None, home, true));
+            roots.push((id, None, effective_home(model, adapter.facts(), true).ok(), true));
         }
     }
     roots

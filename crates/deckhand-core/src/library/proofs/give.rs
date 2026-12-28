@@ -6,7 +6,7 @@
 //! 3. Every cell of `HARNESS_DIFFERENCES` across all five pure exporters (`pi`, `claude`, `codex`, `antigravity`, `copilot`).
 //! 4. Companion asset trust, clean `SKILL.md` frontmatter stripping, ledger holds, TOCTOU, read-back verification,
 //!    and zero writes to user-owned harness folders.
-//! 5. Distinct-scope staging isolation, live mount GC pinning, and 7-day crash-recovery grace.
+//! 5. Distinct-scope staging isolation, live mount pinning, and retention across restores.
 //! 6. No `ToolState::Loaded` without a matching agent report, mixed-tab semantics, `RestartRequired`, and exit cleanup.
 //! 7. Real-filesystem staging proof (`give_real_disk_*`) for permissions, symlinks, read-back verification, and GC.
 
@@ -230,6 +230,7 @@ fn run_full_launch(desk: &mut Desk, agent: AgentId, req: &GiveRequest, now: Wall
 fn req_for(harness_name: &str, project: Option<ProjectId>, folder: Option<&str>) -> GiveRequest {
     GiveRequest {
         harness: harness(harness_name),
+        pi_home: (harness_name == "pi").then(|| home().inside(".pi/agent").unwrap()),
         project,
         folder: place(folder.unwrap_or(HOME)),
         account: None,
@@ -420,6 +421,7 @@ fn session_to_request(s: &ModelSession, ids: [ProjectId; 3]) -> GiveRequest {
     let account = if s.account == 1 { Some(place(&format!("{HOME}/accounts/work"))) } else { None };
     GiveRequest {
         harness: harness(ALL_HARNESSES[s.harness as usize]),
+        pi_home: (ALL_HARNESSES[s.harness as usize] == "pi").then(|| account.clone().unwrap_or_else(|| home().inside(".pi/agent").unwrap())),
         project,
         folder,
         account,
@@ -709,6 +711,7 @@ fn pi_exporter_drafts_bundled_prompts_managed_only_and_accounts() {
     run_cmd(&mut desk, &mut user, LibraryToolPolicy { place: Where::Default(Yes), managed_only: Inherited::Off }).unwrap();
     let mut work_req = req_for("pi", Some(other), Some(OTHER));
     work_req.account = Some(place(&format!("{HOME}/accounts/work")));
+    work_req.pi_home.clone_from(&work_req.account);
     let (given_work, plan_work) = run_give_plan(&desk, &work_req).unwrap();
     assert!(!given_work.skills.iter().any(|s| s.name == "live-sk"));
     let (given_default, plan_default) = run_give_plan(&desk, &req_for("pi", Some(other), Some(OTHER))).unwrap();
@@ -1111,7 +1114,7 @@ fn trust_frontmatter_ledger_holds_nested_git_and_tamper_detection() {
 // =========================================================================
 
 #[test]
-fn distinct_scopes_gc_protection_and_crash_grace() {
+fn distinct_scopes_retain_published_trees_and_clean_only_unfinished_writes() {
     let (mut desk, [site, site_fix, other]) = a_full_desk();
     let disk = files(&desk);
     disk.put(skill_file("common"), a_skill("common", ""));
@@ -1155,20 +1158,21 @@ fn distinct_scopes_gc_protection_and_crash_grace() {
 
     // Advance time by 10 days (> 7-day grace) and stage `r_wt`:
     // - live mount `del1` MUST STILL survive (pinned by live session!)
-    // - untracked dir (>= 7d) MUST be removed!
+    // - even old untracked trees may have an unreported reader.
     let t_10d = Wall::at(10 * 24 * 3600 * 1_000);
     let (_, plan_wt) = run_give_plan(&desk, &r_wt).unwrap();
     let st_10d = run_stage(&mut desk, &plan_wt, t_10d).unwrap();
-    assert!(st_10d.gc_removed >= 1, "expired untracked dir should be removed after 7 days");
+    assert_eq!(st_10d.gc_removed, 0);
     assert!(disk.get(del1.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_some(), "live mount MUST survive past 7 days!");
-    assert!(disk.get(untracked_dir.inside("marker.txt").unwrap().path()).is_none(), "expired untracked dir must be cleaned after 7 days");
+    assert!(disk.get(untracked_dir.inside("marker.txt").unwrap().path()).is_some());
 
-    // Once agent 1 is forgotten, after > 7 days its old staged dir CAN be GC'd!
+    // Retiring this pin does not establish that the shared tree has no other readers.
     desk.holder(|holder| vec![holder.ends(child1, Some(0))]);
     let t_20d = Wall::at(20 * 24 * 3600 * 1_000);
     let st_20d = run_stage(&mut desk, &plan_wt, t_20d).unwrap();
-    assert!(st_20d.gc_removed >= 1);
-    assert!(disk.get(del1.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_none(), "unpinned dir should be GC'd after grace");
+    assert_eq!(st_20d.gc_removed, 0);
+    assert!(desk.model()[Library].live_mounts.get(&child1).is_none());
+    assert!(disk.get(del1.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_some());
 
     // Symlink in staging root is refused!
     let claude_root = data_dir(&desk).inside("v2/library-give/claude").unwrap();
@@ -1327,7 +1331,7 @@ fn give_real_disk_permissions_symlinks_readback_and_gc() {
     let now_wall = Wall::at((now_secs as i64) * 1_000);
     let mut job = None;
     desk.does(|cx| {
-        job = Some(give::stage_for_launch_with_grace(cx, &plan, now_wall, UNTRACKED_GRACE_SECS).unwrap());
+        job = Some(stage_for_launch(cx, &plan, now_wall).unwrap());
     });
     let job = job.unwrap();
     let job_id = job.reservation_id();
@@ -1383,7 +1387,7 @@ fn give_real_disk_permissions_symlinks_readback_and_gc() {
         let codex_plan = export_given(&codex_given, &data_place, &codex_req).unwrap();
         let mut codex_job = None;
         desk.does(|cx| {
-            codex_job = Some(give::stage_for_launch_with_grace(cx, &codex_plan, now_wall, UNTRACKED_GRACE_SECS).unwrap());
+            codex_job = Some(stage_for_launch(cx, &codex_plan, now_wall).unwrap());
         });
         let codex_job = codex_job.unwrap();
         let codex_id = codex_job.reservation_id();
@@ -1392,14 +1396,16 @@ fn give_real_disk_permissions_symlinks_readback_and_gc() {
         desk.does(|cx| release_stage(cx, codex_id));
     }
 
-    // Real GC cleans an expired untracked dir while preserving the newly staged dir!
+    // On real disk too, only unfinished writes may be collected.
     let stale_dir = data.join("v2/library-give/claude/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     std::fs::create_dir_all(&stale_dir).unwrap();
     std::fs::write(stale_dir.join("old.txt"), b"old").unwrap();
-    let future_wall = Wall::at(((now_secs + 120) as i64) * 1_000);
+    let unfinished = data.join("v2/library-give/claude/.tmp-deadbeef00000001");
+    std::fs::create_dir(&unfinished).unwrap();
+    let future_wall = Wall::at(((now_secs + 10 * 86_400) as i64) * 1_000);
     let mut gc_job = None;
     desk.does(|cx| {
-        gc_job = Some(give::stage_for_launch_with_grace(cx, &plan, future_wall, 1).unwrap());
+        gc_job = Some(stage_for_launch(cx, &plan, future_wall).unwrap());
     });
     let gc_job = gc_job.unwrap();
     let gc_id = gc_job.reservation_id();
@@ -1408,8 +1414,9 @@ fn give_real_disk_permissions_symlinks_readback_and_gc() {
         gc_job.work(&mut out).unwrap()
     };
     desk.does(|cx| release_stage(cx, gc_id));
-    assert!(gc_res.gc_removed >= 1);
-    assert!(!stale_dir.exists(), "expired real untracked dir should have been removed");
+    assert_eq!(gc_res.gc_removed, 1);
+    assert!(!unfinished.exists());
+    assert!(stale_dir.join("old.txt").exists());
     assert!(staged.stage_dir.path().exists(), "current staged dir must be preserved");
 }
 
@@ -1916,10 +1923,10 @@ fn lease_refreshes_monotonically_on_reuse_fails_closed_and_skips_corrupt_gc() {
     desk.does(|cx| release_stage(cx, st_17.reservation_id()));
     assert!(disk.get(del1.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_some(), "day-13 lease refresh must protect dir from day-17 GC");
 
-    // Day 20 (7 days after day-13 reuse): GC MUST now clean `del1.stage_dir`!
+    // Day 20: an expired lease does not prove the reader is gone.
     let st_20 = run_stage(&mut desk, &plan_other, day(20)).unwrap();
     desk.does(|cx| release_stage(cx, st_20.reservation_id()));
-    assert!(disk.get(del1.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_none(), "dir should be GC'd 7 days after day-13 lease");
+    assert!(disk.get(del1.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_some());
 
     // Failed `save_private` on reuse (read-only harness root) MUST fail closed (`NotReadable`)!
     disk.mode(harness_root.path(), 0o500);
@@ -2533,7 +2540,8 @@ fn replaced_child_keeps_its_fallback_through_restart_and_gc() {
     desk.attaches();
     desk.holder(|holder| vec![holder.ends(child1, Some(0))]);
     run_stage(&mut desk, &gc, Wall::at(20 * 86_400_000)).unwrap();
-    assert!(disk.get(first.stage_dir.inside(path).unwrap().path()).is_none());
+    assert!(desk.model()[Library].live_mounts.get(&child1).is_none());
+    assert!(disk.get(first.stage_dir.inside(path).unwrap().path()).is_some());
     assert!(disk.get(second.stage_dir.inside(path).unwrap().path()).is_some());
     assert!(desk.model()[Library].live_mounts.get(&child2).is_some());
 }
@@ -2739,7 +2747,7 @@ fn discovery_distinguishes_native_defaults_named_profiles_and_protected_profiles
 }
 
 #[test]
-fn unknown_writer_or_unreadable_mount_suspends_gc_until_proven_gone() {
+fn unknown_writer_or_unreadable_mount_retires_only_the_pin_when_gone() {
     for unknown in [true, false] {
         let (mut desk, [site, ..]) = a_full_desk();
         let disk = files(&desk);
@@ -2766,7 +2774,7 @@ fn unknown_writer_or_unreadable_mount_suspends_gc_until_proven_gone() {
         assert_eq!(launch::may_run(desk.model(), child), launch::MayRun::No);
         assert!(!desk.there.0.borrow().store.contains_key(&row));
         run_stage(&mut desk, &gc, Wall::at(20 * 86_400_000)).unwrap();
-        assert!(disk.get(path.path()).is_none());
+        assert!(disk.get(path.path()).is_some());
         // The holder's evidence about an unreadable start is live only. A missing start is definitely gone.
         let orphan = ("library_mounts".into(), "42".to_string());
         desk.there.0.borrow_mut().store.insert(orphan.clone(), r#"{"newer":true}"#.into());
@@ -2819,5 +2827,209 @@ fn unavailable_mcp_facts_are_required_only_for_managed_isolation() {
             let result = run_give_plan(&desk, &req);
             assert_eq!(result.err().map(|why| why.code()), required.then_some(ErrorCode::Unsupported), "{name}");
         }
+    }
+}
+
+#[test]
+fn restored_without_start_or_pin_never_collects_on_an_unproven_holder() {
+    for replace in [false, true] {
+        let (mut desk, [site, ..]) = a_full_desk();
+        let disk = files(&desk);
+        disk.put(skill_file("kept"), a_skill("kept", ""));
+        let (child, delivery) = run_full_launch(&mut desk, AgentId::here(1), &req_for("pi", Some(site), Some(SITE)), Wall::at(0)).unwrap();
+        let path = delivery.stage_dir.inside("skills/kept/SKILL.md").unwrap();
+        for table in ["starts", "library_mounts"] {
+            assert!(desk.there.0.borrow_mut().store.remove(&(table.into(), child.get().to_string())).is_some());
+        }
+        desk.restart(testing::Ends::Killed);
+        desk.does(|cx| reads_from(cx, all_five_folders()));
+        let (_, plan) = run_give_plan(&desk, &req_for("pi", None, None)).unwrap();
+        let check = |desk: &mut Desk| {
+            let staged = run_stage(desk, &plan, Wall::at(12 * 86_400_000)).unwrap();
+            assert!(disk.get(path.path()).is_some(), "lost a possible live mount");
+            desk.does(|cx| release_stage(cx, staged.reservation_id()));
+        };
+        check(&mut desk);
+        if replace {
+            desk.there.0.borrow_mut().holder.dies();
+        }
+        desk.attaches();
+        check(&mut desk);
+        if replace {
+            // The replacement can prove it spans the next restart, but knows nothing of the lost child.
+            desk.does(|cx| launch::users_environment(cx, [("PATH".into(), "/bin".into())].into()));
+            run_full_launch(&mut desk, AgentId::here(2), &req_for("pi", None, None), Wall::at(1)).unwrap();
+            desk.restart(testing::Ends::Killed);
+            desk.does(|cx| reads_from(cx, all_five_folders()));
+            desk.attaches();
+            check(&mut desk);
+        }
+    }
+}
+
+#[test]
+fn pi_native_shadowing_follows_discovery_for_delivery_and_catalogue() {
+    let (mut desk, [site, ..]) = a_full_desk();
+    let mut user = desk.window();
+    let mut atlas = an_agent(&mut desk, 12, None, &Is { role: AgentRole::Atlas, ..PI });
+    let disk = files(&desk);
+    let mut folders = all_five_folders();
+    folders.own[0].shared_skills = home().inside(".agents/skills");
+    desk.does(|cx| reads_from(cx, folders));
+    for (name, base) in [("shared", ".agents"), ("local", ".pi/agent")] {
+        disk.put(skill_file(name), a_skill(name, ""));
+        disk.put(format!("{HOME}/{base}/skills/{name}/SKILL.md"), a_skill(name, ""));
+    }
+    let tools = LibraryTools { place: Some(ToolPlace::Project(site)), harness: Some(harness("pi")), model: None, kind: None, trace: None, compare: None };
+    for (policy, is_atlas, delivered) in [(Inherited::On, false, true), (Inherited::On, true, false), (Inherited::Off, false, false)] {
+        run_cmd(&mut desk, &mut user, LibraryToolPolicy { place: Where::Default(Yes), managed_only: policy }).unwrap();
+        let mut req = req_for("pi", Some(site), Some(SITE));
+        req.is_atlas = is_atlas;
+        let (_, plan) = run_give_plan(&desk, &req).unwrap();
+        assert_eq!(plan.args.iter().any(|a| a == "--no-skills"), delivered);
+        let rows = run_cmd(&mut desk, if is_atlas { &mut atlas } else { &mut user }, tools.clone()).unwrap().tools;
+        for name in ["shared", "local"] {
+            assert_eq!(plan.files.iter().any(|f| f.rel == format!("skills/{name}/SKILL.md")), delivered);
+            assert_eq!(rows.iter().find(|row| row.tool == line(&format!("skill:{name}"))).unwrap().on, delivered);
+        }
+    }
+}
+
+#[test]
+fn native_instructions_follow_the_folder_not_a_renamed_account_label() {
+    use deckhand_protocol::{
+        command::{
+            desk::PolicySet,
+            library::{Delivery, LibraryInstructionPlan, LibraryInstructions},
+        },
+        policy::{Control, PolicyChange, PolicyControl, PolicyReach},
+    };
+    let (mut desk, _) = a_desk();
+    let mut user = desk.window();
+    // Allow global previews without granting visibility of other accounts.
+    let role = AgentRole::TabAgent;
+    for change in [PolicyChange::Control(PolicyControl { role, control: Control::Deckhand }), PolicyChange::Reach(PolicyReach { role, reach: Reach::AllLocal })] {
+        run_cmd(&mut desk, &mut user, PolicySet { change, place: Where::Default(Yes) }).unwrap();
+    }
+    let mut agent = an_agent(&mut desk, 1, None, &Is { harness: "claude", account: Some("work"), ..PI });
+    let disk = files(&desk);
+    disk.put(format!("{HOME}/accounts/work/CLAUDE.md"), "named");
+    disk.put(format!("{HOME}/.claude/CLAUDE.md"), "unrelated");
+    let mut folders = the_folders();
+    folders.own[1].account.as_mut().unwrap().name = line("renamed");
+    desk.does(|cx| reads_from(cx, folders));
+    let inventory = run_cmd(&mut desk, &mut agent, LibraryInstructions {}).unwrap();
+    assert_eq!(inventory.native.len(), 1);
+    assert_eq!(inventory.native[0].account, Some(line("renamed")));
+    let plan = run_cmd(&mut desk, &mut agent, LibraryInstructionPlan { project: None, harness: Some(harness("claude")) }).unwrap();
+    assert!(plan.plans[0].layers.iter().any(|it| it.delivery == Delivery::Native));
+}
+
+#[test]
+fn pi_home_override_changes_the_published_roots_and_invalidates_old_delivery() {
+    use deckhand_protocol::command::{
+        desk::{FolderKind, FolderSet},
+        library::LibraryInstructions,
+    };
+    let mut desk = Desk::with_adapters();
+    let mut user = desk.window();
+    let disk = files(&desk);
+    disk.put(main_folder("instructions/AGENTS.md"), "same as override");
+    for (name, base) in [("old", format!("{HOME}/.pi/agent")), ("new", "/custom/pi".into()), ("shared", format!("{HOME}/.agents"))] {
+        disk.put(skill_file(name), a_skill(name, ""));
+        disk.put(format!("{base}/skills/{name}/SKILL.md"), a_skill(name, ""));
+        disk.put(format!("{base}/AGENTS.md"), if name == "old" { "inactive" } else { "same as override" });
+    }
+    disk.put(format!("{HOME}/.agents/prompts/here.md"), "read me");
+    let set = FolderSet { folder: FolderKind::Main, path: Some(format!("{HOME}/Deckhand").parse().unwrap()), create: None, also: None, finish: None };
+    run_cmd(&mut desk, &mut user, set).unwrap();
+    let req = req_for("pi", None, None);
+    let before = run_gather(&desk, &req).unwrap();
+    for (raw, expected) in [("/custom/pi", Some("/custom/pi".to_owned())), ("~/.agents", Some(format!("{HOME}/.agents"))), ("relative/pi", None)] {
+        desk.does(|cx| {
+            launch::users_environment(cx, [("PATH".into(), "/bin".into()), ("PI_CODING_AGENT_DIR".into(), raw.into())].into());
+            crate::harness::looks_anew(cx);
+        });
+        rests(&mut desk);
+        let native = run_cmd(&mut desk, &mut user, LibraryInstructions {}).unwrap().native;
+        let pi = native.iter().find(|it| it.harness == harness("pi"));
+        assert_eq!(pi.and_then(|it| it.path.as_ref()).map(|p| p.as_str().to_owned()), expected.as_ref().map(|dir| format!("{dir}/AGENTS.md")));
+        assert_eq!(resolve_given(desk.model(), &req, &before).unwrap_err().code(), ErrorCode::Stale);
+        let tools = run_cmd(&mut desk, &mut user, LibraryTools { place: None, harness: Some(harness("pi")), model: None, kind: None, trace: None, compare: None }).unwrap().tools;
+        assert!(tools.iter().any(|it| it.tool == line("skill:old") && it.on));
+        assert!(tools.iter().any(|it| it.tool == line("skill:shared") && !it.on));
+        assert_eq!(tools.iter().any(|it| it.tool == line("prompt:pi:here")), raw == "~/.agents");
+        if let Some(dir) = expected {
+            let interactive = GiveRequest { pi_home: Some(place(&dir)), ..req.clone() };
+            let (given, _) = run_give_plan(&desk, &interactive).unwrap();
+            assert!(given.skills.iter().any(|it| it.name == "old"));
+            assert_eq!(given.skills.iter().any(|it| it.name == "new"), raw != "/custom/pi");
+            assert!(given.instructions.text.is_empty(), "native instructions already say it");
+            let (job, _) = run_give_plan(&desk, &req).unwrap();
+            assert!(!job.skills.iter().any(|it| it.name == "old"));
+            assert!(job.skills.iter().any(|it| it.name == "new"));
+            assert_eq!(job.instructions.text, "same as override");
+        }
+    }
+}
+
+#[test]
+fn pi_launch_uses_only_the_home_its_child_inherits() {
+    use crate::harness::{self, Chosen, Program, Saw, Sought, Talk, Wish};
+    use deckhand_holder_wire::launch::Size;
+    use deckhand_protocol::{caller::Placement, id::TabId};
+    let mut desk = Desk::with_adapters();
+    desk.attaches();
+    let disk = files(&desk);
+    disk.put("/bin/stand-in", "");
+    let program = Program { at: place("/bin/stand-in"), is: disk.thing("/bin/stand-in").unwrap().id, version: Some(Release::parse("2.0.0").unwrap()) };
+    let set = |desk: &mut Desk, raw: &str| {
+        desk.does(|cx| {
+            launch::users_environment(cx, [("PATH".into(), "/bin".into()), ("HOME".into(), HOME.into()), ("PI_CODING_AGENT_DIR".into(), raw.into())].into());
+            harness::looks_anew(cx);
+        })
+    };
+    let wish = |n, role| Wish {
+        agent: AgentId::here(n),
+        owner: launch::Owner::Tab(TabId::here(n)),
+        session: None,
+        harness: harness("pi"),
+        by: StartedBy::User { role, asked: None },
+        by_hand: false,
+        gives_flags: false,
+        unwatched: false,
+        use_default_for_now: false,
+        warned: vec![],
+        project: None,
+        folder: home(),
+        placement: Placement::Host,
+        title: None,
+        talk: Talk::New,
+        atlas: None,
+        anew: false,
+        chosen: Chosen::default(),
+        picked: None,
+        prompt: None,
+        tools: vec![],
+        size: Some(Size { columns: 80, rows: 24, width: 0, height: 0 }),
+    };
+    for raw in ["relative/pi", "~/../bad", "  "] {
+        set(&mut desk, raw);
+        let err = desk.tries(|cx| harness::looks(cx, &wish(3, AgentRole::TabAgent))).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::BadArguments);
+        assert!(err.message().contains("PI_CODING_AGENT_DIR"));
+    }
+    set(&mut desk, "~/chosen");
+    for (n, role, expected) in [(1, AgentRole::TabAgent, "chosen"), (2, AgentRole::Job, ".pi/agent")] {
+        let wish = wish(n, role);
+        let looked = desk.tries(|cx| harness::looks(cx, &wish)).unwrap();
+        assert_eq!(looked.home(), &home().inside(expected).unwrap());
+        let saw = Saw { looked, prepared: None, resolved_home: None, program: Sought::There(program.clone()), conversation: None, works_in: workspace::WorksIn::named(&wish.folder) };
+        let facts = desk.tries(|cx| harness::effective_launch(cx, &wish, &saw)).unwrap();
+        assert_eq!(facts.pi_home.as_ref(), Some(saw.looked.home()));
+        let child = desk.tries(|cx| harness::start(cx, &wish, &saw)).unwrap().child;
+        desk.holder(|holder| holder.reads_all());
+        let env = desk.there.0.borrow().holder.launch(child).env;
+        assert_eq!(env.iter().find_map(|s| s.strip_prefix("PI_CODING_AGENT_DIR=")), (role == AgentRole::TabAgent).then_some("~/chosen"));
     }
 }

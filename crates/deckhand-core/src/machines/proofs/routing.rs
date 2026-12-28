@@ -298,6 +298,46 @@ fn only_the_native_window_reviews_a_named_remote_package_service_or_log() {
 }
 
 #[test]
+fn a_remote_log_waits_for_its_view_but_never_enters_the_hub_journal() {
+    use deckhand_protocol::{
+        command::automation::{ServiceLogs, ServiceLogsReply},
+        id::ServiceId,
+        message::{Final, Finished, StreamPlace},
+    };
+    let mut c = connected();
+    let mut service = ServiceId::named("u/printer").unwrap();
+    service.machine = Some(c.id_b);
+    let id = c.a.asks(&mut c.win_a, ServiceLogs { service, after: None, max_bytes: None, log: None });
+    let (ask, _, token) = c.a.question(&mut c.win_a).unwrap();
+    c.a.asks(&mut c.win_a, ConfirmAccept { ask, token });
+    c.a.hears(&mut c.win_a);
+    let [ClientMessage::Command(request)] = &take(&mut c)[..] else { panic!("one remote request") };
+    let text = "private-service-output\n";
+    let bytes = (text.len() as u32).into();
+    let from = StreamPlace { run: "printer".into(), offset: 0.into() };
+    let reply = ServiceLogsReply { text: text.into(), next: StreamPlace { offset: bytes, ..from.clone() }, from, bytes, path: None, gap: false, after: None };
+    let needs = rev(c.b.model().engine.run().get(), 101);
+    let msg = CoreMessage::Finished(Finished { id: request.id, serial: 1.into(), needs, answer: Final::ok::<ServiceLogs>(&reply) });
+    let deliver = |c: &mut TwoCores, msg: CoreMessage| {
+        let len = write(&msg).len();
+        c.a.tries(|cx| on_core_message(cx, c.id_b, c.a_to_b_gen.unwrap(), msg, len).map_err(|e| e.0)).unwrap()
+    };
+    assert!(deliver(&mut c, msg).released.is_empty());
+    assert!(c.a.hears(&mut c.win_a).is_empty());
+    let clean = |c: &TwoCores| !c.a.there.0.borrow().store.values().any(|row| row.contains(text.trim()));
+    assert!(c.a.there.0.borrow().store.keys().any(|(table, _)| table == "machines_journal"));
+    assert!(clean(&c), "even an unreleased reply must stay out of the journal");
+    let released = deliver(&mut c, CoreMessage::ViewFull(ViewFull { at: needs, views: Views::default() }));
+    assert_eq!(released.released.len(), 1);
+    let shown = c.a.hears(&mut c.win_a).into_iter().find_map(|msg| match msg {
+        CoreMessage::Finished(done) if done.id == id => Some(done.answer.read::<ServiceLogs>().unwrap()),
+        _ => None,
+    });
+    assert_eq!(shown, Some(reply));
+    assert!(clean(&c));
+}
+
+#[test]
 fn mirrored_plugin_data_stays_out_of_browser_snapshots_and_deltas() {
     let mut c = connected();
     let mut browser = c.a.browser();

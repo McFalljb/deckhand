@@ -58,7 +58,7 @@ pub use command::{Handle, Outcome, Warning};
 pub use cx::{Cx, GivenUp, Step, Unasked, UnitNo};
 pub use io::{Event, Io, LinkId, Now};
 pub use on::On;
-pub use requests::{in_status, questions, tokens_match};
+pub use requests::{in_status, is_secret as reply_is_secret, questions, tokens_match};
 
 /// An ordinary call that a worker completed. No arguments or answers enter usage accounting.
 pub struct PluginCommand(pub deckhand_protocol::command::CommandName);

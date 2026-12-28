@@ -90,7 +90,7 @@ pub(super) enum End {
 }
 
 /// Its answer goes to whoever asked, and is written down nowhere: a code that pairs a browser, and what a page says, logs or loads.
-fn is_secret(command: CommandName) -> bool {
+pub fn is_secret(command: CommandName) -> bool {
     matches!(command, CommandName::WebPair | CommandName::BrowserRead | CommandName::BrowserConsole | CommandName::BrowserNetwork) || tells_texts(command)
 }
 /// Its answer has texts of others. They can be forgotten, or not be for whoever asked any more, before somebody comes back for it.

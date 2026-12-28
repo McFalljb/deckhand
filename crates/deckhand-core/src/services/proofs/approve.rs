@@ -162,12 +162,23 @@ fn d10_authority_refuses_agents_scripts_and_plugins_for_save_and_logs() {
     assert!(window.welcome.commands.contains(&OrNew::Known(CommandName::ServiceSave)));
     assert!(window.welcome.commands.contains(&OrNew::Known(CommandName::ServiceLogs)));
 
-    let mut atlas = desk.agent(1, Level::Free);
+    use crate::policy::{self, Origin, StartedBy};
+    use deckhand_protocol::{agent::Confinement, caller::AgentRole, id::AgentId};
+    let mut tab = desk.agent(1, Level::Free);
+    let [mut atlas, mut job] = [(2, AgentRole::Atlas), (3, AgentRole::Job)].map(|(n, role)| {
+        let agent = AgentId::here(n);
+        desk.does(|cx| policy::begins(cx, agent, Origin::new(StartedBy::User { role, asked: None }, None, Confinement::None, true)).unwrap());
+        let mut token = testing::for_agent(n);
+        token.caller = Caller::Agent { agent, role };
+        let caller = desk.program(token);
+        assert_eq!(caller.welcome.caller, Caller::Agent { agent, role });
+        caller
+    });
     let mut script = desk.program(testing::for_script());
     let mut plugin = desk.plugin("demo", PluginCapability::ALL);
     let mut browser = desk.browser();
 
-    for caller in [&mut atlas, &mut script, &mut plugin, &mut browser] {
+    for caller in [&mut tab, &mut atlas, &mut job, &mut script, &mut plugin, &mut browser] {
         assert!(!caller.welcome.commands.contains(&OrNew::Known(CommandName::ServiceSave)));
         assert!(!caller.welcome.commands.contains(&OrNew::Known(CommandName::ServiceLogs)));
         assert_eq!(save(&mut desk, caller, WEB_SPEC, None, None).unwrap_err().code(), ErrorCode::UserOnly);

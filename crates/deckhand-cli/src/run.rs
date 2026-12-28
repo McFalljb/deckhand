@@ -22,6 +22,7 @@ use deckhand_protocol::{
 
 use crate::{
     ask::{Asker, HELLO, connect, hidden, patience, reads},
+    diagnostics,
     edge::{self, Here},
     help, hooks, mcp,
     show::{
@@ -79,6 +80,9 @@ fn by_itself(own: catalogue::Own, rest: &[String]) -> u8 {
         };
         edge::complain(&format!("deckhand do: cannot start the installed plugin host: {error}\n"));
         return FAILED;
+    }
+    if own == catalogue::Own::Diagnostics {
+        return diagnostics::run(rest);
     }
     edge::complain(&format!("deckhand: `deckhand {}` isn't written yet.\n", own.word()));
     FAILED

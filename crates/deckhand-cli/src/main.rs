@@ -15,6 +15,7 @@
 //! Which commands there are is said in `deckhand_protocol::catalogue`, and nowhere here.
 
 mod ask;
+mod diagnostics;
 mod edge;
 mod help;
 mod hooks;

@@ -534,7 +534,7 @@ export default class Work extends View {
     const front = active && focused;
     /** @type {"primary" | "secondary" | "muted"} */
     const ink = front && !tab.preview ? "primary" : active ? "secondary" : "muted";
-    const title = Text.new(titleOf(tab)).size("sm").ink(ink).weight(front ? "semibold" : "normal").min_w_0();
+    const title = Text.new(titleOf(tab)).size("sm").ink(ink).weight(front ? "semibold" : "normal").min_w_0().truncate();
     const label = Row.new()
       .id(`tab-${tab.id}`)
       .label(describe(tab) + (active ? ", in front" : ""))
@@ -560,7 +560,8 @@ export default class Work extends View {
       .id(`strip-tab-${tab.id}`)
       .on_mouse_down("right", () => this.menus.show(() => this.tabItems(tab.id)))
       .when(Boolean(pane.id) && canArrange(session), (box) => box.drag_paths(dragOf(tab)).on_drop(({ paths }) => this.dropped(paths, place)))
-      .child(Tooltip.new(tipOf(tab)).id(`tab-tip-${tab.id}`).child(label))
+      // Let the title give up space before the close button or the next tab.
+      .child(Tooltip.new(tipOf(tab)).id(`tab-tip-${tab.id}`).min_w_0().flex_shrink(1).overflow_hidden().child(label))
       // closing a tab does not focus it first
       .when(isLoose(tab, this.mainTab.value), (row) => row.child(IconButton.new(`close-${tab.id}`, "close", `Close ${titleOf(tab)}`).variant("ghost").size("sm").on_click(() => void this.close({ tab_id: tab.id }))));
   }
@@ -574,6 +575,7 @@ export default class Work extends View {
       .flex_none()
       .h_full()
       .max_w(260)
+      .overflow_hidden()
       .when(active && focused, (box) => box.bg(this.colors.surface))
       .when(active, (box) => box.child(div().absolute().bottom_0().left_0().right_0().h(UNDERLINE).child(focused ? Divider.new().accent() : div().size_full().bg(this.colors.border))));
   }
@@ -593,7 +595,7 @@ export default class Work extends View {
           cx.notify();
         })
         .child(Icon.new(iconOf({ kind: "mod" })).size("sm").ink(ink))
-        .child(Text.new(one.title).size("sm").ink(ink).min_w_0()),
+        .child(Text.new(one.title).size("sm").ink(ink).min_w_0().truncate()),
     );
   }
 

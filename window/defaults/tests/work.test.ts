@@ -802,7 +802,11 @@ describe("the strip", () => {
     expect([badges(70), tip(70)]).toEqual([["Primary", "Muted"], "Codex · model gpt-5"]);
     putTab(71, { opened_by_mod: "clock", exit_message: "It ended" });
     expect([tip(71), last(label("zsh"), "label")]).toEqual(["It ended · Opened by mod clock", "zsh, opened by mod clock"]);
-    putTab(71, { done: true });
+    const long = "very-long-folder/".repeat(12) + "file.txt";
+    putTab(71, { title: long, exit_message: "", opened_by_mod: "", done: true });
+    const file = inside(71).find((one) => one.component === "Text" && one.args[0] === long)!;
+    expect(file.calls.some((call) => call.name === "truncate")).toBe(true);
+    expect(tip(71)).toBe(long);
     expect(inside(71).filter((one) => one.component === "Icon").map((one) => [one.args[0], last(one, "ink")])).toContainEqual(["check", "success"]);
   });
 

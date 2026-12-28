@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -24,7 +25,8 @@ use serde_json::{Value, json};
 use super::notes::open_offline;
 use super::settings::UpdateChecksOutcome;
 use super::{WorkspaceSettingsOutcome, import_workspace_and_settings};
-use crate::import_v1::{Places, read};
+use crate::import_v1::look::{self, Process, Processes};
+use crate::import_v1::{Places, VerifiedStage, publish, read, stop};
 
 type TreeImage = BTreeMap<PathBuf, (u32, i64, i64, Vec<u8>)>;
 
@@ -37,7 +39,35 @@ impl Drop for ChmodRestore {
     }
 }
 
-fn make_fixture(dir: &Path, variant: Option<&str>) -> Value {
+#[derive(Default)]
+struct QuietWorld;
+impl Processes for QuietWorld {
+    fn user(&self) -> u32 {
+        42
+    }
+    fn list(&mut self, _folders: &Folders) -> io::Result<Vec<Process>> {
+        Ok(vec![])
+    }
+    fn answers(&mut self, _socket: &Path) -> io::Result<bool> {
+        Ok(false)
+    }
+}
+impl stop::Control for QuietWorld {
+    fn current(&mut self, _pid: i32) -> io::Result<Option<(look::Identity, i32)>> {
+        Ok(None)
+    }
+    fn signal(&mut self, _who: &look::Identity, _request: stop::Request) -> io::Result<()> {
+        Ok(())
+    }
+    fn wait(&mut self, _who: &look::Identity, _within: std::time::Duration) -> io::Result<()> {
+        Ok(())
+    }
+    fn available(&self, _path: &Path) -> io::Result<u64> {
+        Ok(1 << 30)
+    }
+}
+
+pub(super) fn make_fixture(dir: &Path, variant: Option<&str>) -> Value {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/import-v1/make.py");
     let mut cmd = Command::new("python3");
     cmd.env("HOME", dir).arg("-B").arg(&script).arg(dir);
@@ -50,7 +80,7 @@ fn make_fixture(dir: &Path, variant: Option<&str>) -> Value {
     serde_json::from_str(&expected).expect("parse expected.json")
 }
 
-fn make_each(dir: &Path, variants: &[&str]) {
+pub(super) fn make_each(dir: &Path, variants: &[&str]) {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/import-v1/make.py");
     let mut cmd = Command::new("python3");
     cmd.env("HOME", dir).arg("-B").arg(&script).arg(dir).arg("--each").args(variants);
@@ -58,36 +88,49 @@ fn make_each(dir: &Path, variants: &[&str]) {
     assert!(out.status.success(), "make.py --each failed: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-fn places_of(root: &Path) -> Places {
+pub(super) fn places_pair(root: &Path) -> [Places; 2] {
     let scratch = root.join("scratch");
     fs::create_dir_all(&scratch).unwrap();
     let data = root.join("data");
-    Places::new(&root.join("home"), Folders { run: data.join("run"), data }, vec![], &scratch)
+    let old = root.join("old-data");
+    [Places::new(&root.join("home"), Folders { run: data.join("run"), data }, vec![], &scratch), Places::new(&root.join("home"), Folders { run: old.join("run"), data: old }, vec![], &scratch)]
 }
 
-fn write_workspace(root: &Path, ws: Value, update: Option<Value>) -> Places {
+pub(super) fn write_workspace_pair(root: &Path, ws: Value, update: Option<&str>) -> [Places; 2] {
     fs::create_dir_all(root.join("home")).unwrap();
     fs::create_dir_all(root.join("data")).unwrap();
     fs::write(root.join("data/workspace.json"), ws.to_string()).unwrap();
     if let Some(up) = update {
-        fs::write(root.join("data/update.json"), up.to_string()).unwrap();
+        fs::write(root.join("data/update.json"), up).unwrap();
     }
-    places_of(root)
+    places_pair(root)
 }
 
-fn snapshot_tree(root: &Path) -> TreeImage {
-    fn walk(dir: &Path, out: &mut TreeImage) {
+/// Synthetic fixture factory routing through the exact same `VerifiedStage` verifier as `Switch::verified_stage`.
+pub(super) fn make_stage<'a>(places: &'a [Places; 2], v1: &'a read::V1, generation: u64) -> io::Result<VerifiedStage<'a>> {
+    let name = format!("v2.partial-{generation}");
+    let dir = places[0].folders.data.join(&name);
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let meta = dir.symlink_metadata()?;
+    VerifiedStage::for_test(places, 0, v1, &name, (meta.dev(), meta.ino()))
+}
+
+fn snapshot_tree(root: &Path, exclude_name: Option<&str>) -> TreeImage {
+    fn walk(dir: &Path, exclude_name: Option<&str>, is_top: bool, out: &mut TreeImage) {
         let Ok(entries) = fs::read_dir(dir) else { return };
         let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
         paths.sort();
         for p in paths {
+            if is_top && exclude_name.is_some_and(|ex| p.file_name().is_some_and(|n| n == ex)) {
+                continue;
+            }
             let Ok(meta) = p.symlink_metadata() else { continue };
             if meta.is_symlink() {
                 let target = fs::read_link(&p).map(|t| t.to_string_lossy().into_owned().into_bytes()).unwrap_or_default();
                 out.insert(p, (meta.mode(), meta.mtime(), meta.mtime_nsec(), target));
             } else if meta.is_dir() {
                 out.insert(p.clone(), (meta.mode(), meta.mtime(), meta.mtime_nsec(), vec![]));
-                walk(&p, out);
+                walk(&p, exclude_name, false, out);
             } else if meta.is_file() {
                 let bytes = fs::read(&p).unwrap_or_default();
                 out.insert(p, (meta.mode(), meta.mtime(), meta.mtime_nsec(), bytes));
@@ -95,7 +138,7 @@ fn snapshot_tree(root: &Path) -> TreeImage {
         }
     }
     let mut out = BTreeMap::new();
-    walk(root, &mut out);
+    walk(root, exclude_name, true, &mut out);
     out
 }
 
@@ -112,21 +155,21 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
     let root = temp.path().canonicalize().unwrap();
     let says = make_fixture(&root, None);
     let expected = &says["expected"];
-    let places = places_of(&root);
+    let places = places_pair(&root);
 
-    let before_data = snapshot_tree(&root.join("data"));
-    let before_home = snapshot_tree(&root.join("home"));
+    let before_data = snapshot_tree(&root.join("data"), Some("v2.partial-1"));
+    let before_home = snapshot_tree(&root.join("home"), None);
 
-    let v1 = read::read(&places);
-    let stage = root.join("stage");
-    let outcome = import_workspace_and_settings(&places, &v1, &stage).expect("stage import");
+    let v1 = read::read(&places[0]);
+    let stage = make_stage(&places, &v1, 1).expect("verified stage");
+    let outcome = import_workspace_and_settings(&stage).expect("stage import");
     let WorkspaceSettingsOutcome::Imported(report) = outcome else {
         panic!("expected whole fixture to import cleanly");
     };
 
-    // v1 trees remain byte-, mode-, and mtime-identical.
-    assert_tree_untouched(&before_data, &snapshot_tree(&root.join("data")), "data");
-    assert_tree_untouched(&before_home, &snapshot_tree(&root.join("home")), "home");
+    // Every v1 file and directory stays byte-, mode-, and mtime-identical.
+    assert_tree_untouched(&before_data, &snapshot_tree(&root.join("data"), Some("v2.partial-1")), "data");
+    assert_tree_untouched(&before_home, &snapshot_tree(&root.join("home"), None), "home");
 
     // Verify exact project preservation counts & deterministic IDs.
     let expected_projects: Vec<&str> = expected["projects"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
@@ -150,7 +193,7 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
     assert!(report.settings.deferred.iter().any(|d| d.contains("job_limits")));
 
     // Reopen committed SQLite store and verify every staged value directly from disk.
-    let reopened = open_offline(&places, stage.join("core.db")).unwrap();
+    let reopened = open_offline(&places[0], stage.db_path()).unwrap();
     let stored = workspace::stored_projects(reopened.model());
     assert_eq!(stored.len(), expected_projects.len());
     for (idx, path) in expected_projects.iter().enumerate() {
@@ -192,73 +235,324 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
 }
 
 #[test]
-fn deterministic_ids_forgotten_precedence_and_ownership_refusals() {
+fn switch_owned_verified_stage_end_to_end_and_security_barriers() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+
+    // 1. Real Switch -> verified_stage -> import_workspace_and_settings -> publish succeeds cleanly.
+    {
+        let dir = root.join("e2e");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {"theme": "warm"}}), None);
+        let mut world = QuietWorld;
+        let report = look::check(&places, &mut world).unwrap();
+        let sw = stop::stop(&places, &report, 1 << 20, &mut world).unwrap();
+        let verified = sw.verified_stage().expect("switch mints verified stage");
+        let WorkspaceSettingsOutcome::Imported(res) = import_workspace_and_settings(&verified).unwrap() else {
+            panic!("expected import");
+        };
+        assert_eq!(res.workspace.projects_listed, 1);
+        drop(verified);
+        publish::publish(sw).expect("publish verified stage");
+
+        let live_db = places[0].folders.data.join("v2/core.db");
+        let reopened = open_offline(&places[0], live_db.clone()).unwrap();
+        assert_eq!(workspace::stored_projects(reopened.model()).len(), 1);
+        drop(reopened);
+
+        // 2. Generation 2: stage symlink aliasing the published inactive live v2/ (real SQLite DB!)
+        //    refuses BEFORE opening SQLite, leaving live v2/core.db byte-for-byte unchanged.
+        let live_v2 = places[0].folders.data.join("v2");
+        let live_before = fs::read(&live_db).unwrap();
+        let report2 = look::check(&places, &mut world).unwrap();
+        let sw2 = stop::stop(&places, &report2, 1 << 20, &mut world).unwrap();
+        let stage_path = sw2.stage();
+        fs::remove_dir(&stage_path).unwrap();
+        symlink(&live_v2, &stage_path).unwrap();
+
+        let err = sw2.verified_stage().err().expect("symlink to live v2 must be refused by Switch::verified_stage");
+        assert!(err.to_string().contains("real directory"), "unexpected error: {err}");
+        assert_eq!(fs::read(&live_db).unwrap(), live_before, "live v2/core.db must remain byte-for-byte untouched");
+    }
+
+    // 3. Swapping stage inode OR mutating workspace.json between verified_stage() and import_workspace_and_settings()
+    //    aborts via identity revalidation before writing anything.
+    {
+        let dir = root.join("swap_stage");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {}}), None);
+        let mut world = QuietWorld;
+        let report = look::check(&places, &mut world).unwrap();
+        let sw = stop::stop(&places, &report, 1 << 20, &mut world).unwrap();
+        let verified = sw.verified_stage().unwrap();
+
+        // Replace stage directory with a different directory inode.
+        let stage_path = sw.stage();
+        fs::remove_dir(&stage_path).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&stage_path).unwrap();
+        let err = import_workspace_and_settings(&verified).expect_err("swapped stage inode must fail revalidation");
+        assert!(err.to_string().contains("stage directory identity changed"), "unexpected error: {err}");
+        assert!(!stage_path.join("core.db").exists());
+    }
+    {
+        let dir = root.join("source_changed");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {}}), None);
+        let v1 = read::read(&places[0]);
+        let verified = make_stage(&places, &v1, 1).unwrap();
+        // Mutate workspace.json after verification.
+        fs::write(places[0].folders.data.join("workspace.json"), json!({"v": 1, "projects": [], "settings": {}}).to_string()).unwrap();
+        let err = import_workspace_and_settings(&verified).expect_err("mutated workspace.json must fail source identity check");
+        assert!(err.to_string().contains("v1 source files changed"), "unexpected error: {err}");
+        assert!(!verified.db_path().exists());
+    }
+
+    // 4. Hardlinked core.db or core.db-wal inside stage is refused BEFORE opening SQLite, leaving target untouched.
+    {
+        let dir = root.join("hardlink_db");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {}}), None);
+        let v1 = read::read(&places[0]);
+        let external = dir.join("external.db");
+        fs::write(&external, b"do-not-touch-hardlink").unwrap();
+
+        let stage1 = make_stage(&places, &v1, 1).unwrap();
+        fs::hard_link(&external, stage1.path().join("core.db")).unwrap();
+        let err = import_workspace_and_settings(&stage1).expect_err("hardlinked core.db must refuse");
+        assert!(err.to_string().contains("hardlinked"), "unexpected error: {err}");
+        assert_eq!(fs::read(&external).unwrap(), b"do-not-touch-hardlink");
+
+        let stage2 = make_stage(&places, &v1, 2).unwrap();
+        fs::hard_link(&external, stage2.path().join("core.db-wal")).unwrap();
+        let err = import_workspace_and_settings(&stage2).expect_err("hardlinked core.db-wal must refuse");
+        assert!(err.to_string().contains("hardlinked"), "unexpected error: {err}");
+        assert_eq!(fs::read(&external).unwrap(), b"do-not-touch-hardlink");
+    }
+
+    // 5. Populated stage (including retry with projects/settings AND pre-existing standing approvals) refuses
+    //    BEFORE opening SQLite, leaving core.db byte-for-byte unchanged and creating zero sidecars.
+    {
+        let dir = root.join("populated_stage");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {"theme": "warm"}}), None);
+        let v1 = read::read(&places[0]);
+        let stage = make_stage(&places, &v1, 1).unwrap();
+        let WorkspaceSettingsOutcome::Imported(_) = import_workspace_and_settings(&stage).unwrap() else {
+            panic!("first stage should succeed");
+        };
+
+        // Inject a standing approval row into the populated DB to verify approval-tainted stages also refuse untouched.
+        let conn = rusqlite::Connection::open(stage.db_path()).unwrap();
+        conn.execute("INSERT INTO rows (\"table\", key, row) VALUES (?1, ?2, ?3)", ("approvals", "\"legacy\"", "{\"act\":\"delete\"}")).unwrap();
+        drop(conn);
+
+        let before_entries: Vec<_> = {
+            let mut v: Vec<_> = fs::read_dir(stage.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+            v.sort();
+            v
+        };
+        let db_before = fs::read(stage.db_path()).unwrap();
+
+        // Retry with different settings on the same populated stage must refuse BEFORE opening SQLite.
+        let err = import_workspace_and_settings(&stage).expect_err("populated stage retry must refuse");
+        assert!(err.to_string().contains("not pristine"), "unexpected error: {err}");
+        assert_eq!(fs::read(stage.db_path()).unwrap(), db_before, "populated stage refusal must leave core.db byte-for-byte unchanged");
+        let after_entries: Vec<_> = {
+            let mut v: Vec<_> = fs::read_dir(stage.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(after_entries, before_entries, "refusal must create zero sidecars");
+
+        // Fresh VerifiedStage::for_test on the populated dir also refuses immediately.
+        let meta = stage.path().symlink_metadata().unwrap();
+        let err = VerifiedStage::for_test(&places, 0, &v1, "v2.partial-1", (meta.dev(), meta.ino())).err().expect("for_test on populated stage must refuse");
+        assert!(err.to_string().contains("not pristine"), "unexpected error: {err}");
+        assert_eq!(fs::read(stage.db_path()).unwrap(), db_before);
+    }
+
+    // 6. Private destination refusal: when v1's configured memory search root covers <data>,
+    //    <data>/v2.partial-* is refused before creating core.db.
+    {
+        let dir = root.join("private_search_root");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(
+            &dir,
+            json!({
+                "v": 1,
+                "projects": [{"cwd": proj, "name": "Harbor", "added": true}],
+                "settings": {"folders": {"memory": dir.join("data")}}
+            }),
+            None,
+        );
+        let v1 = read::read(&places[0]);
+        let stage = make_stage(&places, &v1, 1).unwrap();
+        let err = import_workspace_and_settings(&stage).expect_err("stage inside v1 memory search root must refuse");
+        assert!(err.to_string().contains("v1 searches a private destination"), "unexpected error: {err}");
+        assert!(!stage.db_path().exists());
+    }
+
+    // 7. Mid-unit rollback: secret home_dir (~/.ssh) or account home_dir (~/.claude-work) refuses in stage_folders
+    //    and commits zero rows to core.db.
+    for (case, bad_home) in [("secret_home", root.join("bad_home_secret/home/.ssh")), ("account_home", root.join("bad_home_acct/home/.claude-work"))] {
+        let dir = root.join(format!("bad_home_{case}"));
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(
+            &dir,
+            json!({
+                "v": 1,
+                "projects": [{"cwd": proj, "name": "Harbor", "added": true}],
+                "settings": {
+                    "home_dir": bad_home,
+                    "claude_accounts": [{"dir": root.join("bad_home_acct/home/.claude-work"), "label": "work", "added": true}]
+                }
+            }),
+            None,
+        );
+        let v1 = read::read(&places[0]);
+        let stage = make_stage(&places, &v1, 1).unwrap();
+        let err = import_workspace_and_settings(&stage).expect_err("bad home_dir must refuse");
+        assert!(err.to_string().contains("credential") || err.to_string().contains("account"), "{case}: unexpected error: {err}");
+        let reopened = open_offline(&places[0], stage.db_path()).unwrap();
+        assert!(workspace::stored_projects(reopened.model()).is_empty(), "{case}: rolled-back unit must leave zero projects");
+    }
+}
+
+#[test]
+fn deterministic_ids_forgotten_precedence_ordinary_names_and_account_barriers() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let main = root.join("home/deckhand");
     let chats = main.join("chats");
     let p_alpha = root.join("home/work/alpha");
+    let p_tokens = root.join("home/work/tokens");
+    let p_secrets = root.join("home/work/secrets");
+    let p_creds = root.join("home/work/credentials");
     let p_beta = root.join("home/work/beta");
+    let p_unnamed = root.join("home/work/unnamed");
     let p_gone = root.join("home/work/gone");
+    let p_gone_str = root.join("home/work/gone_string_only");
     let p_secret = root.join("home/.ssh/keys");
+    let custom_claude = root.join("home/.claude-work");
+    let custom_codex = root.join("home/.codex-work");
+    let default_claude = root.join("home/.claude");
+    let default_pi = root.join("home/.pi/agent");
+    let agy_profile = root.join("data/antigravity/profiles/work");
+    let agy_custom = root.join("home/custom-agy-account");
+    let agy_removed = root.join("home/removed-agy-account");
 
     let ws = json!({
         "v": 1,
         "projects": [
             {"cwd": p_alpha, "name": "  Alpha  ", "added": true},
             {"cwd": p_alpha, "name": "Duplicate"},
-            {"cwd": p_beta, "name": "Beta", "added": false},
+            {"cwd": p_tokens, "name": "Tokens", "added": true},
+            {"cwd": p_secrets, "name": "Secrets", "added": true},
+            {"cwd": p_creds, "name": "Creds", "added": true},
+            {"cwd": p_beta, "name": "Beta Current", "added": false},
+            {"cwd": p_unnamed, "name": "", "added": false},
             {"cwd": chats, "name": "Not A Project", "added": true},
-            {"cwd": p_secret, "name": "Secret", "added": true}
+            {"cwd": p_secret, "name": "Secret", "added": true},
+            {"cwd": custom_claude, "name": "ClaudeWork", "added": true},
+            {"cwd": custom_codex, "name": "CodexWork", "added": true},
+            {"cwd": default_claude, "name": "DefaultClaude", "added": true},
+            {"cwd": default_pi, "name": "DefaultPi", "added": true},
+            {"cwd": agy_profile, "name": "AgyProfile", "added": true},
+            {"cwd": agy_custom, "name": "AgyCustom", "added": true},
+            {"cwd": agy_removed, "name": "AgyRemoved", "added": true}
         ],
         "selected_project": p_alpha,
         "sidebar": {
-            "hidden_projects": [p_alpha, root.join("home/work/unlisted")]
+            "hidden_projects": [p_alpha, p_beta, p_gone_str, root.join("home/work/unlisted")]
+        },
+        "files": {
+            "recent_folders": [custom_claude, default_claude, agy_custom],
+            "checkouts": [{"base": p_tokens, "path": custom_codex}],
+            "expanded": [
+                {"root": p_tokens, "dirs": ["src/tokens", "src/secrets", "src/credentials"]},
+                {"root": custom_claude, "dirs": ["sub"]}
+            ]
         },
         "settings": {
             "home_dir": main,
+            "claude_accounts": [{"dir": custom_claude, "label": "work", "added": true}],
+            "codex_accounts": [{"dir": custom_codex, "label": "work", "added": true}],
             "forgotten_projects": [
-                {"cwd": p_beta, "name": "Beta Forgotten", "added": true},
-                {"cwd": p_gone, "name": "Gone Only", "added": false}
+                {"cwd": p_beta, "name": "Beta Old Forgotten", "added": true},
+                {"cwd": p_unnamed, "name": "Fallback Forgotten", "added": false},
+                {"cwd": p_gone, "name": "Gone Only", "added": false},
+                p_gone_str
+            ],
+            "memory_project_links": [
+                {"a": p_tokens, "b": p_secrets},
+                {"a": p_tokens, "b": custom_claude},
+                {"a": p_tokens, "b": agy_custom}
             ]
         }
     });
-    let places = write_workspace(&root, ws, None);
-    let v1 = read::read(&places);
+    let places = write_workspace_pair(&root, ws, None);
+    fs::create_dir_all(root.join("data/antigravity")).unwrap();
+    fs::write(
+        root.join("data/antigravity/accounts.json"),
+        json!({
+            "accounts": [{"name": "custom", "method": "oauth-personal", "dir": agy_custom}],
+            "removedDirs": [agy_removed]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let v1 = read::read(&places[0]);
 
-    let stage1 = root.join("stage1");
-    let stage2 = root.join("stage2");
-    let WorkspaceSettingsOutcome::Imported(r1) = import_workspace_and_settings(&places, &v1, &stage1).unwrap() else {
+    let stage1 = make_stage(&places, &v1, 1).unwrap();
+    let stage2 = make_stage(&places, &v1, 2).unwrap();
+    let WorkspaceSettingsOutcome::Imported(r1) = import_workspace_and_settings(&stage1).unwrap() else {
         panic!("expected import");
     };
-    let WorkspaceSettingsOutcome::Imported(r2) = import_workspace_and_settings(&places, &v1, &stage2).unwrap() else {
+    let WorkspaceSettingsOutcome::Imported(r2) = import_workspace_and_settings(&stage2).unwrap() else {
         panic!("expected import");
     };
 
     // Deterministic fresh IDs across repeated conversions.
     assert_eq!(r1.workspace.project_ids, r2.workspace.project_ids);
-    assert_eq!(r1.workspace.projects_listed, 1);
-    assert_eq!(r1.workspace.projects_forgotten, 2);
-    assert_eq!(r1.workspace.projects_hidden, 1);
+    // alpha + tokens + secrets + credentials = 4 listed; beta + unnamed + gone + gone_str = 4 forgotten.
+    assert_eq!(r1.workspace.projects_listed, 4);
+    assert_eq!(r1.workspace.projects_forgotten, 4);
+    // alpha + beta (forgotten!) + gone_str (string-only forgotten!) = 3 hidden.
+    assert_eq!(r1.workspace.projects_hidden, 3);
     assert_eq!(r1.workspace.selected_project, r1.workspace.project_ids.get(&Place::new(p_alpha.to_str().unwrap()).unwrap()).copied());
+    assert_eq!(r1.workspace.recent_folders, 0, "all account roots refused from recent_folders");
+    assert_eq!(r1.workspace.tree_roots, 0, "account root refused from checkouts");
+    assert_eq!(r1.workspace.expanded_trees, 1, "only p_tokens expanded tree accepted; custom_claude refused");
+    assert_eq!(r1.settings.memory_links, 1, "tokens<->secrets accepted; custom_claude & agy_custom refused");
 
-    // Chats, secret path, duplicate, and unmatched hidden entry are all refused & reported.
+    // Chats, secret path, duplicate, unmatched hidden, and all harness account roots refused & reported.
     assert!(r1.workspace.skipped.iter().any(|s| s.what.contains("chats")));
     assert!(r1.workspace.skipped.iter().any(|s| s.what.contains(".ssh")));
+    assert!(r1.workspace.skipped.iter().any(|s| s.what.contains(".claude-work")));
+    assert!(r1.workspace.skipped.iter().any(|s| s.what.contains(".codex-work")));
+    assert!(r1.workspace.skipped.iter().any(|s| s.what.contains("antigravity/profiles/work")));
+    assert!(r1.workspace.skipped.iter().any(|s| s.what.contains("custom-agy-account")));
+    assert!(r1.workspace.skipped.iter().any(|s| s.what.contains("removed-agy-account")));
     assert!(r1.workspace.skipped.iter().any(|s| s.why.contains("duplicate")));
     assert!(r1.workspace.skipped.iter().any(|s| s.what.contains("unlisted")));
 
-    // Verify reopened rows: beta became forgotten (v1 projects_drop_forgotten), alpha kept trimmed name & hidden.
-    let reopened = open_offline(&places, stage1.join("core.db")).unwrap();
+    // Verify reopened rows: listed non-empty name wins ("Beta Current"), empty listed falls back ("Fallback Forgotten"),
+    // forgotten projects preserve hidden=true, and ordinary dirs (src/tokens, src/secrets, src/credentials) survive.
+    let reopened = open_offline(&places[0], stage1.db_path()).unwrap();
     let stored = workspace::stored_projects(reopened.model());
     let alpha = stored.iter().find(|p| p.folder == Place::new(p_alpha.to_str().unwrap()).unwrap()).unwrap();
     assert_eq!(alpha.name.as_ref().map(|l| l.as_str()), Some("Alpha"));
     assert!(alpha.by_hand && alpha.hidden && !alpha.forgotten);
     let beta = stored.iter().find(|p| p.folder == Place::new(p_beta.to_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(beta.name.as_ref().map(|l| l.as_str()), Some("Beta Forgotten"));
-    assert!(beta.forgotten && !beta.hidden);
-    let gone = stored.iter().find(|p| p.folder == Place::new(p_gone.to_str().unwrap()).unwrap()).unwrap();
-    assert!(gone.forgotten && !gone.by_hand);
+    assert_eq!(beta.name.as_ref().map(|l| l.as_str()), Some("Beta Current"), "listed non-empty name must win over forgotten name");
+    assert!(beta.forgotten && beta.hidden, "forgotten project must preserve hidden=true");
+    let unnamed = stored.iter().find(|p| p.folder == Place::new(p_unnamed.to_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(unnamed.name.as_ref().map(|l| l.as_str()), Some("Fallback Forgotten"), "empty listed name falls back to forgotten name");
+    assert!(unnamed.forgotten && !unnamed.hidden);
+    let gone_str = stored.iter().find(|p| p.folder == Place::new(p_gone_str.to_str().unwrap()).unwrap()).unwrap();
+    assert!(gone_str.forgotten && gone_str.hidden, "string-only forgotten project must preserve hidden=true");
+    let tokens_place = Place::new(p_tokens.to_str().unwrap()).unwrap();
+    assert_eq!(workspace::opened_folders(reopened.model(), &Caller::UserHere {}, &tokens_place), &["src/tokens", "src/secrets", "src/credentials"]);
 }
 
 #[test]
@@ -287,10 +581,10 @@ fn files_tab_recent_checkouts_expanded_and_hide_ignored_preserved_with_validatio
         },
         "settings": {}
     });
-    let places = write_workspace(&root, ws, None);
-    let v1 = read::read(&places);
-    let stage = root.join("stage");
-    let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&places, &v1, &stage).unwrap() else {
+    let places = write_workspace_pair(&root, ws, None);
+    let v1 = read::read(&places[0]);
+    let stage = make_stage(&places, &v1, 1).unwrap();
+    let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else {
         panic!("expected import");
     };
 
@@ -298,17 +592,15 @@ fn files_tab_recent_checkouts_expanded_and_hide_ignored_preserved_with_validatio
     assert_eq!(report.workspace.tree_roots, 1);
     assert_eq!(report.workspace.expanded_trees, 1);
     assert_eq!(report.workspace.hides_ignored, Some(true));
-    // Invalid expanded paths, equal checkout, project-in-recent, and secret folder all skipped/reported.
     assert!(report.workspace.skipped.iter().any(|s| s.what.contains("../escape")));
     assert!(report.workspace.skipped.iter().any(|s| s.what.contains(".git/hooks")));
     assert!(report.workspace.skipped.iter().any(|s| s.what.contains(".aws")));
     assert!(report.workspace.skipped.iter().any(|s| s.why.contains("equals base")));
 
-    let reopened = open_offline(&places, stage.join("core.db")).unwrap();
+    let reopened = open_offline(&places[0], stage.db_path()).unwrap();
     let who = Caller::UserHere {};
     let see = deckhand_core::views::See { model: reopened.model(), who: &who, client: None };
     let recent = workspace::recent_folders(&see);
-    // Newest-first order preserved.
     let recent_names: Vec<&str> = recent.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(recent_names, vec!["newest", "older"]);
     assert!(workspace::hides_ignored(reopened.model(), &who));
@@ -329,14 +621,14 @@ fn workspace_gate_stops_with_atomic_no_change_on_broken_and_set_aside_variants()
 
     for name in variants {
         let dir = root.join(name);
-        let places = places_of(&dir);
-        let v1 = read::read(&places);
-        let stage = dir.join("stage");
-        let outcome = import_workspace_and_settings(&places, &v1, &stage).expect("gate returns Stopped, not error");
+        let places = places_pair(&dir);
+        let v1 = read::read(&places[0]);
+        let stage = make_stage(&places, &v1, 1).unwrap();
+        let outcome = import_workspace_and_settings(&stage).expect("gate returns Stopped, not error");
         let WorkspaceSettingsOutcome::Stopped(stop) = outcome else {
             panic!("{name}: expected workspace gate to stop, got {outcome:?}");
         };
-        assert!(!stage.exists(), "{name}: stage directory must not be created when stopped");
+        assert!(!stage.db_path().exists(), "{name}: core.db must not be created when stopped");
         if name.starts_with("workspace-set-aside") {
             assert!(stop.names.iter().any(|n| n.starts_with("workspace.json.bad-")), "{name}: must name aside file, got {:?}", stop.names);
         } else {
@@ -344,18 +636,18 @@ fn workspace_gate_stops_with_atomic_no_change_on_broken_and_set_aside_variants()
         }
     }
 
-    // Missing workspace.json also stops without creating stage.
+    // Missing workspace.json also stops without creating core.db.
     let missing_root = root.join("missing-ws");
     fs::create_dir_all(missing_root.join("home")).unwrap();
     fs::create_dir_all(missing_root.join("data")).unwrap();
-    let places = places_of(&missing_root);
-    let v1 = read::read(&places);
-    let stage = missing_root.join("stage");
-    let WorkspaceSettingsOutcome::Stopped(stop) = import_workspace_and_settings(&places, &v1, &stage).unwrap() else {
+    let places = places_pair(&missing_root);
+    let v1 = read::read(&places[0]);
+    let stage = make_stage(&places, &v1, 1).unwrap();
+    let WorkspaceSettingsOutcome::Stopped(stop) = import_workspace_and_settings(&stage).unwrap() else {
         panic!("missing workspace.json must stop");
     };
     assert!(stop.names.iter().any(|n| n == "workspace.json"));
-    assert!(!stage.exists());
+    assert!(!stage.db_path().exists());
 }
 
 #[test]
@@ -367,9 +659,10 @@ fn workspace_set_aside_old_linked_and_unreadable_workspace_ids_go_on_with_report
     // 1. Old set-aside beside full newer workspace: imports cleanly and names the aside file.
     {
         let dir = root.join("workspace-set-aside-old");
-        let places = places_of(&dir);
-        let v1 = read::read(&places);
-        let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&places, &v1, &dir.join("stage")).unwrap() else {
+        let places = places_pair(&dir);
+        let v1 = read::read(&places[0]);
+        let stage = make_stage(&places, &v1, 1).unwrap();
+        let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else {
             panic!("workspace-set-aside-old should import");
         };
         assert_eq!(report.workspace.projects_listed, 6);
@@ -380,9 +673,10 @@ fn workspace_set_aside_old_linked_and_unreadable_workspace_ids_go_on_with_report
     // 2. Symlinked workspace.json: v1 follows it, so import succeeds.
     {
         let dir = root.join("workspace-linked");
-        let places = places_of(&dir);
-        let v1 = read::read(&places);
-        let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&places, &v1, &dir.join("stage")).unwrap() else {
+        let places = places_pair(&dir);
+        let v1 = read::read(&places[0]);
+        let stage = make_stage(&places, &v1, 1).unwrap();
+        let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else {
             panic!("workspace-linked should import");
         };
         assert_eq!(report.workspace.projects_listed, 6);
@@ -391,92 +685,15 @@ fn workspace_set_aside_old_linked_and_unreadable_workspace_ids_go_on_with_report
     // 3. Unreadable workspace-ids.json: workspace still imports, workspace-ids.json is named & reported.
     {
         let dir = root.join("workspace-ids-cut");
-        let places = places_of(&dir);
-        let v1 = read::read(&places);
-        let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&places, &v1, &dir.join("stage")).unwrap() else {
+        let places = places_pair(&dir);
+        let v1 = read::read(&places[0]);
+        let stage = make_stage(&places, &v1, 1).unwrap();
+        let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else {
             panic!("workspace-ids-cut should still import workspace");
         };
         assert_eq!(report.workspace.projects_listed, 6);
         assert!(report.workspace.source_workspace_ids.is_empty());
         assert!(report.all_names().iter().any(|n| n == "workspace-ids.json"));
         assert!(report.workspace.unreadable.iter().any(|u| u.what == "workspace-ids.json"));
-    }
-}
-
-#[test]
-fn private_destination_refused_and_unit_refusal_is_atomic() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
-    let main = root.join("home/deckhand");
-    let proj = root.join("home/work/harbor");
-    fs::create_dir_all(main.join("memory")).unwrap();
-
-    // 1. Stage inside v1's search root (<main>/memory/stage) must be refused before creating anything.
-    let ws = json!({
-        "v": 1,
-        "projects": [{"cwd": proj, "name": "Harbor", "added": true}],
-        "settings": {"home_dir": main}
-    });
-    let places = write_workspace(&root, ws, None);
-    let v1 = read::read(&places);
-    let bad_stage = main.join("memory/stage");
-    let err = import_workspace_and_settings(&places, &v1, &bad_stage).expect_err("private destination inside v1 search root must fail");
-    assert!(err.to_string().contains("v1 searches a private destination"));
-    assert!(!bad_stage.exists());
-
-    // 2. Atomic no-change when a unit fails:
-    //    (a) secret home_dir refuses inside stage_folders,
-    //    (b) corrupt unread row in `updates` refuses inside stage_settings_in_unit AFTER workspace::stage_in_unit
-    //        added a new project, rolling back the whole unit so pre-existing committed rows stay intact.
-    let stage = root.join("stage");
-    let WorkspaceSettingsOutcome::Imported(initial) = import_workspace_and_settings(&places, &v1, &stage).unwrap() else {
-        panic!("initial stage should succeed");
-    };
-    let initial_projects = {
-        let reopened = open_offline(&places, stage.join("core.db")).unwrap();
-        workspace::stored_projects(reopened.model())
-    };
-    assert_eq!(initial_projects.len(), 1);
-    assert_eq!(initial_projects[0].name.as_ref().map(|n| n.as_str()), Some("Harbor"));
-
-    // (a) Secret home_dir (~/.ssh) refuses in stage_folders.
-    let bad_root = root.join("bad_home");
-    let bad_ws = json!({
-        "v": 1,
-        "projects": [{"cwd": proj, "name": "Other", "added": true}],
-        "settings": {"home_dir": root.join("home/.ssh")}
-    });
-    let bad_places = write_workspace(&bad_root, bad_ws, None);
-    let bad_v1 = read::read(&bad_places);
-    let err = import_workspace_and_settings(&bad_places, &bad_v1, &stage).expect_err("secret home_dir must refuse");
-    assert!(err.to_string().contains("credential"));
-    {
-        let reopened = open_offline(&places, stage.join("core.db")).unwrap();
-        assert_eq!(workspace::stored_projects(reopened.model()), initial_projects, "failed stage_folders must not change projects");
-        assert_eq!(harness::folder(reopened.model(), FolderKind::Main), initial.settings.main_folder);
-    }
-
-    // (b) Inject an unreadable (future-schema) JSON row into `update_checks` so `open_offline` succeeds,
-    //     `workspace::stage_in_unit` stages a brand-new project ("ShouldRollBack"), and then `brings_checks`
-    //     refuses with CoreOutdated. Rollback must leave only "Harbor".
-    let conn = rusqlite::Connection::open(stage.join("core.db")).unwrap();
-    conn.execute("INSERT OR REPLACE INTO rows (\"table\", key, row) VALUES (?1, ?2, ?3)", ("update_checks", "null", "123")).unwrap();
-    drop(conn);
-
-    let extra_proj = root.join("home/work/rollback_me");
-    let rollback_root = root.join("rollback_src");
-    let rollback_ws = json!({
-        "v": 1,
-        "projects": [{"cwd": extra_proj, "name": "ShouldRollBack", "added": true}],
-        "settings": {"home_dir": main}
-    });
-    let rollback_places = write_workspace(&rollback_root, rollback_ws, None);
-    fs::write(rollback_places.folders.data.join("update.json"), r#"{"checks": false}"#).unwrap();
-    let rollback_v1 = read::read(&rollback_places);
-    let err = import_workspace_and_settings(&rollback_places, &rollback_v1, &stage).expect_err("unread updates row must refuse unit");
-    assert!(err.to_string().contains("update preferences"), "unexpected error: {err}");
-    {
-        let reopened = open_offline(&places, stage.join("core.db")).unwrap();
-        assert_eq!(workspace::stored_projects(reopened.model()), initial_projects, "mid-unit refusal in stage_settings must roll back workspace::stage_in_unit completely");
     }
 }

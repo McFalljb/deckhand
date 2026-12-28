@@ -11,24 +11,27 @@ pub mod workspace;
 mod workspace_tests;
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::io;
-use std::path::Path;
 
 use deckhand_core::harness;
 use deckhand_core::memory;
-use deckhand_core::model::place::Place;
+use deckhand_core::model::{Model, place::Place};
 use deckhand_core::policy::{self, Policy};
 use deckhand_core::settings::{self as core_settings, Settings};
 use deckhand_core::updates;
 use deckhand_core::workspace::{self as core_workspace, ProjectInfo};
-use deckhand_protocol::{caller::Caller, command::desk::FolderKind, id::ProjectId, policy::Policy as PolicyRules, settings::Setting};
+use deckhand_protocol::{
+    caller::Caller,
+    command::desk::FolderKind,
+    error::{ErrorCode, Refusal},
+    id::ProjectId,
+    policy::Policy as PolicyRules,
+    settings::Setting,
+};
 
-use self::settings::{SettingsImportReport, stage_folders, stage_settings_in_unit};
+use self::settings::{SettingsImportReport, stage_account_roots, stage_folders, stage_settings_in_unit};
 use self::workspace::{StopReport, WorkspaceGate, WorkspaceImportReport, check_gate, stage_in_unit};
-use crate::import_v1::backup::check_private;
-use crate::import_v1::read::V1;
-use crate::import_v1::{Places, safe};
+use crate::import_v1::switch::VerifiedStage;
 
 /// Combined outcome of staging v1 workspace/projects and settings into `<stage>/core.db`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,28 +62,31 @@ impl WorkspaceSettingsReport {
 }
 
 /// Stages v1 workspace/projects, core settings, policy (zero approvals), setup folders,
-/// memory preferences/links, and `update.json` `checks` into `<stage>/core.db`.
+/// memory preferences/links, and `update.json` `checks` into a `Switch`-owned `VerifiedStage`.
 ///
 /// Hard guarantees:
-/// - Refuses paths outside the test temporary folder in test/debug builds (`safe()`).
-/// - Stops with ZERO writes to `stage` if `workspace.json` fails the §4.4 gate.
-/// - Checks destination privacy against every resolved v1 search root before creating `stage`.
+/// - Accepts only a `VerifiedStage` minted by `Switch::verified_stage`, never an arbitrary destination path.
+/// - Revalidates locks, root/stage identity, non-alias against `v2`/`backups`/`v2.kept-*`, non-symlink/non-hardlinked
+///   pristine stage, and v1 source identities before opening SQLite and again after commit/reopen.
+/// - Stops with ZERO writes to `stage` if `workspace.json` fails the gate or stage lies inside a v1 search root.
+/// - Populates `Held::Account` offline from injected synthetic roots + v1 accounts before staging folders/projects/links.
 /// - Runs all mutations inside one atomic `Core::try_unit` (zero partial writes on refusal).
-/// - Verifies `core.check()`, drops `Core`, reopens `<stage>/core.db`, and verifies on-disk counts & values.
-pub fn import_workspace_and_settings(places: &Places, v1: &V1, stage: &Path) -> io::Result<WorkspaceSettingsOutcome> {
-    safe(stage);
-    safe(&places.folders.data);
+/// - Verifies `core.check()`, drops `Core`, reopens `<stage>/core.db`, and verifies every committed row & count.
+pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<WorkspaceSettingsOutcome> {
+    stage.revalidate(true)?;
+
+    let places = stage.places();
+    let v1 = stage.source();
 
     let aside_kept = match check_gate(places, v1) {
         WorkspaceGate::Stop(stop) => return Ok(WorkspaceSettingsOutcome::Stopped(stop)),
         WorkspaceGate::GoOn { aside_kept } => aside_kept,
     };
 
-    // Decided #10: verify stage, v2, backups, and every v2.kept-* lie outside every resolved v1 search root.
-    check_private(places, v1, &[stage])?;
-    fs::create_dir_all(stage)?;
+    stage.verify_private()?;
+    stage.revalidate(true)?;
 
-    let stage_db = stage.join("core.db");
+    let stage_db = stage.db_path();
     let mut core = notes::open_offline(places, stage_db.clone())?;
     let mut ws_report = WorkspaceImportReport::default();
     let mut st_report = SettingsImportReport::default();
@@ -88,7 +94,10 @@ pub fn import_workspace_and_settings(places: &Places, v1: &V1, stage: &Path) -> 
     let unit = core
         .try_unit(|cx| {
             cx.lasts();
-            // 1. Folders first so `Workspace::own` holds `Held::Chats` before projects are staged.
+            ensure_pristine_store(cx.model)?;
+            // 0. Populate `Held::Account` offline from synthetic roots & v1 accounts before folders/projects/links.
+            stage_account_roots(cx, places, v1, &mut st_report)?;
+            // 1. Folders next so `Workspace::own` holds both `Held::Account` and `Held::Chats` before projects.
             stage_folders(cx, v1, &mut st_report)?;
             // 2. Workspace, projects, selected project, file-tree preferences, workspace-ids accounting.
             stage_in_unit(cx, v1, aside_kept, &mut ws_report)?;
@@ -103,6 +112,8 @@ pub fn import_workspace_and_settings(places: &Places, v1: &V1, stage: &Path) -> 
     let expected = Snapshot::capture(&core);
     drop(core);
 
+    stage.revalidate(false)?;
+
     // Reopen from disk and verify every committed row survived intact.
     let reopened = notes::open_offline(places, stage_db)?;
     reopened.check();
@@ -110,14 +121,38 @@ pub fn import_workspace_and_settings(places: &Places, v1: &V1, stage: &Path) -> 
     verify_snapshot(&expected, &actual, &ws_report, &st_report)?;
     drop(reopened);
 
+    stage.revalidate(false)?;
+
     Ok(WorkspaceSettingsOutcome::Imported(Box::new(WorkspaceSettingsReport { workspace: ws_report, settings: st_report })))
+}
+
+fn ensure_pristine_store(model: &Model) -> Result<(), Refusal> {
+    let who = Caller::UserHere {};
+    let see = deckhand_core::views::See { model, who: &who, client: None };
+    let stored_policy = policy::stored_policies(model);
+    if !core_workspace::stored_projects(model).is_empty()
+        || core_workspace::selected(model, &who).is_some()
+        || !core_workspace::recent_folders(&see).is_empty()
+        || !core_workspace::stored_tree_roots(model, &who).is_empty()
+        || !core_workspace::stored_opened(model, &who).is_empty()
+        || core_workspace::hides_ignored(model, &who)
+        || !stored_policy.approvals.is_empty()
+        || !memory::linked_pairs(model).is_empty()
+        || harness::setup_seen(model)
+        || harness::folder(model, FolderKind::Main).is_some()
+    {
+        return Err(Refusal::new(ErrorCode::AlreadyExists, "staging store is already populated"));
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq)]
 struct Snapshot {
     projects: Vec<ProjectInfo>,
     selected: Option<ProjectId>,
-    recent_count: usize,
+    recent_folders: Vec<String>,
+    tree_roots: BTreeMap<Place, Place>,
+    expanded_trees: BTreeMap<Place, Vec<String>>,
     hides_ignored: bool,
     settings: Vec<Setting>,
     policy: PolicyRules,
@@ -138,7 +173,7 @@ impl Snapshot {
         let mut settings_view = core_settings::settings(&see);
         memory::in_settings(&see, &mut settings_view);
         let stored_policy = policy::stored_policies(model);
-        let recent = core_workspace::recent_folders(&see);
+        let recent_folders = core_workspace::recent_folders(&see).into_iter().map(|r| r.folder.as_str().to_owned()).collect();
 
         let folders = [FolderKind::Main, FolderKind::Jobs, FolderKind::Memory, FolderKind::Atlas, FolderKind::Chats].into_iter().map(|kind| (kind, harness::folder(model, kind))).collect();
 
@@ -146,7 +181,9 @@ impl Snapshot {
         Self {
             projects: core_workspace::stored_projects(model),
             selected: core_workspace::selected(model, &who),
-            recent_count: recent.len(),
+            recent_folders,
+            tree_roots: core_workspace::stored_tree_roots(model, &who),
+            expanded_trees: core_workspace::stored_opened(model, &who),
             hides_ignored: core_workspace::hides_ignored(model, &who),
             settings: settings_view.settings.0,
             policy: stored_policy.everywhere,
@@ -177,8 +214,28 @@ fn verify_snapshot(expected: &Snapshot, actual: &Snapshot, ws: &WorkspaceImportR
             return Err(io::Error::other(format!("project id map mismatch for {}", info.folder.told())));
         }
     }
+    if actual.recent_folders.len() != ws.recent_folders {
+        return Err(io::Error::other(format!("recent folder count mismatch: stored {}, report {}", actual.recent_folders.len(), ws.recent_folders)));
+    }
+    if actual.tree_roots.len() != ws.tree_roots {
+        return Err(io::Error::other(format!("tree root count mismatch: stored {}, report {}", actual.tree_roots.len(), ws.tree_roots)));
+    }
+    if actual.expanded_trees.len() != ws.expanded_trees {
+        return Err(io::Error::other(format!("expanded tree count mismatch: stored {}, report {}", actual.expanded_trees.len(), ws.expanded_trees)));
+    }
     if actual.memory_links.len() != st.memory_links {
         return Err(io::Error::other(format!("memory link count mismatch: stored {}, report {}", actual.memory_links.len(), st.memory_links)));
+    }
+    if actual.setup_seen != st.setup_seen {
+        return Err(io::Error::other(format!("setup_seen mismatch: stored {}, report {}", actual.setup_seen, st.setup_seen)));
+    }
+    if actual.folders.get(&FolderKind::Main).and_then(Option::as_ref) != st.main_folder.as_ref() {
+        return Err(io::Error::other("main folder mismatch between stored state and report"));
+    }
+    for (kind, place) in &st.folder_overrides {
+        if actual.folders.get(kind).and_then(Option::as_ref) != Some(place) {
+            return Err(io::Error::other(format!("folder override mismatch for {kind:?}")));
+        }
     }
     Ok(())
 }

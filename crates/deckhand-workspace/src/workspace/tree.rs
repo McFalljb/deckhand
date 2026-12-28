@@ -667,6 +667,18 @@ pub fn opened_folders<'a>(model: &'a Model, who: &Caller, root: &Place) -> &'a [
     model[Workspace].opened.get(&(viewer(who), root.clone())).map_or(&[], |opened| &opened.folders)
 }
 
+/// All stored checkout roots for this viewer, keyed by base folder.
+pub fn stored_tree_roots(model: &Model, who: &Caller) -> BTreeMap<Place, Place> {
+    let who = viewer(who);
+    model[Workspace].trees.iter().filter(|((v, _), _)| *v == who).map(|((_, base), shown)| (base.clone(), shown.folder.clone())).collect()
+}
+
+/// All stored expanded folder lists for this viewer, keyed by tree root.
+pub fn stored_opened(model: &Model, who: &Caller) -> BTreeMap<Place, Vec<String>> {
+    let who = viewer(who);
+    model[Workspace].opened.iter().filter(|((v, _), _)| *v == who).map(|((_, root), opened)| (root.clone(), opened.folders.clone())).collect()
+}
+
 /// Expanded folders keep their relative places under a renamed folder, for every viewer.
 pub fn moved(cx: &mut Cx<'_>, from: &Place, to: &Place) {
     let opened = &mut cx.model[Workspace].opened;

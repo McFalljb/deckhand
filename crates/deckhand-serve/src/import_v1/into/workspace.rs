@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use deckhand_core::engine::Cx;
 use deckhand_core::model::place::Place;
 use deckhand_core::workspace::{self, BringsProject};
-use deckhand_files::credentials::{is_secret_folder, is_secret_path};
+use deckhand_files::credentials::is_secret_path;
 use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::ProjectId,
@@ -176,6 +176,7 @@ fn fatal_workspace_loss(lost: &[Lost]) -> Option<&str> {
                 | "files"
                 | "settings.home_dir"
                 | "settings.notes_dir"
+                | "settings.chats_dir"
                 | "settings.folders"
                 | "settings.folders.jobs"
                 | "settings.folders.memory"
@@ -290,16 +291,14 @@ fn stage_projects(cx: &mut Cx<'_>, ws: &V1Workspace, report: &mut WorkspaceImpor
         }
         let forgotten_entry = forgotten_map.get(&place).copied();
         let forgotten = forgotten_entry.is_some();
-        let raw_name = match forgotten_entry {
-            Some(f) if !f.name.trim().is_empty() => f.name.trim(),
-            _ => project.name.trim(),
-        };
+        // Per v1 `projects_drop_forgotten`, keep the listed project's non-empty name; fall back to forgotten name only if empty.
+        let project_name = project.name.trim();
+        let raw_name = if !project_name.is_empty() { project_name } else { forgotten_entry.map_or("", |f| f.name.trim()) };
         let by_hand = forgotten_entry.map_or(project.by_hand, |f| f.by_hand || project.by_hand);
-        let hidden = !forgotten && hidden_places.contains(&place);
-        if hidden {
-            matched_hidden.insert(place.clone());
+        let hidden = hidden_places.contains(&place);
+        if insert_project(cx, place.clone(), raw_name, by_hand, hidden, forgotten, report)? && hidden {
+            matched_hidden.insert(place);
         }
-        insert_project(cx, place, raw_name, by_hand, hidden, forgotten, report)?;
     }
 
     // 2. Remaining forgotten projects that weren't in `projects`.
@@ -308,7 +307,10 @@ fn stage_projects(cx: &mut Cx<'_>, ws: &V1Workspace, report: &mut WorkspaceImpor
             continue;
         }
         let removed = forgotten_map[&place];
-        insert_project(cx, place, removed.name.trim(), removed.by_hand, false, true, report)?;
+        let hidden = hidden_places.contains(&place);
+        if insert_project(cx, place.clone(), removed.name.trim(), removed.by_hand, hidden, true, report)? && hidden {
+            matched_hidden.insert(place);
+        }
     }
 
     // Report hidden_projects entries that named no listed project (never invent a project).
@@ -321,7 +323,7 @@ fn stage_projects(cx: &mut Cx<'_>, ws: &V1Workspace, report: &mut WorkspaceImpor
     Ok(())
 }
 
-fn insert_project(cx: &mut Cx<'_>, place: Place, raw_name: &str, by_hand: bool, hidden: bool, forgotten: bool, report: &mut WorkspaceImportReport) -> Result<(), Refusal> {
+fn insert_project(cx: &mut Cx<'_>, place: Place, raw_name: &str, by_hand: bool, hidden: bool, forgotten: bool, report: &mut WorkspaceImportReport) -> Result<bool, Refusal> {
     let name = (!raw_name.is_empty()).then(|| Line::cleaned(raw_name));
     match workspace::brings_project(cx, BringsProject { folder: place.clone(), name: name.clone(), by_hand, hidden, forgotten }) {
         Ok(id) => {
@@ -340,11 +342,11 @@ fn insert_project(cx: &mut Cx<'_>, place: Place, raw_name: &str, by_hand: bool, 
             if hidden {
                 report.projects_hidden += 1;
             }
-            Ok(())
+            Ok(true)
         }
-        Err(why) if matches!(why.code(), ErrorCode::WrongKind | ErrorCode::NoAccess | ErrorCode::AlreadyExists) => {
+        Err(why) if matches!(why.code(), ErrorCode::WrongKind | ErrorCode::NoAccess) => {
             report.skipped.push(SkippedItem { what: format!("project:{}", place.told()), why: why.message().into() });
-            Ok(())
+            Ok(false)
         }
         Err(why) => Err(why),
     }
@@ -572,12 +574,19 @@ fn enumerate_deferred(ws: &V1Workspace, v1: &V1, report: &mut WorkspaceImportRep
     }
 }
 
+/// Dot-directories that hold credentials, keys, or git metadata (never ordinary names like `tokens` or `secrets`).
+const SECRET_DOT_DIRS: [&str; 10] = [".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube", ".password-store", ".secret", ".secrets", ".git"];
+
+fn is_secret_dot_dir(name: &str) -> bool {
+    SECRET_DOT_DIRS.iter().any(|dir| name.eq_ignore_ascii_case(dir))
+}
+
 fn is_secret_place(place: &Place) -> bool {
     let text = place.told().into_string();
     if is_secret_path(&text) {
         return true;
     }
-    place.path().components().any(|component| matches!(component, Component::Normal(name) if name.to_str().is_some_and(is_secret_folder)))
+    place.path().components().any(|component| matches!(component, Component::Normal(name) if name.to_str().is_some_and(is_secret_dot_dir)))
 }
 
 pub(super) fn valid_place(raw: &str) -> Result<Place, String> {
@@ -595,7 +604,7 @@ fn is_safe_rel_dir(root: &Place, rel: &str) -> bool {
     if rel.is_empty() || rel.starts_with('/') || rel.ends_with('/') {
         return false;
     }
-    if rel.split('/').any(|part| part.is_empty() || part == "." || part == ".." || is_secret_folder(part)) {
+    if rel.split('/').any(|part| part.is_empty() || part == "." || part == ".." || is_secret_dot_dir(part)) {
         return false;
     }
     root.inside(rel).is_some_and(|full| !is_secret_place(&full))

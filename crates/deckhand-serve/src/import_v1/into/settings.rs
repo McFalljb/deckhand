@@ -9,7 +9,7 @@
 //! - Never confuses missing/default values with unreadable values.
 //! - Stages folders with zero filesystem writes or workers; rejects secret/credential and account paths.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use deckhand_core::engine::{Cx, Handle};
 use deckhand_core::harness;
@@ -18,7 +18,7 @@ use deckhand_core::model::place::Place;
 use deckhand_core::policy::Policy;
 use deckhand_core::settings::Settings;
 use deckhand_core::updates;
-use deckhand_core::workspace;
+use deckhand_core::workspace::{self, Held};
 use deckhand_protocol::{
     command::{
         desk::{FolderKind, PolicySet, SettingSet},
@@ -32,6 +32,7 @@ use deckhand_protocol::{
 };
 
 use super::workspace::{SkippedItem, push_unique, valid_place};
+use crate::import_v1::Places;
 use crate::import_v1::read::{
     Lost, Not, Told, V1,
     workspace::{self as v1_ws, Settings as V1Settings},
@@ -86,30 +87,115 @@ pub struct SettingsImportReport {
     pub deferred: Vec<String>,
 }
 
+/// Populates `Held::Account` offline from injected synthetic roots (`places.home`, `places.folders.data`)
+/// and v1 configured account lists so setup folders, projects, recent folders, tree roots, and memory links
+/// enforce the harness account ownership barrier without running live `Harnesses::start`.
+pub fn stage_account_roots(cx: &mut Cx<'_>, places: &Places, v1: &V1, report: &mut SettingsImportReport) -> Result<(), Refusal> {
+    const DEFAULT_HOME_ACCOUNTS: [&str; 7] = [".claude", ".codex", ".copilot", ".gemini", ".pi", ".config/claude", ".config/gemini"];
+    const AGY_ACCOUNTS_FILE: &str = "antigravity/accounts.json";
+
+    let mut roots = BTreeSet::new();
+    let add_raw = |roots: &mut BTreeSet<Place>, raw: &str| {
+        if raw.starts_with('/')
+            && let Ok(place) = Place::new(raw)
+        {
+            roots.insert(place);
+        }
+    };
+
+    if let Some(home_str) = places.home.to_str()
+        && let Ok(home) = Place::new(home_str)
+    {
+        for rel in DEFAULT_HOME_ACCOUNTS {
+            if let Some(at) = home.inside(rel) {
+                roots.insert(at);
+            }
+        }
+    }
+    if let Some(data_str) = places.folders.data.to_str()
+        && let Ok(data) = Place::new(data_str)
+        && let Some(profiles) = data.inside("antigravity/profiles")
+    {
+        roots.insert(profiles);
+    }
+
+    if let Ok(here) = &v1.workspace {
+        for item in here.lost.iter().filter(|l| l.what.starts_with("settings.claude_accounts") || l.what.starts_with("settings.codex_accounts")) {
+            report.unreadable.push(Lost { what: format!("{}: {}", v1_ws::FILE, item.what), why: item.why.clone() });
+            push_unique(&mut report.names, v1_ws::FILE.into());
+        }
+        let st = &here.it.settings;
+        for acc in st.claude_accounts.iter().chain(&st.codex_accounts) {
+            add_raw(&mut roots, &acc.dir);
+        }
+        for raw in [&st.claude_account_default, &st.claude_account_last, &st.codex_account_default, &st.codex_account_last] {
+            add_raw(&mut roots, raw);
+        }
+    }
+
+    match &v1.library.antigravity {
+        Ok(here) => {
+            for item in &here.lost {
+                report.unreadable.push(Lost { what: format!("{AGY_ACCOUNTS_FILE}: {}", item.what), why: item.why.clone() });
+                push_unique(&mut report.names, AGY_ACCOUNTS_FILE.into());
+            }
+            for acc in &here.it.accounts {
+                if let Some(Told(Some(dir))) = &acc.dir {
+                    add_raw(&mut roots, dir);
+                }
+            }
+            for removed in &here.it.removed {
+                add_raw(&mut roots, removed);
+            }
+        }
+        Err(Not::Missing) => {}
+        Err(Not::Readable(why)) => {
+            report.unreadable.push(Lost { what: AGY_ACCOUNTS_FILE.into(), why: why.clone() });
+            push_unique(&mut report.names, AGY_ACCOUNTS_FILE.into());
+        }
+        Err(Not::Unchanged) => {
+            report.unreadable.push(Lost { what: AGY_ACCOUNTS_FILE.into(), why: "it changed while it was read".into() });
+            push_unique(&mut report.names, AGY_ACCOUNTS_FILE.into());
+        }
+    }
+
+    workspace::holds(cx, roots.into_iter().map(|at| (Held::Account, at)));
+    Ok(())
+}
+
 /// Stages v1's main folder, subfolder overrides, and `setup_seen` into `Harnesses::folders` (zero disk writes).
-/// Must run BEFORE `workspace::stage_in_unit` so `Workspace::own` already holds `Held::Chats`.
+/// Must run AFTER `stage_account_roots` and BEFORE `workspace::stage_in_unit` so `Workspace::own` holds both
+/// `Held::Account` and `Held::Chats`.
 pub fn stage_folders(cx: &mut Cx<'_>, v1: &V1, report: &mut SettingsImportReport) -> Result<(), Refusal> {
     let here = v1.workspace.as_ref().map_err(|why| Refusal::new(ErrorCode::NotReadable, format!("workspace.json: {why:?}")))?;
     let st = &here.it.settings;
+    let lost = &here.lost;
 
     let mut chosen = BTreeMap::new();
-    if !st.home_dir.is_empty() {
+    let main_place = if !st.home_dir.is_empty() {
         let main = valid_place(&st.home_dir).map_err(|why| Refusal::new(ErrorCode::BadArguments, format!("settings.home_dir: {why}")))?;
         chosen.insert(FolderKind::Main, main.clone());
-        report.main_folder = Some(main);
-    }
+        report.main_folder = Some(main.clone());
+        Some(main)
+    } else {
+        None
+    };
 
-    for (kind, field, raw) in [
-        (FolderKind::Jobs, "settings.folders.jobs", &st.folders.jobs),
-        (FolderKind::Memory, "settings.folders.memory", &st.folders.memory),
-        (FolderKind::Atlas, "settings.folders.atlas", &st.folders.atlas),
-        (FolderKind::Chats, "settings.folders.chats", &st.folders.chats),
+    for (kind, default_sub, field, raw) in [
+        (FolderKind::Jobs, "jobs", "settings.folders.jobs", &st.folders.jobs),
+        (FolderKind::Memory, "memory", "settings.folders.memory", &st.folders.memory),
+        (FolderKind::Atlas, "atlas", "settings.folders.atlas", &st.folders.atlas),
+        (FolderKind::Chats, "chats", "settings.folders.chats", &st.folders.chats),
     ] {
         if raw.is_empty() {
             continue;
         }
         match valid_place(raw) {
             Ok(place) => {
+                // Match `brings_folders`: strip overrides that merely repeat `<main>/<default_sub>`.
+                if main_place.as_ref().and_then(|m| m.inside(default_sub)).as_ref() == Some(&place) {
+                    continue;
+                }
                 chosen.insert(kind, place.clone());
                 report.folder_overrides.insert(kind, place);
             }
@@ -120,8 +206,9 @@ pub fn stage_folders(cx: &mut Cx<'_>, v1: &V1, report: &mut SettingsImportReport
         }
     }
 
-    harness::brings_folders(cx, chosen, st.setup_seen)?;
-    report.setup_seen = st.setup_seen;
+    let seen = if record_if_lost(lost, "settings.setup_seen", report) { false } else { st.setup_seen };
+    harness::brings_folders(cx, chosen, seen)?;
+    report.setup_seen = seen;
     Ok(())
 }
 
@@ -320,6 +407,8 @@ fn stage_close_confirm(cx: &mut Cx<'_>, st: &V1Settings, lost: &[Lost], report: 
     }
 
     let mut failed_safe_keys = Vec::new();
+    let mut claude_non_auto = false;
+    let mut pi_handled = false;
     for item in lost.iter().filter(|l| l.what.starts_with("settings.confirm_close.")) {
         report.unreadable.push(Lost { what: format!("{}: {}", v1_ws::FILE, item.what), why: item.why.clone() });
         push_unique(&mut report.names, v1_ws::FILE.into());
@@ -327,6 +416,11 @@ fn stage_close_confirm(cx: &mut Cx<'_>, st: &V1Settings, lost: &[Lost], report: 
             if let Some((kind, harness)) = map_close_kind(key) {
                 apply_close_rule(cx, kind, harness, CloseRule::Always, report)?;
                 failed_safe_keys.push(key.to_owned());
+                if key == "claude" {
+                    claude_non_auto = true;
+                } else if key == "pi" {
+                    pi_handled = true;
+                }
             } else {
                 report.unsupported.push(SkippedItem { what: format!("settings.confirm_close.{key}"), why: "unsupported tab kind".into() });
             }
@@ -350,7 +444,18 @@ fn stage_close_confirm(cx: &mut Cx<'_>, st: &V1Settings, lost: &[Lost], report: 
                 CloseRule::Always
             }
         };
+        if key == "claude" && rule != CloseRule::Auto {
+            claude_non_auto = true;
+        } else if key == "pi" {
+            pi_handled = true;
+        }
         apply_close_rule(cx, kind, harness, rule, report)?;
+    }
+
+    // In v1 `claude` and `pi` are independent and `auto` is omitted on disk. In v2 `pi` falls back to
+    // `(TabKind::Agent, None)` (`claude`), so preserve v1's omitted `pi: auto` explicitly when `claude` is non-Auto.
+    if claude_non_auto && !pi_handled {
+        apply_close_rule(cx, TabKind::Agent, Some(HarnessId::new("pi").expect("pi harness id")), CloseRule::Auto, report)?;
     }
 
     Ok(())
@@ -387,12 +492,25 @@ fn stage_policy(cx: &mut Cx<'_>, st: &V1Settings, lost: &[Lost], report: &mut Se
 /// Any unreadable or unknown level/dial tightens to `Level::Strict`; any unreadable or unknown confirm
 /// entry tightens to `Mode::Ask` so authority is never broader than intended.
 pub(crate) fn build_v1_policy(st: &V1Settings, lost: &[Lost], report: &mut SettingsImportReport) -> PolicyRules {
-    let level = parse_level("settings.permission_level", &st.permission_level, Level::Balanced, lost, report);
-    let mods = parse_level("settings.dial_mods", &st.dial_mods, level, lost, report);
-    let atlas_memory = parse_level("settings.dial_atlas_memory", &st.dial_atlas_memory, level, lost, report);
-    let atlas_skills = parse_level("settings.dial_atlas_skills", &st.dial_atlas_skills, level, lost, report);
+    let (level_opt, level_corrupt) = parse_level_opt("settings.permission_level", &st.permission_level, lost, report);
+    let dial_default = if level_corrupt { Level::Strict } else { level_opt.unwrap_or(Level::Balanced) };
+    let (mut mods, mods_corrupt) = parse_dial("settings.dial_mods", &st.dial_mods, dial_default, lost, report);
+    let (mut atlas_memory, mem_corrupt) = parse_dial("settings.dial_atlas_memory", &st.dial_atlas_memory, dial_default, lost, report);
+    let (mut atlas_skills, skills_corrupt) = parse_dial("settings.dial_atlas_skills", &st.dial_atlas_skills, dial_default, lost, report);
 
-    let effective_level = level.min(mods).min(atlas_memory).min(atlas_skills);
+    // Match v1 (`safety_dial.odin` / `rights::Settings::read`): when `permission_level` is omitted
+    // in an older workspace, explicit all-`free` dials resolve to `Level::Free`. Any corrupt or unknown
+    // `permission_level` or dial fails closed to `Level::Strict`.
+    let effective_level = if level_corrupt {
+        mods = Level::Strict;
+        atlas_memory = Level::Strict;
+        atlas_skills = Level::Strict;
+        Level::Strict
+    } else if mods_corrupt || mem_corrupt || skills_corrupt {
+        Level::Strict
+    } else {
+        mods.min(atlas_memory).min(atlas_skills)
+    };
     let mut settings = rights::Settings { mods, atlas_memory, atlas_skills, ..rights::Settings::level(effective_level) };
 
     if record_if_lost(lost, "settings.confirm", report) {
@@ -463,22 +581,30 @@ pub(crate) fn build_v1_policy(st: &V1Settings, lost: &[Lost], report: &mut Setti
     settings.policy()
 }
 
-fn parse_level(field: &str, raw: &str, default: Level, lost: &[Lost], report: &mut SettingsImportReport) -> Level {
+fn parse_level_opt(field: &str, raw: &str, lost: &[Lost], report: &mut SettingsImportReport) -> (Option<Level>, bool) {
     if record_if_lost(lost, field, report) {
-        return Level::Strict;
+        return (None, true);
     }
     if raw.is_empty() {
-        return default;
+        return (None, false);
     }
     match raw {
-        "strict" => Level::Strict,
-        "balanced" => Level::Balanced,
-        "free" => Level::Free,
+        "strict" => (Some(Level::Strict), false),
+        "balanced" => (Some(Level::Balanced), false),
+        "free" => (Some(Level::Free), false),
         _ => {
             report.unsupported.push(SkippedItem { what: format!("{field}:{raw}"), why: "unknown permission level; tightened to strict".into() });
             push_unique(&mut report.names, v1_ws::FILE.into());
-            Level::Strict
+            (None, true)
         }
+    }
+}
+
+fn parse_dial(field: &str, raw: &str, default: Level, lost: &[Lost], report: &mut SettingsImportReport) -> (Level, bool) {
+    match parse_level_opt(field, raw, lost, report) {
+        (_, true) => (Level::Strict, true),
+        (Some(level), false) => (level, false),
+        (None, false) => (default, false),
     }
 }
 

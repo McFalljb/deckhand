@@ -4720,8 +4720,8 @@ What the browser draws itself:
   be a verified worktree listed by Git for that project. Files still uses its own selected folder.
   **Clean up…** checks eligibility, then asks you to **Confirm at your Mac**. You can confirm
   or cancel from another Mac connected as a hub, but not from the browser.
-  **Open session** on a Dry Dock can add it as a project by dock ID (`add_project` with
-  `folder_id`), without showing the host path. **Open in IDE…** opens local projects in the
+  **Open session** on a Dry Dock can add it as a project by dock ID (`project.add` with
+  `what: { kind: "dock", dock }`), without showing the host path. **Open in IDE…** opens local projects in the
   browser too. Recent folders show names only. **Choose folder…**, opening standalone folders,
   **Reveal in Finder** and adding a folder already open in the IDE stay at the Mac.
 - The open session's row menu offers **Copy path** and **Session info**. Open **Session info**

@@ -5937,6 +5937,20 @@ After reviewing the local package, choose **Next Up**, the **Signal** theme or t
 layout independently in **Help → Appearance & UI…**. Choose **Status bar · Shipped** to
 restore the built-in bar without turning off the ordinary pane.
 
+Five more [plugin examples](../examples/plugins/) show what to review before you approve:
+
+- **Blocked Permission Bell** lists sessions waiting for you and rings once per tab after five minutes.
+- **Finished Sessions Panel** lists waits first, then unseen finishes. The first 32 sessions it lists
+  get their own jump buttons for the life of the worker. Use **Go to the last finished session**
+  for the newest finish even after those buttons run out.
+- **Git Fetch All Projects** runs `git fetch --all --prune` in up to 32 local repositories,
+  with five minutes per repository. It stores progress and the last five summaries. Reloading
+  the worker marks unfinished results interrupted; it never starts a fetch by itself.
+- **New Session in Worktree** asks which checkout of the selected project to use. If the
+  selection changes or the checkout disappears while you choose, pick again.
+- **Lazygit** declares a terminal pane and a commit-hash pattern. **Open in a shell** puts
+  `lazygit` in a new shell. Check the command and press Return to run your installed copy.
+
 Deckhand isolates mods and scripted runs (`deckhand do`) behind a dedicated `mod` caller identity
 with ephemeral, in-memory per-mod tokens (never written to `tokens.json`) and an explicit
 capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`, `file_write`,

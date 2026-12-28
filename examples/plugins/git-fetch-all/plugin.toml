@@ -1,0 +1,20 @@
+id = "git-fetch-all"
+version = "1.0.0"
+api = 1
+name = "Git Fetch All Projects"
+description = "Fetch and prune remotes in up to 32 local project repositories."
+capabilities = ["display", "read_state", "exec"]
+open = "action:fetch"
+events = []
+
+[[actions]]
+id = "fetch"
+title = "Git fetch all projects"
+subtitle = "git fetch --all --prune in each local repository"
+
+[[panes]]
+id = "fetch"
+title = "Git fetch"
+kind = "panel"
+placement = "split"
+entry = "ui/main.js"

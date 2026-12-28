@@ -1,5 +1,5 @@
 //! Per-session library delivery: one resolved [`Given`] per launch, five pure harness exporters,
-//! content-and-scope-addressed staging verified by read-back hash, scratch cleanup, and agent-reported `Loaded`.
+//! boot-qualified staging verified by read-back hash, conservative expiry, and agent-reported `Loaded`.
 //!
 //! **The one place where library rights are handed out:**
 //! - Every launch resolves one [`Given`] scoped to `(project, folder, account, harness, model)` from
@@ -11,7 +11,7 @@
 //! - Staging writes strictly under `<data>/v2/library-give/<harness>/<stage_key>/` (ZERO writes to
 //!   `~/.pi`, `~/.claude`, `~/.codex`, `~/.gemini`, `~/.copilot`, or any account folder), reads every
 //!   published file back by SHA-256 and executable bit, never shares a directory across distinct scopes,
-//!   and only collects unfinished writes, never a published directory.
+//!   and collects only unfinished writes or verified publications from a previous machine boot.
 //! - `ToolState::Loaded` is NEVER inferred from toggles or staging: only an actual agent report matching
 //!   its live mount's exact digest establishes `Loaded`.
 
@@ -65,7 +65,7 @@ use crate::{
         Cx, GivenUp, On, Outcome, Step, Unasked,
         io::{
             Effect, Outside, Pool, Save, Work,
-            files::{Files, Hitch, Inside, Kind, Last, New, NewFile, NewFolder, Reach},
+            files::{Entry, Files, Hitch, Id, Inside, Item, Kind, Last, Listed, New, NewFile, NewFolder, Reach},
         },
         on::EndOf,
     },
@@ -86,6 +86,9 @@ const PROFILES_MAX: usize = 64;
 const SKILLS_MAX: usize = 1_000;
 const PROMPTS_MAX: usize = 512;
 const STAGE_FILES_MAX: usize = 2_048;
+const STAGE_GRACE_SECS: u64 = 7 * 24 * 3600;
+const GC_TREES_MAX: usize = 16;
+const GC_BYTES_MAX: usize = 16 * 1024 * 1024;
 
 /// Grace window before cleaning leftover `.tmp-*` staging directories after a crash (1 hour).
 pub const TMP_GRACE_SECS: u64 = 3600;
@@ -375,6 +378,8 @@ pub struct Given {
     pub instructions: GivenInstructions,
     pub off_tool_ids: Vec<Line>,
     pub omitted: Vec<Omission>,
+    // A location constraint only, not part of the selection or delivery digest.
+    boot: String,
     /// Exact launch request bound to this snapshot.
     request: GiveRequest,
     /// Model revision observed when inputs were gathered.
@@ -1656,6 +1661,7 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
     let digest = compute_given_digest(scope_key, sel_digest, input_revision, &skills, &profiles, &prompts, &instructions);
 
     Ok(Given {
+        boot: boot_tag(model)?,
         scope,
         scope_key,
         input_revision,
@@ -1946,7 +1952,7 @@ pub fn export_given(given: &Given, data_dir: &Place, req: &GiveRequest) -> Resul
         }
     }
     let tree_hash = hash_export_files(&files);
-    let stage_key = compute_stage_key(given.scope_key, tree_hash);
+    let stage_key = compute_stage_key(&given.boot, given.scope_key, tree_hash);
     let stage_dir = base_root.inside(&stage_key).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Staged directory path is too long."))?;
 
     // Pass 2: render final argv, env and Codex catalog referencing the exact content+scope-addressed `stage_dir`.
@@ -2016,24 +2022,38 @@ fn hash_export_files(files: &[ExportFile]) -> Sha256 {
     Sha256(h.finalize().into())
 }
 
-fn compute_stage_key(scope_key: Sha256, tree_hash: Sha256) -> String {
+/// A killed or restored core may have lost all records of a reader, even across holder restarts.
+/// The kernel's opaque boot identity, unlike a mutable lease, changes only when no such reader survives.
+fn boot_tag(model: &Model) -> Result<String, Refusal> {
+    let boot = model.engine.boot();
+    if boot.trim().is_empty() {
+        return Err(Refusal::new(ErrorCode::NotNow, "The machine boot is unknown. Cannot safely stage a library."));
+    }
+    let digest = sha2::Sha256::new().chain_update(b"deckhand-give-boot-v2\0").chain_update(boot.as_bytes()).finalize();
+    Ok(digest[..16].iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn compute_stage_key(boot: &str, scope_key: Sha256, tree_hash: Sha256) -> String {
     let mut h = sha2::Sha256::new();
     h.update(STAGE_DOMAIN);
     h.update(scope_key.0);
     h.update(tree_hash.0);
     let digest = h.finalize();
-    digest[..16].iter().map(|b| format!("{b:02x}")).collect()
+    let key: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{boot}-{key}")
 }
 
-// ---- Step 4: Write, read back by hash, and clean unfinished writes (`StageGive`) ----
+// ---- Step 4: Write, read back by hash, and reclaim expired publications (`StageGive`) ----
 
 /// Worker job that stages `plan` under `<data>/v2/library-give/<harness>/`, verifies every published
-/// file by reading it back by hash and executable bit, and removes expired unfinished writes.
+/// file by reading it back by hash and executable bit, and reclaims verified, expired trees from earlier boots.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StageGive {
     reservation_id: StageReservationId,
     data_dir: Place,
     harness: HarnessId,
+    boot: String,
+    scope_key: Sha256,
     stage_key: String,
     fallback_name: String,
     tree_hash: Sha256,
@@ -2057,7 +2077,7 @@ pub struct StagedGive {
     pub given_digest: Sha256,
     pub input_revision: Sha256,
     pub verified_files: usize,
-    /// Unfinished writes only. No age or lease proves that a published tree has no readers.
+    /// Unfinished writes and checked, expired publications from previous boots.
     pub gc_removed: usize,
 }
 impl StagedGive {
@@ -2071,6 +2091,14 @@ impl StagedGive {
 /// delivery. Queue this and [`verify_for_handoff`] through [`StageReservationId::wait`] or
 /// [`StageReservationId::begin`]. The final step calls [`pin_delivery`]; release an unqueued job with [`release_stage`].
 pub fn stage_for_launch(cx: &mut Cx<'_>, plan: &ExportPlan, now: Wall) -> Result<StageGive, Refusal> {
+    let boot = boot_tag(cx.model)?;
+    if plan.stage_key != compute_stage_key(&boot, plan.scope_key, plan.tree_hash)
+        || plan.data_dir != *cx.model.engine.data()
+        || plan.harness != plan.request.harness
+        || stage_harness_root(&plan.data_dir, &plan.harness)?.inside(&plan.stage_key).as_ref() != Some(&plan.stage_dir)
+    {
+        return Err(Refusal::new(ErrorCode::Stale, "Library staging location changed. Prepare a new launch."));
+    }
     let reservation_id = next_reservation_id(cx)?;
     // Use `cx.nonce()` (16 lowercase hex chars from the core's RNG) strictly for the collision-fallback
     // directory name so fallback publishes remain unique across core restarts while `StageReservationId`
@@ -2091,6 +2119,8 @@ pub fn stage_for_launch(cx: &mut Cx<'_>, plan: &ExportPlan, now: Wall) -> Result
         },
     );
     Ok(StageGive {
+        boot,
+        scope_key: plan.scope_key,
         reservation_id,
         data_dir: plan.data_dir.clone(),
         harness: plan.harness.clone(),
@@ -2121,41 +2151,38 @@ impl Work for StageGive {
         let requested_dir = harness_dir.inside(&self.stage_key).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Staged directory path is too long."))?;
         let now_secs = self.now.ms().max(0) as u64 / 1_000;
 
-        let (published_dir, published_name, reused) = if let Some(existing) = files.at(&requested_dir, Last::Itself)?.is {
-            if existing.kind == Kind::Folder && verify_staged_tree(files, &requested_dir, &self.files).is_ok() {
-                (requested_dir.clone(), self.stage_key.clone(), true)
-            } else {
-                // Existing entry is tampered, corrupted, a symlink, or colliding -> NEVER mutate in place!
-                let fallback_dir = harness_dir.inside(&self.fallback_name).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Fallback stage path is too long."))?;
-                publish_new_tree(files, &fallback_dir, &self.files)?;
-                (fallback_dir, self.fallback_name, false)
+        let publish = if files.at(&requested_dir, Last::Itself)?.is.is_none() { publish_new_tree(files, &requested_dir, &self.files) } else { Err(PublishError::AlreadyThere) };
+        let (published_dir, published_name, made) = match publish {
+            Ok(id) => (requested_dir, self.stage_key, Some(id)),
+            Err(PublishError::AlreadyThere) if verify_staged_tree(files, &requested_dir, &self.files).is_ok() => (requested_dir, self.stage_key, None),
+            Err(PublishError::AlreadyThere) => {
+                // Never repair a competing, damaged or linked tree in place.
+                let dir = harness_dir.inside(&self.fallback_name).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Fallback stage path is too long."))?;
+                let id = publish_new_tree(files, &dir, &self.files)?;
+                (dir, self.fallback_name, Some(id))
             }
-        } else {
-            match publish_new_tree(files, &requested_dir, &self.files) {
-                Ok(()) => (requested_dir.clone(), self.stage_key.clone(), false),
-                Err(PublishError::AlreadyThere) => {
-                    if verify_staged_tree(files, &requested_dir, &self.files).is_ok() {
-                        (requested_dir.clone(), self.stage_key.clone(), true)
-                    } else {
-                        let fallback_dir = harness_dir.inside(&self.fallback_name).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Fallback stage path is too long."))?;
-                        publish_new_tree(files, &fallback_dir, &self.files)?;
-                        (fallback_dir, self.fallback_name, false)
-                    }
-                }
-                Err(PublishError::Refusal(err)) => return Err(err),
-            }
+            Err(PublishError::Refusal(err)) => return Err(err),
         };
 
         // On every later reuse of an existing directory, require a durable monotonic lease refresh
         // (fails closed on write/read errors so an unprotected reused directory is never handed out).
-        if reused {
+        if made.is_none() {
             refresh_stage_lease(files, &harness_dir, &published_name, now_secs)?;
         }
 
         // Mandatory post-publish read-back verification by hash & executable bit before handing off!
-        verify_staged_tree(files, &published_dir, &self.files)?;
-
-        let gc_removed = clean_unfinished(files, &harness_dir, now_secs);
+        let tree = verify_staged_tree(files, &published_dir, &self.files)?;
+        if let Some(id) = made {
+            if tree.item.is.id != id {
+                return Err(Refusal::new(ErrorCode::Stale, "The staged directory was replaced during publication."));
+            }
+            // A hint only: no extra durability barrier. A missing marker disables reclamation, not staging.
+            // Never confer ownership on a directory found on disk, even if safe to reuse.
+            if let Some(marker) = receipt(&tree, now_secs, self.scope_key, self.tree_hash).and_then(|name| harness_dir.inside(&name)) {
+                let _ = files.make(&marker, &New::Folder(NewFolder { mode: 0o700, files: vec![] }));
+            }
+        }
+        let gc_removed = collect_expired(files, &harness_dir, &self.boot, now_secs);
 
         Ok(StagedGive {
             reservation_id: self.reservation_id,
@@ -2275,14 +2302,17 @@ impl Work for VerifyDelivery {
 fn inspect_stage_lease(files: &mut dyn Files, harness_dir: &Place, lease_at: &Place) -> Result<Option<(deckhand_files::acts::Thing, u64, Sha256)>, Refusal> {
     let found = files.at(lease_at, Last::Itself)?;
     let Some(is) = found.is else { return Ok(None) };
-    if found.real != *lease_at || is.kind != Kind::File || is.names != 1 {
+    if found.real != *lease_at || is.kind != Kind::File || is.names != 1 || is.is_mount {
         return Err(Refusal::new(ErrorCode::NotReadable, "Stage lease file is unsafe or a link."));
     }
     let read = files.read_to_remember(lease_at, Some(harness_dir), 64)?;
-    if read.cut || read.is.at != *lease_at || read.is.is.kind != Kind::File || read.is.is.names != 1 {
+    if read.cut || read.is.at != *lease_at || read.is.is != is {
         return Err(Refusal::new(ErrorCode::NotReadable, "Stage lease file is truncated or unsafe."));
     }
     let ts = std::str::from_utf8(&read.bytes).ok().and_then(|s| s.trim().parse::<u64>().ok()).ok_or_else(|| Refusal::new(ErrorCode::NotReadable, "Stage lease file is corrupt."))?;
+    if read.bytes.as_slice() != format!("{ts}\n").as_bytes() {
+        return Err(Refusal::new(ErrorCode::NotReadable, "Stage lease file is corrupt."));
+    }
     let hash = ledger::Image::of_text(&read.bytes).hash();
     Ok(Some((read.is.is, ts, hash)))
 }
@@ -2383,7 +2413,7 @@ fn ensure_child_dir_nofollow(files: &mut dyn Files, parent: &Place, name: &str) 
 }
 
 /// Publish an entire staged tree in a single batched `NewFolder` act (at most 1 `Sync::Kept` per publish).
-fn publish_new_tree(files: &mut dyn Files, target: &Place, expected: &[ExportFile]) -> Result<(), PublishError> {
+fn publish_new_tree(files: &mut dyn Files, target: &Place, expected: &[ExportFile]) -> Result<Id, PublishError> {
     let mut new_files = Vec::with_capacity(expected.len());
     for f in expected {
         let way = Way::new(&f.rel).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, format!("Invalid staged relative path: {}", f.rel)))?;
@@ -2391,7 +2421,7 @@ fn publish_new_tree(files: &mut dyn Files, target: &Place, expected: &[ExportFil
         new_files.push((way, NewFile { text: f.bytes.clone(), mode }));
     }
     match files.make(target, &New::Folder(NewFolder { mode: 0o700, files: new_files })) {
-        Ok(item) if item.at == *target => Ok(()),
+        Ok(item) if item.at == *target => Ok(item.is.id),
         Ok(_) => Err(PublishError::Refusal(Refusal::new(ErrorCode::Stale, "Staged library directory moved while publishing."))),
         Err(not) if not.why == Hitch::Taken => Err(PublishError::AlreadyThere),
         Err(not) => Err(PublishError::Refusal(Refusal::new(ErrorCode::NotReadable, format!("Cannot publish staged library: {:?}.", not.why)))),
@@ -2399,18 +2429,21 @@ fn publish_new_tree(files: &mut dyn Files, target: &Place, expected: &[ExportFil
 }
 
 /// Read back EVERY file in `stage_dir` and verify exact file set, SHA-256 bytes, executable bit, and no links!
-pub(super) fn verify_staged_tree(files: &mut dyn Files, stage_dir: &Place, expected: &[ExportFile]) -> Result<(), Refusal> {
+pub(super) fn verify_staged_tree(files: &mut dyn Files, stage_dir: &Place, expected: &[ExportFile]) -> Result<Listed, Refusal> {
     let found = files.at(stage_dir, Last::Itself)?;
-    if found.is.as_ref().is_none_or(|is| is.kind != Kind::Folder) || found.real != *stage_dir {
+    if found.is.as_ref().is_none_or(|is| is.kind != Kind::Folder || is.is_mount) || found.real != *stage_dir {
         return Err(Refusal::new(ErrorCode::Stale, "Staged library directory is missing or became a link."));
     }
     let listed = files.list(stage_dir, &Reach { entries: STAGE_FILES_MAX * 2 + 64, depth: 12, enters: &|_| true })?;
-    if listed.item.at != *stage_dir || listed.inside != Inside::All {
+    if listed.item.at != *stage_dir || Some(&listed.item.is) != found.is.as_ref() || listed.inside != Inside::All {
         return Err(Refusal::new(ErrorCode::Stale, "Staged library directory could not be listed completely."));
     }
 
     let mut actual_files = BTreeMap::new();
     for entry in &listed.entries {
+        if entry.is.is_mount {
+            return Err(Refusal::new(ErrorCode::Stale, "Staged library contains a mount."));
+        }
         let Some(way) = entry.way.text() else {
             return Err(Refusal::new(ErrorCode::Stale, "Staged library contains a non-UTF-8 entry."));
         };
@@ -2448,7 +2481,7 @@ pub(super) fn verify_staged_tree(files: &mut dyn Files, stage_dir: &Place, expec
             }
             Err(err) => return Err(err),
         };
-        if read.cut || read.is.is.kind != Kind::File || read.is.is.names != 1 {
+        if read.cut || read.is.at != file_at || read.is.is != actual_files[&exp.rel] {
             return Err(Refusal::new(ErrorCode::Stale, format!("Staged file {} changed.", exp.rel)));
         }
         let actual_hash = Sha256(sha2::Sha256::digest(&read.bytes).into());
@@ -2460,40 +2493,164 @@ pub(super) fn verify_staged_tree(files: &mut dyn Files, stage_dir: &Place, expec
             return Err(Refusal::new(ErrorCode::Stale, format!("Staged file {} executable bit does not match.", exp.rel)));
         }
     }
-    Ok(())
+    Ok(listed)
 }
 
-/// A restore can lose both the start and the pin. Even a reconciled replacement holder cannot
-/// account for a detached reader of a shared tree. Only unfinished writes were never handed out.
-fn clean_unfinished(files: &mut dyn Files, harness_dir: &Place, now_secs: u64) -> usize {
-    let Ok(listed) = files.list(harness_dir, &Reach { entries: LIST_ENTRIES_MAX, depth: 0, enters: &|_| false }) else { return 0 };
-    if listed.item.at != *harness_dir {
+/// A private empty sibling, never a file in the harness's search path. Bind the full qualified
+/// path (including any fallback nonce), file identities, times, modes and verified contents.
+fn receipt(tree: &Listed, issued: u64, scope: Sha256, content: Sha256) -> Option<String> {
+    let mut hash = sha2::Sha256::new().chain_update(b"deckhand-give-receipt-v2\0");
+    hash.update(issued.to_be_bytes());
+    hash.update(scope.0);
+    hash.update(content.0);
+    hash.update(serde_json::to_vec(tree).ok()?);
+    let seal = Sha256(hash.finalize().into());
+    let name = format!(".receipt-{}.{issued}.{scope}.{seal}", tree.item.at.name());
+    // 9 + (32 + 1 + 32 + 1 + 16) + 3 + 20 + 64 + 64, including the longest fallback.
+    (name.len() <= 242).then_some(name)
+}
+
+fn collect_expired(files: &mut dyn Files, root: &Place, boot: &str, now: u64) -> usize {
+    let Ok(listed) = files.list(root, &Reach { entries: LIST_ENTRIES_MAX, depth: 0, enters: &|_| false }) else { return 0 };
+    if listed.item.at != *root || listed.inside != Inside::All || listed.item.is.is_mount {
         return 0;
     }
-    let mut removed = 0;
+    // Seeing the entire namespace matters: an ambiguous marker is not evidence of ownership.
+    let mut markers = BTreeMap::new();
     for entry in &listed.entries {
-        if entry.is.kind == Kind::Folder
-            && let Some(name) = entry.way.text()
-            && is_unfinished(std::ffi::OsStr::new(name))
-            && now_secs.saturating_sub(entry.is.written.max(0) as u64 / 1_000_000_000) >= TMP_GRACE_SECS
-            && let Some(dir) = harness_dir.inside(name)
-            && remove_tree_best_effort(files, &dir)
+        if let Some(rest) = entry.way.text().and_then(|name| name.strip_prefix(".receipt-")) {
+            let stage = rest.split('.').next().unwrap_or_default();
+            markers.entry(stage).and_modify(|it| *it = None).or_insert(Some(entry));
+        }
+    }
+    let mut removed = 0;
+    let mut budget = GC_BYTES_MAX;
+    let mut checked = 0;
+    for entry in &listed.entries {
+        if checked >= GC_TREES_MAX {
+            break;
+        }
+        if entry.is.kind != Kind::Folder || entry.is.is_mount || entry.is.written < 0 {
+            continue;
+        }
+        let Some(name) = entry.way.text() else { continue };
+        let Some(dir) = root.inside(name) else { continue };
+        let age = now.saturating_sub(entry.is.written as u64 / 1_000_000_000);
+        if is_unfinished(std::ffi::OsStr::new(name)) && age >= TMP_GRACE_SECS {
+            checked += 1;
+            removed += usize::from(remove_unfinished(files, &dir, entry));
+        } else if age >= STAGE_GRACE_SECS
+            && stage_boot(name).is_some_and(|tag| tag != boot)
+            && let Some(Some(marker)) = markers.get(name)
         {
-            removed += 1;
+            checked += 1;
+            removed += usize::from(collect_publication(files, &dir, entry, marker, now, &mut budget).is_some());
         }
     }
     removed
 }
 
-fn remove_tree_best_effort(files: &mut dyn Files, dir: &Place) -> bool {
+/// No current worker can reuse yesterday's boot-qualified path. An expired lease alone never
+/// authorizes deletion: the receipt and a fresh, complete, no-link read must still agree.
+fn collect_publication(files: &mut dyn Files, dir: &Place, entry: &Entry, marker: &Entry, now: u64, budget: &mut usize) -> Option<()> {
+    let root = dir.folder()?;
+    let name = dir.name();
+    let raw = marker.way.text()?;
+    let prefix = format!(".receipt-{name}.");
+    let mut fields = raw.strip_prefix(&prefix)?.split('.');
+    let issued = fields.next()?.parse::<u64>().ok()?;
+    let scope = fields.next()?.parse::<Sha256>().ok()?;
+    fields.next()?.parse::<Sha256>().ok()?;
+    if fields.next().is_some() {
+        return None;
+    }
+    if marker.is.kind != Kind::Folder
+        || marker.is.is_mount
+        || marker.is.mode != 0o700
+        || marker.is.written < 0
+        || now.saturating_sub(issued.max(marker.is.written as u64 / 1_000_000_000)) < STAGE_GRACE_SECS
+    {
+        return None;
+    }
+    let marker_at = root.inside(raw)?;
+    let lease_at = root.inside(&format!(".lease-{name}"))?;
+    let lease = inspect_stage_lease(files, &root, &lease_at).ok()?;
+    if let Some((is, stamp, _)) = &lease
+        && (is.written < 0 || now.saturating_sub((*stamp).max(is.written as u64 / 1_000_000_000)) < STAGE_GRACE_SECS)
+    {
+        return None;
+    }
+    let found = files.at(dir, Last::Itself).ok()?;
+    if found.real != *dir || found.is.as_ref() != Some(&entry.is) {
+        return None;
+    }
+    let tree = files.list(dir, &Reach { entries: STAGE_FILES_MAX * 2 + 64, depth: 12, enters: &|_| true }).ok()?;
+    if tree.item.at != *dir || tree.item.is != entry.is || tree.inside != Inside::All {
+        return None;
+    }
+    let mut contents = Vec::new();
+    for child in &tree.entries {
+        if child.is.is_mount || child.inside.is_some_and(|i| i != Inside::All) {
+            return None;
+        }
+        if child.is.kind == Kind::Folder {
+            continue;
+        }
+        if child.is.kind != Kind::File || child.is.names != 1 || contents.len() == STAGE_FILES_MAX {
+            return None;
+        }
+        let rel = child.way.text()?;
+        let at = dir.inside(rel)?;
+        let size = usize::try_from(child.is.size).ok()?;
+        *budget = budget.checked_sub(size)?;
+        let read = files.read_to_remember(&at, Some(&at.folder()?), size).ok()?;
+        if read.cut || read.is.at != at || read.is.is != child.is || read.bytes.len() != size {
+            return None;
+        }
+        contents.push(ExportFile::try_new(rel.into(), read.bytes.into(), child.is.mode & 0o100 != 0).ok()?);
+    }
+    contents.sort_by(|a, b| a.rel.cmp(&b.rel));
+    let hash = hash_export_files(&contents);
+    let primary = compute_stage_key(stage_boot(name)?, scope, hash);
+    if !name.starts_with(&primary) || receipt(&tree, issued, scope, hash)? != raw {
+        return None;
+    }
+    // A second receipt may have arrived during read-back. Names sharing this prefix are adjacent.
+    // `page` refuses links, and the removal acts must still see the very objects checked above.
+    let hints = files.page(&root, Some(&Way::new(&prefix)?), 2).ok()?;
+    if hints.entries.first()? != &(marker.way.clone(), marker.is.clone())
+        || hints.entries.get(1).is_some_and(|(way, _)| way.path().as_os_str().as_encoded_bytes().starts_with(prefix.as_bytes()))
+        || !files.page(&marker_at, None, 1).ok()?.entries.is_empty()
+        || inspect_stage_lease(files, &root, &lease_at).ok()? != lease
+    {
+        return None;
+    }
+    files.remove(&tree).ok()?;
+    if let Some((is, ..)) = lease {
+        let _ = files.remove(&Listed::only(Item { at: lease_at, is }));
+    }
+    let _ = files.remove(&Listed::only(Item { at: marker_at, is: marker.is.clone() }));
+    Some(())
+}
+
+fn remove_unfinished(files: &mut dyn Files, dir: &Place, entry: &Entry) -> bool {
     let Ok(listed) = files.list(dir, &Reach { entries: STAGE_FILES_MAX * 2 + 64, depth: 12, enters: &|_| true }) else { return false };
-    if listed.item.at != *dir || listed.inside != Inside::All {
+    if listed.item.at != *dir
+        || listed.item.is != entry.is
+        || listed.inside != Inside::All
+        || listed.entries.iter().any(|e| e.is.is_mount || e.is.names != 1 || !matches!(e.is.kind, Kind::Folder | Kind::File))
+    {
         return false;
     }
     files.remove(&listed).is_ok()
 }
 
-fn is_stage_dir_name(name: &str) -> bool {
+fn stage_boot(name: &str) -> Option<&str> {
+    let (tag, key) = name.split_once('-')?;
+    (tag.len() == 32 && tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) && is_stage_suffix(key)).then_some(tag)
+}
+
+fn is_stage_suffix(name: &str) -> bool {
     let is_hex = |s: &str| s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     if name.len() == 32 && is_hex(name) {
         return true;
@@ -2771,7 +2928,8 @@ pub(super) fn check(model: &Model) {
     let mounts: Vec<(&ChildKey, &LiveMount)> = lib.live_mounts.iter().collect();
     for (i, (_, m)) in mounts.iter().enumerate() {
         let root = stage_harness_root(data, &m.harness).expect("valid stage root");
-        assert!(is_stage_dir_name(&m.stage_name));
+        // A restored pin may predate boot qualification. Never collect by an unqualified name.
+        assert!(stage_boot(&m.stage_name).is_some() || is_stage_suffix(&m.stage_name));
         assert_eq!(root.inside(&m.stage_name).as_ref(), Some(&m.stage_dir));
         for (_, other) in &mounts[i + 1..] {
             if m.scope_key != other.scope_key {
@@ -2783,8 +2941,8 @@ pub(super) fn check(model: &Model) {
     let max_seq = lib.give_reservation_seq.get(&()).copied().unwrap_or(0);
     for (id, p) in lib.pending_mounts.iter() {
         assert!(id.0 > 0 && id.0 <= max_seq, "invalid pending reservation_id: {} (max {})", id.0, max_seq);
-        assert!(is_stage_dir_name(&p.stage_name), "invalid pending stage_name: {}", p.stage_name);
-        assert!(is_stage_dir_name(&p.fallback_name), "invalid pending fallback_name: {}", p.fallback_name);
+        assert_eq!(p.stage_name, compute_stage_key(&boot_tag(model).expect("only stage on a known boot"), p.scope_key, p.tree_hash));
+        assert!(p.fallback_name.starts_with(&p.stage_name) && stage_boot(&p.fallback_name).is_some());
     }
 }
 

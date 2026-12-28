@@ -173,6 +173,23 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
     assert_tree_untouched(&before_data, &snapshot_tree(&root.join("data"), Some("v2.partial-1")), "data");
     assert_tree_untouched(&before_home, &snapshot_tree(&root.join("home"), None), "home");
 
+    let journals = expected["recovery"].as_object().unwrap();
+    assert_eq!(report.recovery.copies, journals.len());
+    let mut copies = BTreeMap::new();
+    for entry in fs::read_dir(stage.path().join("recovery")).unwrap() {
+        let path = entry.unwrap().path();
+        assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+        let raw = fs::read_to_string(path).unwrap();
+        let (head, text) = raw.split_once('\n').unwrap();
+        let header: Value = serde_json::from_str(head).unwrap();
+        assert_eq!(header["hash"], look::digest(text.as_bytes()));
+        copies.insert(text.to_owned(), header["path"].clone());
+    }
+    assert_eq!(copies.len(), journals.len());
+    for expected in journals.values() {
+        assert_eq!(copies[expected["text"].as_str().unwrap()], expected["path"]);
+    }
+
     // Verify exact project preservation counts & deterministic IDs.
     let expected_projects: Vec<&str> = expected["projects"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
     let expected_names = expected["names"].as_object().unwrap();
@@ -1557,4 +1574,22 @@ fn edited_templates_are_kept_and_an_unfinished_dispatch_stays_paused_even_withou
     fs::write(run.join("meta.json"), "{}").unwrap();
     assert!(import_workspace_and_settings(&stage).is_err());
     assert!(fs::read_dir(stage.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn a_changed_staged_journal_prevents_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    make_fixture(&root, None);
+    let places = places_pair(&root);
+    let mut world = QuietWorld;
+    let report = look::check(&places, &mut world).unwrap();
+    let sw = stop::stop(&places, &report, 16 << 20, &mut world).unwrap();
+    let stage = sw.verified_stage().unwrap();
+    assert!(matches!(import_workspace_and_settings(&stage).unwrap(), WorkspaceSettingsOutcome::Imported(_)));
+    let journal = fs::read_dir(stage.path().join("recovery")).unwrap().next().unwrap().unwrap().path();
+    fs::write(journal, "not the same").unwrap();
+    drop(stage);
+    assert!(publish::publish(sw).is_err());
+    assert!(!root.join("data/v2/core.db").exists());
 }

@@ -351,14 +351,28 @@ fn is_ready(files: &mut dyn Files, folder: &Place) -> Result<(), Refusal> {
     // (their names, too: without them nobody finds the copy after a power cut)
     made.into_iter().try_for_each(|folder| files.keep(&Listed::only(folder))).map_err(not_made)
 }
+/// A recovery copy that was not opened by this core. Never infer access from the supplied path.
+pub fn recovery_image(path: Place, base: OnDisk, at: Wall, rev: Count, text: &str) -> Result<Vec<u8>, Refusal> {
+    if text.len() > COPY_BYTES_MAX {
+        return Err(Refusal::new(ErrorCode::TooLarge, "Unsaved text exceeds the recovery limit."));
+    }
+    encode(Head { path, opened: None, rev, at, base, hash: NO_HASH, instead_of: vec![] }, text.as_bytes())
+}
+fn encode(head: Head, text: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let head = Head { hash: hash_of(text), ..head };
+    let mut all = serde_json::to_vec(&head).expect("a line");
+    if all.len() >= HEAD_BYTES as usize {
+        return Err(Refusal::new(ErrorCode::TooLarge, "Recovery header exceeds the limit."));
+    }
+    all.push(b'\n');
+    all.extend_from_slice(text);
+    Ok(all)
+}
 fn make(files: &mut dyn Files, folder: &Place, name: &str, head: Head, text: &Text) -> Result<Item, Refusal> {
     is_ready(files, folder)?;
     let not_made = |not| files::not_made("A copy of unsaved text", &not);
     let (at, text) = (folder.inside(&format!("{name}{END}")).expect("a name"), text.bytes());
-    let head = Head { hash: hash_of(&text), ..head };
-    let mut all = serde_json::to_vec(&head).expect("a line");
-    all.push(b'\n');
-    all.extend_from_slice(&text);
+    let all = encode(head, &text)?;
     let (item, kept) = files.make_kept(&at, &New::File(NewFile { text: all.into(), mode: 0o600 })).map_err(not_made)?;
     if let Err(why) = kept {
         // (the one before is still there, and stays)

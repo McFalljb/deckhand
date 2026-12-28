@@ -4,6 +4,7 @@ mod jobs;
 pub mod notes;
 #[cfg(test)]
 mod notes_tests;
+pub(super) mod recovery;
 pub mod settings;
 #[cfg(test)]
 mod settings_tests;
@@ -43,13 +44,14 @@ pub struct WorkspaceSettingsReport {
     pub workspace: WorkspaceImportReport,
     pub settings: SettingsImportReport,
     pub jobs: jobs::Report,
+    pub recovery: recovery::Report,
 }
 
 impl WorkspaceSettingsReport {
     /// All filenames that the user-facing report must name across workspace and settings.
     pub fn all_names(&self) -> Vec<String> {
         let mut out = self.workspace.names.clone();
-        for name in self.settings.names.iter().chain(&self.jobs.names) {
+        for name in self.settings.names.iter().chain(&self.jobs.names).chain(&self.recovery.names) {
             if !out.contains(name) {
                 out.push(name.clone());
             }
@@ -141,16 +143,17 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
     let actual = Snapshot::capture(&reopened);
     verify_snapshot(&expected, &actual, &ws_report, &st_report)?;
     jobs.verify(&actual.jobs)?;
-    let staged_endpoints = actual.staged_endpoints();
+    let mut staged_endpoints = actual.staged_endpoints();
+    let (recovery, copies) = recovery::prepare(reopened.model(), v1, &mut staged_endpoints)?;
     verify_staged_endpoints(places, v1, &staged_endpoints)?;
     let final_ownership = ownership_digest(places, v1, &staged_endpoints)?;
     drop(reopened);
     drop(reload_store);
 
     // 4. Write, fsync, hash-verify, recheck all invariants and staged endpoints, and install via strict native NOREPLACE rename.
-    temp.install(&image, staged_endpoints, final_ownership)?;
+    temp.install(&image, staged_endpoints, final_ownership, &copies)?;
 
-    Ok(WorkspaceSettingsOutcome::Imported(Box::new(WorkspaceSettingsReport { workspace: ws_report, settings: st_report, jobs })))
+    Ok(WorkspaceSettingsOutcome::Imported(Box::new(WorkspaceSettingsReport { workspace: ws_report, settings: st_report, jobs, recovery })))
 }
 
 #[cfg(test)]

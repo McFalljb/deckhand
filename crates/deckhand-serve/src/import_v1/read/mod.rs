@@ -401,7 +401,10 @@ impl<T: Unread> Unread for Folder<T> {
 }
 
 impl V1 {
-    pub(crate) fn verify_jobs(&self, data: &Path) -> io::Result<()> {
+    pub(crate) fn verify_domains(&self, data: &Path) -> io::Result<()> {
+        if recovery::read(data) != self.recovery {
+            return Err(io::Error::other("recovery copies changed while staging"));
+        }
         let notes = part_of_main_folder(&self.workspace, "jobs", Some(|folders| &folders.jobs)).and_then(|dir| jobs::notes(&dir));
         if notes != self.job_notes || jobs::read(data) != self.jobs || library::markers(data) != self.library.done_once {
             return Err(io::Error::other("job notes, state, runs or seed markers changed while staging"));

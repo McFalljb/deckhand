@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 
 use super::Places;
 use super::backup::{self, Snapshot};
+use super::into::recovery;
 use super::into::settings::{ownership_digest, verify_staged_endpoints};
 use super::locks::{self, Id, LOCKS, Locks};
 use super::look::{self, Process, Processes, Report, digest};
@@ -119,6 +120,8 @@ pub(super) fn selected<'a>(places: &'a [Places; 2], report: &Report) -> io::Resu
 pub(super) struct InstalledDb {
     pub id: Id,
     pub sha256: String,
+    #[serde(default)]
+    pub recovery: BTreeMap<String, String>,
 }
 
 /// An import with both v1 locks held. Only returned after the last save and a verified backup.
@@ -231,15 +234,15 @@ impl<'a> PinnedTempDb<'a> {
     /// descriptor reads, rechecks all invariants and staged endpoints immediately before strict native
     /// descriptor-relative `NOREPLACE` rename to `core.db`, and syncs the pinned directory.
     /// Any failure taints the owning `Switch` so publication cannot promote an unverified store.
-    pub(crate) fn install(mut self, image: &[u8], staged_endpoints: Vec<String>, final_ownership: String) -> io::Result<()> {
-        let result = self.install_inner(image, staged_endpoints, final_ownership);
+    pub(crate) fn install(mut self, image: &[u8], staged_endpoints: Vec<String>, final_ownership: String, copies: &[recovery::Copy<'_>]) -> io::Result<()> {
+        let result = self.install_inner(image, staged_endpoints, final_ownership, copies);
         if result.is_err() {
             self.stage.taint();
         }
         result
     }
 
-    fn install_inner(&mut self, image: &[u8], staged_endpoints: Vec<String>, final_ownership: String) -> io::Result<()> {
+    fn install_inner(&mut self, image: &[u8], staged_endpoints: Vec<String>, final_ownership: String, copies: &[recovery::Copy<'_>]) -> io::Result<()> {
         let expected_sha256 = digest(image);
         self.file.write_all(image)?;
         write::sync(&self.file, write::Sync::InOrder)?;
@@ -263,9 +266,11 @@ impl<'a> PinnedTempDb<'a> {
             return Err(io::Error::other("staged endpoint or account ownership drifted before install"));
         }
 
+        let recovery = recovery::write_copies(&self.stage.stage_dir, copies)?;
         #[cfg(test)]
         run_after_last_check_hook(&self.stage.stage)?;
 
+        recovery::verify(&self.stage.stage_dir, &recovery)?;
         rename_noreplace_in(self.stage.stage_dir.as_fd(), &self.name, "core.db")?;
         // From this point on, never unlink by path; leave uncertain partial generations unpublished.
         self.committed = true;
@@ -284,7 +289,7 @@ impl<'a> PinnedTempDb<'a> {
             return Err(io::Error::other("stage directory identity changed during installation; leaving generation unpublished"));
         }
 
-        let installed = InstalledDb { id: self.id, sha256: expected_sha256 };
+        let installed = InstalledDb { id: self.id, sha256: expected_sha256, recovery };
         self.stage.installed.set(true);
         if let Some(slot) = self.stage.switch_ownership {
             *slot.borrow_mut() = final_ownership;
@@ -467,7 +472,7 @@ impl<'a> VerifiedStage<'a> {
         check_no_protected_alias(self.places, &self.stage, self.stage_id)?;
         verify_stage_dir_pristine(&self.stage_dir, allowed_temp)?;
         self.v1.evidence.verify(&self.root)?;
-        self.v1.verify_jobs(&self.root)?;
+        self.v1.verify_domains(&self.root)?;
         if ownership_digest(self.chosen, self.v1, &[])? != self.ownership_digest {
             return Err(io::Error::other("v1 source files changed (account ownership drifted)"));
         }

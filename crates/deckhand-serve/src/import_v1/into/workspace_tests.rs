@@ -24,11 +24,13 @@ use serde_json::{Value, json};
 
 use super::notes::open_offline;
 use super::settings::UpdateChecksOutcome;
-use super::{WorkspaceSettingsOutcome, import_workspace_and_settings};
+use super::{LATE_REFUSAL, Snapshot, WorkspaceSettingsOutcome, import_workspace_and_settings, verify_snapshot};
 use crate::import_v1::look::{self, Process, Processes};
-use crate::import_v1::{Places, VerifiedStage, publish, read, stop};
+use crate::import_v1::{Places, VerifiedStage, publish, read, stop, switch};
+use crate::io::store::Store;
+use deckhand_core::engine::io::Storage;
 
-type TreeImage = BTreeMap<PathBuf, (u32, i64, i64, Vec<u8>)>;
+type TreeImage = BTreeMap<PathBuf, (u32, u64, u64, i64, i64, Vec<u8>)>;
 
 struct ChmodRestore(Vec<(PathBuf, u32)>);
 impl Drop for ChmodRestore {
@@ -127,13 +129,13 @@ fn snapshot_tree(root: &Path, exclude_name: Option<&str>) -> TreeImage {
             let Ok(meta) = p.symlink_metadata() else { continue };
             if meta.is_symlink() {
                 let target = fs::read_link(&p).map(|t| t.to_string_lossy().into_owned().into_bytes()).unwrap_or_default();
-                out.insert(p, (meta.mode(), meta.mtime(), meta.mtime_nsec(), target));
+                out.insert(p, (meta.mode(), meta.dev(), meta.ino(), meta.mtime(), meta.mtime_nsec(), target));
             } else if meta.is_dir() {
-                out.insert(p.clone(), (meta.mode(), meta.mtime(), meta.mtime_nsec(), vec![]));
+                out.insert(p.clone(), (meta.mode(), meta.dev(), meta.ino(), meta.mtime(), meta.mtime_nsec(), vec![]));
                 walk(&p, exclude_name, false, out);
             } else if meta.is_file() {
                 let bytes = fs::read(&p).unwrap_or_default();
-                out.insert(p, (meta.mode(), meta.mtime(), meta.mtime_nsec(), bytes));
+                out.insert(p, (meta.mode(), meta.dev(), meta.ino(), meta.mtime(), meta.mtime_nsec(), bytes));
             }
         }
     }
@@ -192,8 +194,15 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
     assert!(report.settings.deferred.iter().any(|d| d.contains("agent_name")));
     assert!(report.settings.deferred.iter().any(|d| d.contains("job_limits")));
 
+    // Verify ordinary `Store::at` accepts the sealed image with `may_lack == false` (copied-store detection intact).
+    let stage_db = stage.path().join("core.db");
+    let mut direct_store = Store::at(stage_db.clone());
+    let loaded = direct_store.load().expect("ordinary Store::at load");
+    assert!(!loaded.may_lack, "installed core.db must match its sealed temp inode");
+    drop(direct_store);
+
     // Reopen committed SQLite store and verify every staged value directly from disk.
-    let reopened = open_offline(&places[0], stage.db_path()).unwrap();
+    let reopened = open_offline(&places[0], stage_db).unwrap();
     let stored = workspace::stored_projects(reopened.model());
     assert_eq!(stored.len(), expected_projects.len());
     for (idx, path) in expected_projects.iter().enumerate() {
@@ -304,7 +313,7 @@ fn switch_owned_verified_stage_end_to_end_and_security_barriers() {
         fs::write(places[0].folders.data.join("workspace.json"), json!({"v": 1, "projects": [], "settings": {}}).to_string()).unwrap();
         let err = import_workspace_and_settings(&verified).expect_err("mutated workspace.json must fail source identity check");
         assert!(err.to_string().contains("v1 source files changed"), "unexpected error: {err}");
-        assert!(!verified.db_path().exists());
+        assert!(!verified.path().join("core.db").exists());
     }
 
     // 4. Hardlinked core.db or core.db-wal inside stage is refused BEFORE opening SQLite, leaving target untouched.
@@ -342,7 +351,8 @@ fn switch_owned_verified_stage_end_to_end_and_security_barriers() {
         };
 
         // Inject a standing approval row into the populated DB to verify approval-tainted stages also refuse untouched.
-        let conn = rusqlite::Connection::open(stage.db_path()).unwrap();
+        let stage_db = stage.path().join("core.db");
+        let conn = rusqlite::Connection::open(&stage_db).unwrap();
         conn.execute("INSERT INTO rows (\"table\", key, row) VALUES (?1, ?2, ?3)", ("approvals", "\"legacy\"", "{\"act\":\"delete\"}")).unwrap();
         drop(conn);
 
@@ -351,12 +361,12 @@ fn switch_owned_verified_stage_end_to_end_and_security_barriers() {
             v.sort();
             v
         };
-        let db_before = fs::read(stage.db_path()).unwrap();
+        let db_before = fs::read(&stage_db).unwrap();
 
         // Retry with different settings on the same populated stage must refuse BEFORE opening SQLite.
         let err = import_workspace_and_settings(&stage).expect_err("populated stage retry must refuse");
         assert!(err.to_string().contains("not pristine"), "unexpected error: {err}");
-        assert_eq!(fs::read(stage.db_path()).unwrap(), db_before, "populated stage refusal must leave core.db byte-for-byte unchanged");
+        assert_eq!(fs::read(&stage_db).unwrap(), db_before, "populated stage refusal must leave core.db byte-for-byte unchanged");
         let after_entries: Vec<_> = {
             let mut v: Vec<_> = fs::read_dir(stage.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
             v.sort();
@@ -368,7 +378,7 @@ fn switch_owned_verified_stage_end_to_end_and_security_barriers() {
         let meta = stage.path().symlink_metadata().unwrap();
         let err = VerifiedStage::for_test(&places, 0, &v1, "v2.partial-1", (meta.dev(), meta.ino())).err().expect("for_test on populated stage must refuse");
         assert!(err.to_string().contains("not pristine"), "unexpected error: {err}");
-        assert_eq!(fs::read(stage.db_path()).unwrap(), db_before);
+        assert_eq!(fs::read(&stage_db).unwrap(), db_before);
     }
 
     // 6. Private destination refusal: when v1's configured memory search root covers <data>,
@@ -389,11 +399,12 @@ fn switch_owned_verified_stage_end_to_end_and_security_barriers() {
         let stage = make_stage(&places, &v1, 1).unwrap();
         let err = import_workspace_and_settings(&stage).expect_err("stage inside v1 memory search root must refuse");
         assert!(err.to_string().contains("v1 searches a private destination"), "unexpected error: {err}");
-        assert!(!stage.db_path().exists());
+        assert!(!stage.path().join("core.db").exists());
     }
 
-    // 7. Mid-unit rollback: secret home_dir (~/.ssh) or account home_dir (~/.claude-work) refuses in stage_folders
-    //    and commits zero rows to core.db.
+    // 7. Early & late unit refusal rollback:
+    //    (a) bad home_dir refuses in stage_folders leaving ZERO files in stage;
+    //    (b) injected late refusal AFTER a verified project insertion leaves ZERO files in stage!
     for (case, bad_home) in [("secret_home", root.join("bad_home_secret/home/.ssh")), ("account_home", root.join("bad_home_acct/home/.claude-work"))] {
         let dir = root.join(format!("bad_home_{case}"));
         let proj = dir.join("home/work/harbor");
@@ -413,8 +424,18 @@ fn switch_owned_verified_stage_end_to_end_and_security_barriers() {
         let stage = make_stage(&places, &v1, 1).unwrap();
         let err = import_workspace_and_settings(&stage).expect_err("bad home_dir must refuse");
         assert!(err.to_string().contains("credential") || err.to_string().contains("account"), "{case}: unexpected error: {err}");
-        let reopened = open_offline(&places[0], stage.db_path()).unwrap();
-        assert!(workspace::stored_projects(reopened.model()).is_empty(), "{case}: rolled-back unit must leave zero projects");
+        assert!(fs::read_dir(stage.path()).unwrap().next().is_none(), "{case}: refused unit must leave stage completely empty");
+    }
+    {
+        let dir = root.join("late_refusal_after_project");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {"theme": "warm"}}), None);
+        let v1 = read::read(&places[0]);
+        let stage = make_stage(&places, &v1, 1).unwrap();
+        LATE_REFUSAL.set(true);
+        let err = import_workspace_and_settings(&stage).expect_err("late refusal after project insertion must fail");
+        assert!(err.to_string().contains("injected late refusal"), "unexpected error: {err}");
+        assert!(fs::read_dir(stage.path()).unwrap().next().is_none(), "late refusal after project insertion must leave zero files in stage");
     }
 }
 
@@ -538,7 +559,7 @@ fn deterministic_ids_forgotten_precedence_ordinary_names_and_account_barriers() 
 
     // Verify reopened rows: listed non-empty name wins ("Beta Current"), empty listed falls back ("Fallback Forgotten"),
     // forgotten projects preserve hidden=true, and ordinary dirs (src/tokens, src/secrets, src/credentials) survive.
-    let reopened = open_offline(&places[0], stage1.db_path()).unwrap();
+    let reopened = open_offline(&places[0], stage1.path().join("core.db")).unwrap();
     let stored = workspace::stored_projects(reopened.model());
     let alpha = stored.iter().find(|p| p.folder == Place::new(p_alpha.to_str().unwrap()).unwrap()).unwrap();
     assert_eq!(alpha.name.as_ref().map(|l| l.as_str()), Some("Alpha"));
@@ -597,7 +618,7 @@ fn files_tab_recent_checkouts_expanded_and_hide_ignored_preserved_with_validatio
     assert!(report.workspace.skipped.iter().any(|s| s.what.contains(".aws")));
     assert!(report.workspace.skipped.iter().any(|s| s.why.contains("equals base")));
 
-    let reopened = open_offline(&places[0], stage.db_path()).unwrap();
+    let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
     let who = Caller::UserHere {};
     let see = deckhand_core::views::See { model: reopened.model(), who: &who, client: None };
     let recent = workspace::recent_folders(&see);
@@ -628,7 +649,7 @@ fn workspace_gate_stops_with_atomic_no_change_on_broken_and_set_aside_variants()
         let WorkspaceSettingsOutcome::Stopped(stop) = outcome else {
             panic!("{name}: expected workspace gate to stop, got {outcome:?}");
         };
-        assert!(!stage.db_path().exists(), "{name}: core.db must not be created when stopped");
+        assert!(!stage.path().join("core.db").exists(), "{name}: core.db must not be created when stopped");
         if name.starts_with("workspace-set-aside") {
             assert!(stop.names.iter().any(|n| n.starts_with("workspace.json.bad-")), "{name}: must name aside file, got {:?}", stop.names);
         } else {
@@ -647,7 +668,7 @@ fn workspace_gate_stops_with_atomic_no_change_on_broken_and_set_aside_variants()
         panic!("missing workspace.json must stop");
     };
     assert!(stop.names.iter().any(|n| n == "workspace.json"));
-    assert!(!stage.db_path().exists());
+    assert!(!stage.path().join("core.db").exists());
 }
 
 #[test]
@@ -695,5 +716,351 @@ fn workspace_set_aside_old_linked_and_unreadable_workspace_ids_go_on_with_report
         assert!(report.workspace.source_workspace_ids.is_empty());
         assert!(report.all_names().iter().any(|n| n == "workspace-ids.json"));
         assert!(report.workspace.unreadable.iter().any(|u| u.what == "workspace-ids.json"));
+    }
+}
+
+#[test]
+fn pinned_install_resists_post_check_swap_and_collision_leaving_settings_only_live_store_untouched() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+
+    // 1. Deterministic directory swap AFTER the last pre-install check targeting a settings-only inactive v2/ store:
+    //    pinned descriptor install MUST NOT touch the settings-only live v2/ tree (bytes, names, modes, inodes, mtimes).
+    {
+        let dir = root.join("swap_after_last_check");
+        // Generation 1: settings-only store (zero projects, zero approvals, theme=warm) published to live v2/.
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [], "settings": {"theme": "warm"}}), None);
+        let mut world = QuietWorld;
+        let report1 = look::check(&places, &mut world).unwrap();
+        let sw1 = stop::stop(&places, &report1, 1 << 20, &mut world).unwrap();
+        let stage1 = sw1.verified_stage().unwrap();
+        let WorkspaceSettingsOutcome::Imported(_) = import_workspace_and_settings(&stage1).unwrap() else {
+            panic!("gen 1 settings-only import should succeed");
+        };
+        drop(stage1);
+        publish::publish(sw1).unwrap();
+
+        let live_v2 = places[0].folders.data.join("v2");
+        let live_before = snapshot_tree(&live_v2, None);
+
+        // Generation 2: workspace with a project; swap v2.partial-2 -> symlink to live v2/ AFTER the last pre-install check!
+        let proj = dir.join("home/work/harbor");
+        fs::write(places[0].folders.data.join("workspace.json"), json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {"theme": "slate"}}).to_string()).unwrap();
+        let report2 = look::check(&places, &mut world).unwrap();
+        let sw2 = stop::stop(&places, &report2, 1 << 20, &mut world).unwrap();
+        let stage2 = sw2.verified_stage().unwrap();
+        let live_target = live_v2.clone();
+        let moved_aside = dir.join("moved-stage-2");
+        switch::AFTER_LAST_CHECK.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |stage_path: &Path| {
+                fs::rename(stage_path, &moved_aside)?;
+                symlink(&live_target, stage_path)?;
+                Ok(())
+            }));
+        });
+
+        let err = import_workspace_and_settings(&stage2).expect_err("post-check stage swap must fail before confirmation");
+        assert!(err.to_string().contains("stage directory identity changed"), "unexpected error: {err}");
+        drop(stage2);
+
+        // Compare protected live v2/ tree image BEFORE opening anything for inspection!
+        assert_tree_untouched(&live_before, &snapshot_tree(&live_v2, None), "settings-only live v2 after post-check swap");
+        // Publication must also refuse because v2.partial-2 is now a symlink.
+        assert!(publish::publish(sw2).is_err());
+        assert_tree_untouched(&live_before, &snapshot_tree(&live_v2, None), "settings-only live v2 after refused publish");
+
+        // Only AFTER proving the tree image is byte/mode/inode/mtime-identical, reopen with ordinary Store::at.
+        let reopened = open_offline(&places[0], live_v2.join("core.db")).unwrap();
+        assert!(workspace::stored_projects(reopened.model()).is_empty(), "settings-only live store must have zero leaked projects");
+        assert_eq!(reopened.model()[Settings].colours().0, "warm");
+    }
+
+    // 2. Collided destination: if `core.db` appears AFTER the last check, strict native NOREPLACE fails closed
+    //    and leaves the existing file byte-for-byte untouched.
+    {
+        let dir = root.join("collision_noreplace");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {}}), None);
+        let v1 = read::read(&places[0]);
+        let stage = make_stage(&places, &v1, 1).unwrap();
+        switch::AFTER_LAST_CHECK.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(|stage_path: &Path| {
+                fs::write(stage_path.join("core.db"), b"existing-sentinel-db")?;
+                Ok(())
+            }));
+        });
+        let err = import_workspace_and_settings(&stage).expect_err("strict NOREPLACE must refuse existing core.db");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists, "expected AlreadyExists, got {err}");
+        assert_eq!(fs::read(stage.path().join("core.db")).unwrap(), b"existing-sentinel-db");
+        let entries: Vec<_> = fs::read_dir(stage.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("core.db")], "pre-rename failure must clean up pinned temp file");
+    }
+}
+
+#[test]
+fn source_drift_before_capability_and_during_publishing_recovery_and_linked_data_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+
+    // 1. Source drift BEFORE capability creation (`verified_stage` / `for_test`) is caught against decode-time evidence:
+    //    workspace.json, antigravity/accounts.json, and antigravity/profiles.
+    {
+        let dir = root.join("drift_before_cap");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {}}), None);
+        fs::create_dir_all(dir.join("data/antigravity/profiles/work")).unwrap();
+        fs::write(dir.join("data/antigravity/accounts.json"), json!({"accounts": [{"name": "work", "method": "oauth-personal"}]}).to_string()).unwrap();
+
+        // Drift in workspace.json between read::read and VerifiedStage creation.
+        let v1_ws = read::read(&places[0]);
+        fs::write(dir.join("data/workspace.json"), json!({"v": 1, "projects": [], "settings": {}}).to_string()).unwrap();
+        let err = make_stage(&places, &v1_ws, 1).err().expect("workspace drift before VerifiedStage must fail");
+        assert!(err.to_string().contains("workspace.json"), "unexpected error: {err}");
+
+        // Drift in antigravity/accounts.json between read::read and VerifiedStage creation.
+        let v1_agy = read::read(&places[0]);
+        fs::write(dir.join("data/antigravity/accounts.json"), json!({"accounts": []}).to_string()).unwrap();
+        let err = make_stage(&places, &v1_agy, 2).err().expect("antigravity accounts drift before VerifiedStage must fail");
+        assert!(err.to_string().contains("antigravity/accounts.json"), "unexpected error: {err}");
+
+        // Drift in antigravity/profiles inventory between read::read and VerifiedStage creation.
+        let v1_prof = read::read(&places[0]);
+        fs::create_dir_all(dir.join("data/antigravity/profiles/added-late")).unwrap();
+        let err = make_stage(&places, &v1_prof, 3).err().expect("antigravity profiles drift before VerifiedStage must fail");
+        assert!(err.to_string().contains("antigravity/profiles"), "unexpected error: {err}");
+    }
+
+    // 2. Drift in antigravity/accounts.json during `Publishing` recovery is caught by the separate ownership digest,
+    //    and tampering staged `core.db` during `Publishing` recovery is caught by Plan.db `(dev, ino)` + SHA-256!
+    {
+        let dir = root.join("publishing_recovery_guards");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {}}), None);
+        let mut world = QuietWorld;
+        let report = look::check(&places, &mut world).unwrap();
+        let sw = stop::stop(&places, &report, 1 << 20, &mut world).unwrap();
+        let stage = sw.verified_stage().unwrap();
+        let WorkspaceSettingsOutcome::Imported(_) = import_workspace_and_settings(&stage).unwrap() else {
+            panic!("expected import");
+        };
+        let stage_db = stage.path().join("core.db");
+        drop(stage);
+
+        // Interrupt publication right after writing Phase::Publishing intent (before moving stage -> v2).
+        switch::FAULT.set(Some((2, libc::ENOSPC)));
+        assert!(publish::publish(sw).is_err());
+        switch::FAULT.set(None);
+
+        // Mutating antigravity/accounts.json during Publishing recovery MUST fail recovery.
+        fs::create_dir_all(dir.join("data/antigravity")).unwrap();
+        fs::write(dir.join("data/antigravity/accounts.json"), "{}").unwrap();
+        let err = publish::recover(&places, &mut world).expect_err("account drift during Publishing recovery must fail");
+        assert!(err.to_string().contains("account ownership"), "unexpected error: {err}");
+        // Restore antigravity dir to pre-drift state.
+        fs::remove_dir_all(dir.join("data/antigravity")).unwrap();
+
+        // Tampering staged core.db bytes during Publishing recovery MUST fail recovery.
+        let good_db = fs::read(&stage_db).unwrap();
+        let mut bad_db = good_db.clone();
+        bad_db[100] ^= 0xff;
+        fs::write(&stage_db, &bad_db).unwrap();
+        let err = publish::recover(&places, &mut world).expect_err("tampered core.db during Publishing recovery must fail");
+        assert!(err.to_string().contains("unrecognized publication"), "unexpected error: {err}");
+        // Restore exact original bytes & inode (write back in place keeps inode!).
+        fs::write(&stage_db, &good_db).unwrap();
+
+        // Now recovery succeeds cleanly and `may_start_core` accepts it (even if antigravity/accounts.json is created AFTER Prepared!).
+        publish::recover(&places, &mut world).unwrap();
+        fs::create_dir_all(dir.join("data/antigravity")).unwrap();
+        fs::write(dir.join("data/antigravity/accounts.json"), "{}").unwrap();
+        assert!(crate::import_v1::may_start_core(&places, &mut world).unwrap().is_some());
+    }
+
+    // 3. Symlinked chosen data directory (§4.1) works end-to-end through stop -> verified_stage -> import -> publish -> Store::at.
+    {
+        let dir = root.join("linked_data_root");
+        let real_data = dir.join("real-data");
+        let data_link = dir.join("data");
+        let old = dir.join("old-data");
+        let home = dir.join("home");
+        let scratch = dir.join("scratch");
+        fs::create_dir_all(&real_data).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&scratch).unwrap();
+        symlink(&real_data, &data_link).unwrap();
+
+        let proj = home.join("work/linked-root-proj");
+        fs::write(real_data.join("workspace.json"), json!({"v": 1, "projects": [{"cwd": proj, "name": "LinkedRoot", "added": true}], "settings": {"theme": "warm"}}).to_string()).unwrap();
+        let places =
+            [Places::new(&home, Folders { run: data_link.join("run"), data: data_link.clone() }, vec![], &scratch), Places::new(&home, Folders { run: old.join("run"), data: old }, vec![], &scratch)];
+
+        let mut world = QuietWorld;
+        let report = look::check(&places, &mut world).unwrap();
+        let sw = stop::stop(&places, &report, 1 << 20, &mut world).unwrap();
+        let stage = sw.verified_stage().expect("symlinked chosen data directory must be supported");
+        let WorkspaceSettingsOutcome::Imported(res) = import_workspace_and_settings(&stage).unwrap() else {
+            panic!("linked data root import should succeed");
+        };
+        assert_eq!(res.workspace.projects_listed, 1);
+        drop(stage);
+        publish::publish(sw).unwrap();
+
+        let live_db = real_data.join("v2/core.db");
+        let mut store = Store::at(live_db.clone());
+        let found = store.load().unwrap();
+        assert!(!found.may_lack);
+        drop(store);
+        let reopened = open_offline(&places[0], live_db).unwrap();
+        assert_eq!(workspace::stored_projects(reopened.model()).len(), 1);
+    }
+}
+
+#[test]
+fn account_aliases_both_directions_uncertain_ownership_and_recency_counter_verification() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+
+    // 1. Account aliases in BOTH directions + missing child under symlinked account + ordinary symlinked project kept unrewritten.
+    {
+        let dir = root.join("account_aliases");
+        let home = dir.join("home");
+        fs::create_dir_all(home.join("work")).unwrap();
+
+        // Direction 1: configured account is a symlink -> real target; candidate uses real target AND missing child under it.
+        let real_claude_target = home.join("real-claude-acct");
+        let symlinked_claude_acct = home.join(".claude-link");
+        fs::create_dir_all(&real_claude_target).unwrap();
+        symlink(&real_claude_target, &symlinked_claude_acct).unwrap();
+
+        // Direction 2: configured account is real; candidate is a symlink to it AND a missing child under that symlink.
+        let real_codex_acct = home.join(".codex-real");
+        let candidate_symlink_to_codex = home.join("work/codex-alias");
+        fs::create_dir_all(&real_codex_acct).unwrap();
+        symlink(&real_codex_acct, &candidate_symlink_to_codex).unwrap();
+
+        // Ordinary symlinked project (neither account nor secret): MUST succeed and keep its lexical path unrewritten!
+        let real_ordinary = home.join("work/real-ordinary");
+        let link_ordinary = home.join("work/link-ordinary");
+        fs::create_dir_all(&real_ordinary).unwrap();
+        symlink(&real_ordinary, &link_ordinary).unwrap();
+
+        let ws = json!({
+            "v": 1,
+            "projects": [
+                {"cwd": link_ordinary, "name": "OrdinaryLink", "added": true},
+                {"cwd": real_claude_target, "name": "Dir1Direct", "added": true},
+                {"cwd": real_claude_target.join("missing-sub"), "name": "Dir1MissingSub", "added": true},
+                {"cwd": candidate_symlink_to_codex, "name": "Dir2Direct", "added": true},
+                {"cwd": candidate_symlink_to_codex.join("missing-sub"), "name": "Dir2MissingSub", "added": true}
+            ],
+            "settings": {
+                "claude_accounts": [{"dir": symlinked_claude_acct, "label": "linked", "added": true}],
+                "codex_accounts": [{"dir": real_codex_acct, "label": "real", "added": true}],
+                "memory_project_links": [
+                    {"a": link_ordinary, "b": real_claude_target},
+                    {"a": link_ordinary, "b": candidate_symlink_to_codex}
+                ]
+            }
+        });
+        let places = write_workspace_pair(&dir, ws, None);
+        let v1 = read::read(&places[0]);
+        let stage = make_stage(&places, &v1, 1).unwrap();
+        let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else {
+            panic!("expected import");
+        };
+        assert_eq!(report.workspace.projects_listed, 1, "only ordinary symlinked project may be accepted");
+        assert_eq!(report.settings.memory_links, 0, "both aliased account memory links must be refused");
+        let want_lexical = Place::new(link_ordinary.to_str().unwrap()).unwrap();
+        assert!(report.workspace.project_ids.contains_key(&want_lexical), "stored user path must NOT be rewritten");
+
+        // Setup folder `home_dir` aliasing an account via symlink MUST refuse the unit!
+        let dir_home_alias = root.join("home_dir_alias");
+        fs::create_dir_all(dir_home_alias.join("home")).unwrap();
+        let real_acct = dir_home_alias.join("home/.claude-real");
+        let home_alias = dir_home_alias.join("home/deckhand-alias");
+        fs::create_dir_all(&real_acct).unwrap();
+        symlink(&real_acct, &home_alias).unwrap();
+        let places_ha = write_workspace_pair(
+            &dir_home_alias,
+            json!({
+                "v": 1,
+                "projects": [],
+                "settings": {"home_dir": home_alias, "claude_accounts": [{"dir": real_acct, "label": "real", "added": true}]}
+            }),
+            None,
+        );
+        let v1_ha = read::read(&places_ha[0]);
+        let stage_ha = make_stage(&places_ha, &v1_ha, 1).unwrap();
+        assert!(import_workspace_and_settings(&stage_ha).is_err(), "symlinked home_dir targeting an account must refuse");
+    }
+
+    // 2. Uncertain account ownership (unreadable antigravity/accounts.json) refuses rather than assuming no accounts.
+    {
+        let dir = root.join("uncertain_agy_accounts");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {}}), None);
+        fs::create_dir_all(dir.join("data/antigravity")).unwrap();
+        fs::write(dir.join("data/antigravity/accounts.json"), "{corrupt").unwrap();
+        let v1 = read::read(&places[0]);
+        let stage = make_stage(&places, &v1, 1).unwrap();
+        let err = import_workspace_and_settings(&stage).expect_err("corrupt antigravity/accounts.json must refuse uncertain ownership");
+        assert!(err.to_string().contains("account ownership is uncertain"), "unexpected error: {err}");
+        assert!(fs::read_dir(stage.path()).unwrap().next().is_none());
+    }
+
+    // 3. Recency counter permutation in `stored_tree_roots` and `stored_opened` is caught by Snapshot verification,
+    //    and tiny import budget is enforced cleanly.
+    {
+        let dir = root.join("recency_and_budget");
+        let p1 = dir.join("home/work/p1");
+        let p2 = dir.join("home/work/p2");
+        let wt1 = dir.join("home/work/p1-wt");
+        let wt2 = dir.join("home/work/p2-wt");
+        let ws = json!({
+            "v": 1,
+            "projects": [{"cwd": p1, "added": true}, {"cwd": p2, "added": true}],
+            "files": {
+                "checkouts": [{"base": p1, "path": wt1}, {"base": p2, "path": wt2}],
+                "expanded": [{"root": p1, "dirs": ["src"]}, {"root": p2, "dirs": ["lib"]}]
+            },
+            "settings": {}
+        });
+        let places = write_workspace_pair(&dir, ws, None);
+        let v1 = read::read(&places[0]);
+        let stage = make_stage(&places, &v1, 1).unwrap();
+        let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else {
+            panic!("expected import");
+        };
+        let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
+        let who = Caller::UserHere {};
+        let p1_place = Place::new(p1.to_str().unwrap()).unwrap();
+        let p2_place = Place::new(p2.to_str().unwrap()).unwrap();
+        let roots = workspace::stored_tree_roots(reopened.model(), &who);
+        let opened = workspace::stored_opened(reopened.model(), &who);
+        // p1 was newest in v1, so its recency counter MUST be strictly greater than p2's!
+        assert!(roots[&p1_place].1 > roots[&p2_place].1, "newest checkout must have higher recency counter");
+        assert!(opened[&p1_place].1 > opened[&p2_place].1, "newest expanded tree must have higher recency counter");
+
+        // Permuting recency counters on either projection MUST be caught by `verify_snapshot`.
+        let snap = Snapshot::capture(&reopened);
+        let mut permuted_roots = snap.clone();
+        let (r1, r2) = (permuted_roots.tree_roots[&p1_place].1, permuted_roots.tree_roots[&p2_place].1);
+        permuted_roots.tree_roots.get_mut(&p1_place).unwrap().1 = r2;
+        permuted_roots.tree_roots.get_mut(&p2_place).unwrap().1 = r1;
+        assert!(verify_snapshot(&snap, &permuted_roots, &report.workspace, &report.settings).is_err(), "permuted tree_roots recency must fail verification");
+
+        let mut permuted_opened = snap.clone();
+        let (o1, o2) = (permuted_opened.expanded_trees[&p1_place].1, permuted_opened.expanded_trees[&p2_place].1);
+        permuted_opened.expanded_trees.get_mut(&p1_place).unwrap().1 = o2;
+        permuted_opened.expanded_trees.get_mut(&p2_place).unwrap().1 = o1;
+        assert!(verify_snapshot(&snap, &permuted_opened, &report.workspace, &report.settings).is_err(), "permuted expanded_trees recency must fail verification");
+
+        // Tiny budget (8 KiB -> 4 KiB per copy) must refuse cleanly leaving zero files in stage.
+        let stage_tiny_dir = places[0].folders.data.join("v2.partial-99");
+        fs::DirBuilder::new().mode(0o700).create(&stage_tiny_dir).unwrap();
+        let meta = stage_tiny_dir.symlink_metadata().unwrap();
+        let stage_tiny = VerifiedStage::for_test_with_budget(&places, 0, &v1, "v2.partial-99", (meta.dev(), meta.ino()), 8 * 1024).unwrap();
+        assert!(import_workspace_and_settings(&stage_tiny).is_err(), "undersized import budget must fail");
+        assert!(fs::read_dir(stage_tiny.path()).unwrap().next().is_none());
     }
 }

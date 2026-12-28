@@ -222,13 +222,17 @@ pub fn stop<'a>(places: &'a [Places; 2], agreed: &Report, import_bytes: u64, sys
     let v1 = read::read(place);
     readable(&v1, &agreed.data)?;
     let snapshot = Snapshot::of(place, &v1)?;
+    v1.evidence.verify_against_backup(&snapshot)?;
     snapshot.preflight(place, import_bytes, system.available(&agreed.data)?)?;
     record.fingerprint = fingerprint(&snapshot, &v1)?;
     record.backup = Some(snapshot.save(place, &format!("v1-{generation}"), false)?);
     record.save()?;
-    let stage = agreed.data.join(format!("v2.partial-{generation}"));
+    let root = agreed.data.canonicalize()?;
+    v1.evidence.verify(&root)?;
+    let ownership_digest = super::into::settings::ownership_digest(place, &v1)?;
+    let stage = root.join(format!("v2.partial-{generation}"));
     snapshot.private(&stage)?;
     backup::make(&stage)?;
     let stage_id = locks::id(&stage)?.ok_or_else(|| io::Error::other("stage disappeared"))?;
-    Ok(Switch { places, locks, record, stage_id, v1 })
+    Ok(Switch { places, locks, record, stage_id, import_bytes, ownership_digest, installed_db: std::cell::RefCell::new(None), v1 })
 }

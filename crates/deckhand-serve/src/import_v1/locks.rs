@@ -109,6 +109,10 @@ impl Locks {
         Ok(this)
     }
 
+    pub(super) fn root_id(&self, data: &Path) -> Option<Id> {
+        self.roots.get(data).copied().flatten()
+    }
+
     pub(super) fn verify(&self, places: &[Places; 2]) -> io::Result<()> {
         if self.roots != folders(places)? {
             return Err(io::Error::other("a data folder changed"));

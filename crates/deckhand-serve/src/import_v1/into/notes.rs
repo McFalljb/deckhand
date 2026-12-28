@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use deckhand_core::engine::{
@@ -50,7 +50,7 @@ use crate::import_v1::read::{
     timelines::{self as v1_tl, Timeline as V1Timeline},
 };
 use crate::import_v1::{Places, safe};
-use crate::io::store::Store;
+use crate::io::store::{DraftHandle, DraftStore, Store};
 
 /// Maximum text length accepted by `deckhand-memory` (`scan::TEXT_CHARS_MAX`).
 const NOTE_TEXT_CHARS_MAX: usize = 1_000;
@@ -1349,13 +1349,12 @@ fn push_unique(list: &mut Vec<String>, item: String) {
 
 // ---- Offline Core + Io seam
 
-pub(super) fn open_offline(places: &Places, db_path: PathBuf) -> io::Result<Core> {
-    safe(&db_path);
+fn offline_setup(places: &Places) -> io::Result<Setup> {
     let home = Place::new(places.home.to_str().ok_or_else(|| io::Error::other("home path is not UTF-8"))?).map_err(|_| io::Error::other("invalid home path"))?;
     let data = Place::new(places.folders.data.to_str().ok_or_else(|| io::Error::other("data path is not UTF-8"))?).map_err(|_| io::Error::other("invalid data path"))?;
     let socket = Place::new(places.folders.run.join("core.sock").to_str().ok_or_else(|| io::Error::other("run path is not UTF-8"))?).map_err(|_| io::Error::other("invalid socket path"))?;
     let boot = machine::this_start().map_err(|e| io::Error::other(e.to_string()))?;
-    let setup = Setup {
+    Ok(Setup {
         home,
         data,
         home_said: None,
@@ -1377,28 +1376,38 @@ pub(super) fn open_offline(places: &Places, db_path: PathBuf) -> io::Result<Core
         large_view: FRAME_BYTES_MAX as usize,
         holder_needs: Duration::from_secs(1),
         began_with: BeganWith::default(),
-    };
+    })
+}
+
+pub(super) fn open_offline(places: &Places, db_path: PathBuf) -> io::Result<Core> {
+    safe(&db_path);
+    let setup = offline_setup(places)?;
     Core::offline(Box::new(OfflineIo { store: Store::at(db_path) }), setup, &deckhand_core::ALL).map_err(io::Error::other)
 }
 
-struct OfflineIo {
-    store: Store,
+pub(super) fn open_offline_draft(places: &Places, store: Arc<Mutex<DraftStore>>) -> io::Result<Core> {
+    let setup = offline_setup(places)?;
+    Core::offline(Box::new(OfflineIo { store: DraftHandle(store) }), setup, &deckhand_core::ALL).map_err(io::Error::other)
 }
 
-impl Clock for OfflineIo {
+struct OfflineIo<S> {
+    store: S,
+}
+
+impl<S> Clock for OfflineIo<S> {
     fn now(&self) -> Now {
         let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         Now { mono: Moment(0), wall: Wall::at(ms) }
     }
 }
-impl Chance for OfflineIo {
+impl<S> Chance for OfflineIo<S> {
     fn random(&mut self) -> [u8; 32] {
         let mut bytes = [0u8; 32];
         machine::random(&mut bytes);
         bytes
     }
 }
-impl Storage for OfflineIo {
+impl<S: Storage> Storage for OfflineIo<S> {
     fn load(&mut self) -> Result<Found, String> {
         self.store.load()
     }
@@ -1409,7 +1418,7 @@ impl Storage for OfflineIo {
         self.store.commit(changes, lasts)
     }
 }
-impl MessageBus for OfflineIo {
+impl<S> MessageBus for OfflineIo<S> {
     fn send(&mut self, _: LinkId, _: Vec<u8>) -> Sent {
         Sent::Yes
     }
@@ -1431,7 +1440,7 @@ impl MessageBus for OfflineIo {
     fn no_views(&mut self, _: LinkId) {}
     fn end_link(&mut self, _: LinkId, _: Vec<u8>) {}
 }
-impl Process for OfflineIo {
+impl<S> Process for OfflineIo<S> {
     fn start(&mut self, _: Slot, _: Box<dyn Job>) {}
     fn cancel(&mut self, _: Slot) {}
     fn guards(&mut self, _: Vec<Guarded>) {}
@@ -1442,16 +1451,16 @@ impl Process for OfflineIo {
         false
     }
 }
-impl Holder for OfflineIo {
+impl<S> Holder for OfflineIo<S> {
     fn tell_holder(&mut self, _: Vec<u8>) {}
     fn has_room(&self) -> bool {
         false
     }
 }
-impl Watch for OfflineIo {
+impl<S> Watch for OfflineIo<S> {
     fn watches(&mut self, _: &BTreeSet<Place>) {}
 }
-impl Log for OfflineIo {
+impl<S> Log for OfflineIo<S> {
     fn note(&mut self, _: &str) {}
     fn happened(&mut self, _: &[u8]) {}
 }

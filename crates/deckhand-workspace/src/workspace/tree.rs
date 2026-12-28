@@ -667,16 +667,16 @@ pub fn opened_folders<'a>(model: &'a Model, who: &Caller, root: &Place) -> &'a [
     model[Workspace].opened.get(&(viewer(who), root.clone())).map_or(&[], |opened| &opened.folders)
 }
 
-/// All stored checkout roots for this viewer, keyed by base folder.
-pub fn stored_tree_roots(model: &Model, who: &Caller) -> BTreeMap<Place, Place> {
+/// All stored checkout roots for this viewer, keyed by base folder, with their recency counters.
+pub fn stored_tree_roots(model: &Model, who: &Caller) -> BTreeMap<Place, (Place, u64)> {
     let who = viewer(who);
-    model[Workspace].trees.iter().filter(|((v, _), _)| *v == who).map(|((_, base), shown)| (base.clone(), shown.folder.clone())).collect()
+    model[Workspace].trees.iter().filter(|((v, _), _)| *v == who).map(|((_, base), shown)| (base.clone(), (shown.folder.clone(), shown.at.get()))).collect()
 }
 
-/// All stored expanded folder lists for this viewer, keyed by tree root.
-pub fn stored_opened(model: &Model, who: &Caller) -> BTreeMap<Place, Vec<String>> {
+/// All stored expanded folder lists for this viewer, keyed by tree root, with their recency counters.
+pub fn stored_opened(model: &Model, who: &Caller) -> BTreeMap<Place, (Vec<String>, u64)> {
     let who = viewer(who);
-    model[Workspace].opened.iter().filter(|((v, _), _)| *v == who).map(|((_, root), opened)| (root.clone(), opened.folders.clone())).collect()
+    model[Workspace].opened.iter().filter(|((v, _), _)| *v == who).map(|((_, root), opened)| (root.clone(), (opened.folders.clone(), opened.at.get()))).collect()
 }
 
 /// Expanded folders keep their relative places under a renamed folder, for every viewer.

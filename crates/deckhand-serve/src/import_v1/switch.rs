@@ -1,16 +1,22 @@
 //! One record outside the stores. Only a verified, locked generation can become active.
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::fs::{File, Metadata, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
-use deckhand_files::write::{Lasts, write_atomic};
+use deckhand_files::write::{self, Lasts, write_atomic};
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, RenameFlags};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::Places;
 use super::backup::{self, Snapshot};
+use super::into::settings::ownership_digest;
 use super::locks::{self, Id, LOCKS, Locks};
 use super::look::{self, Process, Processes, Report, digest};
 use super::publish::Plan;
@@ -108,12 +114,22 @@ pub(super) fn selected<'a>(places: &'a [Places; 2], report: &Report) -> io::Resu
     places.iter().find(|place| place.folders.data == report.data).ok_or_else(|| io::Error::other("unknown data folder"))
 }
 
+/// Identity and SHA-256 digest of a verified `core.db` installed into a staging directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct InstalledDb {
+    pub id: Id,
+    pub sha256: String,
+}
+
 /// An import with both v1 locks held. Only returned after the last save and a verified backup.
 pub struct Switch<'a> {
     pub(super) places: &'a [Places; 2],
     pub(super) locks: Locks,
     pub(super) record: Record,
     pub(super) stage_id: Id,
+    pub(super) import_bytes: u64,
+    pub(super) ownership_digest: String,
+    pub(super) installed_db: RefCell<Option<InstalledDb>>,
     pub(super) v1: V1,
 }
 impl Switch<'_> {
@@ -133,18 +149,17 @@ impl Switch<'_> {
     pub fn verified_stage(&self) -> io::Result<VerifiedStage<'_>> {
         let chosen = selected(self.places, &self.record.consent)?;
         let expected_name = format!("v2.partial-{}", self.generation());
-        VerifiedStage::verify(self.places, chosen, &self.v1, Some(&self.locks), &expected_name, self.stage_id)
+        VerifiedStage::verify(self.places, chosen, &self.v1, Some(&self.locks), &expected_name, self.stage_id, self.import_bytes, Some(&self.ownership_digest), Some(&self.installed_db))
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SourceStamp {
-    link: Id,
-    target: Option<(u64, u64, u64, i64, i64)>,
-}
+/// Hard upper bound on the in-memory staging footprint (serialized image + verification copy).
+const MAX_DRAFT_FOOTPRINT: usize = 64 << 20;
+const STAGE_DB_SIDECARS: [&str; 5] = ["core.db", "core.db-wal", "core.db-shm", "core.db-journal", "core.db.log"];
 
 /// A verified, privately owned `v2.partial-<generation>` staging directory bound to a locked
-/// source and destination identity. Cannot be constructed from an arbitrary path.
+/// source and destination identity. Cannot be constructed from an arbitrary path and never
+/// exposes a destination pathname for SQLite writes.
 pub struct VerifiedStage<'a> {
     places: &'a [Places; 2],
     chosen: &'a Places,
@@ -152,20 +167,116 @@ pub struct VerifiedStage<'a> {
     locks: Option<&'a Locks>,
     root: PathBuf,
     root_id: Id,
+    /// Pinned real data directory descriptor.
+    root_dir: File,
     name: String,
     stage: PathBuf,
     stage_id: Id,
-    /// Open directory descriptor pins `stage_id` in the kernel so `rmdir`+`mkdir` cannot reuse the inode.
-    _stage_dir: File,
-    sources: BTreeMap<&'static str, Option<SourceStamp>>,
+    /// Open directory descriptor pins `stage_id` in the kernel so every staging write and strict
+    /// `NOREPLACE` install targets this exact directory object.
+    stage_dir: File,
+    import_bytes: u64,
+    ownership_digest: String,
+    installed_db: Option<&'a RefCell<Option<InstalledDb>>>,
+    installed: Cell<bool>,
 }
 
-const SOURCE_FILES: [&str; 3] = ["workspace.json", "workspace-ids.json", "update.json"];
-const STAGE_DB_SIDECARS: [&str; 5] = ["core.db", "core.db-wal", "core.db-shm", "core.db-journal", "core.db.log"];
+/// Exclusively created owner-private temporary database file inside a pinned [`VerifiedStage`].
+pub(crate) struct PinnedTempDb<'a> {
+    stage: &'a VerifiedStage<'a>,
+    name: String,
+    file: File,
+    meta: Metadata,
+    id: Id,
+    committed: bool,
+}
+
+impl Drop for PinnedTempDb<'_> {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        // Only unlink relative to the pinned stage descriptor if the entry still has our exact inode.
+        if let Ok(st) = rustix::fs::statat(&self.stage.stage_dir, &self.name, AtFlags::SYMLINK_NOFOLLOW)
+            && stat_id(&st) == self.id
+        {
+            let _ = rustix::fs::unlinkat(&self.stage.stage_dir, &self.name, AtFlags::empty());
+        }
+    }
+}
+
+impl<'a> PinnedTempDb<'a> {
+    pub(crate) fn meta(&self) -> &Metadata {
+        &self.meta
+    }
+
+    /// Writes the verified immutable SQLite image, fsyncs, checks exact length and SHA-256 by bounded
+    /// descriptor reads, rechecks all invariants immediately before strict native descriptor-relative
+    /// `NOREPLACE` rename to `core.db`, and syncs the pinned directory.
+    pub(crate) fn install(mut self, image: &[u8]) -> io::Result<()> {
+        let expected_sha256 = digest(image);
+        self.file.write_all(image)?;
+        write::sync(&self.file, write::Sync::InOrder)?;
+
+        let after_write = self.file.metadata()?;
+        if (after_write.dev(), after_write.ino()) != self.id || after_write.nlink() != 1 || after_write.len() != image.len() as u64 {
+            return Err(io::Error::other("temporary database file changed after write"));
+        }
+
+        // Verify exact length and SHA-256 by bounded descriptor reads from offset 0.
+        self.file.seek(SeekFrom::Start(0))?;
+        let (read_len, read_sha256) = hash_bounded_fd(&mut self.file, image.len())?;
+        if read_len != image.len() || read_sha256 != expected_sha256 {
+            return Err(io::Error::other("written temporary database failed length/SHA-256 readback verification"));
+        }
+
+        // Final recheck immediately before strict descriptor-relative NOREPLACE rename.
+        self.stage.revalidate_pristine(Some((&self.name, self.id)))?;
+
+        #[cfg(test)]
+        run_after_last_check_hook(&self.stage.stage)?;
+
+        rename_noreplace_in(self.stage.stage_dir.as_fd(), &self.name, "core.db")?;
+        // From this point on, never unlink by path; leave uncertain partial generations unpublished.
+        self.committed = true;
+
+        write::sync(&self.stage.stage_dir, write::Sync::Kept)?;
+
+        // Confirm `core.db` inside our pinned stage descriptor still has our exact inode.
+        let installed_st = rustix::fs::statat(&self.stage.stage_dir, "core.db", AtFlags::SYMLINK_NOFOLLOW)?;
+        if stat_id(&installed_st) != self.id || installed_st.st_nlink != 1 {
+            return Err(io::Error::other("installed core.db identity mismatch inside pinned stage"));
+        }
+
+        // Confirm the stage name in the pinned root directory still points to our pinned stage inode.
+        let dir_st = rustix::fs::statat(&self.stage.root_dir, &self.stage.name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if FileType::from_raw_mode(dir_st.st_mode) != FileType::Directory || stat_id(&dir_st) != self.stage.stage_id {
+            return Err(io::Error::other("stage directory identity changed during installation; leaving generation unpublished"));
+        }
+
+        let installed = InstalledDb { id: self.id, sha256: expected_sha256 };
+        self.stage.installed.set(true);
+        if let Some(slot) = self.stage.installed_db {
+            *slot.borrow_mut() = Some(installed);
+        }
+        Ok(())
+    }
+}
 
 impl<'a> VerifiedStage<'a> {
     /// Single verifier used by `Switch::verified_stage` (and test fixtures) with no bypass path.
-    fn verify(places: &'a [Places; 2], chosen: &'a Places, v1: &'a V1, locks: Option<&'a Locks>, expected_name: &str, expected_stage_id: Id) -> io::Result<Self> {
+    #[allow(clippy::too_many_arguments)]
+    fn verify(
+        places: &'a [Places; 2],
+        chosen: &'a Places,
+        v1: &'a V1,
+        locks: Option<&'a Locks>,
+        expected_name: &str,
+        expected_stage_id: Id,
+        import_bytes: u64,
+        expected_ownership: Option<&str>,
+        installed_db: Option<&'a RefCell<Option<InstalledDb>>>,
+    ) -> io::Result<Self> {
         if let Some(locks) = locks {
             locks.verify(places)?;
         }
@@ -177,50 +288,86 @@ impl<'a> VerifiedStage<'a> {
             return Err(io::Error::other(format!("invalid stage directory name: {expected_name}")));
         }
 
+        // Resolve the chosen data alias once against the locked root identity (§4.1 permits a symlinked data dir),
+        // then pin the real directory descriptor and never follow links inside it.
         let data = &chosen.folders.data;
         super::safe(data);
-        let root_meta = data.symlink_metadata()?;
-        if root_meta.is_symlink() || !root_meta.is_dir() {
+        let root_meta = data.metadata()?;
+        if !root_meta.is_dir() {
             return Err(io::Error::other(format!("data folder is not a real directory: {}", data.display())));
         }
         let root_id = (root_meta.dev(), root_meta.ino());
+        if let Some(locks) = locks
+            && locks.root_id(data) != Some(root_id)
+        {
+            return Err(io::Error::other(format!("data folder does not match locked root identity: {}", data.display())));
+        }
         let root = data.canonicalize()?;
-        if locks::id(&root)? != Some(root_id) {
+        let root_dir = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(&root)?;
+        let pinned_root_meta = root_dir.metadata()?;
+        if !pinned_root_meta.is_dir() || (pinned_root_meta.dev(), pinned_root_meta.ino()) != root_id || locks::id(&root)? != Some(root_id) {
             return Err(io::Error::other(format!("data folder changed identity: {}", data.display())));
         }
 
         let stage = root.join(expected_name);
         super::safe(&stage);
-        let lstat = stage.symlink_metadata()?;
-        if lstat.is_symlink() || !lstat.is_dir() {
+        let entry_st = rustix::fs::statat(&root_dir, expected_name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if FileType::from_raw_mode(entry_st.st_mode) != FileType::Directory {
             return Err(io::Error::other(format!("stage is not a real directory: {}", stage.display())));
         }
-        let stage_dir = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(&stage)?;
+        let stage_fd = rustix::fs::openat(&root_dir, expected_name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
+            .map_err(|why| io::Error::other(format!("stage is not a real directory: {}: {why}", stage.display())))?;
+        let stage_dir = File::from(stage_fd);
         let stage_meta = stage_dir.metadata()?;
         let actual_stage_id = (stage_meta.dev(), stage_meta.ino());
-        if !stage_meta.is_dir() || (lstat.dev(), lstat.ino()) != actual_stage_id {
+        let euid = rustix::process::geteuid().as_raw();
+        if !stage_meta.is_dir() || stat_id(&entry_st) != actual_stage_id {
             return Err(io::Error::other(format!("stage is not a real directory: {}", stage.display())));
         }
-        if stage_meta.mode() & 0o077 != 0 {
+        if stage_meta.uid() != euid || stage_meta.mode() & 0o077 != 0 {
             return Err(io::Error::other(format!("stage directory must be owner-private (0700): {}", stage.display())));
         }
         if actual_stage_id != expected_stage_id || actual_stage_id.0 != root_id.0 || stage.parent() != Some(&root) {
             return Err(io::Error::other(format!("stage identity does not match switch generation: {}", stage.display())));
         }
-        if stage.canonicalize()? != stage {
-            return Err(io::Error::other(format!("stage path traverses a symlink: {}", stage.display())));
-        }
 
         check_no_protected_alias(places, &stage, actual_stage_id)?;
-        verify_stage_files(&stage, true)?;
-        let sources = capture_sources(&root)?;
+        verify_stage_dir_pristine(&stage_dir, None)?;
+        v1.evidence.verify(&root)?;
+        let actual_ownership = ownership_digest(chosen, v1)?;
+        if let Some(want) = expected_ownership
+            && want != actual_ownership
+        {
+            return Err(io::Error::other("account ownership changed before staging"));
+        }
 
-        Ok(Self { places, chosen, v1, locks, root, root_id, name: expected_name.to_owned(), stage, stage_id: actual_stage_id, _stage_dir: stage_dir, sources })
+        Ok(Self {
+            places,
+            chosen,
+            v1,
+            locks,
+            root,
+            root_id,
+            root_dir,
+            name: expected_name.to_owned(),
+            stage,
+            stage_id: actual_stage_id,
+            stage_dir,
+            import_bytes,
+            ownership_digest: actual_ownership,
+            installed_db,
+            installed: Cell::new(false),
+        })
     }
 
     #[cfg(test)]
     pub(crate) fn for_test(places: &'a [Places; 2], chosen_idx: usize, v1: &'a V1, stage_name: &str, stage_id: Id) -> io::Result<Self> {
-        Self::verify(places, &places[chosen_idx], v1, None, stage_name, stage_id)
+        Self::for_test_with_budget(places, chosen_idx, v1, stage_name, stage_id, 16 << 20)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_with_budget(places: &'a [Places; 2], chosen_idx: usize, v1: &'a V1, stage_name: &str, stage_id: Id, import_bytes: u64) -> io::Result<Self> {
+        Self::verify(places, &places[chosen_idx], v1, None, stage_name, stage_id, import_bytes, None, None)
     }
 
     pub(crate) fn places(&self) -> &Places {
@@ -229,44 +376,122 @@ impl<'a> VerifiedStage<'a> {
     pub(crate) fn source(&self) -> &V1 {
         self.v1
     }
+    pub(crate) fn draft_budget(&self) -> usize {
+        usize::try_from(self.import_bytes).unwrap_or(MAX_DRAFT_FOOTPRINT).min(MAX_DRAFT_FOOTPRINT)
+    }
     #[cfg(test)]
     pub(crate) fn path(&self) -> &Path {
         &self.stage
     }
-    pub(crate) fn db_path(&self) -> PathBuf {
-        self.stage.join("core.db")
-    }
 
-    /// Re-verifies locks, root/stage directory identity, non-alias invariants, database/sidecar hygiene,
-    /// and source file identities. When `require_pristine` is true, refuses any pre-existing `core.db*`.
-    pub(crate) fn revalidate(&self, require_pristine: bool) -> io::Result<()> {
+    /// Re-verifies locks, root/stage directory identity via pinned descriptors, non-alias invariants,
+    /// pristine stage contents (allowing at most one in-flight `allowed_temp` nonce file), decode-time
+    /// source evidence, and account ownership digest.
+    pub(crate) fn revalidate_pristine(&self, allowed_temp: Option<(&str, Id)>) -> io::Result<()> {
+        if self.installed.get() || self.installed_db.is_some_and(|slot| slot.borrow().is_some()) {
+            return Err(io::Error::other("stage is not pristine; core.db was already installed"));
+        }
         if let Some(locks) = self.locks {
             locks.verify(self.places)?;
         }
-        let root_meta = self.root.symlink_metadata()?;
-        if root_meta.is_symlink() || !root_meta.is_dir() || (root_meta.dev(), root_meta.ino()) != self.root_id {
+        let data_meta = self.chosen.folders.data.metadata()?;
+        let root_fd_meta = self.root_dir.metadata()?;
+        if !data_meta.is_dir() || (data_meta.dev(), data_meta.ino()) != self.root_id || (root_fd_meta.dev(), root_fd_meta.ino()) != self.root_id || locks::id(&self.root)? != Some(self.root_id) {
             return Err(io::Error::other("data folder identity changed during staging"));
         }
-        let stage = self.root.join(&self.name);
-        let stage_meta = stage.symlink_metadata()?;
-        if stage_meta.is_symlink() || !stage_meta.is_dir() || stage_meta.mode() & 0o077 != 0 || (stage_meta.dev(), stage_meta.ino()) != self.stage_id {
+        let euid = rustix::process::geteuid().as_raw();
+        let entry_st = rustix::fs::statat(&self.root_dir, &self.name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let stage_fd_meta = self.stage_dir.metadata()?;
+        if FileType::from_raw_mode(entry_st.st_mode) != FileType::Directory
+            || stat_id(&entry_st) != self.stage_id
+            || (stage_fd_meta.dev(), stage_fd_meta.ino()) != self.stage_id
+            || stage_fd_meta.uid() != euid
+            || stage_fd_meta.mode() & 0o077 != 0
+        {
             return Err(io::Error::other("stage directory identity changed during staging"));
         }
-        if stage.canonicalize()? != self.stage {
-            return Err(io::Error::other("stage path changed during staging"));
-        }
         check_no_protected_alias(self.places, &self.stage, self.stage_id)?;
-        verify_stage_files(&self.stage, require_pristine)?;
-        if capture_sources(&self.root)? != self.sources {
-            return Err(io::Error::other("v1 source files changed during staging"));
+        verify_stage_dir_pristine(&self.stage_dir, allowed_temp)?;
+        self.v1.evidence.verify(&self.root)?;
+        if ownership_digest(self.chosen, self.v1)? != self.ownership_digest {
+            return Err(io::Error::other("v1 source files changed (account ownership drifted)"));
         }
         Ok(())
+    }
+
+    /// Exclusively creates an owner-private temporary file relative to the pinned stage directory descriptor.
+    pub(crate) fn open_temp_db(&self) -> io::Result<PinnedTempDb<'_>> {
+        let mut raw = [0u8; 8];
+        deckhand_os::machine::random(&mut raw);
+        let nonce: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        let name = format!(".core.db.tmp-{nonce}");
+        let fd = rustix::fs::openat(&self.stage_dir, &name, OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::RUSR | Mode::WUSR)?;
+        let file = File::from(fd);
+        let meta = file.metadata()?;
+        let euid = rustix::process::geteuid().as_raw();
+        if !meta.is_file() || meta.nlink() != 1 || meta.uid() != euid || meta.mode() & 0o777 != 0o600 || meta.dev() != self.stage_id.0 {
+            return Err(io::Error::other("created temporary database file failed ownership/mode checks"));
+        }
+        let id = (meta.dev(), meta.ino());
+        Ok(PinnedTempDb { stage: self, name, file, meta, id, committed: false })
     }
 
     /// Verifies that this stage lies outside every resolved v1 search root (called once workspace.json passed the gate).
     pub(crate) fn verify_private(&self) -> io::Result<()> {
         backup::check_private(self.chosen, self.v1, &[&self.stage])
     }
+}
+
+#[allow(clippy::unnecessary_cast, reason = "st_dev is i32 on macOS and u64 on Linux")]
+fn stat_id(st: &rustix::fs::Stat) -> Id {
+    (st.st_dev as u64, st.st_ino as u64)
+}
+
+/// Strict native descriptor-relative no-replace rename inside `dir`.
+/// Fails closed if the destination exists or if the OS/filesystem does not support native NOREPLACE.
+/// Never falls back to a replace-capable rename.
+fn rename_noreplace_in(dir: BorrowedFd<'_>, from: &str, to: &str) -> io::Result<()> {
+    if from == to || from.is_empty() || to.is_empty() || from.contains('/') || to.contains('/') {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid descriptor-relative filename"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if rustix::fs::statat(dir, to, AtFlags::SYMLINK_NOFOLLOW).is_ok() {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("destination already exists: {to}")));
+        }
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        rustix::fs::renameat_with(dir, from, dir, to, RenameFlags::NOREPLACE).map_err(|errno| match errno {
+            Errno::EXIST => io::Error::new(io::ErrorKind::AlreadyExists, format!("destination already exists: {to}")),
+            Errno::NOSYS | Errno::NOTSUP | Errno::INVAL => io::Error::new(io::ErrorKind::Unsupported, format!("filesystem does not support strict NOREPLACE rename ({errno})")),
+            other => io::Error::from(other),
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (dir, from, to);
+        Err(io::Error::new(io::ErrorKind::Unsupported, "strict NOREPLACE rename unsupported on this platform"))
+    }
+}
+
+pub(super) fn hash_bounded_fd(file: &mut File, max_bytes: usize) -> io::Result<(usize, String)> {
+    let mut hasher = Sha256::new();
+    let mut total = 0usize;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n);
+        if total > max_bytes {
+            return Err(io::Error::other(format!("file exceeds bounded read limit ({max_bytes} bytes)")));
+        }
+        hasher.update(&buf[..n]);
+    }
+    let hex: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok((total, hex))
 }
 
 fn check_no_protected_alias(places: &[Places; 2], stage: &Path, stage_id: Id) -> io::Result<()> {
@@ -305,64 +530,63 @@ fn check_no_protected_alias(places: &[Places; 2], stage: &Path, stage_id: Id) ->
     Ok(())
 }
 
-fn verify_stage_files(stage: &Path, require_pristine: bool) -> io::Result<()> {
+fn verify_stage_dir_pristine(stage_dir: &File, allowed_temp: Option<(&str, Id)>) -> io::Result<()> {
+    let euid = rustix::process::geteuid().as_raw();
     for name in STAGE_DB_SIDECARS {
-        let path = stage.join(name);
-        match path.symlink_metadata() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
-            Ok(meta) => {
-                if meta.is_symlink() || !meta.is_file() {
-                    return Err(io::Error::other(format!("stage database or sidecar is a symlink or non-regular file: {}", path.display())));
+        match rustix::fs::statat(stage_dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Err(Errno::NOENT) => continue,
+            Err(e) => return Err(e.into()),
+            Ok(st) => {
+                let ft = FileType::from_raw_mode(st.st_mode);
+                if ft == FileType::Symlink || ft != FileType::RegularFile {
+                    return Err(io::Error::other(format!("stage database or sidecar is a symlink or non-regular file: {name}")));
                 }
-                if meta.nlink() != 1 {
-                    return Err(io::Error::other(format!("stage database or sidecar is hardlinked: {}", path.display())));
+                if st.st_nlink != 1 {
+                    return Err(io::Error::other(format!("stage database or sidecar is hardlinked: {name}")));
                 }
-                if require_pristine {
-                    return Err(io::Error::other(format!("stage is not pristine; existing database or sidecar at {}", path.display())));
-                }
+                return Err(io::Error::other(format!("stage is not pristine; existing database or sidecar: {name}")));
             }
         }
     }
-    for entry in fs::read_dir(stage)? {
+
+    let iter_fd = rustix::fs::openat(stage_dir, ".", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
+    let dir = Dir::read_from(iter_fd)?;
+    let mut saw_allowed_temp = false;
+    for entry in dir {
         let entry = entry?;
-        let path = entry.path();
-        let meta = path.symlink_metadata()?;
-        if meta.is_symlink() {
-            return Err(io::Error::other(format!("unexpected symlink inside stage: {}", path.display())));
-        }
         let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if name_str.starts_with("core.db") {
-            if !meta.is_file() {
-                return Err(io::Error::other(format!("stage database entry is not a regular file: {}", path.display())));
-            }
-            if meta.nlink() != 1 {
-                return Err(io::Error::other(format!("stage database entry is hardlinked: {}", path.display())));
-            }
-            if require_pristine {
-                return Err(io::Error::other(format!("stage is not pristine; existing database entry at {}", path.display())));
-            }
+        let bytes = name.to_bytes();
+        if bytes == b"." || bytes == b".." {
+            continue;
         }
+        let st = rustix::fs::statat(stage_dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let ft = FileType::from_raw_mode(st.st_mode);
+        if ft == FileType::Symlink {
+            return Err(io::Error::other(format!("unexpected symlink inside stage: {}", String::from_utf8_lossy(bytes))));
+        }
+        if let Some((temp_name, temp_id)) = allowed_temp
+            && bytes == temp_name.as_bytes()
+        {
+            if ft != FileType::RegularFile || st.st_nlink != 1 || st.st_uid != euid || (st.st_mode & 0o777) != 0o600 || stat_id(&st) != temp_id {
+                return Err(io::Error::other("temporary database file failed identity check inside stage"));
+            }
+            saw_allowed_temp = true;
+            continue;
+        }
+        if bytes.starts_with(b"core.db") {
+            if ft != FileType::RegularFile {
+                return Err(io::Error::other(format!("stage database entry is not a regular file: {}", String::from_utf8_lossy(bytes))));
+            }
+            if st.st_nlink != 1 {
+                return Err(io::Error::other(format!("stage database entry is hardlinked: {}", String::from_utf8_lossy(bytes))));
+            }
+            return Err(io::Error::other(format!("stage is not pristine; existing database entry: {}", String::from_utf8_lossy(bytes))));
+        }
+    }
+    if allowed_temp.is_some() && !saw_allowed_temp {
+        return Err(io::Error::other("temporary database file disappeared from stage"));
     }
     Ok(())
-}
-
-fn capture_sources(root: &Path) -> io::Result<BTreeMap<&'static str, Option<SourceStamp>>> {
-    let mut out = BTreeMap::new();
-    for name in SOURCE_FILES {
-        let path = root.join(name);
-        let stamp = match path.symlink_metadata() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-            Ok(lm) => {
-                let target = path.metadata().ok().map(|m| (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec()));
-                Some(SourceStamp { link: (lm.dev(), lm.ino()), target })
-            }
-        };
-        out.insert(name, stamp);
-    }
-    Ok(out)
 }
 
 /// The core keeps this for its lifetime. A writer of uncertain identity still holds the conversation.
@@ -439,9 +663,22 @@ pub fn rolled_back(places: &[Places; 2], generation: u64, system: &mut impl Proc
 }
 
 #[cfg(test)]
+type StageHook = Box<dyn FnOnce(&Path) -> io::Result<()>>;
+
+#[cfg(test)]
 thread_local! {
     pub(super) static SAVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static FAULT: std::cell::Cell<Option<(usize, i32)>> = const { std::cell::Cell::new(None) };
+    pub(crate) static AFTER_LAST_CHECK: RefCell<Option<StageHook>> = RefCell::new(None);
+}
+
+#[cfg(test)]
+fn run_after_last_check_hook(stage: &Path) -> io::Result<()> {
+    let hook = AFTER_LAST_CHECK.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook(stage)?;
+    }
+    Ok(())
 }
 
 /// The test can interrupt on either side of a durable write, including after a successful rename.

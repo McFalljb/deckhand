@@ -1,6 +1,7 @@
 //! `workspace.json`: projects, sessions with their tabs and panes, history and settings, and the ones that v1 set aside.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -8,14 +9,19 @@ use deckhand_files::read::Links;
 use serde_json::{Map, Value};
 
 use super::fields::{At, Stored, stored};
-use super::{Entry, Found, Here, Kind, MIB, Not, Unread, each, json_at};
+use super::{DirEvidence, Entry, EntryEvidence, FileEvidence, Found, Here, Kind, MIB, Not, Unread, folder_names, here, json_at_with_evidence, lstat_tuple};
 
 pub const FILE: &str = "workspace.json";
-const KIND: Kind = Kind { links: Links::Follow, most: 4 * MIB, version: ("v", Some(1)) };
+pub(super) const KIND: Kind = Kind { links: Links::Follow, most: 4 * MIB, version: ("v", Some(1)) };
 
 /// `file`: the one that v1 saves to, or one that was set aside.
 pub fn read(file: &Path, home: &Path, at: &mut At) -> Result<Workspace, Not> {
-    Ok(json_at::<Saved>(file, KIND, at)?.meaning(home, at))
+    read_with_evidence(file, home, at).0
+}
+
+pub(super) fn read_with_evidence(file: &Path, home: &Path, at: &mut At) -> (Result<Workspace, Not>, FileEvidence) {
+    let (saved, ev) = json_at_with_evidence::<Saved>(file, KIND, at);
+    (saved.map(|s| s.meaning(home, at)), ev)
 }
 
 /// One that v1 couldn't read (`bad`), or was told not to (`bak`), and gave another name.
@@ -35,8 +41,42 @@ pub fn aside_at(name: &str) -> Option<i64> {
 }
 
 pub fn aside(data: &Path, home: &Path) -> Found<Vec<Aside>> {
-    let Here { it, lost, left } = each(data, |name| aside_at(name).is_some(), |file, at| read(file, home, at))?;
-    let mut it: Vec<_> = it
+    aside_with_evidence(data, home).0
+}
+
+pub(super) fn aside_with_evidence(data: &Path, home: &Path) -> (Found<Vec<Aside>>, DirEvidence) {
+    if super::is_real(data) {
+        return (Err(Not::Readable("outside the test folder".into())), DirEvidence::Unreadable { entry: None });
+    }
+    let dir_meta = match data.metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !data.is_symlink() => return (Err(Not::Missing), DirEvidence::Missing),
+        Err(e) => return (Err(Not::from(e)), DirEvidence::Unreadable { entry: data.symlink_metadata().ok().map(|m| lstat_tuple(&m)) }),
+        Ok(m) if !m.is_dir() => return (Err(Not::Readable("not a folder".into())), DirEvidence::Unreadable { entry: Some(lstat_tuple(&m)) }),
+        Ok(m) => m,
+    };
+    let mut entries_ev = BTreeMap::new();
+    let mut list_at = At::default();
+    let before = match folder_names(data, &mut list_at) {
+        Ok(names) => names.into_iter().filter(|name| aside_at(name).is_some()).collect::<Vec<_>>(),
+        Err(why) => return (Err(why), DirEvidence::Unreadable { entry: Some(lstat_tuple(&dir_meta)) }),
+    };
+    let mut found = Vec::new();
+    for name in &before {
+        let mut ev = FileEvidence::Missing;
+        let holds = here(|at| {
+            let (res, file_ev) = read_with_evidence(&data.join(name), home, at);
+            ev = file_ev;
+            res
+        });
+        entries_ev.insert(name.clone(), EntryEvidence::File(ev));
+        found.push(Entry { name: name.clone(), holds });
+    }
+    let mut after_at = At::default();
+    let after = folder_names(data, &mut after_at).map(|names| names.into_iter().filter(|name| aside_at(name).is_some()).collect::<Vec<_>>());
+    if after != Ok(before) || after_at.lost != list_at.lost {
+        return (Err(Not::Unchanged), DirEvidence::Unreadable { entry: Some(lstat_tuple(&dir_meta)) });
+    }
+    let mut it: Vec<_> = found
         .into_iter()
         .filter_map(|file| {
             Some(Aside {
@@ -47,7 +87,12 @@ pub fn aside(data: &Path, home: &Path) -> Found<Vec<Aside>> {
         })
         .collect();
     it.sort_by_key(|aside| aside.at);
-    Ok(Here { it, lost, left })
+    let ev = if list_at.lost.is_empty() {
+        DirEvidence::Listed { dir: (dir_meta.dev(), dir_meta.ino()), entry: None, entries: entries_ev }
+    } else {
+        DirEvidence::Unreadable { entry: Some(lstat_tuple(&dir_meta)) }
+    };
+    (Ok(Here { it, lost: list_at.lost, left: vec![] }), ev)
 }
 
 // ---- what it means

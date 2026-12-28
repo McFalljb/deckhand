@@ -7,7 +7,7 @@ use std::path::Path;
 use deckhand_files::read::Links;
 
 use super::fields::{At, Told, stored, words};
-use super::{Found, Kind, Lost, MIB, Unread, here, json_at};
+use super::{FileEvidence, Found, Kind, Lost, MIB, Unread, here, json_at_with_evidence};
 
 /// Each with its file, whether v1 follows a link there, and the key of its version with the one that v1 reads.
 macro_rules! stores {
@@ -18,12 +18,25 @@ macro_rules! stores {
         pub struct Stores { $($(#[$about])* pub $name: Found<$type>,)* }
 
         pub fn read(data: &Path) -> Stores {
-            Stores { $($name: here(|at| {
+            read_with_evidence(data).0
+        }
+
+        pub(super) fn read_with_evidence(data: &Path) -> (Stores, FileEvidence, FileEvidence) {
+            let mut workspace_ids_ev = FileEvidence::Missing;
+            let mut update_ev = FileEvidence::Missing;
+            let stores = Stores { $($name: here(|at| {
+                let (res, ev) = json_at_with_evidence::<$type>(&data.join($file), Kind { links: Links::$links, most: 4 * MIB, version: ($key, $version) }, at);
+                if $file == "workspace-ids.json" {
+                    workspace_ids_ev = ev;
+                } else if $file == "update.json" {
+                    update_ev = ev;
+                }
                 #[allow(unused_mut, reason = "only some have something to do afterwards")]
-                let mut it: $type = json_at(&data.join($file), Kind { links: Links::$links, most: 4 * MIB, version: ($key, $version) }, at)?;
+                let mut it: $type = res?;
                 $($then(&mut it, at);)?
                 Ok(it)
-            }),)* }
+            }),)* };
+            (stores, workspace_ids_ev, update_ev)
         }
 
         impl Stores {

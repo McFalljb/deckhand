@@ -62,7 +62,7 @@ fn settings_defaults_explicit_older_workspace_and_folders() {
         assert_eq!(report.settings.update_checks, UpdateChecksOutcome::DefaultOn);
         assert!(report.settings.setup_seen);
 
-        let reopened = open_offline(&places[0], stage.db_path()).unwrap();
+        let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
         let see = deckhand_core::views::See { model: reopened.model(), who: &deckhand_protocol::caller::Caller::UserHere {}, client: None };
         let view = deckhand_core::settings::settings(&see);
         assert_eq!(find_setting(&view.settings.0, |s| matches!(s, Setting::Theme(_))), Some(&Setting::Theme(deckhand_protocol::text::Line::cleaned("standard"))));
@@ -98,7 +98,7 @@ fn settings_defaults_explicit_older_workspace_and_folders() {
         };
         let want_chats = Place::new(dir.join("home/Chats").to_str().unwrap()).unwrap();
         assert_eq!(report.settings.folder_overrides.get(&FolderKind::Chats), Some(&want_chats));
-        let reopened = open_offline(&places[0], stage.db_path()).unwrap();
+        let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
         assert_eq!(harness::folder(reopened.model(), FolderKind::Chats), Some(want_chats), "legacy notes_dir without chats_dir must resolve Chats to <home>/Chats");
     }
     {
@@ -118,7 +118,7 @@ fn settings_defaults_explicit_older_workspace_and_folders() {
         };
         let want_chats = Place::new(custom_chats.to_str().unwrap()).unwrap();
         assert_eq!(report.settings.folder_overrides.get(&FolderKind::Chats), Some(&want_chats));
-        let reopened = open_offline(&places[0], stage.db_path()).unwrap();
+        let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
         assert_eq!(harness::folder(reopened.model(), FolderKind::Chats), Some(want_chats));
     }
     {
@@ -135,7 +135,7 @@ fn settings_defaults_explicit_older_workspace_and_folders() {
             panic!("corrupt settings.chats_dir must stop workspace gate");
         };
         assert!(stop.names.iter().any(|n| n == "workspace.json"));
-        assert!(!stage.db_path().exists());
+        assert!(!stage.path().join("core.db").exists());
     }
     {
         let dir = root.join("corrupt_setup_seen");
@@ -168,7 +168,7 @@ fn settings_defaults_explicit_older_workspace_and_folders() {
         assert_eq!(report.settings.memory_enabled, Some(false), "older learning_paused must win");
         assert!(report.settings.main_folder.is_some());
         let expected_chats = Place::new(dir.join("home/deckhand/chats").to_str().unwrap()).unwrap();
-        let reopened = open_offline(&places[0], stage.db_path()).unwrap();
+        let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
         let see = deckhand_core::views::See { model: reopened.model(), who: &deckhand_protocol::caller::Caller::UserHere {}, client: None };
         let mut sv = deckhand_core::settings::settings(&see);
         memory::in_settings(&see, &mut sv);
@@ -185,7 +185,7 @@ fn settings_defaults_explicit_older_workspace_and_folders() {
             panic!("main-folder-none should import");
         };
         assert_eq!(report.settings.main_folder, None);
-        let reopened = open_offline(&places[0], stage.db_path()).unwrap();
+        let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
         assert_eq!(harness::folder(reopened.model(), FolderKind::Main), None);
         assert!(harness::folder(reopened.model(), FolderKind::Chats).is_some());
     }
@@ -198,7 +198,7 @@ fn settings_defaults_explicit_older_workspace_and_folders() {
             panic!("memory-folder-set should import");
         };
         assert!(report.settings.folder_overrides.contains_key(&FolderKind::Memory));
-        let reopened = open_offline(&places[0], stage.db_path()).unwrap();
+        let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
         assert_eq!(harness::folder(reopened.model(), FolderKind::Memory), report.settings.folder_overrides.get(&FolderKind::Memory).cloned());
     }
 }
@@ -225,7 +225,7 @@ fn confirm_close_mapping_omitted_pi_default_and_fail_safe_on_corrupt_or_unknown(
         let WorkspaceSettingsOutcome::Imported(_) = import_workspace_and_settings(&stage).unwrap() else {
             panic!("{case}: expected import");
         };
-        let reopened = open_offline(&places[0], stage.db_path()).unwrap();
+        let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
         let st = &reopened.model()[Settings];
         assert_eq!(st.asks_to_close(TabKind::Agent, None), want_claude, "{case}: default agent rule");
         assert_eq!(st.asks_to_close(TabKind::Agent, Some(&codex)), want_claude, "{case}: codex inherits claude");
@@ -263,7 +263,7 @@ fn confirm_close_mapping_omitted_pi_default_and_fail_safe_on_corrupt_or_unknown(
         assert!(report.settings.unsupported.iter().any(|u| u.what.contains("confirm_close.shell:bogus_rule")));
         assert!(report.settings.unsupported.iter().any(|u| u.what.contains("confirm_close.atlas_view")));
 
-        let reopened = open_offline(&places[0], stage.db_path()).unwrap();
+        let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
         let st = &reopened.model()[Settings];
         assert_eq!(st.colours(), ("deckhand", true));
         assert_eq!(st.asks_to_close(TabKind::Agent, Some(&codex)), CloseRule::Never);
@@ -291,7 +291,7 @@ fn confirm_close_mapping_omitted_pi_default_and_fail_safe_on_corrupt_or_unknown(
         };
         assert!(report.settings.unreadable.iter().any(|u| u.what.contains("confirm_close")));
 
-        let reopened = open_offline(&places[0], stage.db_path()).unwrap();
+        let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
         let st = &reopened.model()[Settings];
         for (kind, harness) in [
             (TabKind::Agent, None),
@@ -334,7 +334,7 @@ fn policy_authority_never_broader_than_intended_old_all_free_and_zero_approvals(
         };
         assert_eq!(report.settings.policy_level, Some(Level::Free));
         assert!(report.settings.unreadable.is_empty() && report.settings.unsupported.is_empty());
-        let reopened = open_offline(&places[0], stage.db_path()).unwrap();
+        let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
         let stored = policy::stored_policies(reopened.model());
         assert_eq!(stored.everywhere.level, Level::Free);
         assert_eq!(stored.everywhere.roles[&AgentRole::Atlas].acts[&Act::Delete], Decision::Allow);
@@ -397,7 +397,7 @@ fn policy_authority_never_broader_than_intended_old_all_free_and_zero_approvals(
                 panic!("{name}: expected import");
             };
             assert_eq!(report.settings.standing_approvals_imported, 0);
-            let reopened = open_offline(&places[0], stage.db_path()).unwrap();
+            let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
             let stored = policy::stored_policies(reopened.model());
             assert!(stored.approvals.is_empty(), "{name}: no standing approvals may be imported");
             assert_eq!(stored.everywhere, policy, "{name}: persisted policy must match converted policy");
@@ -490,7 +490,7 @@ fn memory_prefs_links_update_checks_and_limits_bad_distinguish_default_from_unre
         assert_eq!(report.settings.held.get("update_checks").map(String::as_str), Some("update.json"));
         assert!(report.all_names().iter().any(|n| n == "update.json"));
 
-        let reopened = open_offline(&places[0], stage.db_path()).unwrap();
+        let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
         assert!(!updates::checks_enabled(reopened.model()));
         assert_eq!(memory::linked_pairs(reopened.model()).len(), 1);
     }
@@ -505,7 +505,7 @@ fn memory_prefs_links_update_checks_and_limits_bad_distinguish_default_from_unre
             panic!("expected import");
         };
         assert_eq!(report.settings.update_checks, UpdateChecksOutcome::Imported(true));
-        let reopened = open_offline(&places[0], stage.db_path()).unwrap();
+        let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
         assert!(updates::checks_enabled(reopened.model()));
     }
 
@@ -522,7 +522,7 @@ fn memory_prefs_links_update_checks_and_limits_bad_distinguish_default_from_unre
         assert_eq!(report.settings.update_checks, UpdateChecksOutcome::HeldOffUnreadable, "{name}");
         assert_eq!(report.settings.held.get("update_checks").map(String::as_str), Some("update.json"), "{name}");
         assert!(report.all_names().iter().any(|n| n == "update.json"), "{name}");
-        let reopened = open_offline(&places[0], stage.db_path()).unwrap();
+        let reopened = open_offline(&places[0], stage.path().join("core.db")).unwrap();
         assert!(!updates::checks_enabled(reopened.model()), "{name}: auto-checks must be off");
     }
 

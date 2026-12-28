@@ -64,7 +64,7 @@ pub(super) struct Snapshot {
 }
 
 /// Resolve existing ancestors too: a missing last component does not make a path private.
-fn resolved(path: &Path) -> io::Result<PathBuf> {
+pub(super) fn resolved(path: &Path) -> io::Result<PathBuf> {
     safe(path);
     if !path.is_absolute() || path.components().any(|p| p == std::path::Component::ParentDir) {
         return Err(io::Error::other("ambiguous search root"));

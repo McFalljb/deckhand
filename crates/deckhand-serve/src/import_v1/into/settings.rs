@@ -10,6 +10,8 @@
 //! - Stages folders with zero filesystem writes or workers; rejects secret/credential and account paths.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::Path;
 
 use deckhand_core::engine::{Cx, Handle};
 use deckhand_core::harness;
@@ -31,10 +33,12 @@ use deckhand_protocol::{
     which::{Place as PolicyPlace, Yes},
 };
 
-use super::workspace::{SkippedItem, push_unique, valid_place};
+use super::workspace::{SkippedItem, push_unique, resolve_place, validate_candidate_place};
 use crate::import_v1::Places;
+use crate::import_v1::backup;
+use crate::import_v1::look;
 use crate::import_v1::read::{
-    Lost, Not, Told, V1,
+    DirEvidence, Lost, Not, Told, V1,
     workspace::{self as v1_ws, Settings as V1Settings},
 };
 use crate::import_v1::rights::{self, Class, Mode, Who};
@@ -87,49 +91,136 @@ pub struct SettingsImportReport {
     pub deferred: Vec<String>,
 }
 
-/// Populates `Held::Account` offline from injected synthetic roots (`places.home`, `places.folders.data`)
-/// and v1 configured account lists so setup folders, projects, recent folders, tree roots, and memory links
-/// enforce the harness account ownership barrier without running live `Harnesses::start`.
-pub fn stage_account_roots(cx: &mut Cx<'_>, places: &Places, v1: &V1, report: &mut SettingsImportReport) -> Result<(), Refusal> {
-    const DEFAULT_HOME_ACCOUNTS: [&str; 7] = [".claude", ".codex", ".copilot", ".gemini", ".pi", ".config/claude", ".config/gemini"];
-    const AGY_ACCOUNTS_FILE: &str = "antigravity/accounts.json";
+const DEFAULT_HOME_ACCOUNTS: [&str; 7] = [".claude", ".codex", ".copilot", ".gemini", ".pi", ".config/claude", ".config/gemini"];
+const AGY_ACCOUNTS_FILE: &str = "antigravity/accounts.json";
 
-    let mut roots = BTreeSet::new();
-    let add_raw = |roots: &mut BTreeSet<Place>, raw: &str| {
-        if raw.starts_with('/')
-            && let Ok(place) = Place::new(raw)
-        {
-            roots.insert(place);
+fn collect_raw_account_paths(places: &Places, v1: &V1) -> Vec<String> {
+    let mut raw_paths = Vec::new();
+    for rel in DEFAULT_HOME_ACCOUNTS {
+        raw_paths.push(places.home.join(rel).to_string_lossy().into_owned());
+    }
+    let profiles_root = places.folders.data.join("antigravity/profiles");
+    raw_paths.push(profiles_root.to_string_lossy().into_owned());
+    if let DirEvidence::Listed { entries, .. } = &v1.evidence.antigravity_profiles {
+        for name in entries.keys() {
+            raw_paths.push(profiles_root.join(name).to_string_lossy().into_owned());
         }
-    };
-
-    if let Some(home_str) = places.home.to_str()
-        && let Ok(home) = Place::new(home_str)
-    {
-        for rel in DEFAULT_HOME_ACCOUNTS {
-            if let Some(at) = home.inside(rel) {
-                roots.insert(at);
+    }
+    if let Ok(here) = &v1.workspace {
+        let st = &here.it.settings;
+        for acc in st.claude_accounts.iter().chain(&st.codex_accounts) {
+            if !acc.dir.is_empty() {
+                raw_paths.push(acc.dir.clone());
+            }
+        }
+        for raw in [&st.claude_account_default, &st.claude_account_last, &st.codex_account_default, &st.codex_account_last] {
+            if !raw.is_empty() {
+                raw_paths.push(raw.clone());
             }
         }
     }
-    if let Some(data_str) = places.folders.data.to_str()
-        && let Ok(data) = Place::new(data_str)
-        && let Some(profiles) = data.inside("antigravity/profiles")
-    {
-        roots.insert(profiles);
+    if let Ok(here) = &v1.library.antigravity {
+        for acc in &here.it.accounts {
+            if let Some(Told(Some(dir))) = &acc.dir
+                && !dir.is_empty()
+            {
+                raw_paths.push(dir.clone());
+            }
+        }
+        for removed in &here.it.removed {
+            if !removed.is_empty() {
+                raw_paths.push(removed.clone());
+            }
+        }
+    }
+    raw_paths
+}
+
+/// Separate staging ownership digest covering Antigravity accounts/profiles and resolved account roots.
+/// Kept out of persistent v1 `fingerprint` and carried through `Publishing` recovery.
+pub(crate) fn ownership_digest(places: &Places, v1: &V1) -> io::Result<String> {
+    let agy_ev = v1.evidence.antigravity_digest()?;
+    let mut resolved_roots = BTreeMap::new();
+    for raw in collect_raw_account_paths(places, v1) {
+        let res = backup::resolved(Path::new(&raw)).map(|p| p.to_string_lossy().into_owned()).map_err(|e| e.to_string());
+        resolved_roots.insert(raw, res);
+    }
+    let bytes = serde_json::to_vec(&(agy_ev, resolved_roots))?;
+    Ok(look::digest(&bytes))
+}
+
+fn is_uncertain_agy_loss(what: &str) -> bool {
+    what == "accounts" || what == "removedDirs" || what.starts_with("removedDirs[") || what.ends_with(".dir") || (what.starts_with("accounts[") && !what.contains('.'))
+}
+
+/// Populates `Held::Account` offline from injected synthetic roots (`places.home`, `places.folders.data`)
+/// and v1 configured account lists (both lexical and resolved representations, including removed profiles),
+/// refusing uncertain ownership rather than assuming no accounts.
+pub fn stage_account_roots(cx: &mut Cx<'_>, places: &Places, v1: &V1, report: &mut SettingsImportReport) -> Result<(), Refusal> {
+    let mut roots = BTreeSet::new();
+    let add_root = |roots: &mut BTreeSet<Place>, raw: &str, label: &str| -> Result<(), Refusal> {
+        if !raw.starts_with('/') {
+            return Err(Refusal::new(ErrorCode::NoAccess, format!("account ownership uncertain: {label} is not an absolute path")));
+        }
+        let lexical = Place::new(raw).map_err(|why| Refusal::new(ErrorCode::NoAccess, format!("account ownership uncertain ({label}): {why}")))?;
+        let resolved_pb = backup::resolved(Path::new(raw)).map_err(|why| Refusal::new(ErrorCode::NoAccess, format!("account ownership uncertain ({label}): {why}")))?;
+        let resolved_str = resolved_pb.to_str().ok_or_else(|| Refusal::new(ErrorCode::NoAccess, format!("account ownership uncertain ({label}): non-UTF-8 resolved path")))?;
+        let resolved = Place::new(resolved_str).map_err(|why| Refusal::new(ErrorCode::NoAccess, format!("account ownership uncertain ({label}): {why}")))?;
+        roots.insert(lexical);
+        roots.insert(resolved);
+        Ok(())
+    };
+
+    let home_str = places.home.to_str().ok_or_else(|| Refusal::new(ErrorCode::NoAccess, "synthetic home path is not UTF-8"))?;
+    let home = Place::new(home_str).map_err(|why| Refusal::new(ErrorCode::NoAccess, format!("invalid home path: {why}")))?;
+    for rel in DEFAULT_HOME_ACCOUNTS {
+        let Some(at) = home.inside(rel) else {
+            return Err(Refusal::new(ErrorCode::NoAccess, format!("cannot form default account path {rel}")));
+        };
+        add_root(&mut roots, at.told().as_str(), rel)?;
+    }
+
+    let data_str = places.folders.data.to_str().ok_or_else(|| Refusal::new(ErrorCode::NoAccess, "synthetic data path is not UTF-8"))?;
+    let data = Place::new(data_str).map_err(|why| Refusal::new(ErrorCode::NoAccess, format!("invalid data path: {why}")))?;
+    let profiles = data.inside("antigravity/profiles").ok_or_else(|| Refusal::new(ErrorCode::NoAccess, "cannot form antigravity/profiles path"))?;
+    add_root(&mut roots, profiles.told().as_str(), "antigravity/profiles")?;
+
+    match &v1.evidence.antigravity_profiles {
+        DirEvidence::Missing => {}
+        DirEvidence::Unreadable { .. } => {
+            report.unreadable.push(Lost { what: "antigravity/profiles".into(), why: "directory could not be inspected".into() });
+            push_unique(&mut report.names, "antigravity/profiles".into());
+            return Err(Refusal::new(ErrorCode::NotReadable, "antigravity/profiles cannot be inspected; account ownership is uncertain"));
+        }
+        DirEvidence::Listed { entries, .. } => {
+            for name in entries.keys() {
+                let raw = places.folders.data.join("antigravity/profiles").join(name);
+                let raw_str = raw.to_str().ok_or_else(|| Refusal::new(ErrorCode::NoAccess, "non-UTF-8 antigravity profile path"))?;
+                add_root(&mut roots, raw_str, "antigravity/profiles entry")?;
+            }
+        }
     }
 
     if let Ok(here) = &v1.workspace {
-        for item in here.lost.iter().filter(|l| l.what.starts_with("settings.claude_accounts") || l.what.starts_with("settings.codex_accounts")) {
+        if let Some(item) = here.lost.iter().find(|l| {
+            l.what.starts_with("settings.claude_accounts")
+                || l.what.starts_with("settings.codex_accounts")
+                || matches!(l.what.as_str(), "settings.claude_account_default" | "settings.claude_account_last" | "settings.codex_account_default" | "settings.codex_account_last")
+        }) {
             report.unreadable.push(Lost { what: format!("{}: {}", v1_ws::FILE, item.what), why: item.why.clone() });
             push_unique(&mut report.names, v1_ws::FILE.into());
+            return Err(Refusal::new(ErrorCode::NotReadable, format!("workspace.json has unreadable {}; account ownership is uncertain", item.what)));
         }
         let st = &here.it.settings;
         for acc in st.claude_accounts.iter().chain(&st.codex_accounts) {
-            add_raw(&mut roots, &acc.dir);
+            if !acc.dir.is_empty() {
+                add_root(&mut roots, &acc.dir, "configured harness account")?;
+            }
         }
         for raw in [&st.claude_account_default, &st.claude_account_last, &st.codex_account_default, &st.codex_account_last] {
-            add_raw(&mut roots, raw);
+            if !raw.is_empty() {
+                add_root(&mut roots, raw, "configured default/last harness account")?;
+            }
         }
     }
 
@@ -138,24 +229,35 @@ pub fn stage_account_roots(cx: &mut Cx<'_>, places: &Places, v1: &V1, report: &m
             for item in &here.lost {
                 report.unreadable.push(Lost { what: format!("{AGY_ACCOUNTS_FILE}: {}", item.what), why: item.why.clone() });
                 push_unique(&mut report.names, AGY_ACCOUNTS_FILE.into());
+                if is_uncertain_agy_loss(&item.what) {
+                    return Err(Refusal::new(ErrorCode::NotReadable, format!("{AGY_ACCOUNTS_FILE} has unreadable {}; account ownership is uncertain", item.what)));
+                }
             }
             for acc in &here.it.accounts {
-                if let Some(Told(Some(dir))) = &acc.dir {
-                    add_raw(&mut roots, dir);
+                match &acc.dir {
+                    Some(Told(Some(dir))) if !dir.is_empty() => add_root(&mut roots, dir, "antigravity account")?,
+                    Some(Told(None)) => {
+                        return Err(Refusal::new(ErrorCode::NotReadable, format!("{AGY_ACCOUNTS_FILE} has unreadable account dir; account ownership is uncertain")));
+                    }
+                    _ => {}
                 }
             }
             for removed in &here.it.removed {
-                add_raw(&mut roots, removed);
+                if !removed.is_empty() {
+                    add_root(&mut roots, removed, "removed antigravity account")?;
+                }
             }
         }
         Err(Not::Missing) => {}
         Err(Not::Readable(why)) => {
             report.unreadable.push(Lost { what: AGY_ACCOUNTS_FILE.into(), why: why.clone() });
             push_unique(&mut report.names, AGY_ACCOUNTS_FILE.into());
+            return Err(Refusal::new(ErrorCode::NotReadable, format!("{AGY_ACCOUNTS_FILE} cannot be read ({why}); account ownership is uncertain")));
         }
         Err(Not::Unchanged) => {
             report.unreadable.push(Lost { what: AGY_ACCOUNTS_FILE.into(), why: "it changed while it was read".into() });
             push_unique(&mut report.names, AGY_ACCOUNTS_FILE.into());
+            return Err(Refusal::new(ErrorCode::NotReadable, format!("{AGY_ACCOUNTS_FILE} changed while read; account ownership is uncertain")));
         }
     }
 
@@ -173,7 +275,7 @@ pub fn stage_folders(cx: &mut Cx<'_>, v1: &V1, report: &mut SettingsImportReport
 
     let mut chosen = BTreeMap::new();
     let main_place = if !st.home_dir.is_empty() {
-        let main = valid_place(&st.home_dir).map_err(|why| Refusal::new(ErrorCode::BadArguments, format!("settings.home_dir: {why}")))?;
+        let main = validate_candidate_place(cx.model, &st.home_dir, false).map_err(|why| Refusal::new(ErrorCode::NoAccess, format!("settings.home_dir: {why}")))?;
         chosen.insert(FolderKind::Main, main.clone());
         report.main_folder = Some(main.clone());
         Some(main)
@@ -190,7 +292,7 @@ pub fn stage_folders(cx: &mut Cx<'_>, v1: &V1, report: &mut SettingsImportReport
         if raw.is_empty() {
             continue;
         }
-        match valid_place(raw) {
+        match validate_candidate_place(cx.model, raw, false) {
             Ok(place) => {
                 // Match `brings_folders`: strip overrides that merely repeat `<main>/<default_sub>`.
                 if main_place.as_ref().and_then(|m| m.inside(default_sub)).as_ref() == Some(&place) {
@@ -647,11 +749,9 @@ fn stage_memory_prefs(cx: &mut Cx<'_>, st: &V1Settings, lost: &[Lost], report: &
         }
     }
 
-    let chats = workspace::chats(cx.model).cloned();
-    let accounts: Vec<_> = workspace::account_roots(cx.model).cloned().collect();
     let mut pairs = Vec::new();
     for link in &st.memory_project_links {
-        let (a, b) = match (valid_place(&link.a), valid_place(&link.b)) {
+        let (a, b) = match (validate_candidate_place(cx.model, &link.a, true), validate_candidate_place(cx.model, &link.b, true)) {
             (Ok(a), Ok(b)) => (a, b),
             (Err(why), _) => {
                 report.unsupported.push(SkippedItem { what: format!("settings.memory_project_links.a:{}", link.a), why });
@@ -662,16 +762,8 @@ fn stage_memory_prefs(cx: &mut Cx<'_>, st: &V1Settings, lost: &[Lost], report: &
                 continue;
             }
         };
-        if a == b {
+        if a == b || resolve_place(&a).ok() == resolve_place(&b).ok() {
             report.unsupported.push(SkippedItem { what: format!("settings.memory_project_links:{}", link.a), why: "project cannot link to itself".into() });
-            continue;
-        }
-        if chats.as_ref() == Some(&a) || chats.as_ref() == Some(&b) {
-            report.unsupported.push(SkippedItem { what: format!("settings.memory_project_links:{}<->{}", link.a, link.b), why: "Chats folder cannot be linked".into() });
-            continue;
-        }
-        if accounts.iter().any(|acc| acc.way_to(&a).is_some() || a.way_to(acc).is_some() || acc.way_to(&b).is_some() || b.way_to(acc).is_some()) {
-            report.unsupported.push(SkippedItem { what: format!("settings.memory_project_links:{}<->{}", link.a, link.b), why: "account folder cannot be linked".into() });
             continue;
         }
         pairs.push((a, b));

@@ -12,26 +12,21 @@ mod workspace_tests;
 
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::{Arc, Mutex};
 
 use deckhand_core::harness;
 use deckhand_core::memory;
-use deckhand_core::model::{Model, place::Place};
+use deckhand_core::model::place::Place;
 use deckhand_core::policy::{self, Policy};
 use deckhand_core::settings::{self as core_settings, Settings};
 use deckhand_core::updates;
 use deckhand_core::workspace::{self as core_workspace, ProjectInfo};
-use deckhand_protocol::{
-    caller::Caller,
-    command::desk::FolderKind,
-    error::{ErrorCode, Refusal},
-    id::ProjectId,
-    policy::Policy as PolicyRules,
-    settings::Setting,
-};
+use deckhand_protocol::{caller::Caller, command::desk::FolderKind, id::ProjectId, policy::Policy as PolicyRules, settings::Setting};
 
 use self::settings::{SettingsImportReport, stage_account_roots, stage_folders, stage_settings_in_unit};
 use self::workspace::{StopReport, WorkspaceGate, WorkspaceImportReport, check_gate, stage_in_unit};
 use crate::import_v1::switch::VerifiedStage;
+use crate::io::store::DraftStore;
 
 /// Combined outcome of staging v1 workspace/projects and settings into `<stage>/core.db`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,14 +61,14 @@ impl WorkspaceSettingsReport {
 ///
 /// Hard guarantees:
 /// - Accepts only a `VerifiedStage` minted by `Switch::verified_stage`, never an arbitrary destination path.
-/// - Revalidates locks, root/stage identity, non-alias against `v2`/`backups`/`v2.kept-*`, non-symlink/non-hardlinked
-///   pristine stage, and v1 source identities before opening SQLite and again after commit/reopen.
-/// - Stops with ZERO writes to `stage` if `workspace.json` fails the gate or stage lies inside a v1 search root.
-/// - Populates `Held::Account` offline from injected synthetic roots + v1 accounts before staging folders/projects/links.
-/// - Runs all mutations inside one atomic `Core::try_unit` (zero partial writes on refusal).
-/// - Verifies `core.check()`, drops `Core`, reopens `<stage>/core.db`, and verifies every committed row & count.
+/// - Never opens SQLite by destination pathname: composes once in a bounded pathless in-memory SQLite store,
+///   seals `store.file` to an exclusively created owner-private nonce file inside the pinned stage directory,
+///   reloads a disposable writable in-memory copy to verify the complete snapshot & report, writes/fsyncs/hashes
+///   the immutable image, and installs it via strict native descriptor-relative `NOREPLACE` rename.
+/// - Stops with ZERO writes to `stage` if `workspace.json` fails the gate, stage lies inside a v1 search root,
+///   any source evidence drifted since decode, or any unit step refuses.
 pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<WorkspaceSettingsOutcome> {
-    stage.revalidate(true)?;
+    stage.revalidate_pristine(None)?;
 
     let places = stage.places();
     let v1 = stage.source();
@@ -84,18 +79,24 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
     };
 
     stage.verify_private()?;
-    stage.revalidate(true)?;
+    stage.revalidate_pristine(None)?;
 
-    let stage_db = stage.db_path();
-    let mut core = notes::open_offline(places, stage_db.clone())?;
+    let budget = stage.draft_budget();
+    let max_image_bytes = budget / 2;
+    if max_image_bytes < 4096 {
+        return Err(io::Error::other("import budget too small for staged store and verification copy"));
+    }
+
+    // 1. Compose once inside a bounded pathless in-memory SQLite store (zero destination filesystem writes).
+    let draft = Arc::new(Mutex::new(DraftStore::empty(max_image_bytes)));
+    let mut core = notes::open_offline_draft(places, Arc::clone(&draft))?;
     let mut ws_report = WorkspaceImportReport::default();
     let mut st_report = SettingsImportReport::default();
 
     let unit = core
         .try_unit(|cx| {
             cx.lasts();
-            ensure_pristine_store(cx.model)?;
-            // 0. Populate `Held::Account` offline from synthetic roots & v1 accounts before folders/projects/links.
+            // 0. Populate `Held::Account` offline (both lexical & resolved roots) before folders/projects/links.
             stage_account_roots(cx, places, v1, &mut st_report)?;
             // 1. Folders next so `Workspace::own` holds both `Held::Account` and `Held::Chats` before projects.
             stage_folders(cx, v1, &mut st_report)?;
@@ -103,6 +104,8 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
             stage_in_unit(cx, v1, aside_kept, &mut ws_report)?;
             // 3. Settings, policy (zero approvals), memory prefs/links, update checks.
             stage_settings_in_unit(cx, v1, &mut st_report)?;
+            #[cfg(test)]
+            maybe_inject_late_refusal(&ws_report)?;
             Ok(())
         })
         .map_err(|_| io::Error::other("offline core broke during workspace/settings import"))?;
@@ -112,47 +115,57 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
     let expected = Snapshot::capture(&core);
     drop(core);
 
-    stage.revalidate(false)?;
+    // 2. Create exclusive owner-private nonce file relative to the pinned stage descriptor, bind `store.file`
+    //    to its inode metadata, and serialize the immutable SQLite image within the admitted budget.
+    let mut draft = Arc::try_unwrap(draft).map_err(|_| io::Error::other("draft store still referenced"))?.into_inner().map_err(|_| io::Error::other("draft store lock poisoned"))?;
+    let temp = stage.open_temp_db()?;
+    let (image, expected_file) = draft.seal_for(temp.meta(), max_image_bytes).map_err(io::Error::other)?;
+    if image.len().saturating_mul(2) > budget {
+        return Err(io::Error::other("serialized store and verification copy exceed admitted import budget"));
+    }
+    drop(draft);
 
-    // Reopen from disk and verify every committed row survived intact.
-    let reopened = notes::open_offline(places, stage_db)?;
+    // 3. Reload a disposable writable in-memory copy from `&image` to verify the complete snapshot & report
+    //    (keeping `image` byte-for-byte immutable).
+    let reload_budget = budget.saturating_sub(image.len());
+    let reload_store = Arc::new(Mutex::new(DraftStore::from_image(&image, &expected_file, reload_budget).map_err(io::Error::other)?));
+    let reopened = notes::open_offline_draft(places, Arc::clone(&reload_store))?;
+    if reload_store.lock().map_err(|_| io::Error::other("reload store lock poisoned"))?.may_lack() {
+        return Err(io::Error::other("serialized staging store failed file-identity verification"));
+    }
     reopened.check();
     let actual = Snapshot::capture(&reopened);
     verify_snapshot(&expected, &actual, &ws_report, &st_report)?;
     drop(reopened);
+    drop(reload_store);
 
-    stage.revalidate(false)?;
+    // 4. Write, fsync, hash-verify, recheck all invariants, and install via strict native NOREPLACE rename.
+    temp.install(&image)?;
 
     Ok(WorkspaceSettingsOutcome::Imported(Box::new(WorkspaceSettingsReport { workspace: ws_report, settings: st_report })))
 }
 
-fn ensure_pristine_store(model: &Model) -> Result<(), Refusal> {
-    let who = Caller::UserHere {};
-    let see = deckhand_core::views::See { model, who: &who, client: None };
-    let stored_policy = policy::stored_policies(model);
-    if !core_workspace::stored_projects(model).is_empty()
-        || core_workspace::selected(model, &who).is_some()
-        || !core_workspace::recent_folders(&see).is_empty()
-        || !core_workspace::stored_tree_roots(model, &who).is_empty()
-        || !core_workspace::stored_opened(model, &who).is_empty()
-        || core_workspace::hides_ignored(model, &who)
-        || !stored_policy.approvals.is_empty()
-        || !memory::linked_pairs(model).is_empty()
-        || harness::setup_seen(model)
-        || harness::folder(model, FolderKind::Main).is_some()
-    {
-        return Err(Refusal::new(ErrorCode::AlreadyExists, "staging store is already populated"));
+#[cfg(test)]
+thread_local! {
+    pub(super) static LATE_REFUSAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn maybe_inject_late_refusal(ws_report: &WorkspaceImportReport) -> Result<(), deckhand_protocol::error::Refusal> {
+    if LATE_REFUSAL.replace(false) {
+        assert!(ws_report.projects_listed > 0, "late refusal test must trigger after a verified project insertion");
+        return Err(deckhand_protocol::error::Refusal::new(deckhand_protocol::error::ErrorCode::NoAccess, "injected late refusal after project insertion"));
     }
     Ok(())
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Snapshot {
     projects: Vec<ProjectInfo>,
     selected: Option<ProjectId>,
     recent_folders: Vec<String>,
-    tree_roots: BTreeMap<Place, Place>,
-    expanded_trees: BTreeMap<Place, Vec<String>>,
+    tree_roots: BTreeMap<Place, (Place, u64)>,
+    expanded_trees: BTreeMap<Place, (Vec<String>, u64)>,
     hides_ignored: bool,
     settings: Vec<Setting>,
     policy: PolicyRules,

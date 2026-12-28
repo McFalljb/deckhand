@@ -14,7 +14,10 @@ use deckhand_files::read::Links;
 use super::fields::{At, Stored, Told, parse, stored, words};
 use super::ledger::hash;
 use super::stores::{self, SkillUses, Stores};
-use super::{Entry, Folder, Found, Kind, Lost, MIB, Not, Unread, bytes, each_folder, each_own, folder_names, here, in_folder, json_at, lines, own, workspace};
+use super::{
+    DirEvidence, Entry, FileEvidence, Folder, Found, Kind, Lost, MIB, Not, Unread, bytes, each_folder, each_own, folder_names, here, in_folder, json_at, json_at_with_evidence, lines, own,
+    probe_profiles, workspace,
+};
 
 const KIND: Kind = Kind { links: Links::Refuse, most: 2 * MIB, version: ("", None) };
 
@@ -59,7 +62,12 @@ pub struct Library {
 
 /// `skills`: the folder, if anybody can tell where it is. `stores`: they say which drafts v1 had made active.
 pub fn read(data: &Path, skills: Result<PathBuf, Not>, stores: &Stores) -> Library {
-    Library {
+    read_with_evidence(data, skills, stores).0
+}
+
+pub(super) fn read_with_evidence(data: &Path, skills: Result<PathBuf, Not>, stores: &Stores) -> (Library, FileEvidence, DirEvidence) {
+    let (antigravity, accounts_ev, profiles_ev) = accounts_with_evidence(&data.join("antigravity"));
+    let library = Library {
         skills: skills.and_then(|folder| self::skills(&folder, stores)),
         plugins: defined(&data.join("mods"), "mod.toml"),
         services: defined(&data.join("services"), "service.toml"),
@@ -81,9 +89,10 @@ pub fn read(data: &Path, skills: Result<PathBuf, Not>, stores: &Stores) -> Libra
             };
             Ok(DONE_ONCE.into_iter().filter(|name| is_done(name)).map(Into::into).collect())
         }),
-        antigravity: accounts(&data.join("antigravity")),
+        antigravity,
         others: here(|at| others(data, "", at)),
-    }
+    };
+    (library, accounts_ev, profiles_ev)
 }
 
 impl Library {
@@ -233,11 +242,25 @@ stored! {
 const GOOGLE: &str = "oauth-personal";
 
 /// The one that is always there, those in the file, and the profiles that the file doesn't name: v1 shows them, too.
+#[cfg(test)]
 pub(super) fn accounts(folder: &Path) -> Found<Accounts> {
-    here(|at| {
-        let profiles = folder.join("profiles");
-        let named = json_at::<Accounts>(&folder.join("accounts.json"), Kind { links: Links::Follow, ..KIND }, at);
+    accounts_with_evidence(folder).0
+}
+
+pub(super) fn accounts_with_evidence(folder: &Path) -> (Found<Accounts>, FileEvidence, DirEvidence) {
+    let mut accounts_ev = FileEvidence::Missing;
+    let profiles = folder.join("profiles");
+    let profiles_before = probe_profiles(&profiles);
+    let mut profiles_ev = profiles_before.clone();
+    let res = here(|at| {
+        let (named, ev) = json_at_with_evidence::<Accounts>(&folder.join("accounts.json"), Kind { links: Links::Follow, ..KIND }, at);
+        accounts_ev = ev;
         let found = each_folder(&profiles, |_, _| Ok(()));
+        let profiles_after = probe_profiles(&profiles);
+        if profiles_after != profiles_before {
+            profiles_ev = DirEvidence::Unreadable { entry: None };
+            return Err(Not::Unchanged);
+        }
         let is_name = |name: &str| (1..=32).contains(&name.len()) && !name.starts_with('-') && name.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'));
         let mut it = match (named, &found) {
             (Err(Not::Missing), Err(Not::Missing)) => return Err(Not::Missing),
@@ -264,7 +287,8 @@ pub(super) fn accounts(folder: &Path) -> Found<Accounts> {
         }
         it.accounts.sort_by_key(|account| account.name != "default");
         Ok(it)
-    })
+    });
+    (res, accounts_ev, profiles_ev)
 }
 
 // ---- the rest

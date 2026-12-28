@@ -1,6 +1,8 @@
 //! The core's store on the drive: [`deckhand_files::sqlite::rows`], as the engine wants it.
 
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use deckhand_core::{
     engine::io::{Found, Lasts, Marked, Storage, Stored},
@@ -56,6 +58,86 @@ impl Storage for Store {
         self.rows.as_mut().expect("it was loaded").commit(changes, lasts).map_err(|why| {
             if is_full(&why) {
                 Refusal::new(ErrorCode::DiskFull, "The disk is full, so nothing can be stored.")
+            } else {
+                Refusal::new(ErrorCode::NoAccess, format!("Deckhand's store can't be written to: {why}."))
+            }
+        })
+    }
+}
+
+/// Bounded pathless in-memory SQLite store for offline composition and verification.
+/// Never touches the filesystem; produces a sealed SQLite image bound to a target descriptor's metadata.
+#[derive(Debug)]
+pub struct DraftStore {
+    max_bytes: usize,
+    rows: Option<Rows>,
+    seed: Option<Vec<Stored>>,
+    may_lack: bool,
+}
+
+impl DraftStore {
+    /// Starts an empty pathless in-memory store capped to `max_bytes`.
+    pub fn empty(max_bytes: usize) -> Self {
+        Self { max_bytes, rows: None, seed: None, may_lack: false }
+    }
+
+    /// Loads a disposable writable in-memory copy from a serialized SQLite image while keeping `image` immutable.
+    pub fn from_image(image: &[u8], expected_file: &str, max_bytes: usize) -> Result<Self, String> {
+        let start = machine::this_start().map_err(|why| format!("cannot identify machine boot: {why}"))?;
+        let (rows, all) = Rows::from_bytes(image, &start, expected_file, max_bytes).map_err(|why| format!("staged store image could not be verified: {why}"))?;
+        let may_lack = rows.may_lack();
+        let all = all.into_iter().map(|[table, key, row]| Stored { table, key, row }).collect();
+        Ok(Self { max_bytes, rows: Some(rows), seed: Some(all), may_lack })
+    }
+
+    /// Whether the loaded image failed start or file-identity verification.
+    pub fn may_lack(&self) -> bool {
+        self.may_lack
+    }
+
+    /// Binds `store.file` to `about` and serializes this in-memory store into a bounded immutable SQLite image.
+    pub fn seal_for(&mut self, about: &Metadata, max_bytes: usize) -> Result<(Vec<u8>, String), String> {
+        self.rows.as_mut().ok_or_else(|| "draft store was not loaded".to_owned())?.seal_for(about, max_bytes).map_err(|why| format!("cannot seal staged store: {why}"))
+    }
+}
+
+/// Shared handle allowing offline `Core` to drive a [`DraftStore`] while keeping sealing/inspection after `Core` drops.
+#[derive(Debug, Clone)]
+pub struct DraftHandle(pub Arc<Mutex<DraftStore>>);
+
+impl Storage for DraftHandle {
+    fn load(&mut self) -> Result<Found, String> {
+        let mut guard = self.0.lock().map_err(|_| "draft store lock poisoned".to_owned())?;
+        if let Some(seed) = guard.seed.take() {
+            let rows = guard.rows.as_ref().expect("seeded draft has rows");
+            return Ok(Found { rows: seed, revision: rows.revision(), may_lack: rows.may_lack(), marked: Marked::Nothing });
+        }
+        guard.rows = None;
+        let start = machine::this_start().map_err(|why| format!("cannot identify machine boot: {why}"))?;
+        let (rows, all) = Rows::in_memory(&start, guard.max_bytes).map_err(|why| format!("cannot initialize in-memory store: {why}"))?;
+        let all = all.into_iter().map(|[table, key, row]| Stored { table, key, row }).collect();
+        let (revision, may_lack) = (rows.revision(), rows.may_lack());
+        guard.may_lack = may_lack;
+        guard.rows = Some(rows);
+        Ok(Found { rows: all, revision, may_lack, marked: Marked::Nothing })
+    }
+
+    fn row(&self, table: &str, key: &str) -> Result<Option<String>, Refusal> {
+        let guard = self.0.lock().map_err(|_| Refusal::new(ErrorCode::NoAccess, "Draft store lock poisoned."))?;
+        let row = guard.rows.as_ref().expect("it was loaded").row(table, key);
+        row.map_err(|why| Refusal::new(ErrorCode::NoAccess, format!("Deckhand's store can't be read: {why}.")))
+    }
+
+    fn commit(&mut self, changes: &[Change], lasts: Lasts) -> Result<u64, Refusal> {
+        let lasts = match lasts {
+            Lasts::Crash => write::Lasts::Crash,
+            Lasts::PowerCut => write::Lasts::PowerCut,
+        };
+        let mut guard = self.0.lock().map_err(|_| Refusal::new(ErrorCode::NoAccess, "Draft store lock poisoned."))?;
+        let changes = changes.iter().map(|change| (change.table, &*change.key, change.row.as_deref()));
+        guard.rows.as_mut().expect("it was loaded").commit(changes, lasts).map_err(|why| {
+            if is_full(&why) {
+                Refusal::new(ErrorCode::DiskFull, "The staged store exceeded its size budget.")
             } else {
                 Refusal::new(ErrorCode::NoAccess, format!("Deckhand's store can't be written to: {why}."))
             }

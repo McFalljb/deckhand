@@ -16,11 +16,16 @@ mod tests;
 pub mod timelines;
 pub mod workspace;
 
+use std::collections::BTreeMap;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use deckhand_files::read::{self, Links, Of, ReadError, Stamp};
+use serde::Serialize;
 
+use super::backup::Snapshot;
+use super::look::digest;
 use super::{Places, is_real};
 pub(super) use fields::Told;
 use fields::{At, Stored, parse};
@@ -73,6 +78,133 @@ impl From<io::Error> for Not {
     }
 }
 
+/// Decode-time evidence for a single source file: binds link identity, opened-file stamp,
+/// and SHA-256 of the exact bounded bytes decoded (or explicit absence / unreadability).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub(crate) enum FileEvidence {
+    #[default]
+    Missing,
+    Read {
+        /// `lstat` identity of the path entry: `(dev, ino, is_symlink)`.
+        link: (u64, u64, bool),
+        /// Opened file descriptor stamp: `(dev, ino, size, written_ns, mode)`.
+        stamp: (u64, u64, u64, i128, u32),
+        /// SHA-256 hex digest of the exact bounded bytes decoded.
+        digest: String,
+    },
+    Unreadable {
+        link: Option<(u64, u64, bool, u32)>,
+        target: Option<(u64, u64, u64, i128, u32)>,
+    },
+}
+
+/// Decode-time evidence for an individual directory entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) enum EntryEvidence {
+    File(FileEvidence),
+    Profile { link: (u64, u64, bool, u32), target: Option<(u64, u64, bool)> },
+}
+
+/// Decode-time evidence for a directory inventory (`workspaces_aside` or `antigravity/profiles`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub(crate) enum DirEvidence {
+    #[default]
+    Missing,
+    Listed {
+        /// Target directory identity `(dev, ino)` plus entry lstat if applicable.
+        dir: (u64, u64),
+        entry: Option<(u64, u64, bool, u32)>,
+        entries: BTreeMap<String, EntryEvidence>,
+    },
+    Unreadable {
+        entry: Option<(u64, u64, bool, u32)>,
+    },
+}
+
+/// Complete decode-time evidence captured during [`read`] for the sources consumed by staging.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SourceEvidence {
+    pub workspace: FileEvidence,
+    pub workspaces_aside: DirEvidence,
+    pub workspace_ids: FileEvidence,
+    pub update: FileEvidence,
+    pub antigravity_accounts: FileEvidence,
+    pub antigravity_profiles: DirEvidence,
+}
+
+impl SourceEvidence {
+    /// Re-verifies every tracked source against the pinned real data directory without refreshing the baseline.
+    pub(crate) fn verify(&self, root: &Path) -> io::Result<()> {
+        let checks = [
+            ("workspace.json", probe_file(&root.join(workspace::FILE), workspace::KIND.links, workspace::KIND.most) == self.workspace),
+            ("workspace asides", probe_asides(root) == self.workspaces_aside),
+            ("workspace-ids.json", probe_file(&root.join("workspace-ids.json"), Links::Follow, 4 * MIB) == self.workspace_ids),
+            ("update.json", probe_file(&root.join("update.json"), Links::Follow, 4 * MIB) == self.update),
+            ("antigravity/accounts.json", probe_file(&root.join("antigravity/accounts.json"), Links::Follow, 2 * MIB) == self.antigravity_accounts),
+            ("antigravity/profiles", probe_profiles(&root.join("antigravity/profiles")) == self.antigravity_profiles),
+        ];
+        for (name, ok) in checks {
+            if !ok {
+                return Err(io::Error::other(format!("v1 source files changed ({name})")));
+            }
+        }
+        Ok(())
+    }
+
+    /// Verifies that the decoded evidence matches the backup snapshot (no drift between decode and backup).
+    pub(super) fn verify_against_backup(&self, snapshot: &Snapshot) -> io::Result<()> {
+        let check_file = |key: &str, ev: &FileEvidence, required_in_backup: bool| -> io::Result<()> {
+            let path = Path::new(key);
+            match ev {
+                FileEvidence::Missing => {
+                    if snapshot.files.contains_key(path) {
+                        return Err(io::Error::other(format!("{key} appeared between read and backup")));
+                    }
+                }
+                FileEvidence::Read { digest: decoded, .. } => match snapshot.files.get(path) {
+                    Some((_, backed_up)) if backed_up == decoded => {}
+                    Some(_) => return Err(io::Error::other(format!("{key} changed between read and backup"))),
+                    None if required_in_backup => return Err(io::Error::other(format!("{key} missing from backup"))),
+                    None => {}
+                },
+                FileEvidence::Unreadable { .. } => {
+                    if required_in_backup && snapshot.files.contains_key(path) {
+                        return Err(io::Error::other(format!("{key} changed between read and backup")));
+                    }
+                }
+            }
+            Ok(())
+        };
+        check_file("data/workspace.json", &self.workspace, true)?;
+        check_file("data/workspace-ids.json", &self.workspace_ids, false)?;
+        check_file("data/update.json", &self.update, false)?;
+        check_file("data/antigravity/accounts.json", &self.antigravity_accounts, false)?;
+
+        if let DirEvidence::Listed { entries, .. } = &self.workspaces_aside {
+            for (name, ev) in entries {
+                if let EntryEvidence::File(file_ev) = ev {
+                    check_file(&format!("data/{name}"), file_ev, false)?;
+                }
+            }
+            for key in snapshot.files.keys() {
+                if let Some(rel) = key.strip_prefix("data").ok().and_then(|p| p.to_str())
+                    && workspace::aside_at(rel).is_some()
+                    && !entries.contains_key(rel)
+                {
+                    return Err(io::Error::other(format!("aside {rel} appeared between read and backup")));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Canonical digest of Antigravity account/profile decode evidence (kept separate from persistent v1 fingerprint).
+    pub(crate) fn antigravity_digest(&self) -> io::Result<String> {
+        let bytes = serde_json::to_vec(&(&self.antigravity_accounts, &self.antigravity_profiles))?;
+        Ok(digest(&bytes))
+    }
+}
+
 /// All of v1's data.
 #[derive(Clone, Debug, PartialEq)]
 pub struct V1 {
@@ -88,14 +220,30 @@ pub struct V1 {
     pub ledger: Found<ledger::Ledger>,
     pub stores: stores::Stores,
     pub library: library::Library,
+    pub(crate) evidence: SourceEvidence,
 }
 
 pub fn read(places: &Places) -> V1 {
     let data = &places.folders.data;
-    let stores = stores::read(data);
-    let workspace = here(|at| workspace::read(&data.join(workspace::FILE), &places.home, at));
+    let (stores, workspace_ids_ev, update_ev) = stores::read_with_evidence(data);
+    let mut workspace_ev = FileEvidence::Missing;
+    let workspace = here(|at| {
+        let (res, ev) = workspace::read_with_evidence(&data.join(workspace::FILE), &places.home, at);
+        workspace_ev = ev;
+        res
+    });
+    let (workspaces_aside, asides_ev) = workspace::aside_with_evidence(data, &places.home);
+    let (library, agy_accounts_ev, agy_profiles_ev) = library::read_with_evidence(data, part_of_main_folder(&workspace, "skills", None), &stores);
+    let evidence = SourceEvidence {
+        workspace: workspace_ev,
+        workspaces_aside: asides_ev,
+        workspace_ids: workspace_ids_ev,
+        update: update_ev,
+        antigravity_accounts: agy_accounts_ev,
+        antigravity_profiles: agy_profiles_ev,
+    };
     V1 {
-        workspaces_aside: workspace::aside(data, &places.home),
+        workspaces_aside,
         recovery: recovery::read(data),
         jobs: jobs::read(data),
         job_notes: part_of_main_folder(&workspace, "jobs", Some(|folders| &folders.jobs)).and_then(|folder| jobs::notes(&folder)),
@@ -103,9 +251,10 @@ pub fn read(places: &Places) -> V1 {
         notes: part_of_main_folder(&workspace, "memory", None).and_then(|folder| notes::read(&folder)),
         timelines: timelines::read(data, &places.scratch),
         ledger: ledger::read(data),
-        library: library::read(data, part_of_main_folder(&workspace, "skills", None), &stores),
+        library,
         stores,
         workspace,
+        evidence,
     }
 }
 
@@ -206,6 +355,116 @@ struct Kind {
     most: usize,
     /// The key of its version, and the one that v1 reads, if it looks at that.
     version: (&'static str, Option<i64>),
+}
+
+fn stamp_tuple(s: Stamp) -> (u64, u64, u64, i128, u32) {
+    (s.dev, s.ino, s.size, s.written, s.mode)
+}
+
+fn lstat_tuple(m: &std::fs::Metadata) -> (u64, u64, bool, u32) {
+    (m.dev(), m.ino(), m.is_symlink(), m.mode() & 0o7777)
+}
+
+/// All of a file, if it is the same before and after, also by its name, along with decode-time evidence.
+pub(super) fn bytes_with_evidence(path: &Path, links: Links, most: usize) -> (Result<Vec<u8>, Not>, FileEvidence) {
+    if is_real(path) {
+        return (Err(Not::Readable("outside the test folder".into())), FileEvidence::Unreadable { link: None, target: None });
+    }
+    let link_before = match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return (Err(Not::Missing), FileEvidence::Missing),
+        Err(e) => return (Err(Not::from(e)), FileEvidence::Unreadable { link: None, target: None }),
+        Ok(lm) => lstat_tuple(&lm),
+    };
+    let mut file = match read::open(path, links, Of::Deckhand) {
+        Ok(file) => file,
+        Err(why) => {
+            let target = path.metadata().ok().map(|m| stamp_tuple(Stamp::from(&m)));
+            return (Err(not(path, why)), FileEvidence::Unreadable { link: Some(link_before), target });
+        }
+    };
+    let stamp = file.stamp();
+    let bytes = match file.read_unchanged(most) {
+        Ok(bytes) => bytes,
+        Err(why) => return (Err(why.into()), FileEvidence::Unreadable { link: Some(link_before), target: Some(stamp_tuple(stamp)) }),
+    };
+    let now_target = path.metadata().map(|now| Stamp::from(&now));
+    let now_link = path.symlink_metadata().ok().map(|lm| lstat_tuple(&lm));
+    if now_target.is_ok_and(|now| now == stamp) && now_link == Some(link_before) {
+        let hash = digest(&bytes);
+        let ev = FileEvidence::Read { link: (link_before.0, link_before.1, link_before.2), stamp: stamp_tuple(stamp), digest: hash };
+        (Ok(bytes), ev)
+    } else {
+        (Err(Not::Unchanged), FileEvidence::Unreadable { link: Some(link_before), target: Some(stamp_tuple(stamp)) })
+    }
+}
+
+pub(super) fn probe_file(path: &Path, links: Links, most: usize) -> FileEvidence {
+    bytes_with_evidence(path, links, most).1
+}
+
+pub(super) fn probe_asides(data: &Path) -> DirEvidence {
+    if is_real(data) {
+        return DirEvidence::Unreadable { entry: None };
+    }
+    let meta = match data.metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !data.is_symlink() => return DirEvidence::Missing,
+        Err(_) => return DirEvidence::Unreadable { entry: data.symlink_metadata().ok().map(|m| lstat_tuple(&m)) },
+        Ok(m) if !m.is_dir() => return DirEvidence::Unreadable { entry: Some(lstat_tuple(&m)) },
+        Ok(m) => m,
+    };
+    let mut at = At::default();
+    let Ok(names) = folder_names(data, &mut at) else {
+        return DirEvidence::Unreadable { entry: Some(lstat_tuple(&meta)) };
+    };
+    if !at.lost.is_empty() {
+        return DirEvidence::Unreadable { entry: Some(lstat_tuple(&meta)) };
+    }
+    let mut entries = BTreeMap::new();
+    for name in names {
+        if workspace::aside_at(&name).is_some() {
+            entries.insert(name.clone(), EntryEvidence::File(probe_file(&data.join(&name), workspace::KIND.links, workspace::KIND.most)));
+        }
+    }
+    DirEvidence::Listed { dir: (meta.dev(), meta.ino()), entry: None, entries }
+}
+
+pub(super) fn probe_profiles(profiles: &Path) -> DirEvidence {
+    if is_real(profiles) {
+        return DirEvidence::Unreadable { entry: None };
+    }
+    let lm = match profiles.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return DirEvidence::Missing,
+        Err(_) => return DirEvidence::Unreadable { entry: None },
+        Ok(lm) => lm,
+    };
+    let entry_lstat = lstat_tuple(&lm);
+    let m = match profiles.metadata() {
+        Ok(m) if m.is_dir() => m,
+        _ => return DirEvidence::Unreadable { entry: Some(entry_lstat) },
+    };
+    let mut at = At::default();
+    let Ok(names) = folder_names(profiles, &mut at) else {
+        return DirEvidence::Unreadable { entry: Some(entry_lstat) };
+    };
+    if !at.lost.is_empty() {
+        return DirEvidence::Unreadable { entry: Some(entry_lstat) };
+    }
+    let mut entries = BTreeMap::new();
+    for name in names {
+        let child = profiles.join(&name);
+        let Ok(clm) = child.symlink_metadata() else {
+            return DirEvidence::Unreadable { entry: Some(entry_lstat) };
+        };
+        let target = child.metadata().ok().map(|cm| (cm.dev(), cm.ino(), cm.is_dir()));
+        entries.insert(name, EntryEvidence::Profile { link: lstat_tuple(&clm), target });
+    }
+    DirEvidence::Listed { dir: (m.dev(), m.ino()), entry: Some(entry_lstat), entries }
+}
+
+fn json_at_with_evidence<T: Stored>(path: &Path, kind: Kind, at: &mut At) -> (Result<T, Not>, FileEvidence) {
+    let (raw, ev) = bytes_with_evidence(path, kind.links, kind.most);
+    let parsed = raw.and_then(|bytes| versioned(&bytes, kind.version, at));
+    (parsed, ev)
 }
 
 /// All of a file, if it is the same before and after, also by its name.

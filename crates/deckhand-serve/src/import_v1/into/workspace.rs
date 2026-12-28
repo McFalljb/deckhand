@@ -13,7 +13,7 @@ use std::path::Component;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use deckhand_core::engine::Cx;
-use deckhand_core::model::place::Place;
+use deckhand_core::model::{Model, place::Place};
 use deckhand_core::workspace::{self, BringsProject};
 use deckhand_files::credentials::is_secret_path;
 use deckhand_protocol::{
@@ -263,7 +263,7 @@ fn stage_projects(cx: &mut Cx<'_>, ws: &V1Workspace, report: &mut WorkspaceImpor
     let mut forgotten_map: BTreeMap<Place, &V1Project> = BTreeMap::new();
     let mut forgotten_order: Vec<Place> = Vec::new();
     for removed in &ws.settings.forgotten_projects {
-        match valid_place(&removed.0.cwd) {
+        match validate_candidate_place(cx.model, &removed.0.cwd, true) {
             Ok(place) => {
                 if forgotten_map.insert(place.clone(), &removed.0).is_none() {
                     forgotten_order.push(place);
@@ -278,7 +278,7 @@ fn stage_projects(cx: &mut Cx<'_>, ws: &V1Workspace, report: &mut WorkspaceImpor
 
     // 1. Projects in v1's deterministic order.
     for project in &ws.projects {
-        let place = match valid_place(&project.cwd) {
+        let place = match validate_candidate_place(cx.model, &project.cwd, true) {
             Ok(place) => place,
             Err(why) => {
                 report.skipped.push(SkippedItem { what: format!("projects:{}", project.cwd), why });
@@ -390,7 +390,7 @@ fn stage_files_tab(cx: &mut Cx<'_>, ws: &V1Workspace, report: &mut WorkspaceImpo
     let mut recent = Vec::new();
     let mut seen_recent = BTreeSet::new();
     for raw in &ws.files.recent_folders {
-        let place = match valid_place(raw) {
+        let place = match validate_candidate_place(cx.model, raw, true) {
             Ok(place) => place,
             Err(why) => {
                 report.skipped.push(SkippedItem { what: format!("files.recent_folders:{raw}"), why });
@@ -420,7 +420,7 @@ fn stage_files_tab(cx: &mut Cx<'_>, ws: &V1Workspace, report: &mut WorkspaceImpo
     let mut checkouts = Vec::new();
     let mut seen_bases = BTreeSet::new();
     for item in &ws.files.checkouts {
-        let (base, path) = match (valid_place(&item.base), valid_place(&item.path)) {
+        let (base, path) = match (validate_candidate_place(cx.model, &item.base, true), validate_candidate_place(cx.model, &item.path, true)) {
             (Ok(base), Ok(path)) => (base, path),
             (Err(why), _) => {
                 report.skipped.push(SkippedItem { what: format!("files.checkouts.base:{}", item.base), why });
@@ -458,7 +458,7 @@ fn stage_files_tab(cx: &mut Cx<'_>, ws: &V1Workspace, report: &mut WorkspaceImpo
     let mut expanded = Vec::new();
     let mut seen_roots = BTreeSet::new();
     for item in &ws.files.expanded {
-        let root = match valid_place(&item.root) {
+        let root = match validate_candidate_place(cx.model, &item.root, false) {
             Ok(root) => root,
             Err(why) => {
                 report.skipped.push(SkippedItem { what: format!("files.expanded.root:{}", item.root), why });
@@ -471,7 +471,7 @@ fn stage_files_tab(cx: &mut Cx<'_>, ws: &V1Workspace, report: &mut WorkspaceImpo
         let mut dirs = Vec::new();
         let mut seen_dirs = BTreeSet::new();
         for dir in &item.dirs {
-            if !is_safe_rel_dir(&root, dir) {
+            if !is_safe_rel_dir(cx.model, &root, dir) {
                 report.skipped.push(SkippedItem { what: format!("files.expanded:{}:{}", item.root, dir), why: "invalid relative directory path".into() });
                 continue;
             }
@@ -589,6 +589,36 @@ fn is_secret_place(place: &Place) -> bool {
     place.path().components().any(|component| matches!(component, Component::Normal(name) if name.to_str().is_some_and(is_secret_dot_dir)))
 }
 
+pub(super) fn resolve_place(place: &Place) -> Result<Place, String> {
+    let real = crate::import_v1::backup::resolved(place.path()).map_err(|why| format!("cannot resolve path safely: {why}"))?;
+    let text = real.to_str().ok_or_else(|| "resolved path is not UTF-8".to_owned())?;
+    Place::new(text).map_err(|why| format!("invalid resolved path: {why}"))
+}
+
+fn overlaps(a: &Place, b: &Place) -> bool {
+    a.way_to(b).is_some() || b.way_to(a).is_some()
+}
+
+/// Validates a candidate path in BOTH lexical and resolved representations (without rewriting
+/// the stored user path) against secret paths, harness account roots, and optionally Chats.
+pub(super) fn validate_candidate_place(model: &Model, raw: &str, reject_chats: bool) -> Result<Place, String> {
+    let place = valid_place(raw)?;
+    let resolved = resolve_place(&place)?;
+    if is_secret_place(&resolved) {
+        return Err("path resolves to a credential or sign-in location".into());
+    }
+    if workspace::account_roots(model).any(|acc| overlaps(acc, &place) || overlaps(acc, &resolved)) {
+        return Err("path belongs to or aliases a harness account".into());
+    }
+    if reject_chats && let Some(chats) = workspace::chats(model) {
+        let chats_resolved = resolve_place(chats)?;
+        if overlaps(chats, &place) || overlaps(chats, &resolved) || overlaps(&chats_resolved, &place) || overlaps(&chats_resolved, &resolved) {
+            return Err("Chats folder cannot be used here".into());
+        }
+    }
+    Ok(place)
+}
+
 pub(super) fn valid_place(raw: &str) -> Result<Place, String> {
     if !raw.starts_with('/') {
         return Err("path is not absolute".into());
@@ -600,14 +630,19 @@ pub(super) fn valid_place(raw: &str) -> Result<Place, String> {
     Ok(place)
 }
 
-fn is_safe_rel_dir(root: &Place, rel: &str) -> bool {
+fn is_safe_rel_dir(model: &Model, root: &Place, rel: &str) -> bool {
     if rel.is_empty() || rel.starts_with('/') || rel.ends_with('/') {
         return false;
     }
     if rel.split('/').any(|part| part.is_empty() || part == "." || part == ".." || is_secret_dot_dir(part)) {
         return false;
     }
-    root.inside(rel).is_some_and(|full| !is_secret_place(&full))
+    let Some(full) = root.inside(rel) else { return false };
+    if is_secret_place(&full) {
+        return false;
+    }
+    let Ok(resolved) = resolve_place(&full) else { return false };
+    !is_secret_place(&resolved) && !workspace::account_roots(model).any(|acc| overlaps(acc, &full) || overlaps(acc, &resolved))
 }
 
 pub(super) fn push_unique(list: &mut Vec<String>, item: String) {

@@ -849,6 +849,17 @@ fn damaged_at_random(cases: u32) {
 }
 
 #[test]
+fn rewriting_a_source_with_the_same_bytes_reads_the_same_v1() {
+    let fixture = Fixture::new("");
+    let before = fixture.read();
+    let workspace = fixture.path().join("data/workspace.json");
+    let bytes = fs::read(&workspace).unwrap();
+    fs::remove_file(&workspace).unwrap();
+    fs::write(&workspace, &bytes).unwrap();
+    assert_eq!(fixture.read(), before);
+}
+
+#[test]
 fn whatever_is_damaged_nothing_is_missing_in_silence() {
     damaged_at_random(30);
 }

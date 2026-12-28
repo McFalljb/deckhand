@@ -289,7 +289,7 @@ impl SourceEvidence {
 }
 
 /// All of v1's data.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct V1 {
     pub workspace: Found<workspace::Workspace>,
     /// Those that v1 set aside, the oldest first.
@@ -304,6 +304,23 @@ pub struct V1 {
     pub stores: stores::Stores,
     pub library: library::Library,
     pub(crate) evidence: SourceEvidence,
+}
+
+impl PartialEq for V1 {
+    /// Equality compares the parsed v1 data, not decode-time inode/mtime evidence.
+    fn eq(&self, other: &Self) -> bool {
+        let Self { workspace, workspaces_aside, recovery, jobs, job_notes, notes, timelines, ledger, stores, library, evidence: _ } = self;
+        *workspace == other.workspace
+            && *workspaces_aside == other.workspaces_aside
+            && *recovery == other.recovery
+            && *jobs == other.jobs
+            && *job_notes == other.job_notes
+            && *notes == other.notes
+            && *timelines == other.timelines
+            && *ledger == other.ledger
+            && *stores == other.stores
+            && *library == other.library
+    }
 }
 
 pub fn read(places: &Places) -> V1 {

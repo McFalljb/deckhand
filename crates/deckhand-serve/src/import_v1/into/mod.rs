@@ -6,6 +6,9 @@ mod machines_tests;
 pub mod notes;
 #[cfg(test)]
 mod notes_tests;
+pub mod plugins_services;
+#[cfg(test)]
+mod plugins_services_tests;
 pub mod settings;
 #[cfg(test)]
 mod settings_tests;

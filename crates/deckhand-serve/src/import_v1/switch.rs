@@ -430,9 +430,11 @@ impl<'a> VerifiedStage<'a> {
     pub(crate) fn draft_budget(&self) -> usize {
         usize::try_from(self.import_bytes).unwrap_or(MAX_DRAFT_FOOTPRINT).min(MAX_DRAFT_FOOTPRINT)
     }
-    #[cfg(test)]
     pub(crate) fn path(&self) -> &Path {
         &self.stage
+    }
+    pub(crate) fn data_root(&self) -> &Path {
+        &self.root
     }
 
     /// Re-verifies locks, root/stage directory identity via pinned descriptors, non-alias invariants,

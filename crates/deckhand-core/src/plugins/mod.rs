@@ -182,6 +182,109 @@ pub fn overview(model: &Model) -> (usize, bool) {
     (waiting, switches.undo_brake)
 }
 
+/// Hold state preserved on an unapproved plugin awaiting review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnapprovedHold {
+    None,
+    User,
+    Blame,
+}
+
+/// Native description of an unapproved plugin package to stage for one-time review.
+#[derive(Debug, Clone)]
+pub struct UnapprovedPlugin {
+    pub id: PluginId,
+    pub files: std::collections::BTreeMap<String, (Vec<u8>, u32)>,
+    pub hold: UnapprovedHold,
+    pub archived: bool,
+    pub first_seen: Option<deckhand_protocol::text::Wall>,
+    pub last_used: Option<deckhand_protocol::text::Wall>,
+    pub uses: u64,
+    pub total_ms: u64,
+    pub errors: u32,
+    pub last_error: Option<deckhand_protocol::text::Line>,
+    pub problem: Option<deckhand_protocol::text::Line>,
+}
+
+/// Deterministic snapshot row of one unapproved plugin in `plugins`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnapprovedPluginRow {
+    pub id: PluginId,
+    pub waiting_hash: Sha256,
+    pub hold: UnapprovedHold,
+    pub archived: bool,
+    pub errors: u32,
+}
+
+/// Stages an unapproved plugin record (`approved = None`, `enabled = false`, `waiting = Some(version)`)
+/// after validating its manifest and package tree. Never approves or starts a worker.
+pub fn stage_unapproved(cx: &mut Cx<'_>, spec: UnapprovedPlugin) -> Result<Sha256, Refusal> {
+    if spec.id.machine.is_some() || !manifest::name(spec.id.local.as_str()) {
+        return Err(bad("Invalid local plugin id."));
+    }
+    let files = spec
+        .files
+        .into_iter()
+        .map(|(path, (bytes, mode))| (path, crate::engine::io::files::NewFile { text: std::sync::Arc::from(bytes), mode }))
+        .collect();
+    let pkg = package::Package::of(&spec.id, files)?;
+    let hash = pkg.version.hash;
+    let first = spec.first_seen.unwrap_or_else(|| cx.now().wall);
+    let mut row = Record::new(first, pkg.version.manifest.agent);
+    row.waiting = Some(pkg.version);
+    row.enabled = false;
+    row.verified = false;
+    row.archived = spec.archived;
+    row.hold = match spec.hold {
+        UnapprovedHold::None => None,
+        UnapprovedHold::User => Some(Hold::User),
+        UnapprovedHold::Blame => Some(Hold::Blame),
+    };
+    row.errors = spec.errors;
+    row.last_error = spec.last_error;
+    row.problem = spec.problem;
+    cx.model[Plugins].records.insert(spec.id.clone(), row);
+    if spec.uses > 0 || spec.errors > 0 || spec.total_ms > 0 {
+        use deckhand_protocol::number::Count;
+        let clamp = |n: u64| Count::new(n.min(Count::MAX.get())).expect("clamped to Count::MAX");
+        cx.model[Plugins].metrics.insert(
+            spec.id,
+            PluginUse {
+                runs: clamp(spec.uses),
+                errors: clamp(u64::from(spec.errors)),
+                ms: clamp(spec.total_ms),
+                first,
+                last: spec.last_used,
+            },
+        );
+    }
+    Ok(hash)
+}
+
+/// Deterministic snapshot of all unapproved plugin records currently stored.
+pub fn unapproved_plugins(model: &Model) -> Vec<UnapprovedPluginRow> {
+    model[Plugins]
+        .records
+        .iter()
+        .filter(|(_, row)| row.approved.is_none())
+        .filter_map(|(id, row)| {
+            assert!(!row.enabled && current(model, id).is_none(), "unapproved plugin must never be enabled or running");
+            let waiting_hash = row.waiting.as_ref()?.hash;
+            let hold = match row.hold {
+                None => UnapprovedHold::None,
+                Some(Hold::Blame) => UnapprovedHold::Blame,
+                Some(_) => UnapprovedHold::User,
+            };
+            Some(UnapprovedPluginRow { id: id.clone(), waiting_hash, hold, archived: row.archived, errors: row.errors })
+        })
+        .collect()
+}
+
+/// Number of approved plugin records currently stored.
+pub fn approved_count(model: &Model) -> usize {
+    model[Plugins].records.iter().filter(|(_, row)| row.approved.is_some()).count()
+}
+
 fn adds(spec: &PluginManifest) -> PluginAdds {
     PluginAdds {
         actions: spec.actions.clone().unwrap_or_default(),

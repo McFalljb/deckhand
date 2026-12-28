@@ -79,7 +79,8 @@ pub type Change<'a> = (&'a str, &'a str, Option<&'a str>);
 #[derive(Debug)]
 pub struct Rows {
     connection: Connection,
-    log: PathBuf,
+    /// `None` for a bounded pathless in-memory draft (no WAL or filesystem access).
+    log: Option<PathBuf>,
     revision: i64,
     since: i64,
     start: String,
@@ -138,8 +139,69 @@ impl Rows {
         let may_lack = last_start != start || last_file != file;
         connection.pragma_update_and_check(None, "wal_autocheckpoint", 0, |_| Ok(()))?;
         let connection = begin(connection, path, &SCHEMA, Lasts::PowerCut)?;
-        let mut rows = Self { connection, log, revision, since, start: start.into(), file, may_lack, is_doubted: true };
+        let mut rows = Self { connection, log: Some(log), revision, since, start: start.into(), file, may_lack, is_doubted: true };
         rows.doubt(has_log)?;
+        Ok((rows, all))
+    }
+
+    /// Opens a bounded pathless in-memory store with the exact [`SCHEMA`] and row SQL, without
+    /// touching the filesystem or WAL files.
+    pub fn in_memory(start: &str, max_bytes: usize) -> Result<(Self, Vec<[String; 3]>), OpenError> {
+        let mut connection = Connection::open_in_memory_with_flags(super::flags(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE))?;
+        super::guard(&connection)?;
+        configure_memory_bounds(&connection, max_bytes)?;
+        super::bring_up_to_date(&mut connection, &SCHEMA)?;
+        connection.execute("INSERT INTO store VALUES (1, lower(hex(randomblob(16))), 0, 0, ?1, '')", [start])?;
+        let rows = Self { connection, log: None, revision: 0, since: 0, start: start.into(), file: String::new(), may_lack: false, is_doubted: false };
+        Ok((rows, Vec::new()))
+    }
+
+    /// Binds `store.file` to an open file descriptor's metadata using [`name_of_meta`] (preserving
+    /// copied-store detection) and serializes this in-memory store into a bounded SQLite image.
+    pub fn seal_for(&mut self, about: &std::fs::Metadata, max_bytes: usize) -> Result<(Vec<u8>, String), OpenError> {
+        if self.log.is_some() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "only pathless in-memory stores can be sealed").into());
+        }
+        let file = name_of_meta(about);
+        let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let written = transaction.prepare_cached("UPDATE store SET since = revision, file = ?1")?.execute([&file])?;
+        assert_eq!(written, 1, "a store has one row about itself");
+        transaction.commit()?;
+        self.since = self.revision;
+        self.file = file.clone();
+        let data = self.connection.serialize(c"main")?;
+        let bytes: &[u8] = data.as_ref();
+        if bytes.is_empty() {
+            return Err(OpenError::Damaged);
+        }
+        if bytes.len() > max_bytes {
+            return Err(io::Error::other(format!("serialized store ({} bytes) exceeds budget ({max_bytes} bytes)", bytes.len())).into());
+        }
+        Ok((bytes.to_vec(), file))
+    }
+
+    /// Loads a disposable writable in-memory copy from a serialized SQLite image, keeping `image`
+    /// immutable while enforcing the exact [`SCHEMA`], `store` metadata, and copied-store check.
+    pub fn from_bytes(image: &[u8], start: &str, expected_file: &str, max_bytes: usize) -> Result<(Self, Vec<[String; 3]>), OpenError> {
+        if image.is_empty() {
+            return Err(OpenError::Damaged);
+        }
+        if image.len() > max_bytes {
+            return Err(io::Error::other(format!("serialized store ({} bytes) exceeds verification budget ({max_bytes} bytes)", image.len())).into());
+        }
+        let mut connection = Connection::open_in_memory_with_flags(super::flags(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE))?;
+        connection.deserialize_read_exact(c"main", image, image.len(), false)?;
+        super::guard(&connection)?;
+        configure_memory_bounds(&connection, max_bytes)?;
+        if super::check(&connection, &SCHEMA)? != SCHEMA.steps.len() {
+            return Err(OpenError::Another);
+        }
+        let said = connection
+            .query_row("SELECT id, revision, since, start, file FROM store", [], |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?)));
+        let (_id, revision, since, last_start, last_file) = said.map_err(unreadable)?;
+        let all = Self::load(&connection).map_err(unreadable)?;
+        let may_lack = last_start != start || last_file != expected_file;
+        let rows = Self { connection, log: None, revision, since, start: start.into(), file: expected_file.into(), may_lack, is_doubted: false };
         Ok((rows, all))
     }
 
@@ -166,6 +228,9 @@ impl Rows {
 
     /// Does all of these, or none, and says the new revision. After an error the store is as it was, also for the next program.
     pub fn commit<'a>(&mut self, changes: impl IntoIterator<Item = Change<'a>>, lasts: Lasts) -> rusqlite::Result<u64> {
+        if self.log.is_none() {
+            return self.write(changes, "off");
+        }
         self.make_room(lasts)?;
         let done = self.write(changes, if lasts == Lasts::PowerCut { "full" } else { "normal" });
         if done.is_err() {
@@ -212,7 +277,8 @@ impl Rows {
 
     /// Each byte over itself: whoever is killed meanwhile has changed nothing, and the drive has to take all of it with the next sync.
     fn write_log_again(&self) -> io::Result<()> {
-        let log = File::options().read(true).write(true).open(&self.log)?;
+        let Some(log_path) = &self.log else { return Ok(()) };
+        let log = File::options().read(true).write(true).open(log_path)?;
         let (mut bytes, mut at) = (vec![0; 1 << 20], 0);
         loop {
             let length = log.read_at(&mut bytes, at)?;
@@ -220,14 +286,14 @@ impl Rows {
                 return Ok(());
             }
             #[cfg(test)]
-            super::drive::gets(&self.log, at, &bytes[..length])?;
+            super::drive::gets(log_path, at, &bytes[..length])?;
             log.write_all_at(&bytes[..length], at)?;
             at += length as u64;
         }
     }
 
     fn log_length(&self) -> u64 {
-        length(&self.log).ok().flatten().unwrap_or(0)
+        self.log.as_deref().and_then(|log| length(log).ok().flatten()).unwrap_or(0)
     }
 
     /// Has the drive take the log, writes it into the file, has the drive take that, and begins a new one.
@@ -239,7 +305,9 @@ impl Rows {
     }
 
     fn write<'a>(&mut self, changes: impl IntoIterator<Item = Change<'a>>, synchronous: &str) -> rusqlite::Result<u64> {
-        self.connection.pragma_update(None, "synchronous", synchronous)?;
+        if self.log.is_some() {
+            self.connection.pragma_update(None, "synchronous", synchronous)?;
+        }
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for (table, key, row) in changes {
             match row {
@@ -248,10 +316,12 @@ impl Rows {
             };
         }
         let next = self.revision + 1;
-        let written = transaction.prepare_cached("UPDATE store SET revision = ?1, since = ?2, start = ?3, file = ?4")?.execute(params![next, self.since, self.start, self.file])?;
+        let since = if self.log.is_some() { self.since } else { next };
+        let written = transaction.prepare_cached("UPDATE store SET revision = ?1, since = ?2, start = ?3, file = ?4")?.execute(params![next, since, self.start, self.file])?;
         assert_eq!(written, 1, "a store has one row about itself");
         transaction.commit()?;
         self.revision = next;
+        self.since = since;
         Ok(self.revision())
     }
 }
@@ -296,12 +366,28 @@ fn unreadable(error: rusqlite::Error) -> OpenError {
     }
 }
 
+fn configure_memory_bounds(connection: &Connection, max_bytes: usize) -> Result<(), OpenError> {
+    connection.pragma_update(None, "temp_store", "MEMORY")?;
+    let page_size: i64 = connection.pragma_query_value(None, "page_size", |row| row.get(0))?;
+    let page_size = usize::try_from(page_size).ok().filter(|&n| n > 0).unwrap_or(4096);
+    if max_bytes < page_size {
+        return Err(io::Error::other("in-memory store budget is smaller than one SQLite page").into());
+    }
+    let max_pages = (max_bytes / page_size).min(i32::MAX as usize) as i64;
+    connection.pragma_update(None, "max_page_count", max_pages)?;
+    Ok(())
+}
+
 /// Which file is at this path: another one has another number, or was made at another time.
 fn name_of(path: &Path) -> io::Result<String> {
-    let about = path.symlink_metadata()?;
+    Ok(name_of_meta(&path.symlink_metadata()?))
+}
+
+/// Which file this metadata describes: another one has another number, or was made at another time.
+fn name_of_meta(about: &std::fs::Metadata) -> String {
     // (not every disk knows when)
     let made = about.created().ok().and_then(|made| made.duration_since(UNIX_EPOCH).ok()).unwrap_or_default();
-    Ok(format!("{} {}", about.ino(), made.as_nanos()))
+    format!("{} {}", about.ino(), made.as_nanos())
 }
 
 /// `None`: there is nothing. A link is an error: somebody made it, and where it leads may only be missing just now.

@@ -55,7 +55,27 @@ pub(super) struct Asked {
 impl DeckhandApp {
     /// For a script of `by`, that waits for the end of its `request`.
     pub fn asks_for(&mut self, request: u64, by: deckhand_shell::Origin, command: Command, cx: &mut Context<Self>) {
+        if matches!(command, Command::ProposalApprove(_) | Command::ProposalDismiss(_)) {
+            return self.review_proposal(command, by, Some(request), cx);
+        }
         self.asks(command, by, After::Script(request), cx);
+    }
+    /// Both a shortcut and a panel's command ask the user about the core's own proposal. Never replace another review.
+    pub(super) fn review_proposal(&self, command: Command, by: Origin, request: Option<u64>, cx: &mut Context<Self>) {
+        self.in_window(cx, move |this, window, cx| {
+            let shell = this.shell.read(cx);
+            if this.is_live()
+                && !this.prompting(cx)
+                && !matches!(by, Origin::Mod(_))
+                && let Some(core) = shell.shown().core()
+                && let Some(row) = this.now(cx).proposal(&command).cloned()
+            {
+                let review = crate::protected::ProposalReview { row, command, core, by, request };
+                let _ = this.layer.update(cx, |layer, cx| layer.open(Prompt::Proposal(Box::new(review)), window, cx));
+            } else if let Some(request) = request {
+                this.ends(request, refused(ErrorCode::NotNow, "This proposal cannot be reviewed now."), cx);
+            }
+        });
     }
     /// A scene's step, as the user.
     #[cfg(all(feature = "test-hooks", unix))]

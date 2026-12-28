@@ -466,6 +466,127 @@ fn middle() -> Point<Pixels> {
     gpui_kit::point(px(WINDOW_MIN.0 / 2.0), px(WINDOW_MIN.1 / 2.0))
 }
 
+fn script_runs(desk: &mut Desk, id: &str) {
+    for origin in [Origin::Bundled, Origin::UserOverride] {
+        desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.run_action(deckhand_kit::action(id).unwrap(), Some(origin), cx)));
+        assert!(desk.settle().is_empty(), "{id}");
+    }
+}
+
+#[test]
+fn registry_pending_answers_need_the_protected_key() {
+    for (id, key, expected) in [("confirm_pending", "enter", "confirm.accept"), ("cancel_pending", "escape", "confirm.cancel")] {
+        let mut desk = Desk::new(json!([]));
+        let question = json!({ "kind": "confirm", "command": "session.close", "summary": "Close it?", "may_cancel": true, "token": "f".repeat(32) });
+        desk.views(json!({ "confirmations": { "ask_1": { "ask": "ask_1", "by": {"kind": "user_here"}, "at": 1, "asked": question } } }));
+        desk.cx.advance_clock(crate::protected::ARM_DELAY);
+        desk.press("tab");
+        script_runs(&mut desk, id);
+        assert!(desk.run(id).is_empty());
+        let mut want = json!({ "type": expected, "ask": "ask_1" });
+        if key == "enter" {
+            want["token"] = json!("f".repeat(32));
+        }
+        assert_eq!(desk.press(key), [want]);
+    }
+}
+
+#[test]
+fn registry_explorer_and_settings_use_the_current_project() {
+    let mut desk = Desk::new(json!([]));
+    for id in ["files_reveal_finder", "settings_refresh"] {
+        assert!(desk.cx.read_entity(&desk.view, |v, cx| v.does(id, v.now(cx), cx).is_none()));
+    }
+    let folder = tempfile::tempdir().unwrap();
+    desk.views(json!({ "projects": { "prj_1": project("prj_1", folder.path()) }, "desk": { "atlas_open": false, "left_tab": "sessions", "project": "prj_1" } }));
+    assert!(desk.run("files_reveal_finder").is_empty());
+    assert!(desk.ui("explorer_ask").is_null(), "no right to reveal files");
+    desk.views(json!({ "actions": {"can": ["file.reveal_outside"]} }));
+    assert!(desk.run("files_reveal_finder").is_empty());
+    assert_eq!(desk.ui("explorer_ask")["what"], "finder");
+    assert_eq!(desk.enabled(&["edit_project_settings"]), [false]);
+    std::fs::create_dir(folder.path().join(".pi")).unwrap();
+    std::fs::write(folder.path().join(".pi/settings.json"), "{}").unwrap();
+    assert!(desk.run("settings_refresh").is_empty());
+    assert_eq!(desk.enabled(&["edit_project_settings"]), [true]);
+}
+
+#[test]
+fn registry_answer_opens_only_the_inspector_for_an_open_item() {
+    let mut desk = Desk::new(json!([]));
+    let item = json!({ "asked": { "item": "one", "question": "Which?" }, "rev": 2, "state": { "state": "open" }, "free_text": true });
+    let agent = tab("tab_1", json!({ "kind": "agent", "agent": "agt_1", "action_items": [item] }));
+    desk.views(json!({ "actions": {"can": ["action_item.answer", "view.layout"]}, "tabs": { "tab_1": agent } }));
+    assert!(desk.run("answer_action_item").is_empty()); // not in this session
+    assert!(desk.ui("answer_open").is_null());
+    desk.views(json!({ "sessions": { "ses_1": session("ses_1", json!({ "tabs": ["tab_1"] })) } }));
+    script_runs(&mut desk, "answer_action_item");
+    assert!(desk.ui("answer_open").is_null());
+    assert_eq!(desk.run("answer_action_item"), [json!({ "type": "view.layout", "right_open": true })]);
+    assert_eq!(desk.ui("answer_open"), true);
+    desk.views(json!({ "navigation": navigation(json!({ "right_open": true })) }));
+    assert!(desk.run("answer_action_item").is_empty());
+}
+
+fn inbox() -> Value {
+    json!({ "actions": {"can": ["proposal.approve", "proposal.dismiss"]}, "atlas": { "name": "Atlas", "open": true, "mark": "quiet", "unread": 0, "memory_indexing": false,
+        "proposals": [{ "proposal": "prop_1", "kind": "skill", "summary": "First", "at": 1, "scope": {"all": true} },
+                      { "proposal": "prop_2", "kind": "skill", "summary": "Second", "at": 2, "scope": {"projects": ["prj_1"], "harnesses": ["claude"]} }] } })
+}
+
+#[test]
+fn registry_atlas_reviews_only_the_selected_proposal_and_scope() {
+    let mut desk = Desk::new(json!([]));
+    desk.views(inbox());
+    for (id, want) in [
+        ("atlas_inbox_approve", json!({ "type": "proposal.approve", "proposal": "prop_2", "scope": {"harnesses": ["claude"]} })),
+        ("atlas_inbox_dismiss", json!({ "type": "proposal.dismiss", "proposal": "prop_2", "remember": true })),
+        ("atlas_inbox_dismiss_once", json!({ "type": "proposal.dismiss", "proposal": "prop_2" })),
+    ] {
+        let select = |desk: &mut Desk, value| desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.set_ui("atlas_proposal", value, cx)));
+        select(&mut desk, Value::Null);
+        assert_eq!(desk.enabled(&[id]), [false]);
+        assert!(desk.run(id).is_empty());
+        assert!(prompt(&desk.cx, &desk.view).is_none());
+        select(&mut desk, json!({"proposal": "prop_2", "scope": {"harnesses": ["claude"]}}));
+        assert_eq!(desk.enabled(&[id]), [true]);
+        desk.views(json!({ "actions": {"can": []} }));
+        assert_eq!(desk.enabled(&[id]), [false]);
+        desk.views(json!({ "actions": {"can": ["proposal.approve", "proposal.dismiss"]} }));
+        assert_eq!(desk.enabled(&[id]), [true]);
+        script_runs(&mut desk, id);
+        assert!(prompt(&desk.cx, &desk.view).is_none());
+        assert!(desk.run(id).is_empty());
+        answer(&mut desk.cx, desk.handle, &desk.view, Choice::Approve);
+        assert_eq!(desk.settle(), [want]);
+    }
+}
+
+#[test]
+fn registry_panel_proposals_require_consent_and_the_same_core_row() {
+    for kind in ["proposal.approve", "proposal.dismiss"] {
+        let command = json!({ "type": kind, "proposal": "prop_1" });
+        let mut desk = Desk::drawn(json!([]), &asking(command.clone()));
+        desk.views(inbox());
+        for change in [false, true] {
+            click(&mut desk.cx, desk.handle, middle());
+            assert!(desk.settle().is_empty());
+            if change {
+                let mut changed = inbox();
+                changed["atlas"]["proposals"][0]["summary"] = "Another change".into();
+                desk.views(changed);
+            }
+            answer(&mut desk.cx, desk.handle, &desk.view, if change { Choice::Approve } else { Choice::Cancel });
+            assert!(desk.settle().is_empty());
+            assert_eq!(desk.ui("ended").as_array().unwrap().last().unwrap()["end"], "refused");
+        }
+        click(&mut desk.cx, desk.handle, middle());
+        assert!(desk.settle().is_empty());
+        answer(&mut desk.cx, desk.handle, &desk.view, Choice::Approve);
+        assert_eq!(desk.settle(), [command]);
+    }
+}
+
 // A question is not an end. Only the protected screen sees its token.
 #[test]
 fn a_question_does_not_end_a_panels_command() {

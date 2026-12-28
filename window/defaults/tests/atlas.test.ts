@@ -327,6 +327,20 @@ describe("Inbox", () => {
     expect(take()).toEqual([]);
   });
 
+  test("the Inbox actions follow the proposal being read and its selected scope", async () => {
+    await open("inbox");
+    const selected = () => store.getState().ui.atlas_proposal;
+    await press("proposal-read-prop_1");
+    expect(selected()).toEqual({ proposal: "prop_1" });
+    await choose("proposal-scope-prop_1", 1);
+    expect(selected()).toEqual({ proposal: "prop_1", scope: { harnesses: ["claude"] } });
+    await press("proposal-read-prop_1");
+    expect(selected() ?? null).toBeNull();
+    await press("proposal-read-prop_2");
+    await press("atlas-back");
+    expect(selected() ?? null).toBeNull();
+  });
+
   test("one can be approved for another scope than it was proposed with; its harnesses stay", async () => {
     await open("inbox");
     await press("proposal-read-prop_1");

@@ -2,13 +2,16 @@
 
 use std::path::{Path, PathBuf};
 
-use deckhand_protocol::command::Command;
+use deckhand_protocol::command::agents::ActionItemState;
 use deckhand_protocol::command::desk::{FolderKind, LeftTab, PaneStep, SidebarSection, SidebarView, SortBy};
+use deckhand_protocol::command::library::{ProposalRow, ToolScope};
+use deckhand_protocol::command::{Command, CommandName};
 use deckhand_protocol::error::ErrorCode;
 use deckhand_protocol::id::{MachineId, PaneId, SessionId, SplitId, TabId};
 use deckhand_protocol::settings::{NoticeSound, NotificationSettings, NotifyBy, NotifyWhen, Setting, TabKind};
 use deckhand_protocol::text::Wall;
 use deckhand_protocol::view::{DocView, HolderState, MachineRow, PaneLayout, PaneLeaf, PaneNode, SessionRow, SettingsView, SidebarFilter, TabRow, TabShows, Views};
+use deckhand_protocol::which::OrAll;
 use deckhand_terminal::TermFont;
 use serde_json::{Value, json};
 
@@ -84,6 +87,55 @@ impl<'a> Now<'a> {
     }
     fn row(self, session: SessionId) -> Option<&'a SessionRow> {
         self.views.sessions.as_ref()?.0.get(&session)
+    }
+    pub fn may(self, command: CommandName) -> bool {
+        self.views.actions.as_ref().is_some_and(|actions| actions.can.iter().any(|name| name.known() == Some(command)))
+    }
+    /// The Inspector takes the first open question of the session on screen, including Atlas over another session.
+    pub fn can_answer(self) -> bool {
+        let Some(desk) = &self.views.desk else { return false };
+        let atlas = self.views.atlas.as_ref().filter(|_| desk.atlas_open).and_then(|atlas| atlas.session);
+        let Some(session) = atlas.or(desk.session).and_then(|id| self.row(id)) else { return false };
+        if let Some(machine) = session.session.machine
+            && !self.machine(machine).is_some_and(|row| row.state == deckhand_protocol::view::MachineState::Online)
+        {
+            return false;
+        }
+        self.may(CommandName::ActionItemAnswer)
+            && session.tabs.iter().filter_map(|id| self.views.tabs.as_ref()?.0.get(id)).any(|tab| {
+                tab.session == session.session && matches!(&tab.shows, TabShows::Agent(agent) if agent.action_items.iter().flatten().any(|item| matches!(item.state, ActionItemState::Open(_))))
+            })
+    }
+    /// A panel can point at a proposal, never supply its contents. As in Inbox, only the projects may change.
+    pub fn proposal(self, command: &Command) -> Option<&'a ProposalRow> {
+        let (id, scope) = match command {
+            Command::ProposalApprove(approve) => (&approve.proposal, approve.scope.as_ref()),
+            Command::ProposalDismiss(dismiss) => (&dismiss.proposal, None),
+            _ => return None,
+        };
+        let atlas = self.views.atlas.as_ref().filter(|atlas| atlas.proposals_problem.is_none() && self.may(command.name()))?;
+        let row = atlas.proposals.iter().find(|row| &row.proposal == id)?;
+        if let Some(scope) = scope {
+            let parts = |scope: &OrAll<ToolScope>| match scope {
+                OrAll::All(_) => ToolScope { projects: None, folders: None, harnesses: None, models: None },
+                OrAll::This(parts) => parts.clone(),
+            };
+            let (mut offered, mut chosen) = (parts(&row.scope), parts(scope));
+            let was = offered.projects.take();
+            match chosen.projects.take() {
+                Some(projects) => {
+                    let [project] = projects.as_slice() else { return None };
+                    self.views.projects.as_ref()?.0.get(project).filter(|_| project.machine.is_none())?;
+                }
+                None => {
+                    was?;
+                }
+            }
+            if chosen != offered {
+                return None;
+            }
+        }
+        Some(row)
     }
     /// The one with the keyboard.
     pub fn tab(self) -> Option<&'a TabRow> {
@@ -628,6 +680,33 @@ mod tests {
         assert_eq!(json_now("close_tab", &views, &files), None);
     }
 
+    #[test]
+    fn actions_that_need_local_context_or_consent_never_become_plain_commands() {
+        let views = desk(json!({ "kind": "doc", "view": "editor", "path": "/p/unselected" }));
+        let files = ProjectFiles::default();
+        for id in ["confirm_pending", "cancel_pending", "atlas_inbox_approve", "atlas_inbox_dismiss", "atlas_inbox_dismiss_once", "answer_action_item", "files_reveal_finder", "settings_refresh"] {
+            assert!(json_now(id, &views, &files).is_none(), "{id}");
+        }
+    }
+
+    #[test]
+    fn inbox_scope_can_only_change_projects_and_requires_the_cores_permission() {
+        let mut views = desk(json!({ "kind": "shell", "state": "running" }));
+        let files = ProjectFiles::default();
+        let proposal = json!({ "proposal": "prop_1", "kind": "skill", "summary": "Lint", "at": 1, "scope": {"projects": ["prj_2"], "harnesses": ["claude"]} });
+        views.atlas.as_mut().unwrap().proposals = serde_json::from_value(json!([proposal])).unwrap();
+        let approve = |scope| command(json!({ "type": "proposal.approve", "proposal": "prop_1", "scope": scope }));
+        let valid = approve(json!({"harnesses": ["claude"], "projects": ["prj_1"]}));
+        assert!(Now { views: &views, files: &files }.proposal(&valid).is_none());
+        views.actions = Some(serde_json::from_value(json!({ "can": ["proposal.approve"] })).unwrap());
+        let now = Now { views: &views, files: &files };
+        assert_eq!(now.proposal(&valid).unwrap().summary.as_str(), "Lint");
+        for scope in [json!({"all": true}), json!({"harnesses": ["pi"]}), json!({"projects": ["prj_9"], "harnesses": ["claude"]})] {
+            assert!(now.proposal(&approve(scope)).is_none());
+        }
+        assert!(now.proposal(&command(json!({"type": "proposal.dismiss", "proposal": "prop_1"}))).is_none());
+    }
+
     // `command` panics at one that the protocol doesn't have, and the kit says what each is called.
     #[test]
     fn every_actions_command_is_one_the_core_has() {
@@ -687,6 +766,11 @@ mod tests {
             }
         }
         let local = include_str!("app.rs").split_once("fn does(").unwrap().1.split_once("fn act(").unwrap().0;
+        for (key, id) in [("escape", "cancel_pending"), ("enter", "confirm_pending"), ("space", "confirm_pending")] {
+            let action = crate::protected::pending_action(key).expect("a fixed, protected key");
+            assert_eq!(action.id, id);
+            made.insert(action.id);
+        }
         let mut missing = std::collections::BTreeSet::new();
         for action in ACTIONS {
             let id = action.id;
@@ -701,20 +785,7 @@ mod tests {
             }
         }
         // Not passes: these stay open in the parity gate. Only separate_core is explicitly inactive in v1.
-        let open = [
-            "answer_action_item",
-            "atlas_inbox_approve",
-            "atlas_inbox_dismiss",
-            "atlas_inbox_dismiss_once",
-            "attach_window",
-            "cancel_pending",
-            "confirm_pending",
-            "detach_window",
-            "files_reveal_finder",
-            "separate_core",
-            "settings_refresh",
-            "use_previous_core",
-        ];
+        let open = ["attach_window", "detach_window", "separate_core", "use_previous_core"];
         assert_eq!(missing, open.into_iter().collect());
         assert_eq!(made.len() + missing.len(), ACTIONS.len());
         assert!(["browser_downloads", "browser_open_popup", "claude_held_drop", "app_inspect", "markdown_edit", "diff_head"].iter().all(|id| made.contains(id)), "{made:?}");

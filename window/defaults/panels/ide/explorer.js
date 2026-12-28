@@ -374,7 +374,10 @@ export class Explorer {
       this.list.focus();
       if (this.at(this.cursor) < 0) this.step(1, false);
     } else if (what === "reveal") void this.revealActive();
-    else if (what === "collapse") this.tree.collapse();
+    else if (what === "finder") {
+      const [path] = this.chosen;
+      if (this.chosen.size === 1 && this.root === this.ide.root() && this.file(path) && can("file.reveal_outside")) void this.ide.send({ type: "file.reveal_outside", path });
+    } else if (what === "collapse") this.tree.collapse();
     else this.ide.ask();
   }
 

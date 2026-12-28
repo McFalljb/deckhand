@@ -1253,6 +1253,20 @@ describe("the explorer's files", () => {
       expect(disk.has(`${REPO}/README copy.md`)).toBe(true);
     });
 
+    test("the Finder action reveals only one selected row", async () => {
+      await open();
+      const reveal = async () => {
+        setUi({ explorer_ask: { what: "finder" } });
+        await settle();
+      };
+      await reveal();
+      await key("end");
+      await reveal();
+      await key("shift-up");
+      await reveal();
+      expect(of("file.reveal_outside")).toEqual([{ type: "file.reveal_outside", path: `${REPO}/zoo.txt` }]);
+    });
+
     test("is the tree's when the files are asked for, before they are read too", async () => {
       await open();
       rig.keyboard = null;

@@ -12,6 +12,17 @@ pub fn main(words: &[&str]) -> ! {
     unsafe { libc::alarm(crate::rig::ALARM) };
     match *words {
         ["about"] => about(),
+        ["close-locks", directory] => {
+            about();
+            // SAFETY: these are this fixture's two inherited locks, not owned by Rust.
+            unsafe {
+                libc::close(100);
+                libc::close(101);
+            }
+            std::io::stdout().flush().unwrap();
+            std::fs::write(std::path::Path::new(directory).join("executed"), std::process::id().to_string()).unwrap();
+            std::thread::sleep(Duration::from_secs(10));
+        }
         ["numbers", every] => numbers(every.parse().unwrap()),
         ["echo"] => echo(),
         ["leaves", late] => leaves(late, false),

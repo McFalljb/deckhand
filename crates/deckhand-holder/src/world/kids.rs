@@ -70,10 +70,10 @@ impl Kids {
 
     /// Never fails: what went wrong is what [`Self::started`] says. The answer is for the log.
     pub fn start(&mut self, key: ChildKey, launch: &Launch, given: Given) -> io::Result<()> {
-        let begun = start::begin(launch, given);
+        let begun = start::begin(key, launch, given);
         let (kid, told) = match begun {
             Ok(begun) => {
-                let born = process::born(begun.pid).unwrap_or(0);
+                let born = begun.born;
                 let stage = Stage::Starting { words: begun.words, said: vec![] };
                 let watched = self.ended.watch(key, begun.pid);
                 (Kid { kind: launch.kind(), process: Some(begun.pid), born, ours: true, gone: false, stage, streams: begun.streams }, watched)

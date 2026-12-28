@@ -21,12 +21,14 @@ OURS, ALL = "crates/*/src", "crates/*/src window/src window/crates/*/src"
 CORE = " ".join(f"crates/{it}/src" for it in ("deckhand-core", *rust_source.packages()))
 # name, where, what, what to do instead, and which files have how many
 RULES = [
+    # Service setup reads one 8-byte birth from a private pipe (start.rs) and fixed-size regular-file records (receipt.rs).
     ("raw-read", OURS, r"\brustix::io::readv?\b|\brustix::net::recv\w*|\blibc::(?:read|recv|recvfrom|recvmsg)\b|\bUnixStream\b",
      "On a Mac a plain read of a Unix socket takes in open files that the other side sent with it. Use `deckhand_os::sock::receive`. "
      "If this is a pipe, a terminal or a file, add it to the list.", """
 1 crates/deckhand-holder/src/world/cores.rs
 1 crates/deckhand-holder/src/world/kids.rs
-1 crates/deckhand-holder/src/world/start.rs
+2 crates/deckhand-holder/src/world/start.rs
+1 crates/deckhand-os/src/receipt.rs
 1 crates/deckhand-os/src/sock.rs
 1 crates/deckhand-os/src/wake.rs
 1 crates/deckhand-serve/src/handover/judge.rs

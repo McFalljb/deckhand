@@ -40,6 +40,8 @@ pub mod process;
 #[cfg(unix)]
 pub mod pty;
 #[cfg(unix)]
+pub mod receipt;
+#[cfg(unix)]
 pub mod sock;
 #[cfg(unix)]
 pub mod start;

@@ -157,12 +157,17 @@ pub enum ButtonVariant {
     Subtle,
 }
 
+enum ButtonMark {
+    Glyph(Icon),
+    Pi,
+}
+
 #[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
     label: Option<SharedString>,
     accessibility_label: Option<SharedString>,
-    icon: Option<Icon>,
+    icon: Option<ButtonMark>,
     variant: ButtonVariant,
     size: ControlSize,
     disabled: bool,
@@ -197,7 +202,12 @@ impl Button {
     }
 
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
-        self.icon = Some(icon.into());
+        self.icon = Some(ButtonMark::Glyph(icon.into()));
+        self
+    }
+
+    pub fn pi_mark(mut self) -> Self {
+        self.icon = Some(ButtonMark::Pi);
         self
     }
 
@@ -282,9 +292,15 @@ impl RenderOnce for Button {
             .h(self.size.height())
             .when(self.label.is_none(), |b| b.w(self.size.height()))
             .text_size(text)
-            .when_some(self.label, |b, label| b.label(label))
+            .map(|b| match self.icon {
+                // The library's icon slot is a mask. Keep the name and spinner when using a colour image instead.
+                Some(ButtonMark::Pi) if !self.loading => {
+                    b.child(crate::pi_mark(self.size.into())).when_some(self.label, |b, label| b.accessibility_label(label.clone()).child(div().min_w_0().truncate().child(label)))
+                }
+                Some(ButtonMark::Glyph(icon)) => b.icon(icon).when_some(self.label, |b, label| b.label(label)),
+                _ => b.when_some(self.label, |b, label| b.label(label)),
+            })
             .when_some(self.accessibility_label, |b, label| b.accessibility_label(label))
-            .when_some(self.icon, |b, icon| b.icon(icon))
             .when_some(self.tooltip, |b, tooltip| b.tooltip(tooltip))
             .when_some(self.focus, |b, handle| b.track_focus(&handle))
             .when_some(self.on_click, |b, handler| b.on_click(move |event, window, cx| handler(event, window, cx)))

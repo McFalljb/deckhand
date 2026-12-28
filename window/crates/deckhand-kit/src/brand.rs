@@ -1,8 +1,20 @@
-//! Skipper, Deckhand's mark, in its own colours: what an [`Icon`](crate::Icon), drawn in one ink, cannot be.
+//! Full-colour marks. An [`Icon`](crate::Icon) uses its SVG as a single-ink mask.
 
 use std::sync::{Arc, LazyLock};
 
 use gpui_kit::{App, Image, ImageFormat, IntoElement, ObjectFit, Pixels, RenderOnce, Window, img, prelude::*, px};
+
+/// The bundled pi artwork, sized like the other harness icons.
+pub fn pi_mark(size: gpui_kit::component::Size) -> impl IntoElement {
+    use gpui_kit::component::Size;
+    let mark = img("icons/pi.svg").flex_none().object_fit(ObjectFit::Contain);
+    match size {
+        Size::XSmall => mark.size_3(),
+        Size::Small => mark.size_3p5(),
+        Size::Large => mark.size_6(),
+        _ => mark.size_4(),
+    }
+}
 
 /// The app's icon without its margin, by its width in pixels: every size on a screen of 1x and of 2x, so that
 /// none is scaled as it is drawn, which leaves ragged edges (`assets/icon/README.md` says how they are made).

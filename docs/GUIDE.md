@@ -965,7 +965,8 @@ remembered.
 
 ### Status marks
 
-In the Bridge, an amber **!** above the agent icon means a session is waiting for you or
+The coral, blue and gold pi logo identifies the agent, not its status. In the Bridge,
+an amber **!** beside the agent icon means a session is waiting for you or
 has an open question or action item. It can appear while the agent is still working.
 The red **!** at the other end of a row means an error.
 

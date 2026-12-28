@@ -152,7 +152,15 @@ impl ContextMenu {
         let (p, t, s) = (cx.kit().palette(), cx.kit().typography(), cx.kit().spacing());
         let ink = if item.danger { p.status.danger } else { p.text.primary };
         let icon = if item.danger { ink } else { p.text.secondary };
-        let mark = if item.checked { Some(Icon::new(IconName::Check)) } else { item.icon.clone().map(|path| Icon::default().path(path)) };
+        let glyph = |mark: Icon| mark.xsmall().text_color(icon.hsla()).into_any_element();
+        let mark = if item.checked {
+            Some(glyph(Icon::new(IconName::Check)))
+        } else {
+            item.icon.clone().map(|path| match path.as_ref() {
+                "icons/pi.svg" => crate::pi_mark(gpui_kit::component::Size::XSmall).into_any_element(),
+                _ => glyph(Icon::default().path(path)),
+            })
+        };
         let line = h_flex()
             .id(index)
             .h(px(26.))
@@ -172,7 +180,7 @@ impl ContextMenu {
                 }
                 this.cursor_pointer().on_mouse_move(cx.listener(move |this, _, _, cx| this.select(Some(index), cx))).on_click(cx.listener(move |this, _, window, cx| this.run(index, window, cx)))
             })
-            .when(marks, |this| this.child(div().flex_none().size(px(12.)).children(mark.map(|mark| mark.xsmall().text_color(icon.hsla())))))
+            .when(marks, |this| this.child(div().flex_none().size(px(12.)).children(mark)))
             .child(div().flex_1().whitespace_nowrap().child(item.label.clone()))
             .children(item.shortcut.as_ref().map(|keys| div().flex_none().pl(px(s.lg)).text_size(px(t.xs)).text_color(p.text.muted.hsla()).child(glyphs(keys, cx))));
         v_flex().flex_none().when(item.separated && index > 0, |this| this.child(div().py(px(s.xs)).child(Divider::horizontal()))).child(seen(line)).into_any_element()

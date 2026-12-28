@@ -91,7 +91,7 @@ fn dressed(mut this: Button, built: &Built) -> Button {
         this = this.label(label);
     }
     if let Some(name) = built.text("icon") {
-        this = this.icon(icon(&name));
+        this = if name == "pi" { this.pi_mark() } else { this.icon(icon(&name)) };
     }
     if let Some(tooltip) = built.text("tooltip") {
         this = this.tooltip(tooltip);
@@ -419,12 +419,17 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             vec![method("size", "12, 16 (`md`, as it comes) or 24 px.", vec![one_of("size", SIZES)]), method("ink", "Its colour by meaning.", vec![one_of("ink", INKS)])],
             |mut built| {
                 let this = built.themed(|said, cx| {
-                    let this = icon(&said.arg_text(0)).text_color(ink(&said.text("ink").unwrap_or("secondary".into()), cx).hsla());
-                    match said.text("size").as_deref() {
-                        Some("sm") => this.xsmall(),
-                        Some("lg") => this.large(),
-                        _ => this.small(),
+                    use gpui_kit::component::Size;
+                    let size = match said.text("size").as_deref() {
+                        Some("sm") => Size::XSmall,
+                        Some("lg") => Size::Large,
+                        _ => Size::Small,
+                    };
+                    let name = said.arg_text(0);
+                    if name == "pi" {
+                        return deckhand_kit::pi_mark(size).into_any_element();
                     }
+                    icon(&name).text_color(ink(&said.text("ink").unwrap_or("secondary".into()), cx).hsla()).with_size(size).into_any_element()
                 })?;
                 built.finish_in_box(this)
             },

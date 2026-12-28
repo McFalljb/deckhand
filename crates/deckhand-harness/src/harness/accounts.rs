@@ -370,6 +370,7 @@ pub(super) fn tells(cx: &mut Cx<'_>) {
     let held = all.keys().map(|(_, folder)| folder).filter(|it| !own.contains(*it)).map(|it| (Held::Account, it.clone()));
     let held: Vec<_> = held.chain(workspace::chats(cx.model).map(|chats| (Held::Chats, chats.clone()))).collect();
     workspace::holds(cx, held);
+    super::AllAbove::publish_roots(cx);
     cx.guards(all.into_iter().map(|((harness, folder), removed)| Guarded { harness, folder, removed }).collect());
 }
 
@@ -1218,6 +1219,7 @@ fn change(cx: &mut Cx<'_>, id: &HarnessId, folder: &Place, to: impl FnOnce(&mut 
     };
     to(&mut row);
     rows.insert(key, row);
+    super::AllAbove::publish_roots(cx);
     cx.tell(super::News::Accounts(id.clone()));
     cx.lasts();
     Ok(())

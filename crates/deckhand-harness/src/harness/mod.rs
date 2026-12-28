@@ -2,9 +2,9 @@
 //!
 //! | Who | Calls |
 //! |---|---|
-//! | whoever wants an agent: a command, a job, Atlas | `looks`, then `start` in its step (`start.rs`). A command: `warns` in its `Handle::warns`, and `agreed` in its `run` |
+//! | whoever wants an agent: a command, a job, Atlas | `looks`, `effective_launch`, then `start_prepared` in the final step (`start.rs`). A command: `warns` in its `Handle::warns`, and `agreed` in its `run` |
 //! | whoever starts one with a profile | `pick` first: model, tools and bounds for its `Wish` (`pick.rs`) |
-//! | whoever starts one again | the same with `restarts`, and once that program is gone `looks` and `start` |
+//! | whoever starts one again | `restarts_prepared` first, and once that program is gone, prepare afresh |
 //! | whoever wants something of one that runs | `can`, `tell` |
 //! | whoever has a command that starts one | `asks_for` in its `Handle::asks`: a yes is for the account whose folder it was. `is_another_account` in its `about`. If it starts it only later: `account_for`, and `another_account` if that is another one by then |
 //! | whoever has to know what one runs with | `started` |
@@ -60,7 +60,10 @@ pub use install::{InstallTabs, installer, installer_closed};
 pub use manifest::Installs;
 pub use node::{Folder, Keeps};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, on as with_its_profile, pick};
-pub use start::{AtlasLaunch, Begun, Chosen, Looks, Program, Saw, Sought, Talk, Wish, agreed, another_account, looks, restarts, start, warns, warns_of};
+pub use start::{
+    AtlasLaunch, Begun, Chosen, EffectiveLaunch, LaunchInputs, Looks, McpFacts, Program, Saw, Sought, Talk, Wish, agreed, another_account, effective_launch, looks, restarts, restarts_prepared, start,
+    start_prepared, warns, warns_of,
+};
 pub use started::{Started, begins, can, first_pending, has_run, last_delivery, next_delivery, set_first_pending, started, tell, tell_first, writers, writes};
 
 use crate::{

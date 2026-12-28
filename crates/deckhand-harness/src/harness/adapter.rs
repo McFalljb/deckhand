@@ -51,6 +51,8 @@ pub struct Retained {
 
 /// Evidence for the native channel, from the same checked request that launched the child.
 pub struct Opening<'a> {
+    /// A native channel can need the catalogue at thread start or resume, not in argv.
+    pub library: Option<&'a super::LaunchInputs<'a>>,
     pub talk: &'a super::Talk,
     pub parent: Option<&'a Retained>,
     pub resolved_home: Option<&'a Place>,
@@ -65,6 +67,10 @@ pub trait Harness: Sync {
     }
     /// All that is this harness's own of a start. The program, its folder and its token aren't: `start` adds them.
     fn plan(&self, ready: &Ready<'_>) -> Result<Own, Refusal>;
+    /// Compose a verified delivery with this adapter's own options. Never silently omit a required mount.
+    fn plan_with_library(&self, _ready: &Ready<'_>, _inputs: &super::LaunchInputs<'_>) -> Result<Own, Refusal> {
+        Err(Refusal::new(ErrorCode::Unsupported, "This adapter cannot deliver the prepared library."))
+    }
     /// A release with only a plain terminal gets no token, integration or automated typing. Say why at start.
     fn plain_terminal(&self, _way: &Way) -> Option<&'static str> {
         None
@@ -157,10 +163,23 @@ impl fmt::Debug for dyn Harness {
 
 /// Whom Deckhand can start: each adapter of a coding agent's program. They stand above this domain, which asks here for the one that a
 /// wish names. One of `engine::above::Above::others`. Whoever puts a core together makes it, and only this domain sees who is in it.
-pub struct AllAbove(&'static [&'static dyn Harness]);
+pub struct AllAbove {
+    adapters: &'static [&'static dyn Harness],
+    publish: Option<fn(&mut Cx<'_>)>,
+}
 impl AllAbove {
     pub const fn new(adapters: &'static [&'static dyn Harness]) -> Self {
-        Self(adapters)
+        Self { adapters, publish: None }
+    }
+    /// Cores with a library publish their roots whenever Setup or the account list changes.
+    pub const fn with_roots(mut self, publish: fn(&mut Cx<'_>)) -> Self {
+        self.publish = Some(publish);
+        self
+    }
+    pub(super) fn publish_roots(cx: &mut Cx<'_>) {
+        if let Some(publish) = cx.model.given::<Self>().publish {
+            publish(cx);
+        }
     }
 }
 
@@ -356,7 +375,7 @@ pub struct Conversation {
 
 /// All that a core knows.
 pub(super) fn all(model: &Model) -> &'static [&'static dyn Harness] {
-    model.given::<AllAbove>().0
+    model.given::<AllAbove>().adapters
 }
 /// The adapter of a harness.
 pub fn of(model: &Model, harness: &HarnessId) -> Result<&'static dyn Harness, Refusal> {

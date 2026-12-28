@@ -4,7 +4,9 @@
 //! ```text
 //! let looks = harness::looks(cx, &wish)?;          // refuses what can be known now
 //! cx.wait(on::work(looks), Step { … })             // a worker finds the program and the conversation
-//! let begun = harness::start(cx, &wish, &saw)?;    // in the step: asks everything again, and does it in one unit
+//! let facts = harness::effective_launch(cx, &wish, &saw)?;
+//! // Gather, stage and verify for those facts. In the handoff turn, repeat the choice:
+//! let begun = harness::start_prepared(cx, &wish, &saw, &facts, &inputs)?;
 //! ```
 //!
 //! | Refused, in this order | |
@@ -41,7 +43,7 @@ use deckhand_protocol::{
     error::{Detail, ErrorCode, HeldDetail, Refusal},
     id::{AgentId, ConversationId, ProjectId, SessionId, TabId},
     policy::Bounds,
-    text::{AccountName, HarnessId, Line, Text, Wall},
+    text::{AccountName, HarnessId, Line, Sha256, Text, Wall},
     version::Release,
 };
 use serde::{Deserialize, Serialize};
@@ -62,14 +64,14 @@ use crate::{
         Cx, On, Warning,
         io::{
             Effect, Outside, Pool, Work,
-            files::{Id, Kind, Last},
+            files::{Files, Id, Kind, Last, Over},
         },
     },
     launch::{self, Env, For, LaunchPlan, Launches, Owner, Speaker, Speaks, Spec, not_now},
     model::{Model, place::Place, rows::Unread},
     policy::{self, Origin, StartedBy},
     views::See,
-    workspace::WorksIn,
+    workspace::{self, WorksIn},
 };
 
 #[derive(Clone, PartialEq)]
@@ -219,6 +221,49 @@ pub struct Begun {
     pub prompt: Option<Text>,
 }
 
+/// What the selected program will run with, after choices, profiles, flags and version gates.
+/// Compare this again in the turn that starts it; a prepared export belongs to exactly these facts.
+#[derive(Clone, PartialEq)]
+pub struct EffectiveLaunch {
+    pub project: Option<ProjectId>,
+    pub folder: Place,
+    pub harness: HarnessId,
+    pub account: Option<Place>,
+    pub resolved_home: Option<Place>,
+    pub model: Option<Line>,
+    pub user_args: Vec<String>,
+    pub version: Option<Release>,
+    pub terminal: bool,
+    pub plain_terminal: bool,
+    pub shared_profile: bool,
+    pub is_atlas: bool,
+    pub is_chat: bool,
+    pub mcp: McpFacts,
+}
+impl fmt::Debug for EffectiveLaunch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "EffectiveLaunch({})", self.harness)
+    }
+}
+
+/// Only names, never server settings. `None` means the file was absent, not unreadable.
+#[derive(Debug, Clone, PartialEq)]
+pub enum McpFacts {
+    NotApplicable,
+    Claude { managed: bool },
+    Codex(Option<Vec<String>>),
+    Copilot(Option<Vec<String>>),
+}
+
+/// Borrowed only in the final turn, after verification. No library state or writable files cross the adapter boundary.
+pub struct LaunchInputs<'a> {
+    pub stage_dir: &'a Place,
+    pub args: &'a [String],
+    pub env: &'a [(String, String)],
+    pub codex_skills_catalog: Option<&'a str>,
+    pub delivery_digest: Sha256,
+}
+
 /// Looks for the program and for the conversation: `cx.wait(on::work(looks), …)`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Looks {
@@ -240,6 +285,8 @@ pub struct Looks {
     pub(super) places: Places,
     /// What the login shell has said of its program. **It isn't compared:** `plan` goes by the disk, whatever the shell says meanwhile.
     pub(super) shell: Shell,
+    /// Like `shell`, worker evidence, not a new choice for the writer to make.
+    pub(super) mcp: Option<Result<McpFacts, Refusal>>,
     /// The agent's own last program, and the conversation that it was in.
     pub(super) own: Option<(ChildKey, Option<ConversationId>)>,
 }
@@ -273,6 +320,7 @@ impl Looks {
             or_new,
             places,
             shell: find::said(model, &wish.harness),
+            mcp: None,
             own,
         })
     }
@@ -291,7 +339,7 @@ impl Work for Looks {
     const POOL: Pool = Pool::Files;
     const EFFECT: Effect = Effect::Looks;
     const AT_MOST: Duration = Duration::from_secs(20);
-    fn work(self, outside: &mut dyn Outside) -> Result<Saw, Refusal> {
+    fn work(mut self, outside: &mut dyn Outside) -> Result<Saw, Refusal> {
         self.sure.as_ref().map_or(Ok(()), |sure| sure.check(outside, &self.home))?;
         let program = find::now(outside.files(), &self.places, self.harness.facts(), &self.shell);
         if let Sought::There(found) = &program
@@ -320,8 +368,67 @@ impl Work for Looks {
         let works_in = WorksIn::look(outside.files(), &self.folder);
         let prepared = self.preparation.as_ref().map(|it| self.harness.prepare(outside, &self.home, &self.folder, it));
         let resolved_home = self.resolve_home.then(|| outside.files().at(&self.home, Last::Followed).map(|it| it.real)).transpose()?;
+        if matches!(program, Sought::There(_)) {
+            self.mcp = Some(mcp_facts(outside.files(), self.harness.facts().harness, resolved_home.as_ref().unwrap_or(&self.home)));
+        }
         Ok(Saw { looked: self, resolved_home, program, conversation, works_in, prepared })
     }
+}
+
+/// Do not forward a parser diagnostic: it can quote a line from the account's configuration.
+pub(super) fn mcp_facts(files: &mut dyn Files, harness: &str, home: &Place) -> Result<McpFacts, Refusal> {
+    let invalid = || Refusal::new(ErrorCode::NotReadable, "Cannot determine the MCP servers in this account's configuration.");
+    let name = match harness {
+        "claude" => {
+            let path = if cfg!(target_os = "macos") { "/Library/Application Support/ClaudeCode/managed-mcp.json" } else { "/etc/claude-code/managed-mcp.json" };
+            let managed = files.at(&Place::new(path).expect("system path"), Last::Itself)?.is;
+            if managed.as_ref().is_some_and(|item| item.kind != Kind::File) {
+                return Err(invalid());
+            }
+            return Ok(McpFacts::Claude { managed: managed.is_some() });
+        }
+        "codex" => "config.toml",
+        "copilot" => "mcp-config.json",
+        _ => return Ok(McpFacts::NotApplicable),
+    };
+    let at = home.inside(name).ok_or_else(invalid)?;
+    let found = files.at(&at, Last::Itself)?;
+    let Some(item) = found.is else { return Ok(if harness == "codex" { McpFacts::Codex(None) } else { McpFacts::Copilot(None) }) };
+    if item.kind != Kind::File || item.names != 1 {
+        return Err(invalid());
+    }
+    let read = files.read(&at, 1 << 20, Over::Refuse)?;
+    if read.cut || read.is.at != found.real || read.is.is != item {
+        return Err(Refusal::new(ErrorCode::Stale, "The MCP configuration changed while reading it."));
+    }
+    let mut names: Vec<String> = if harness == "codex" {
+        let text = std::str::from_utf8(&read.bytes).map_err(|_| invalid())?;
+        let doc = deckhand_files::parsers::toml::parse(text).map_err(|_| invalid())?;
+        let Some(servers) = doc.get("mcp_servers") else { return Ok(McpFacts::Codex(Some(vec![]))) };
+        let servers = servers.as_table_like().ok_or_else(invalid)?;
+        let ids = deckhand_files::parsers::toml::table_names(text, "mcp_servers");
+        if ids.len() != servers.len() {
+            return Err(invalid());
+        }
+        ids
+    } else {
+        // Ignore all server settings, but require a server object and names representable in a single flag.
+        #[derive(Deserialize)]
+        struct Server {}
+        #[derive(Deserialize)]
+        struct Config {
+            #[serde(rename = "mcpServers")]
+            servers: std::collections::BTreeMap<String, Server>,
+        }
+        let config: Config = serde_json::from_slice(&read.bytes).map_err(|_| invalid())?;
+        if config.servers.keys().any(|id| id.is_empty() || id.len() > 128 || id.starts_with('-') || id.chars().any(|c| c == '=' || c.is_whitespace() || c.is_control())) {
+            return Err(invalid());
+        }
+        config.servers.into_keys().collect()
+    };
+    names.retain(|id| id != "deckhand");
+    names.sort_unstable();
+    Ok(if harness == "codex" { McpFacts::Codex(Some(names)) } else { McpFacts::Copilot(Some(names)) })
 }
 
 // ---- what whoever starts one calls
@@ -366,9 +473,17 @@ fn is_enough_to_say(by_hand: bool, doubt: Doubt) -> bool {
 /// The agent begins, or goes on: its rights, its record, its program and what that was started with, all in this unit or nothing.
 /// `launch` says what becomes of the program.
 pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> {
+    start_with(cx, wish, saw, None)
+}
+/// Required delivery is never optional: an adapter without support refuses, before launch.
+pub fn start_prepared(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw, expected: &EffectiveLaunch, inputs: &LaunchInputs<'_>) -> Result<Begun, Refusal> {
+    start_with(cx, wish, saw, Some((expected, inputs)))
+}
+type Delivery<'a> = Option<(&'a EffectiveLaunch, &'a LaunchInputs<'a>)>;
+fn start_with(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw, delivery: Delivery<'_>) -> Result<Begun, Refusal> {
     let agent = wish.agent;
     let fresh = fresh(cx);
-    let Planned { plan, way, program, own, applied, asked: Asked { adapter, settled, others, warnings } } = plan(&cx.see(), wish, saw, &fresh)?;
+    let Planned { plan, way, program, own, applied, asked: Asked { adapter, settled, others, warnings } } = plan(&cx.see(), wish, saw, &fresh, delivery)?;
     if others.own.is_some() {
         return Err(still_ending());
     }
@@ -419,7 +534,13 @@ pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> 
     if its.terminal {
         composer::is_new(cx, agent, child, &its.harness);
     }
-    let opening = adapter::Opening { talk: &wish.talk, parent: saw.looked.retained.as_ref(), resolved_home: saw.resolved_home.as_ref(), one_shot: wish.tab().is_none() };
+    let opening = adapter::Opening {
+        library: delivery.map(|(_, inputs)| inputs),
+        talk: &wish.talk,
+        parent: saw.looked.retained.as_ref(),
+        resolved_home: saw.resolved_home.as_ref(),
+        one_shot: wish.tab().is_none(),
+    };
     adapter.open_for(cx, agent, &its, opening)?;
     let runs = started::started(cx.model, agent).cloned();
     let version = its.program.version;
@@ -432,8 +553,15 @@ pub fn start(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Begun, Refusal> 
 /// is `stale`. `Some`: this one ends. **Once it is gone (`launch::News::Gone`), look anew,** and then `start`. `None`: none runs, and
 /// `start` can do it now.
 pub fn restarts(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw) -> Result<Option<ChildKey>, Refusal> {
+    restarts_with(cx, wish, saw, None)
+}
+/// Preflight with the same delivery as a start. Stopping an old child never transfers its mount.
+pub fn restarts_prepared(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw, expected: &EffectiveLaunch, inputs: &LaunchInputs<'_>) -> Result<Option<ChildKey>, Refusal> {
+    restarts_with(cx, wish, saw, Some((expected, inputs)))
+}
+fn restarts_with(cx: &mut Cx<'_>, wish: &Wish, saw: &Saw, delivery: Delivery<'_>) -> Result<Option<ChildKey>, Refusal> {
     let fresh = fresh(cx);
-    let Planned { plan, asked, .. } = plan(&cx.see(), wish, saw, &fresh)?;
+    let Planned { plan, asked, .. } = plan(&cx.see(), wish, saw, &fresh, delivery)?;
     launch::could(cx, plan)?;
     if let Some(child) = asked.others.own {
         activity::stops(cx, wish.agent, cx.caller.clone(), None);
@@ -530,12 +658,53 @@ struct Planned {
     applied: Applied,
     asked: Asked,
 }
-/// **What a wish comes to, by what is so now.** It changes nothing.
-fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, Refusal> {
+struct Selected {
+    asked: Asked,
+    now: Wish,
+    applied: Applied,
+    way: &'static Way,
+    program: Program,
+}
+impl Selected {
+    fn effective(&self, model: &Model, saw: &Saw) -> Result<EffectiveLaunch, Refusal> {
+        if model[Harnesses].folders.has_unread() {
+            return Err(Refusal::new(ErrorCode::CoreOutdated, "Deckhand cannot read the library folder choices."));
+        }
+        let wish = &self.now;
+        let adapter = self.asked.adapter;
+        let account = self.asked.settled.account.as_ref().map(|it| it.account.folder.clone());
+        let mcp = match &saw.looked.mcp {
+            Some(facts) => facts.clone()?,
+            None if matches!(wish.harness.as_str(), "claude" | "codex" | "copilot") => return Err(not_now("The launch worker has not checked the account's MCP configuration.")),
+            None => McpFacts::NotApplicable,
+        };
+        Ok(EffectiveLaunch {
+            project: wish.project,
+            folder: wish.folder.clone(),
+            harness: wish.harness.clone(),
+            account,
+            resolved_home: saw.resolved_home.clone(),
+            model: wish.chosen.model.clone(),
+            user_args: wish.chosen.flags.clone(),
+            version: self.program.version,
+            terminal: self.way.terminal,
+            plain_terminal: adapter.plain_terminal(self.way).is_some(),
+            shared_profile: adapter.facts().accounts.is_some_and(|it| it.shared.is_some()),
+            is_atlas: wish.atlas.is_some(),
+            is_chat: wish.atlas.is_none() && wish.project.is_none() && workspace::chats(model) == Some(&wish.folder),
+            mcp,
+        })
+    }
+}
+/// Ask for these after `Looks` and before gathering a delivery. Planning repeats the same selection at handoff.
+pub fn effective_launch(cx: &Cx<'_>, wish: &Wish, saw: &Saw) -> Result<EffectiveLaunch, Refusal> {
+    select(&cx.see(), wish, saw)?.effective(cx.model, saw)
+}
+fn select(see: &See<'_>, wish: &Wish, saw: &Saw) -> Result<Selected, Refusal> {
     let on_disk = saw.conversation.as_ref();
     let began = on_disk.and_then(|found| found.them.first()?.began);
     let mut asked = asks(see, wish, began)?;
-    let looks = Looks { shell: saw.looked.shell.clone(), ..Looks::of(see.model, wish, &asked)? };
+    let looks = Looks { mcp: saw.looked.mcp.clone(), shell: saw.looked.shell.clone(), ..Looks::of(see.model, wish, &asked)? };
     looks.same_account(&saw.looked)?;
     if looks != saw.looked {
         return Err(Refusal::new(ErrorCode::Stale, "Meanwhile it is to start with something else than what was looked for."));
@@ -601,6 +770,19 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
             now.talk = Talk::New;
         }
     }
+    Ok(Selected { asked, now, applied, way, program: program.clone() })
+}
+fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str, delivery: Delivery<'_>) -> Result<Planned, Refusal> {
+    let selected = select(see, wish, saw)?;
+    if let Some((expected, _)) = delivery
+        && selected.effective(see.model, saw)? != *expected
+    {
+        return Err(Refusal::new(ErrorCode::Stale, "The launch choices changed while preparing the library."));
+    }
+    let Selected { mut asked, now, applied, way, program } = selected;
+    let (adapter, facts) = (asked.adapter, asked.adapter.facts());
+    let looks = &saw.looked;
+    let on_disk = saw.conversation.as_ref();
     // What it may have, whoever has it go on: as `policy` will say it once this agent has begun.
     let may = policy::would(see.model, &wish.agent, &Origin::new(wish.by.clone(), wish.project, Confinement::None, true))?;
     let (mut confine, mut shell) = (may.all().confinement, may.all().shell);
@@ -610,13 +792,14 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
     }
     let wish = &now;
     let conversation_file = on_disk.and_then(|found| found.them.first()?.file.as_ref());
-    let mut own = adapter.plan(&Ready {
+    let account = asked.settled.account.as_ref().map(accounts::Picked::for_program);
+    let ready = Ready {
         model: see.model,
         wish,
         applied: &applied,
         way,
-        program,
-        account: asked.settled.account.as_ref().map(accounts::Picked::for_program).as_ref(),
+        program: &program,
+        account: account.as_ref(),
         prompt,
         conversation_file,
         confine,
@@ -625,7 +808,11 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
         fresh: wish.atlas.as_ref().and_then(|it| it.fork_id.as_ref()).map_or(fresh, |id| id.local.as_str()),
         data: &looks.data,
         installed: looks.installed.as_ref().map(Line::as_str),
-    })?;
+    };
+    let mut own = match delivery {
+        Some((_, inputs)) => adapter.plan_with_library(&ready, inputs)?,
+        None => adapter.plan(&ready)?,
+    };
     if let Some(it) = &saw.prepared {
         own.sets.extend(it.sets.clone());
     }
@@ -661,7 +848,7 @@ fn plan(see: &See<'_>, wish: &Wish, saw: &Saw, fresh: &str) -> Result<Planned, R
     let spec = Spec { program: program.at.clone(), args: std::mem::take(&mut own.args), folder: wish.folder.clone(), env };
     let plan = LaunchPlan { spec, role: wish.size.map_or(Role::Stdio, Role::Terminal), placement: wish.placement, speaks: plain.is_none().then_some(speaks) };
     own.conversation = wish.goes_on().map(|(conversation, _)| conversation.clone()).or(own.conversation);
-    Ok(Planned { plan, way, program: program.clone(), own, applied, asked })
+    Ok(Planned { plan, way, program, own, applied, asked })
 }
 pub(super) fn said(Release { major, minor, patch }: Release) -> String {
     format!("{major}.{minor}.{patch}")

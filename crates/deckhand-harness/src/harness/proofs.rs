@@ -128,6 +128,7 @@ fn looked(wish: &Wish) -> Looks {
         or_new: matches!(wish.talk, Talk::GoesOn { or_new: true, .. }),
         places: Places::by(0, "bin:/home/ada/bin:/usr/bin", &place("/home/ada"), |_| None, harness.facts()),
         shell: Shell::HasNone,
+        mcp: None,
         own: None,
     }
 }
@@ -1132,3 +1133,52 @@ const _: fn(crate::limits::Which) -> fn() = |of| {
         W::ACCOUNTS_MAX | W::ACCOUNTS_FOUND_MAX | W::ACCOUNT_NAME_CHARS_MAX => signed::there_are_so_many_accounts_and_their_names_are_so_long,
     }
 };
+
+#[test]
+fn delivery_uses_the_same_effective_choices_and_never_falls_back() {
+    let mut desk = desk();
+    for size in [None, Some(SIZE)] {
+        let mut it = Wish { size, ..wish(9, Talk::New) };
+        it.chosen.flags = ["--model", "picked", "--fast"].map(String::from).into();
+        let seen = desk.tries(|cx| Ok(now(cx, &it, &saw(2, &it)))).unwrap();
+        let facts = desk.tries(|cx| effective_launch(cx, &it, &seen)).unwrap();
+        assert_eq!(facts.model, Some(line("picked")));
+        assert_eq!(facts.user_args, ["--fast"]);
+        assert_eq!(facts.account.as_ref(), Some(seen.looked.home()));
+        assert_eq!(facts.terminal, size.is_some());
+        assert_eq!(facts.version, Some(Release::parse("2.0.0").unwrap()));
+        let inputs = LaunchInputs { stage_dir: &place("/data/staged"), args: &["--skill".into()], env: &[], codex_skills_catalog: None, delivery_digest: deckhand_protocol::text::Sha256([4; 32]) };
+        assert_eq!(code(&desk.tries(|cx| start_prepared(cx, &it, &seen, &facts, &inputs))), Some(ErrorCode::Unsupported));
+        it.chosen.flags[1] = "different".into();
+        assert_eq!(code(&desk.tries(|cx| restarts_prepared(cx, &it, &seen, &facts, &inputs))), Some(ErrorCode::Stale));
+        assert!(activity::does(desk.model(), it.agent).is_none());
+    }
+}
+
+#[test]
+fn delivery_reads_only_checked_server_names_or_refuses() {
+    let disk = Disk::default();
+    let home = place("/accounts/mine");
+    let read = |harness| start::mcp_facts(&mut disk.files(), harness, &home);
+    assert_eq!(read("codex").unwrap(), McpFacts::Codex(None));
+    disk.put("/accounts/mine/config.toml", "[mcp_servers.mine]\n[mcp_servers.deckhand]\n");
+    assert_eq!(read("codex").unwrap(), McpFacts::Codex(Some(vec!["mine".into()])));
+    disk.put("/accounts/mine/config.toml", "[mcp_servers.bad");
+    assert!(read("codex").is_err());
+    let config = "/accounts/mine/mcp-config.json";
+    disk.put(config, r#"{"mcpServers":{"mine":{"args":["not-retained"]},"deckhand":{}}}"#);
+    assert_eq!(read("copilot").unwrap(), McpFacts::Copilot(Some(vec!["mine".into()])));
+    for bad in ["{", r#"{"mcpServers":false}"#, r#"{"mcpServers":{"mine":null}}"#, r#"{"mcpServers":{"--flag":{}}}"#] {
+        disk.put(config, bad);
+        assert!(read("copilot").is_err());
+    }
+    disk.put(config, vec![b' '; (1 << 20) + 1]);
+    assert!(read("copilot").is_err());
+    disk.delete(config);
+    disk.link(config, "/elsewhere");
+    assert!(read("copilot").is_err());
+    let managed = if cfg!(target_os = "macos") { "/Library/Application Support/ClaudeCode/managed-mcp.json" } else { "/etc/claude-code/managed-mcp.json" };
+    assert_eq!(read("claude").unwrap(), McpFacts::Claude { managed: false });
+    disk.put(managed, "{}");
+    assert_eq!(read("claude").unwrap(), McpFacts::Claude { managed: true });
+}

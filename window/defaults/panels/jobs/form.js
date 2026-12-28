@@ -408,6 +408,11 @@ export class JobForm {
     return !!this.note && this.refusal.includes(STALE);
   }
 
+  ownerName() {
+    const folder = this.owner.value();
+    return this.projects.find(([value]) => value === folder)?.[1] || OWNERS.find(([value]) => value === folder)?.[1] || folder || "Not set";
+  }
+
   /** When it runs, in a few words. */
   when() {
     const said = this.typed.schedule.value().trim();

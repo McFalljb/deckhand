@@ -9,7 +9,7 @@ import {
 } from "deckhand-ui";
 import { setUi, store, toast, watch } from "deckhand";
 import { ask, unlisted } from "./ask.js";
-import { STEP_ICONS, STEP_INK } from "./editor.js";
+import { STEP_ICONS, STEP_INK, columns, preview } from "./editor.js";
 import { JobForm } from "./form.js";
 import { readNote } from "./note.js";
 import { STEPS_MAX, TITLES } from "./steps.js";
@@ -59,6 +59,7 @@ export default class Jobs extends View {
     this.folded = new Set();
     this.chosen = "";
     this.areaWidth = Infinity;
+    this.areaHeight = 0;
     this.showDetail = false;
     this.tab = 0;
 
@@ -239,7 +240,7 @@ export default class Jobs extends View {
     });
   }
 
-  /** The steps of `job`, when there are more than the one the core tells of. What cannot be read or listed is only not shown. */
+  /** Read the saved steps for multiline previews or when the core's single prompt is incomplete. */
   wantSteps(job) {
     const wanted = [job.id, job.steps, job.prompt, job.last_run, this.saves].join(" ");
     if (wanted === this.noteAsked) return;
@@ -356,11 +357,10 @@ export default class Jobs extends View {
   /** Reads what a run said, and marks it read. */
   open(cx, job, run) {
     const turn = this.read(run, job.id);
-    this.tab = 1;
+    this.showTab(1, cx);
     const mine = (report) => turn === this.reading && (this.report = report);
     ask(cx, unlisted({ type: "job_run_report", job: job.id, run }), mine, (error) => mine({ error }));
     ask(cx, { type: "job_mark_read", job: job.id, run });
-    cx.notify();
   }
 
   followUp(cx, job, run) {
@@ -406,6 +406,11 @@ export default class Jobs extends View {
     return this.areaWidth < 600;
   }
 
+  get wide() {
+    // Leave a readable workflow even at the list divider's widest setting.
+    return Number.isFinite(this.areaWidth) && this.areaWidth >= 1300;
+  }
+
   render() {
     const { sheet } = this;
     if (sheet) {
@@ -431,9 +436,9 @@ export default class Jobs extends View {
         .when(this.form.overlay.is_open(), (el) => el.child(this.form.render()))
         .when(this.reassign.is_open(), (el) => el.child(this.ownerForm()))
         .when(this.discard.is_open(), (el) => el.child(this.question())),
-    ).id("jobs-area").on_size_change(({ width }, cx) => {
+    ).id("jobs-area").on_size_change(({ width, height }, cx) => {
       // Measure the work area, not the whole window: the Bridge can take most of a small window.
-      if (width !== this.areaWidth) this.set(cx, { areaWidth: width });
+      if (width !== this.areaWidth || height !== this.areaHeight) this.set(cx, { areaWidth: width, areaHeight: height });
     });
   }
 
@@ -564,16 +569,19 @@ export default class Jobs extends View {
         .when(job.last_at, (el) => el.child(Text.new(`Last run ${moment(job.last_at)}`).size("xs").ink("muted"))));
     return this.form.inline((cx) => this.leave(cx, () => {}), (cx) => this.leave(cx, asNote), {
       context, compact: this.compact,
+      side: job && !runs && this.wide ? this.side(job, this.form) : null,
       history: runs && ScrollArea.new("job-form-runs").child(Stack.new().inset("md").child(this.history(job))),
     });
   }
 
+  showTab(tab, cx) {
+    // The field that held the keyboard may leave the tree when a tab changes.
+    if (this.form.editing && tab !== this.tab) this.form.keys.focus();
+    this.set(cx, { tab });
+  }
+
   tabs() {
-    return Tabs.new("job-tabs", TABS).index(this.tab).on_select((tab, cx) => {
-      // The field that held the keyboard may leave the tree when a tab changes.
-      if (this.form.editing && tab !== this.tab) this.form.keys.focus();
-      this.set(cx, { tab });
-    });
+    return Tabs.new("job-tabs", TABS).index(this.tab).on_select((tab, cx) => this.showTab(tab, cx));
   }
 
   question() {
@@ -712,12 +720,7 @@ export default class Jobs extends View {
       // the core asks first, and the window shows its question
       press("job-delete", "trash", job.running ? "Stop the run before deleting this job" : "Delete: its note goes to the Trash", { type: "job_delete", job: job.id }).disabled(!!job.running),
     ];
-    return ScrollArea.new(`jobs-detail-${job.id}`).child(
-      Stack.new()
-        .spacing("md")
-        .inset("md")
-        .child(this.heading(job, ...bar))
-        .child(this.tabs())
+    const notices = Stack.new().spacing("sm")
         .when(this.tab === 0 && needsYou(job), (el) =>
           el.child(
             this.needs(
@@ -730,23 +733,76 @@ export default class Jobs extends View {
         )
         .when(job.progress, (el) => el.child(Text.new(job.progress).ink("accent").wrap()))
         .when(job.paused_why, (el) => el.child(Text.new(job.paused_why).ink("warning").wrap()))
-        .children((job.warnings ?? []).map((line) => Text.new(line).ink("warning").wrap()))
-        .child(this.tab === 0 ? this.overview(job) : this.history(job)),
-    );
+        .children((job.warnings ?? []).map((line) => Text.new(line).ink("warning").wrap()));
+    const header = Stack.new().flex_none().spacing("md").inset("md").child(this.heading(job, ...bar)).child(this.tabs());
+    const content = Stack.new().inset("lg", "sm").spacing("sm").child(notices);
+    if (this.wide && this.tab === 0) {
+      const steps = ScrollArea.new(`job-steps-${job.id}`).child(content.child(this.steps(job)));
+      return Stack.new().size_full().child(header).child(Divider.new()).child(columns(steps, this.side(job)));
+    }
+    return ScrollArea.new(`jobs-detail-${job.id}`).child(Stack.new().child(header).child(content.child(this.tab === 0 ? this.overview(job) : this.history(job))));
+  }
+
+  facts(job, draft = null) {
+    const { paused, limits } = this.jobs.value;
+    const next = paused ? "All jobs are paused" : job.paused ? "Paused" : !job.enabled ? "Only when you run it" : job.next_text || "Only when you run it";
+    const took = (seconds) => (seconds ? duration(seconds).replace(/ 00[sm]$/, "") : "No limit");
+    const values = draft ?? job;
+    const facts = [
+      ["Access", { read: "Read only", full: "Full" }[values.access] ?? values.access],
+      ["Notify", { attention: "Needs attention", always: "Always", never: "Never" }[values.notify] ?? values.notify],
+      ["Model", job.steps ? values.model || "pi default" : ""],
+      ["Max turns", String(values.max_turns || limits?.max_turns || "No limit")],
+      ["Timeout", draft ? draft.timeout || took(limits?.timeout) : took(job.timeout || limits?.timeout)],
+    ];
+    return { next, facts: facts.filter(([, value]) => value) };
+  }
+
+  /** A job's saved run history stays in sight while its steps are edited. */
+  side(job, form = null) {
+    const draft = form?.values();
+    const { next, facts } = this.facts(job, draft);
+    const belongs = form ? form.ownerName() : owner(job);
+    const scheduleLabel = form ? form.when() : job.schedule_text || job.schedule;
+    const summary = Card.new().spacing("md")
+      .child(Row.new().spacing("sm").justify("between").flex_wrap()
+        .child(Button.new("job-settings").label("Schedule & settings").icon("sliders-horizontal").variant("ghost").on_click((_, cx) => form ? form.choose(cx, "") : this.edit(cx, job, "settings")))
+        .child(form ? StatusPill.new(form.enabled === "true" ? "success" : "neutral", form.enabled === "true" ? "Enabled" : "Disabled")
+          : Switch.new("job-enabled").label("Enabled").checked(!!job.enabled).on_change((on, cx) => ask(cx, { type: "job_set_enabled", job: job.id, on }))))
+      .child(Divider.new())
+      .child(Row.new().spacing("sm").child(Icon.new("calendar").ink("warning")).child(Text.new(scheduleLabel).weight("semibold").flex_1().min_w_0().wrap()))
+      .child(KeyValueRow.new(form?.dirty() ? "Saved next run" : "Next run", next))
+      .child(KeyValueRow.new("Owner", belongs))
+      .child(KeyValueRow.new("Runs in", (draft ?? job).folder || "Owner’s folder").mono())
+      .child(Divider.new())
+      .children(facts.map(([name, value]) => KeyValueRow.new(name, value)));
+    return {
+      id: job.id, summary, runs: this.recent(job),
+      width: Math.min(480, Math.max(360, Math.round(this.areaWidth * 0.24))),
+      editorHeight: Math.min(580, Math.max(260, Math.round(this.areaHeight * 0.43))),
+    };
+  }
+
+  recent(job) {
+    if (job.last_run || job.running) this.wantRuns(job);
+    const rows = this.runsFor === job.id ? this.runs.slice(0, 4) : [];
+    return Card.new().spacing("sm")
+      .child(Row.new().spacing("sm").child(Icon.new("clock").ink("secondary")).child(Text.new("Recent runs").weight("semibold").flex_1())
+        .child(Button.new("job-all-runs").label("View all").size("sm").variant("ghost").on_click((_, cx) => this.showTab(1, cx))))
+      .when(job.last_headline, (el) => el.child(Text.new(job.last_headline).size("sm").ink("secondary").wrap()))
+      .children(rows.map(({ run, meta = EMPTY }, i) => Row.new().id(`recent-run-${i}`).label(`View output for ${run}`).inset("xs", "sm").spacing("sm").flex_wrap()
+        .on_click((_, cx) => this.open(cx, job, run))
+        .child(Text.new(meta.started || meta.scheduled_at ? moment(meta.started || meta.scheduled_at) : run).size("sm").flex_1().min_w_0().wrap())
+        .child(StatusPill.new(...result(meta.status, meta.headline)))
+        .when(meta.ended && meta.started, (el) => el.child(Text.new(duration(meta.ended - meta.started)).size("xs").mono().ink("muted")))
+        .child(Icon.new("chevron-right").size("sm").ink("muted"))))
+      .when(!rows.length, (el) => el.child(Text.new(job.last_at ? `Last run ${moment(job.last_at)}` : job.running ? "Running now" : "No runs yet").size("sm").ink("muted")))
+      .when(job.last_run && !needsYou(job), (el) => el.child(Row.new().child(Button.new("job-last").label("View output").size("sm").on_click((_, cx) => this.open(cx, job, job.last_run)))));
   }
 
   overview(job) {
-    const { paused, limits } = this.jobs.value;
-    const next = paused ? "All jobs are paused" : job.paused ? "Paused" : !job.enabled ? "Only when you run it" : job.next_text || "Only when you run it";
+    const { next, facts } = this.facts(job);
     const part = (title, ...what) => Stack.new().spacing("xxs").child(Text.new(title).size("sm").ink("muted")).children(what);
-    const took = (seconds) => (seconds ? duration(seconds).replace(/ 00[sm]$/, "") : "No limit");
-    const facts = [
-      ["Access", { read: "Read only", full: "Full" }[job.access] ?? job.access],
-      ["Notify", { attention: "Needs attention", always: "Always", never: "Never" }[job.notify] ?? job.notify],
-      ["Model", job.steps ? job.model || "pi default" : ""],
-      ["Max turns", String(job.max_turns || limits?.max_turns || "No limit")],
-      ["Timeout", took(job.timeout || limits?.timeout)],
-    ];
     const settings = Card.new().spacing("sm")
       .child(Row.new().justify("between").flex_wrap().spacing("xs")
         .child(Button.new("job-settings").label("Schedule & settings").icon("sliders-horizontal").size("sm").variant("ghost").on_click((_, cx) => this.edit(cx, job, "settings")))
@@ -757,23 +813,26 @@ export default class Jobs extends View {
         .when(job.last_run && !needsYou(job), (el) => el.child(Button.new("job-last").label("View output").size("sm").on_click((_, cx) => this.open(cx, job, job.last_run)))))
       .when(job.last_headline && !needsYou(job), (el) => el.child(Text.new(job.last_headline).size("sm").ink("secondary").wrap()))
       .child(Divider.new())
-      .child(Row.new().align("start").spacing("md").flex_wrap().justify("between").children(facts.filter(([, value]) => value).map(([name, value]) => part(name, Text.new(value).wrap()))));
+      .child(Row.new().align("start").spacing("md").flex_wrap().justify("between").children(facts.map(([name, value]) => part(name, Text.new(value).wrap()))));
     return Stack.new().spacing("md").child(settings).child(this.steps(job));
   }
 
   /** What it does, from the first step to the last. One is pressed to edit it. */
   steps(job) {
-    if (job.steps > 1) this.wantSteps(job);
-    const waits = job.steps > 1 && this.noteOf !== job.id;
-    const read = job.steps > 1 && !waits ? this.note : null;
+    const full = job.steps > 1 || (job.steps === 1 && this.wide);
+    if (full) this.wantSteps(job);
+    const waits = full && this.noteOf !== job.id;
+    const read = full && !waits ? this.note : null;
     // where they cannot be read or listed there is what the core says of its first prompt
     const steps = waits ? [] : read ?? (job.prompt ? [{ kind: "prompt", name: "", text: job.prompt }] : []);
     return Section.new("Steps")
       .count(job.steps || steps.length)
+      .spacing(this.wide ? "lg" : "sm")
       .action(Button.new("job-add-step").label("Add step").icon("plus").size("sm").variant("ghost").disabled(job.steps >= STEPS_MAX).on_click((_, cx) => this.edit(cx, job, "add")))
       .children(
-        steps.map(({ kind, name, text }, i) =>
-          Row.new()
+        steps.map(({ kind, name, text }, i) => this.wide
+          ? preview(`job-step-${i}`, i, kind, name, text, `Edit step ${i + 1}: ${name || TITLES[kind]}`, (cx) => this.edit(cx, job, read ? i : 0))
+          : Row.new()
             .id(`job-step-${i}`)
             .align("start")
             .spacing("sm")

@@ -4298,6 +4298,11 @@ handled** (clears the waiting status while keeping the run history).
 it. **Runs** lists each run's time, result, duration, turns, tokens, cost and headline; click one to
 read its output above **Run history**, including the result of each step in a multi-step job.
 
+When there’s enough room, **Overview** shows multiline script and prompt previews in the center.
+The right column keeps the schedule, owner, limits and up to four recent runs beside the workflow.
+Select a run to read its output, or **View all** for the full history. In a narrower window the
+settings and steps stack instead.
+
 Edit in place on **Overview**. Choose **Schedule & settings**, click a step, or choose **Add step**.
 **Edit** starts at the first step. The jobs list stays beside your work where it fits. You can
 check **Runs** and return to **Overview** without saving or losing the draft. **Save** applies the
@@ -4341,7 +4346,7 @@ job with an owner, run folder and schedule. **View job…** shows a read-only su
 complete note. On a phone, manage existing jobs.
 
 - The **name** is at the top, with **Cancel** and **Save** (or **Create job**; **⌘Return** does the
-  same). **Schedule & settings** shows the schedule and owner above the [steps](#steps).
+  same). **Schedule & settings** shows the schedule and owner beside or above the [steps](#steps).
   Expand it to change when the job runs, its folder, access, notifications or limits.
   Clicking an expanded heading folds it up without discarding anything.
 - **Steps** appear in the order they run. Each shows its number, kind, optional name and a preview.

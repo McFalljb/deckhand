@@ -9,6 +9,7 @@ mod disk;
 mod edit;
 #[cfg(test)]
 mod edit_cases;
+mod image;
 mod journal;
 mod open;
 mod patch;
@@ -47,7 +48,7 @@ use crate::{
     engine::{
         Cx, Now, UnitNo, Warning,
         above::{self, ForEngine},
-        command::{commands, stubs},
+        command::commands,
         io::{LinkId, files::SignIn},
         links,
     },
@@ -58,6 +59,7 @@ use crate::{
 };
 use change::{Author, HISTORY_BYTES_MAX, HISTORY_MAX};
 use disk::Look;
+pub use image::ImageRead;
 pub use journal::{END as RECOVERY_END, Kept, are_kept, hurry, recovery_header, takes_over};
 pub use open::discard_for_update;
 pub use recover::recoverable;
@@ -445,9 +447,4 @@ pub fn docs(see: &See<'_>) -> Option<Table<DocId, DocRow>> {
         Some((*id, row))
     };
     Some(Table(see.model[Docs].open.iter().filter_map(row).collect()))
-}
-
-stubs! {
-    Docs;
-    files: DocImage;
 }

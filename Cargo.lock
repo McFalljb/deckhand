@@ -588,6 +588,7 @@ dependencies = [
  "deckhand-terminal",
  "deckhand-workspace",
  "proptest",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

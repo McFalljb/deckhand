@@ -39,13 +39,21 @@ const SET: [(&str, &str, &str); 30] = [
 ];
 const SET_APP: (&str, &str, &str) = ("DECKHAND_APP", "window/crates/deckhand-app-tab/src/wire.rs", "[(\"DECKHAND_APP\", \"1\")]");
 /// Where one is only read.
-const READ: [(&str, &str); 18] = [
+const READ: [(&str, &str); 26] = [
     ("DECKHAND_SOCKET", "crates/deckhand-fake-app/src/engine.rs"),
     ("DECKHAND_TOKEN", "crates/deckhand-fake-app/src/engine.rs"),
     ("DECKHAND_AGY_ACP", "crates/deckhand-cli/src/hooks/mod.rs"),
     ("DECKHAND_COPILOT_SESSION", "crates/deckhand-cli/src/hooks/mod.rs"),
     ("DECKHAND_STATUSLINE_USER", "crates/deckhand-cli/src/statusline.rs"),
     ("DECKHAND_STATUSLINE_USER", "crates/deckhand-core/src/usage/footer.rs"),
+    ("DECKHAND_CEF_SHARED_TEXTURE", "crates/deckhand-cli/src/diagnostics.rs"),
+    ("DECKHAND_CLAUDE_TOKEN", "crates/deckhand-cli/src/diagnostics.rs"),
+    ("DECKHAND_CONTROL_TOKEN", "crates/deckhand-cli/src/diagnostics.rs"),
+    ("DECKHAND_GUI_LAUNCH", "crates/deckhand-cli/src/diagnostics.rs"),
+    ("DECKHAND_MOD_TOKEN", "crates/deckhand-cli/src/diagnostics.rs"),
+    ("DECKHAND_SOCKET", "crates/deckhand-cli/src/diagnostics.rs"),
+    ("DECKHAND_TOKEN", "crates/deckhand-cli/src/diagnostics.rs"),
+    ("DECKHAND_VERSION", "crates/deckhand-cli/src/diagnostics.rs"),
     ("DECKHAND_VERSION", "crates/deckhand-cli/src/run.rs"),
     ("DECKHAND_VERSION", "crates/deckhand-serve/src/versions/mod.rs"),
     ("PI_KIT_NOTES_DIR", "crates/deckhand-cli/src/hooks/skills.rs"),

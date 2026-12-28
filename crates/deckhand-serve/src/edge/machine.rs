@@ -714,10 +714,14 @@ impl MachineEdge {
                     }
                 }
             }
+            {
+                let mut state = self.state.lock().unwrap();
+                state.bound = None;
+            }
+            self.notify.notify_all();
             pumps.shutdown().await;
             let mut state = self.state.lock().unwrap();
             state.incoming.clear();
-            state.bound = None;
             if let Some(waker) = &state.waker {
                 waker.wake();
             }

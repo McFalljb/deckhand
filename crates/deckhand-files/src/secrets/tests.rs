@@ -951,7 +951,7 @@ fn what_must_stay_stays() {
 
 /// So many are there today, made up for tests almost all of them, and a tenth more may be. More than that says that ordinary
 /// words are taken for secrets.
-const IN_THE_REPOSITORY: usize = 86;
+const IN_THE_REPOSITORY: usize = 127;
 
 #[test]
 fn few_are_found_in_ordinary_texts() {

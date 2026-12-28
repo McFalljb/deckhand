@@ -138,7 +138,6 @@ struct KnownEnv {
     control_token: Option<String>,
     mod_token: Option<String>,
     claude_token: Option<String>,
-    no_cef: Option<String>,
     gui_launch: Option<String>,
     cef_shared_texture: Option<String>,
 }
@@ -158,7 +157,6 @@ impl KnownEnv {
             control_token: get(env::var_os("DECKHAND_CONTROL_TOKEN")),
             mod_token: get(env::var_os("DECKHAND_MOD_TOKEN")),
             claude_token: get(env::var_os("DECKHAND_CLAUDE_TOKEN")),
-            no_cef: get(env::var_os("DECKHAND_NO_CEF")),
             gui_launch: get(env::var_os("DECKHAND_GUI_LAUNCH")),
             cef_shared_texture: get(env::var_os("DECKHAND_CEF_SHARED_TEXTURE")),
         }
@@ -392,7 +390,6 @@ fn collect_with_homes(args: &Args, known: &KnownEnv, homes: &[&str], default_hom
         ("XDG_RUNTIME_DIR", known.xdg_runtime_dir.as_deref()),
         ("XDG_DATA_HOME", known.xdg_data_home.as_deref()),
         ("XDG_CONFIG_HOME", known.xdg_config_home.as_deref()),
-        ("DECKHAND_NO_CEF", known.no_cef.as_deref()),
         ("DECKHAND_GUI_LAUNCH", known.gui_launch.as_deref()),
         ("DECKHAND_CEF_SHARED_TEXTURE", known.cef_shared_texture.as_deref()),
     ] {

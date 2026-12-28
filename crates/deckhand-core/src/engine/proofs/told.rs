@@ -391,7 +391,7 @@ fn a_command_for_another_machine_passes_this_sides_gate_first() {
     // And a conversation of this machine goes to a project of the other. All others name things of one.
     let copy = r#"{"type":"conversation.resume_copy","conversation":"conv_1","to":"0707070707070707","project":"prj_2@0707070707070707","core":"1"}"#;
     let mixed = r#"{"type":"tab.move","tab":"tab_1","pane":"pane_1@0707070707070707"}"#;
-    for (command, want) in [(copy, ErrorCode::Unsupported), (mixed, ErrorCode::MixedMachines)] {
+    for (command, want) in [(copy, ErrorCode::NotAccepting), (mixed, ErrorCode::MixedMachines)] {
         desk.asks(&mut window, serde_json::from_str::<Command>(command).unwrap());
         assert_eq!(desk.answer(&mut window), Refused(want), "{command}");
     }

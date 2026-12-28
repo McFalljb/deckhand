@@ -28,6 +28,7 @@ pub const USAGE: &str = "usage: deckhand-core-serve install --data DIR          
                                                         With --again: nobody asked for it, the last one crashed
        deckhand-core-serve serve --run DIR --data DIR   be the core. If there is one already, it ends with 3. With --goes-on: a core
                                                         has become this one, and hands on its lock and its link to the holder
+       deckhand-core-serve pair-hub --run DIR --data DIR  exchange public identities over SSH
        deckhand-core-serve check                        what this core is, as JSON
        deckhand-core-serve linger [--enable]            whether programs go on after a logout (Linux)";
 
@@ -53,6 +54,10 @@ pub enum Wish {
         run: PathBuf,
         data: PathBuf,
     },
+    PairHub {
+        run: PathBuf,
+        data: PathBuf,
+    },
     Check,
     Linger {
         enable: bool,
@@ -74,6 +79,7 @@ impl Wish {
             ("launch", _) => folders(rest, ["--run", "--data"]).map(|[run, data]| Self::Launch { again: false, run, data }),
             ("serve", [rest @ .., goes_on]) if goes_on == "--goes-on" => folders(rest, ["--run", "--data"]).map(|[run, data]| Self::Serve { goes_on: true, run, data }),
             ("serve", _) => folders(rest, ["--run", "--data"]).map(|[run, data]| Self::Serve { goes_on: false, run, data }),
+            ("pair-hub", _) => folders(rest, ["--run", "--data"]).map(|[run, data]| Self::PairHub { run, data }),
             ("check", []) => Some(Self::Check),
             ("linger", []) => Some(Self::Linger { enable: false }),
             ("linger", [enable]) if enable == "--enable" => Some(Self::Linger { enable: true }),
@@ -117,6 +123,7 @@ pub fn obey(wish: &Wish, system: &System) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         },
+        Wish::PairHub { run, data } => crate::machines::pair_hub(run, data).map_err(|why| why.problem().1.to_string()),
         Wish::Check => check(),
         Wish::Linger { enable } => linger(system, *enable),
     };
@@ -125,6 +132,7 @@ pub fn obey(wish: &Wish, system: &System) -> ExitCode {
         Wish::UsePrevious { .. } => "use-previous",
         Wish::Launch { .. } => "launch",
         Wish::Serve { .. } => "serve",
+        Wish::PairHub { .. } => "pair-hub",
         Wish::Check => "check",
         Wish::Linger { .. } => "linger",
     };
@@ -197,6 +205,7 @@ mod tests {
             assert_eq!((run.to_str(), data.to_str()), (Some("/r"), Some("/d")));
         }
         assert_eq!(read("launch --run /r --data /d --again"), Some(Wish::Launch { again: true, run: "/r".into(), data: "/d".into() }));
+        assert_eq!(read("pair-hub --run /r --data /d"), Some(Wish::PairHub { run: "/r".into(), data: "/d".into() }));
         assert_eq!(read("serve --run /r --data /d"), Some(Wish::Serve { goes_on: false, run: "/r".into(), data: "/d".into() }));
         // (this never changes: an older core says it to a newer one, and the other way round)
         assert_eq!(read("serve --run /r --data /d --goes-on"), Some(Wish::Serve { goes_on: true, run: "/r".into(), data: "/d".into() }));
@@ -208,6 +217,7 @@ mod tests {
             "install",
             "install --data",
             "install --data d",
+            "pair-hub --run /r --data /d --enable",
             "install --data /d --run /r",
             "install --data /d x",
             "use-previous",

@@ -12,6 +12,7 @@
 //! - R9 (pages) & R10 (copy): `is_current_gen`, `link_state`, `record_of`
 
 mod alerts;
+mod consent;
 mod envelope;
 mod gate;
 mod link;
@@ -33,7 +34,7 @@ use deckhand_protocol::{
     caller::Caller,
     command::{
         Command,
-        desk::{CountReply, Done, MachineConnect, MachinePair, MachineRemove, MachineRename, MachineReply, MachineSetEnabled, MachineSetReachable, SessionMarkAllRead},
+        desk::{CountReply, Done, MachineConnect, MachinePair, MachineRemove, MachineRename, MachineRepair, MachineReply, MachineSetEnabled, MachineSetReachable, SessionMarkAllRead},
     },
     error::{ErrorCode, Refusal},
     hello::Hello,
@@ -44,6 +45,7 @@ use deckhand_protocol::{
 };
 
 pub use self::{
+    consent::{accept_consented, confirm_consented, consent_approved, end_consent, request_consent},
     envelope::agent_command,
     gate::{FULL_RETRY_WAIT, GateAction, MIRROR_DELTA_BUDGET_MAX, ViewGate, is_safe_remote_file_arg, sanitize_untrusted, sanitize_untrusted_delta, sanitize_untrusted_views, validate_reply_boundary},
     link::{ConnGen, DueOutcome, IDLE_STALE_AFTER, LinkEffects, LiveLink, MachineJournal, RECONNECT_AFTER, STALE_AFTER, mirror_subscribe, state_for_refusal},
@@ -134,7 +136,9 @@ state! {
         visitors: Kept<AgentId,()> = "machines_visitors",
         forwards: Live<(MachineId,RequestId),pass_on::Forward>,
         questions: Live<AskId,questions::Question>,
+        consent: Live<(), consent::Consent>,
         fans: Live<RequestId,pass_on::Fan>,
+        ssh: Live<MachineId, SshStatus>,
     }
 }
 
@@ -204,6 +208,9 @@ impl Domain for Machines {
         if let Some(sessions::News::Chose(viewer)) = news.of() {
             mirror::clear(cx, *viewer);
         }
+        if let Some(engine::links::News::Went(link)) = news.of() {
+            cx.model[Machines].consent.remove_each(|_, q| q.window == *link);
+        }
         if let Some(engine::links::News::Left(client)) = news.of() {
             mirror::clear(cx, sessions::Viewer::Client(*client));
         }
@@ -237,12 +244,14 @@ impl Domain for Machines {
                 let rec = state.records.get(id)?;
                 link.next_deadline(enabled && rec.enabled)
             })
+            .chain(state.consent.get(&()).map(|q| q.until))
             .min()
     }
 
     fn due(cx: &mut Cx<'_>) {
         let now = cx.now();
         let enabled = cx.model[Machines].is_enabled();
+        cx.model[Machines].consent.remove_each(|_, q| now.mono >= q.until);
         // Only touch links whose deadline is actually due so unrelated timer passes never clone mirrors.
         let due_ids: Vec<(MachineId, bool)> = cx.model[Machines]
             .links
@@ -275,10 +284,7 @@ impl Domain for Machines {
 
     fn keeps_awake(model: &Model, _: Now) -> bool {
         let state = &model[Machines];
-        if !state.is_enabled() {
-            return false;
-        }
-        state.links.iter().any(|(id, link)| state.records.get(id).is_some_and(|r| r.enabled) && link.keeps_awake())
+        state.is_reachable() || state.is_enabled() && state.links.iter().any(|(id, link)| state.records.get(id).is_some_and(|r| r.enabled) && link.keeps_awake())
     }
 
     fn check(model: &Model) {
@@ -297,6 +303,10 @@ impl Domain for Machines {
             }
         }
         pairing::check(model, &state.pending, &state.records);
+        if let Some(q) = state.consent.get(&()) {
+            assert!(q.ask.machine.is_none() && state.questions.get(&q.ask).is_none());
+            assert_eq!(model.engine.window(), Some(q.window));
+        }
         for (ask, question) in state.questions.iter() {
             assert!(ask.machine.is_none());
             assert!(state.forwards.get(&(question.machine, question.request)).is_some_and(|f| f.sent && f.caller.is_user()));
@@ -340,6 +350,9 @@ pub fn lets_in(model: &Model, machine: MachineId) -> Result<(), Refusal> {
 
 /// Sets this core's own Ed25519 public key (loaded from the 0600 key file by `deckhand-serve` or tests).
 pub fn set_local_public_key(cx: &mut Cx<'_>, key: PublicKey) {
+    if local_public_key(cx.model) != Some(key) {
+        cx.model[Machines].consent.remove(&());
+    }
     cx.model[Machines].local_key.insert((), key);
 }
 
@@ -439,6 +452,7 @@ pub fn set_machine_enabled(cx: &mut Cx<'_>, machine: MachineId, enabled: bool) -
     };
     rec.enabled = enabled;
     if !enabled {
+        consent::invalidate(cx, machine);
         let wall = cx.now().wall;
         cx.model[Machines].pending_effects.remove(&machine);
         let old = cx.model[Machines].links.change(&machine).and_then(|link| link.stop_for_disabled(wall));
@@ -494,6 +508,7 @@ pub fn begin_pair_with_identity(cx: &mut Cx<'_>, peer: MachineId, peer_key: Publ
         started_removal_clock,
         created: cx.now().wall,
     };
+    consent::invalidate(cx, key.peer);
     cx.model[Machines].pending.insert(key.clone(), pending);
 
     let setup = cx.model.engine.setup();
@@ -512,27 +527,34 @@ pub fn begin_pair_with_identity(cx: &mut Cx<'_>, peer: MachineId, peer_key: Publ
     Ok((PairHandle { key, attempt }, offer))
 }
 
+// The window must not ask about an offer we already know we cannot accept. Run the same
+// checks again at acceptance: other pairings and removals can happen while the user decides.
+fn preflight_offer(model: &Model, offer: &PairOffer, responder_key: PublicKey) -> Result<(PairKey, u64), Refusal> {
+    let state = &model[Machines];
+    let key = PairKey { local: model.engine.machine(), peer: offer.initiator_machine };
+    pairing::check_not_self(key.local, Some(local_public_key(model).unwrap_or(responder_key)), key.peer, offer.initiator_key)?;
+    if offer.initiator_attempt == 0 || offer.initiator_key.0 == [0; 32] {
+        return Err(Refusal::new(ErrorCode::BadArguments, "The pairing attempt or public key is missing."));
+    }
+    if state.pending.has_unread() || state.records.has_unread() || state.pending.get(&key).is_some_and(|p| p.side != PairSide::Responder || p.peer_key != Some(offer.initiator_key)) {
+        return Err(Refusal::new(ErrorCode::AlreadyExists, "Another pairing owns this identity, or its record cannot be read."));
+    }
+    pairing::check_capacity(&state.records, key.peer)?;
+    pairing::check_peer_reservation(&state.records, &state.pending, key.peer, offer.initiator_key, Some(&key))?;
+    pairing::check_pending_capacity(&state.pending, &key)?;
+    if matches!(state.removed.find(&key.peer), Some(Err(_))) {
+        return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand recorded a removal for this machine that this version can't read."));
+    }
+    Ok((key, removal_rev_of(model, offer.initiator_machine)))
+}
+
 /// Step 2 (responder): refuses self-pairing, writes down the pending exchange by BOTH identities BEFORE trusting,
 /// and returns its [`PairHandle`] and [`PairCommit`]. The initiator is NOT yet trusted by `lets_in` until `commit_pair_remote` runs!
 pub fn accept_pair_offer(cx: &mut Cx<'_>, offer: PairOffer, responder_key: PublicKey, responder_addresses: &[Line]) -> Result<(PairHandle, PairCommit), Refusal> {
-    let self_id = cx.model.engine.machine();
-    let local_key = cx.model[Machines].local_key.get(&()).copied().or(Some(responder_key));
-    pairing::check_not_self(self_id, local_key, offer.initiator_machine, offer.initiator_key)?;
-
-    let (key, rev, name) = {
-        let state = &cx.model[Machines];
-        let key = PairKey { local: self_id, peer: offer.initiator_machine };
-        pairing::check_capacity(&state.records, offer.initiator_machine)?;
-        pairing::check_peer_reservation(&state.records, &state.pending, offer.initiator_machine, offer.initiator_key, Some(&key))?;
-        pairing::check_pending_capacity(&state.pending, &key)?;
-        if matches!(state.removed.find(&offer.initiator_machine), Some(Err(_))) {
-            return Err(Refusal::new(ErrorCode::CoreOutdated, "A newer Deckhand recorded a removal for this machine that this version can't read."));
-        }
-        let rev = pairing::removal_rev(&state.removed, offer.initiator_machine);
-        let name = pairing::pick_responder_name(&state.records, &state.pending, &offer.initiator_name, offer.initiator_machine);
-        (key, rev, name)
-    };
-
+    let (key, rev) = preflight_offer(cx.model, &offer, responder_key)?;
+    let self_id = key.local;
+    let state = &cx.model[Machines];
+    let name = pairing::pick_responder_name(&state.records, &state.pending, &offer.initiator_name, key.peer);
     let attempt = next_pair_attempt(cx);
     let started_removal_clock = current_removal_clock(cx);
     let empty = Line::new("").expect("empty");
@@ -557,6 +579,7 @@ pub fn accept_pair_offer(cx: &mut Cx<'_>, offer: PairOffer, responder_key: Publi
         started_removal_clock,
         created: cx.now().wall,
     };
+    consent::invalidate(cx, key.peer);
     cx.model[Machines].pending.insert(key.clone(), pending);
 
     let setup = cx.model.engine.setup();
@@ -630,10 +653,11 @@ pub fn commit_pair_local(cx: &mut Cx<'_>, handle: &PairHandle, commit: PairCommi
     let (os, arch) = clean_os_arch(commit.responder_os.as_str(), commit.responder_arch.as_str(), &empty, &empty);
     let addresses = if commit.responder_addresses.is_empty() { pending.addresses } else { pairing::clean_pair_addresses(&commit.responder_addresses) };
 
+    let existing = record_of(cx.model, commit.responder_machine);
     let record = Record {
         machine: commit.responder_machine,
         public_key: commit.responder_key,
-        name: pending.name,
+        name: existing.map(|r| r.name.clone()).unwrap_or(pending.name),
         how: pending.how,
         addresses,
         os,
@@ -641,10 +665,15 @@ pub fn commit_pair_local(cx: &mut Cx<'_>, handle: &PairHandle, commit: PairCommi
         version: commit.responder_version,
         managed: commit.responder_managed,
         runs_without_login: commit.responder_runs_without_login,
-        enabled: true,
-        update: None,
+        enabled: existing.is_none_or(|r| r.enabled),
+        update: existing.and_then(|r| r.update.clone()),
     };
+    // A worker can still be waiting for confirmation. Removal must cancel that wait, too.
+    if cx.model[Machines].ssh.get(&handle.key.peer) != Some(&SshStatus::Running(handle.attempt)) {
+        cx.model[Machines].ssh.remove(&handle.key.peer);
+    }
     cx.model[Machines].pending.remove(&handle.key);
+    consent::invalidate(cx, commit.responder_machine);
     cx.model[Machines].records.insert(commit.responder_machine, record);
     let _ = ensure_link(cx, commit.responder_machine);
     sync_journal(cx, commit.responder_machine);
@@ -688,19 +717,20 @@ pub fn commit_pair_remote(cx: &mut Cx<'_>, handle: &PairHandle, expected_removal
     };
 
     let empty = Line::new("").expect("empty");
+    let existing = record_of(cx.model, peer);
     let record = Record {
         machine: peer,
         public_key: peer_key,
-        name: final_name,
-        how: pending.how,
+        name: existing.map(|r| r.name.clone()).unwrap_or(final_name),
+        how: existing.map(|r| r.how.clone()).unwrap_or(pending.how),
         addresses: pending.addresses,
         os: pending.os.unwrap_or_else(|| empty.clone()),
         arch: pending.arch.unwrap_or(empty),
         version: pending.version,
         managed: pending.managed,
         runs_without_login: pending.runs_without_login,
-        enabled: true,
-        update: None,
+        enabled: existing.is_none_or(|r| r.enabled),
+        update: existing.and_then(|r| r.update.clone()),
     };
     cx.model[Machines].pending.remove(&handle.key);
     cx.model[Machines].records.insert(peer, record);
@@ -713,7 +743,12 @@ pub fn commit_pair_remote(cx: &mut Cx<'_>, handle: &PairHandle, expected_removal
 /// Cancels a pending pairing exchange ONLY if its attempt token still matches `handle.attempt`,
 /// so a delayed cancel from an earlier attempt can never delete a newer attempt for the same machine.
 pub fn cancel_pair(cx: &mut Cx<'_>, handle: &PairHandle) -> bool {
-    if cx.model[Machines].pending.get(&handle.key).is_some_and(|p| p.attempt == handle.attempt) { cx.model[Machines].pending.remove(&handle.key).is_some() } else { false }
+    if !cx.model[Machines].pending.get(&handle.key).is_some_and(|p| p.attempt == handle.attempt) {
+        return false;
+    }
+    consent::invalidate(cx, handle.key.peer);
+    cx.model[Machines].ssh.remove(&handle.key.peer);
+    cx.model[Machines].pending.remove(&handle.key).is_some()
 }
 
 /// Inspects a lingering pending exchange by its `(local, peer)` key.
@@ -755,6 +790,9 @@ pub fn adopt_connection(cx: &mut Cx<'_>, machine: MachineId) -> Result<(ConnGen,
     };
     if !rec.enabled {
         return Err(Refusal::new(ErrorCode::SwitchedOff, "This machine is disabled."));
+    }
+    if matches!(cx.model[Machines].ssh.get(&machine), Some(SshStatus::Stopped(MachineState::Offline, _))) {
+        cx.model[Machines].ssh.remove(&machine);
     }
     let self_id = cx.model.engine.machine();
     let setup = cx.model.engine.setup();
@@ -876,6 +914,185 @@ pub fn on_disconnect(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, nex
     applied
 }
 
+/// The receiver alone decides whether a fresh Linux installation can accept this authenticated attempt.
+/// Nothing changes until the same exchange is confirmed, including the user's choice of reachability.
+pub fn may_pair_here(model: &Model, first_install: bool) -> bool {
+    let state = &model[Machines];
+    if !state.is_enabled() {
+        return false;
+    }
+    state.is_reachable()
+        || (first_install
+            && model.engine.setup().os.as_str() == "linux"
+            && state.settings.find(&()).is_none()
+            && state.records.is_empty()
+            && !state.records.has_unread()
+            && state.removed.is_empty()
+            && !state.removed.has_unread())
+}
+
+/// A removed peer must start a new Pair, not continue an old Repair. A verified first install
+/// is the only case where the receiver need not already allow connections.
+pub fn may_accept_ssh(model: &Model, hub: MachineId, repair: bool, first_install: bool) -> bool {
+    may_pair_here(model, first_install && !repair) && (!repair || removal_rev_of(model, hub) == 0 || record_of(model, hub).is_some() || pending_handle_of(model, hub).is_some())
+}
+
+/// A failed store commit takes back both changes together. No SSH message can turn a previous refusal into consent.
+pub fn confirm_ssh(cx: &mut Cx<'_>, handle: &PairHandle, rev: u64, first_install: bool) -> Result<MachineId, Refusal> {
+    if !may_pair_here(cx.model, first_install) {
+        return Err(Refusal::new(ErrorCode::NotAccepting, "Turn on Allow other machines to connect there."));
+    }
+    let machine = commit_pair_remote(cx, handle, rev)?;
+    if !is_reachable(cx.model) {
+        MachineSetReachable { on: true }.run(cx).map(drop)?;
+    }
+    Ok(machine)
+}
+
+/// A retry is always explicit. Only a newly committed Pair or Repair may start SSH.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SshStatus {
+    Queued,
+    Running(u64),
+    Stopped(MachineState, &'static str),
+}
+
+/// Take one request for a worker, after its command has committed. Its handle travels with every reply.
+pub fn take_ssh(cx: &mut Cx<'_>) -> Option<PendingPair> {
+    let machine = cx.model[Machines].ssh.iter().find_map(|(id, status)| (*status == SshStatus::Queued).then_some(*id))?;
+    let key = PairKey { local: cx.model.engine.machine(), peer: machine };
+    let pending = pending_pair_of(cx.model, &key)?.clone();
+    cx.model[Machines].ssh.insert(machine, SshStatus::Running(pending.attempt));
+    Some(pending)
+}
+
+/// The attempt number stays the same when the placeholder gives way to the actual identity.
+pub fn ssh_running(model: &Model, attempt: u64) -> bool {
+    model[Machines].ssh.iter().any(|(_, state)| *state == SshStatus::Running(attempt))
+}
+
+/// Check again after each trip outside the core, including a login or a repair.
+pub fn ssh_current(model: &Model, handle: &PairHandle) -> Result<(), Refusal> {
+    let state = &model[Machines];
+    if state.is_enabled()
+        && state.ssh.get(&handle.key.peer) == Some(&SshStatus::Running(handle.attempt))
+        && state.pending.get(&handle.key).is_some_and(|p| p.side == PairSide::Initiator && p.attempt == handle.attempt)
+    {
+        return Ok(());
+    }
+    Err(Refusal::new(ErrorCode::Gone, "This pairing or repair is no longer wanted."))
+}
+
+/// Reserve the real identity *before* the installer can change anything. A placeholder may never turn into a repair.
+pub fn bind_ssh(cx: &mut Cx<'_>, handle: &PairHandle, peer: MachineId, public: PublicKey) -> Result<(PairHandle, PairOffer), Refusal> {
+    ssh_current(cx.model, handle)?;
+    let state = &cx.model[Machines];
+    let mut pair = state.pending.get(&handle.key).expect("current").clone();
+    let local = cx.model.engine.machine();
+    let own = local_public_key(cx.model).ok_or_else(not_paired)?;
+    check_not_self(local, Some(own), peer, public)?;
+    let key = PairKey { local, peer };
+    if let Some(bound) = pair.bound_peer() {
+        if bound != (peer, public) {
+            return Err(Refusal::new(ErrorCode::NotDeckhand, "The identity of this machine changed."));
+        }
+    } else if state.records.find(&peer).is_some() || (key != handle.key && state.pending.find(&key).is_some()) {
+        return Err(Refusal::new(ErrorCode::AlreadyExists, "This machine is already paired or pairing."));
+    }
+    pairing::check_peer_reservation(&state.records, &state.pending, peer, public, Some(&handle.key))?;
+    pairing::check_not_removed_since(&state.removed, handle.key.peer, pair.removal_rev)?;
+    if state.records.has_unread()
+        || state.pending.has_unread()
+        || matches!(state.removed.find(&peer), Some(Err(_)))
+        || matches!(state.journal.find(&peer), Some(Err(_)))
+        || state.journal.get(&peer).is_some_and(|j| j.last_removed_clock > pair.started_removal_clock)
+    {
+        return Err(Refusal::new(ErrorCode::Gone, "A machine was removed or its record cannot be read."));
+    }
+    pair.peer_key = Some(public);
+    pair.key = key.clone();
+    pair.removal_rev = removal_rev_of(cx.model, peer);
+    consent::invalidate(cx, peer);
+    cx.model[Machines].pending.remove(&handle.key);
+    cx.model[Machines].ssh.remove(&handle.key.peer);
+    cx.model[Machines].pending.insert(key.clone(), pair);
+    cx.model[Machines].ssh.insert(peer, SshStatus::Running(handle.attempt));
+    let setup = cx.model.engine.setup();
+    let offer = PairOffer {
+        initiator_attempt: handle.attempt,
+        initiator_machine: local,
+        initiator_key: own,
+        initiator_name: setup.name.clone(),
+        initiator_addresses: vec![],
+        initiator_os: setup.os.clone(),
+        initiator_arch: setup.arch.clone(),
+        initiator_version: setup.version.clone(),
+        initiator_managed: setup.managed,
+        initiator_runs_without_login: Some(setup.runs_without_login),
+    };
+    Ok((PairHandle { key, attempt: handle.attempt }, offer))
+}
+
+/// The last confirmation or direct dial can fail after the local save. Never give that result to a new pairing.
+pub fn ssh_finished(cx: &mut Cx<'_>, handle: &PairHandle, rev: u64, failure: Option<(MachineState, &'static str)>) -> Result<(), Refusal> {
+    let machine = handle.key.peer;
+    if pending_handle_of(cx.model, machine).is_some() || cx.model[Machines].ssh.get(&machine) != Some(&SshStatus::Running(handle.attempt)) {
+        return Err(no_such_machine(machine));
+    }
+    complete_login(cx, machine, rev)?;
+    cx.model[Machines].ssh.remove(&machine);
+    if let Some((state, problem)) = failure {
+        cx.model[Machines].ssh.insert(machine, SshStatus::Stopped(state, problem));
+    }
+    Ok(())
+}
+
+/// Only a fixed explanation reaches views, never an SSH transcript. A login opens a shell, it grants nothing.
+pub fn ssh_stopped(cx: &mut Cx<'_>, handle: &PairHandle, state: MachineState, message: &'static str) -> Result<(), Refusal> {
+    ssh_current(cx.model, handle)?;
+    if state == MachineState::NeedsLogin {
+        sessions::login_shell(cx)?;
+    }
+    cx.model[Machines].ssh.insert(handle.key.peer, SshStatus::Stopped(state, message));
+    Ok(())
+}
+
+impl Handle<Machines> for MachineRepair {
+    fn run(self, cx: &mut Cx<'_>) -> Outcome<Done> {
+        let peer = self.machine;
+        let key = PairKey { local: cx.model.engine.machine(), peer };
+        let pending = pending_pair_of(cx.model, &key).filter(|p| p.side == PairSide::Initiator).cloned();
+        if self.cancel == Some(true) {
+            if pending.is_none() && matches!(cx.model[Machines].ssh.get(&peer), Some(SshStatus::Running(_))) {
+                cx.model[Machines].ssh.remove(&peer);
+                return Ok(Done {}.into());
+            }
+            let pair = pending.ok_or_else(|| no_such_machine(peer))?;
+            cancel_pair(cx, &PairHandle { key, attempt: pair.attempt });
+            return Ok(Done {}.into());
+        }
+        if !is_enabled(cx.model) {
+            return Err(Refusal::new(ErrorCode::SwitchedOff, "Turn on Machines in Settings first."));
+        }
+        if matches!(cx.model[Machines].ssh.get(&peer), Some(SshStatus::Queued | SshStatus::Running(_))) {
+            return Err(Refusal::new(ErrorCode::AlreadyExists, "Pairing or repair is already under way."));
+        }
+        if let Some(mut pair) = pending {
+            pair.initiator_attempt = next_pair_attempt(cx);
+            pair.attempt = pair.initiator_attempt;
+            cx.model[Machines].pending.insert(key, pair);
+        } else {
+            let record = record_of(cx.model, peer).cloned().ok_or_else(|| no_such_machine(peer))?;
+            if !record.enabled || record.how.target().is_none() || cx.model[Machines].pending.find(&key).is_some() {
+                return Err(Refusal::new(ErrorCode::BadArguments, "This machine cannot be repaired over SSH."));
+            }
+            begin_pair_with_identity(cx, peer, record.public_key, record.name.as_str(), record.how, &record.addresses)?;
+        }
+        cx.model[Machines].ssh.insert(peer, SshStatus::Queued);
+        Ok(Done {}.into())
+    }
+}
+
 // ---- Command handlers
 
 impl Handle<Machines> for MachineSetEnabled {
@@ -883,6 +1100,11 @@ impl Handle<Machines> for MachineSetEnabled {
         let mut settings = cx.model[Machines].settings_mut();
         if settings.enabled == self.on && cx.model[Machines].settings.find(&()).is_some_and(|r| r.is_ok()) {
             return Ok(Done {}.into());
+        }
+        if !self.on {
+            cx.model[Machines].ssh.remove_each(|_, _| true);
+            cx.model[Machines].consent.remove(&());
+            cx.model[Machines].pending.remove_each(|_, pending| pending.side == PairSide::Responder);
         }
         settings.enabled = self.on;
         cx.model[Machines].settings.insert((), settings);
@@ -930,6 +1152,9 @@ impl Handle<Machines> for MachineSetReachable {
         settings.reachable = self.on;
         cx.model[Machines].settings.insert((), settings);
         if !self.on {
+            // A re-enable must not revive an unconfirmed incoming offer.
+            cx.model[Machines].consent.remove(&());
+            cx.model[Machines].pending.remove_each(|_, pending| pending.side == PairSide::Responder);
             // Close any active incoming machine links right away.
             let incoming: Vec<_> = cx.model.engine.links().filter_map(|(id, link)| matches!(link.caller, Some(Caller::UserElsewhere { .. })).then_some(*id)).collect();
             for link in incoming {
@@ -1016,6 +1241,7 @@ impl Handle<Machines> for MachinePair {
             created: cx.now().wall,
         };
         cx.model[Machines].pending.insert(key, pending);
+        cx.model[Machines].ssh.insert(peer, SshStatus::Queued);
         Ok(MachineReply { machine: peer, tab: None }.into())
     }
 }
@@ -1042,6 +1268,7 @@ impl Handle<Machines> for MachineRemove {
         if !had_record && !had_pending {
             return Err(no_such_machine(self.machine));
         }
+        consent::invalidate(cx, self.machine);
         // Durable removal tombstone: a cancel, late login, or late commit can NEVER undo this removal.
         pairing::bump_removal(&mut cx.model[Machines].removed, self.machine);
         let clock = next_removal_clock(cx);
@@ -1056,6 +1283,7 @@ impl Handle<Machines> for MachineRemove {
         cx.model[Machines].visited.remove_each(|(machine, _), _| *machine == self.machine);
         envelope::withdraw(cx, self.machine);
         // Only remove takes the frozen mirror picture, held results, pending effects, and live link away.
+        cx.model[Machines].ssh.remove(&self.machine);
         cx.model[Machines].links.remove(&self.machine);
         cx.model[Machines].pending_effects.remove(&self.machine);
 
@@ -1241,5 +1469,127 @@ fn alloc_client_run(cx: &mut Cx<'_>) -> ClientId {
 
 stubs! {
     Machines;
-    desk: MachineUpdate MachineRepair MachineOpenPage ConversationResumeCopy;
+    desk: MachineUpdate MachineOpenPage ConversationResumeCopy;
+}
+
+#[cfg(test)]
+mod ssh_tests {
+    use super::{
+        proofs::{TwoCores, confirm_ok, line},
+        *,
+    };
+    use crate::engine::testing::{Ends, Heard};
+
+    #[test]
+    fn initial_linux_pairing_cannot_override_a_later_refusal_or_enable_a_mac() {
+        let mut t = TwoCores::new();
+        assert!(!may_pair_here(t.a.model(), true));
+        assert!(!may_pair_here(t.b.model(), false));
+        let (_, offer) = t.a.commits(|cx| begin_pair_with_identity(cx, t.id_b, t.key_b, "peer", PairedHow::Direct, &[])).unwrap();
+        let (handle, commit) = t.b.commits(|cx| accept_pair_offer(cx, offer, t.key_b, &[])).unwrap();
+        assert!(may_pair_here(t.b.model(), true));
+        assert!(!is_reachable(t.b.model()));
+        let confirm = |cx: &mut Cx<'_>| confirm_ssh(cx, &handle, commit.responder_removal_rev, true);
+        t.b.there.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "No space."));
+        assert_eq!(t.b.commits(confirm).unwrap_err().code(), ErrorCode::DiskFull);
+        t.b.there.0.borrow_mut().trouble = None;
+        assert!(!is_reachable(t.b.model()) && record_of(t.b.model(), t.id_a).is_none());
+        t.b.asks(&mut t.win_b, MachineSetReachable { on: false });
+        assert_eq!(t.b.answer(&mut t.win_b), Heard::Done);
+        assert!(t.b.commits(confirm).is_err());
+        super::proofs::enable_reachable(&mut t.b, &mut t.win_b);
+        assert!(t.b.commits(confirm).is_err(), "re-enabling must not revive the old offer");
+        t.b.asks(&mut t.win_b, MachineSetEnabled { on: false });
+        assert_eq!(t.b.answer(&mut t.win_b), Heard::Done);
+        assert!(!may_pair_here(t.b.model(), true));
+        t.b.asks(&mut t.win_b, MachineSetReachable { on: false });
+        assert_eq!(t.b.answer(&mut t.win_b), Heard::Done);
+        t.b.restart(Ends::Killed);
+        assert!(t.b.commits(confirm).is_err());
+        assert!(!is_reachable(t.b.model()));
+    }
+
+    #[test]
+    fn login_opens_only_an_empty_local_shell() {
+        let mut t = TwoCores::new();
+        t.a.attaches();
+        t.a.does(|cx| crate::launch::users_environment(cx, [("SHELL".into(), "/bin/sh".into())].into()));
+        t.a.asks(&mut t.win_a, MachinePair { target: line("example.invalid"), name: None });
+        let machine = t.a.reply::<MachinePair>(&mut t.win_a).machine;
+        t.a.commits(|cx| Ok(take_ssh(cx).unwrap())).unwrap();
+        let handle = pending_handle_of(t.a.model(), machine).unwrap();
+        t.a.commits(|cx| ssh_stopped(cx, &handle, MachineState::NeedsLogin, "Log in")).unwrap();
+        t.a.holder(|holder| holder.reads_all());
+        let w = t.a.there.0.borrow();
+        let starts = w.holder.starting();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(w.holder.launch(starts[0]).argv, ["/bin/sh"]);
+        assert!(w.holder.got(starts[0]).0.is_empty());
+    }
+
+    #[test]
+    fn a_late_login_or_repair_cannot_reverse_a_removal() {
+        let mut t = TwoCores::new();
+        t.pair_both();
+        let machine = t.id_b;
+        t.a.asks(&mut t.win_a, MachineRepair { machine, cancel: None });
+        assert_eq!(t.a.answer(&mut t.win_a), Heard::Done);
+        let job = t.a.commits(|cx| Ok(take_ssh(cx).unwrap())).unwrap();
+        let handle = PairHandle { key: job.key, attempt: job.attempt };
+        assert!(ssh_current(t.a.model(), &handle).is_ok());
+        t.a.commits(|cx| ssh_stopped(cx, &handle, MachineState::Offline, "Interrupted")).unwrap();
+        t.a.asks(&mut t.win_a, MachineRepair { machine, cancel: None });
+        assert_eq!(t.a.answer(&mut t.win_a), Heard::Done);
+        let job = t.a.commits(|cx| Ok(take_ssh(cx).unwrap())).unwrap();
+        assert!(!ssh_running(t.a.model(), handle.attempt));
+        assert!(t.a.commits(|cx| bind_ssh(cx, &handle, machine, t.key_b)).is_err());
+        let handle = PairHandle { key: job.key, attempt: job.attempt };
+        assert!(ssh_running(t.a.model(), handle.attempt));
+        t.a.asks(&mut t.win_a, MachineRemove { machine });
+        confirm_ok(&mut t.a, &mut t.win_a);
+        assert!(!ssh_running(t.a.model(), handle.attempt));
+        for _ in 0..2 {
+            assert!(t.a.commits(|cx| ssh_stopped(cx, &handle, MachineState::NeedsLogin, "Log in")).is_err());
+            assert!(t.a.commits(|cx| bind_ssh(cx, &handle, machine, t.key_b)).is_err());
+            assert!(record_of(t.a.model(), machine).is_none());
+            t.a.restart(Ends::Killed);
+        }
+    }
+
+    #[test]
+    fn reserve_before_install_and_settle_both_commits_after_a_cut() {
+        let mut t = TwoCores::new();
+        t.a.asks(&mut t.win_a, MachinePair { target: line("ssh example.invalid"), name: None });
+        let machine = t.a.reply::<MachinePair>(&mut t.win_a).machine;
+        let start = pending_handle_of(t.a.model(), machine).unwrap();
+        t.a.commits(|cx| Ok(take_ssh(cx).unwrap())).unwrap();
+        for (id, public) in [(t.id_a, t.key_b), (t.id_b, t.key_a)] {
+            assert!(t.a.commits(|cx| bind_ssh(cx, &start, id, public)).is_err());
+        }
+        let (handle, offer) = t.a.commits(|cx| bind_ssh(cx, &start, t.id_b, t.key_b)).unwrap();
+        assert!(pending_pair_of(t.a.model(), &start.key).is_none());
+        let (remote, commit) = t.b.commits(|cx| accept_pair_offer(cx, offer, t.key_b, &[])).unwrap();
+        assert!(record_of(t.a.model(), t.id_b).is_none() && record_of(t.b.model(), t.id_a).is_none());
+        let wrong = PairCommit { responder_key: PublicKey([3; 32]), ..commit.clone() };
+        assert!(t.a.commits(|cx| commit_pair_local(cx, &handle, wrong)).is_err());
+        t.a.there.0.borrow_mut().trouble = Some(Refusal::new(ErrorCode::DiskFull, "No space."));
+        assert_eq!(t.a.commits(|cx| commit_pair_local(cx, &handle, commit.clone())).unwrap_err().code(), ErrorCode::DiskFull);
+        t.a.there.0.borrow_mut().trouble = None;
+        assert!(record_of(t.a.model(), t.id_b).is_none() && record_of(t.b.model(), t.id_a).is_none());
+        assert!(ssh_current(t.a.model(), &handle).is_ok());
+        t.b.restart(Ends::Killed);
+        let rev = commit.responder_removal_rev;
+        t.a.commits(|cx| commit_pair_local(cx, &handle, commit)).unwrap();
+        t.b.commits(|cx| commit_pair_remote(cx, &remote, rev)).unwrap();
+        assert_eq!(record_of(t.a.model(), t.id_b).unwrap().public_key, t.key_b);
+        assert_eq!(record_of(t.b.model(), t.id_a).unwrap().public_key, t.key_a);
+        t.a.asks(&mut t.win_a, MachinePair { target: line("alias.invalid"), name: None });
+        let alias = t.a.reply::<MachinePair>(&mut t.win_a).machine;
+        t.a.commits(|cx| Ok(take_ssh(cx).unwrap())).unwrap();
+        let duplicate = pending_handle_of(t.a.model(), alias).unwrap();
+        assert!(t.a.commits(|cx| bind_ssh(cx, &duplicate, t.id_b, t.key_b)).is_err());
+        t.a.asks(&mut t.win_a, MachineRepair { machine: alias, cancel: Some(true) });
+        assert_eq!(t.a.answer(&mut t.win_a), Heard::Done);
+        assert!(ssh_current(t.a.model(), &duplicate).is_err());
+    }
 }

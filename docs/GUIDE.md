@@ -845,6 +845,14 @@ that is not a Mac or Linux says so; fix it there, then click **Try again**. Deck
 offline machine on its own, less and less often, but never one that needs you (to log in, or to
 allow this Mac) until you click.
 
+**If the receiving Mac can’t verify the SSH login**, it asks in its own Deckhand window before
+**Pair** or **Repair**. Approve only if you started that operation and the machine ID and Ed25519
+public key match `machine` and `key` in the requesting Mac’s `v2/machine.public` file in its
+Deckhand data folder. The fingerprint is SHA-256 of the 32 public key bytes. If anything differs,
+cancel. A yes is good for this connection only and expires after 25 seconds. It never turns on
+**Allow other machines to connect**. Without that setting and a local window, or on Linux, an
+unverified login is refused. A browser can’t see or answer this question.
+
 **Repair** (the wrench) pairs a machine again over ssh, when nothing else reaches it. Deckhand knows
 each machine by the key it was paired with, and pairing again replaces that key with the one the
 machine shows then. So **Repair**, **Log in…** and **Install…** ask first, and say so. A machine that is

@@ -52,6 +52,23 @@ pub fn workspaces(see: &See<'_>) -> Option<WorkspacesView> {
         });
     }
 
+    for row in &mut rows {
+        match state.ssh.get(&row.machine) {
+            Some(super::SshStatus::Stopped(status, why)) => {
+                row.state = *status;
+                row.problem = Some(Line::cleaned(why));
+                row.doing = None;
+            }
+            Some(_) => row.doing = Some(Line::cleaned("Pairing over SSH…")),
+            None if row.state == MachineState::Connecting && state.records.get(&row.machine).is_none() => {
+                row.state = MachineState::Offline;
+                row.doing = None;
+                row.problem = Some(Line::cleaned("Pairing was interrupted. Choose Repair to continue."));
+            }
+            None => {}
+        }
+    }
+
     rows.sort_by(|a, b| name_key(a.name.as_str()).cmp(&name_key(b.name.as_str())).then_with(|| a.machine.cmp(&b.machine)));
 
     Some(WorkspacesView { here, machines: rows, order: vec![], recent: vec![], docks: vec![], recipes: vec![] })
@@ -101,7 +118,7 @@ fn local_row(see: &See<'_>) -> MachineRow {
         os: setup.os.clone(),
         arch: setup.arch.clone(),
         version: setup.version.clone(),
-        problem: None,
+        problem: (see.model[Machines].is_reachable() && !setup.runs_without_login).then(|| startup_warning(&setup.os)),
         said: None,
         address: None,
         doing: None,
@@ -112,6 +129,14 @@ fn local_row(see: &See<'_>) -> MachineRow {
     }
 }
 
+fn startup_warning(os: &Line) -> Line {
+    Line::cleaned(if os.as_str() == "macos" {
+        "Turn on Start at login on the Mac. Until then it is reachable only while Deckhand runs there."
+    } else {
+        "To stay reachable after logout or reboot, check the systemd user service and loginctl enable-linger there."
+    })
+}
+
 fn record_row(see: &See<'_>, record: &Record, link: Option<&super::link::LiveLink>, enabled: bool) -> MachineRow {
     let state = if !enabled || !record.enabled { MachineState::Offline } else { link.map_or(MachineState::Offline, |l| l.state) };
     let os = link.and_then(|l| l.remote_core.as_ref().map(|c| c.os.clone())).filter(|s| !s.as_str().is_empty()).unwrap_or_else(|| record.os.clone());
@@ -120,7 +145,7 @@ fn record_row(see: &See<'_>, record: &Record, link: Option<&super::link::LiveLin
     let core = link.and_then(|l| l.remote_core.as_ref().map(|c| Line::cleaned(&c.epoch.get().to_string())));
     let starts_at_login = link.and_then(|l| l.remote_core.as_ref().and_then(|c| c.runs_without_login)).or(record.runs_without_login);
     let address = record.how.target().or_else(|| record.addresses.first()).and_then(|addr| see.here(addr.clone()));
-    let problem = link.and_then(|l| l.problem.clone());
+    let problem = link.and_then(|l| l.problem.clone()).or_else(|| (starts_at_login == Some(false)).then(|| startup_warning(&os)));
     let said = link.and_then(|l| l.said.clone()).and_then(|text| see.here(text));
     let doing = link.and_then(|l| l.doing.clone()).or_else(|| record.update.as_ref().map(|u| u.stage.clone()).filter(|s| !s.as_str().is_empty()));
     let seen = link.and_then(|l| l.since);

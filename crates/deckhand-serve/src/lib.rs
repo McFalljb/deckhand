@@ -12,6 +12,7 @@ pub mod io;
 pub mod launch;
 pub mod link;
 pub mod login_agent;
+pub mod machines;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod serve;

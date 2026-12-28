@@ -326,6 +326,8 @@ struct Harness {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct StateKey {
+    start: StartPolicy,
+    restart: RestartPolicy,
     gate: Gate,
     has_receipt: bool,
     original_holder: bool,
@@ -448,6 +450,8 @@ impl Harness {
             .map(|w| WorkerKey { generation: w.generation, has_target: w.leader.is_some(), target_matches_slot: w.leader == slot_leader, kind: w.kind, phase: w.phase, result: w.result })
             .collect();
         StateKey {
+            start: self.m.start,
+            restart: self.m.restart,
             gate: self.os.gate,
             has_receipt: self.m.receipt.is_some(),
             original_holder: self.m.receipt.as_ref().is_some_and(|r| r.holder == self.os.holder()),

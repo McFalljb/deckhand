@@ -85,7 +85,7 @@ export default class Inspector extends View {
     const chevron = IconButton.new(`fold-${key}`, closed ? "chevron-right" : "chevron-down", closed ? `Show ${title}` : `Hide ${title}`);
     const section = Section.new(title);
     if (typeof count === "number") section.count(count);
-    else if (count) section.action(Text.new(count).size("sm").ink("muted"));
+    else if (count) section.action(Text.new(count).size("xs").ink("secondary").wrap());
     section.action(chevron.variant("ghost").size("sm").on_click((_, cx) => this.toggle(cx, `closed:${key}`)));
     return closed ? section : section.children(children);
   }

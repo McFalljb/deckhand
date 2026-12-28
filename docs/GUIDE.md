@@ -119,7 +119,9 @@ as a sheet; press Esc to close it.
 
 It shows the session on screen: its **Action items**, **Todos**, **Crew**, **Background shells**
 and any other panels of its agents and mods, also while a shell or the Changes tab is in front. Fold
-each section independently. While the Inspector is closed, a slim strip at the right edge counts
+each section independently. Task titles and answer choices wrap in a narrow Inspector. Hover over a
+shortened shell command to read it, or click the row for its output and actions.
+While the Inspector is closed, a slim strip at the right edge counts
 them: click one to open it. The strip's bell lists this session's notifications, and
 **All notifications…** has the rest. Only the phone has a **Context** section for the harness,
 model and project tools. On a phone, **Usage** and **Notifications** also appear in the Inspector

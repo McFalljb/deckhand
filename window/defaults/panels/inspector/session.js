@@ -1,11 +1,11 @@
 // What is in front: the document, or the session with what its agents ask and run.
 
-import { Badge, Button, Card, Checkbox, EmptyState, Icon, IconButton, KeyValueRow, Row, Stack, StatusPill, Text } from "deckhand-ui";
+import { Badge, Button, Card, Checkbox, EmptyState, Icon, IconButton, KeyValueRow, Row, Stack, StatusPill, Text, Tooltip } from "deckhand-ui";
 import { run } from "deckhand";
 import { meter } from "./meter.js";
 import {
   ENDS, actionsOf, badgeText, calledOf, crewCount, crewFacts, crewOf, crewState, elapsedOf, entriesOf, factsOf, fillTone, harnessIcon, inFront, isDone, metaOf, nameOf, panelKind, panelTitle, panesOf,
-  rowTone, shellFacts, shellsOf,
+  rowTone, shellFacts, shellsOf, todosOf,
 } from "./model.js";
 import { modPane } from "./mods.js";
 
@@ -50,7 +50,7 @@ function document(view, { name, kind, dirty, open, unsaved }) {
         Row.new()
           .spacing("sm")
           .child(Icon.new(kind === "markdown" ? "book-open" : "file-text").size("sm").ink("muted"))
-          .child(Text.new(name).weight("medium").flex_1().min_w_0())
+          .child(Text.new(name).weight("medium").flex_1().min_w_0().wrap())
           .when(dirty, (el) => el.child(Badge.new("Modified").tone("accent"))),
       )
       .when(open > 0, (el) => el.child(Text.new(`${open} open · ${unsaved} unsaved`).size("sm").ink("muted"))),
@@ -67,7 +67,7 @@ function tools(view) {
         Row.new()
           .spacing("sm")
           .inset("xs", "xxs")
-          .child(Text.new(tool.name || tool.id).size("sm").flex_1().min_w_0())
+          .child(Text.new(tool.name || tool.id).size("sm").flex_1().min_w_0().wrap())
           .when(Boolean(tool.here.source), (el) => el.child(Text.new(tool.here.source).size("xs").ink("muted"))),
       ),
       Row.new().child(Button.new("tools-manage").label("Project tools…").size("sm").variant("ghost").on_click(() => run("show_tools"))),
@@ -127,15 +127,24 @@ function question(view, agent, item) {
     const press = (_, cx) => (writing ? choose(cx, i, !on) : give(cx, [i]));
     const control = many
       ? Checkbox.new(`choose-${key}-${i}`).label(label).checked(on).disabled(off).on_change((now, cx) => choose(cx, i, now))
-      : Button.new(`answer-${key}-${i}`).label(label).selected(on).disabled(off || item.mode === "open").on_click(press);
-    return Stack.new().spacing("xxs").align("start").child(control).when(Boolean(description), (el) => el.child(Text.new(description).size("sm").ink("muted").wrap()));
+      : Row.new()
+          .id(`answer-${key}-${i}`)
+          .label(label)
+          .selected(on)
+          .disabled(off || item.mode === "open")
+          .on_click(press)
+          .align("start").spacing("sm").inset("xs")
+          .child(Badge.new(String(i + 1)).tone(on ? "accent" : "neutral"))
+          .child(Text.new(label).size("sm").weight("medium").flex_1().min_w_0().wrap());
+    return Stack.new().spacing("xxs").min_w_0().child(control).when(Boolean(description), (el) => el.child(Text.new(description).size("sm").ink("muted").wrap()));
   };
   const about = redacted
     ? "This answer has text that is hidden here. Change it on the Mac it was written on."
     : `The agent has not received this answer yet. ${queued() ? "Answer again to change it." : "Another answer replaces it."}`;
   const write = options.length > 0 ? (note ? "Edit note" : "Add a note") : note ? "Edit reply" : "Reply";
   return Card.new()
-    .child(Text.new(item.title).weight("medium").wrap())
+    .inset("sm").spacing("sm")
+    .child(Text.new(item.title).weight("semibold").wrap())
     .when(Boolean(item.context), (el) => el.child(Text.new(item.context).size("sm").ink("secondary").wrap()))
     .when(item.status !== "open", (el) => el.child(StatusPill.new("info", "Queued")).child(Text.new(about).size("sm").ink("muted").wrap()))
     .children(options.map(option))
@@ -163,14 +172,12 @@ const groupKey = (agent, panel) => `panel-${agent.tab}-${panel.id}`;
 const GROUPS = {
   todos(view, cx, agent, panel) {
     const key = groupKey(agent, panel);
-    const entries = entriesOf(panel);
-    const open = entries.filter(({ row }) => !isDone(row));
-    const done = entries.length - open.length;
+    const { entries, open, done, total } = todosOf(panel);
     const whole = view.has(`all:${key}`);
-    return view.group(key, panelTitle(panel), `${done}/${entries.length}`, [
-      ...(entries.length > 0 ? [meter(cx, done / entries.length, "success")] : []),
+    return view.group(key, panelTitle(panel), `${done}/${total}`, [
+      ...(total > 0 ? [meter(cx, done / total, "success")] : []),
       ...(whole ? entries : open).map((entry) => panelRow(view, agent, panel, entry)),
-      ...(done > 0 ? [more(view, key, `${whole ? "Hide" : "Show"} ${done} completed`)] : []),
+      ...(entries.length > open.length ? [more(view, key, `${whole ? "Hide" : "Show"} ${done} completed`)] : []),
     ]);
   },
 
@@ -217,7 +224,7 @@ function worker(view, cx, agent, entry) {
   return Row.new()
     .label(`Details for ${name}`)
     .inset("sm")
-    .pl(8 + 16 * Math.min(row.indent ?? 0, 4))
+    .pl(8 + 10 * Math.min(row.indent ?? 0, 3))
     .align("start")
     .on_click((_, cx) => view.inspect(cx, `${agent.tab}:${key}`))
     .child(
@@ -228,20 +235,20 @@ function worker(view, cx, agent, entry) {
         .child(
           Row.new()
             .spacing("sm")
-            .child(Icon.new(harnessIcon(agent.harness)).size("sm"))
-            .child(Text.new(name).weight("medium").flex_1().min_w_0())
-            .when(elapsed !== "", (el) => el.child(Text.new(elapsed).size("xs").ink("muted").mono().flex_none())),
+            .align("start")
+            .child(Icon.new(harnessIcon(agent.harness)).size("sm").ink("secondary").mt(2))
+            .child(Text.new(name).size("sm").weight("semibold").flex_1().min_w_0().wrap()),
         )
-        .when(status !== "" || meta !== "", (el) =>
+        .when(status !== "" || elapsed !== "", (el) =>
           el.child(
-            Row.new()
-              .spacing("sm")
+            Row.new().spacing("xs").justify("between").flex_wrap()
               .when(status !== "", (line) => line.child(StatusPill.new(tone, status)))
-              .when(meta !== "", (line) => line.child(Text.new(meta).size("sm").ink("muted").flex_1().min_w_0())),
+              .when(elapsed !== "", (line) => line.child(Text.new(elapsed).size("xs").ink("muted").mono())),
           ),
         )
+        .when(meta !== "", (el) => el.child(Text.new(meta).size("xs").ink("muted").wrap()))
         // Claude Code's few words for a worker; the others send the start of its prompt
-        .when(agent.harness === "claude" && Boolean(row.subtitle), (el) => el.child(Text.new(row.subtitle).size("sm").ink("secondary")))
+        .when(agent.harness === "claude" && Boolean(row.subtitle), (el) => el.child(Text.new(row.subtitle).size("sm").ink("secondary").wrap()))
         .when(ratio > 0, (el) =>
           el.child(
             Row.new()
@@ -269,8 +276,8 @@ function shell(view, agent, entry) {
         .flex_1()
         .min_w_0()
         .spacing("xxs")
-        .child(Text.new(command).size("sm").mono())
-        .when(caption !== "", (el) => el.child(Text.new(caption).size("sm").ink(tone === "warning" ? "warning" : "muted"))),
+        .child(Tooltip.new(command).min_w_0().child(Text.new(command).size("sm").mono().truncate()))
+        .when(caption !== "", (el) => el.child(Text.new(caption).size("xs").ink(tone === "warning" ? "warning" : "muted").wrap())),
     );
 }
 
@@ -281,17 +288,22 @@ function panelRow(view, agent, panel, { key: entry, row, notes }) {
   const opens = facts.length + actions.length + notes.length > 0 || Boolean(row.task || row.output);
   const open = opens && view.has(`open:${key}`);
   const name = row.title || row.text || "Untitled";
+  const marked = panelKind(panel) === "todos" && /^[✓○▸] /.test(name);
+  const done = isDone(row) || (marked && name.startsWith("✓"));
+  const active = row.tone === "accent" || row.tone === "info";
   const line = Row.new()
-    .spacing("sm")
-    .inset("xs")
-    .child(Icon.new(isDone(row) ? "circle-check" : opens ? (open ? "chevron-down" : "chevron-right") : "square").size("sm").ink(isDone(row) ? "success" : "muted"))
-    .child(Text.new(name).ink(isDone(row) ? "muted" : "primary").flex_1().min_w_0())
-    .when(Boolean(row.badge), (el) => el.child(Badge.new(badgeText(row)).tone(rowTone(row))));
+    .spacing("sm").align("start").inset("xs")
+    .when(!marked || opens, (el) => el.child(Icon.new(opens ? (open ? "chevron-down" : "chevron-right") : done ? "circle-check" : "square").size("sm").ink(done ? "success" : active ? "accent" : "muted").mt(2)))
+    .child(
+      Stack.new().flex_1().min_w_0().spacing("xxs")
+        .child(Text.new(name).size("sm").ink(done ? "muted" : active ? "accent" : "primary").weight(active ? "medium" : "normal").wrap())
+        .when(Boolean(row.badge) && badgeText(row) !== "Done", (el) => el.child(Row.new().child(Badge.new(badgeText(row)).tone(rowTone(row)))))
+        .when(Boolean(row.subtitle), (el) => el.child(Text.new(row.subtitle).size("xs").ink("muted").wrap(open))),
+    );
   if (opens) line.label(name).on_click((_, cx) => view.toggle(cx, `open:${key}`));
   return Stack.new()
     .pl(12 * Math.min(row.indent ?? 0, 4))
     .child(line)
-    .when(Boolean(row.subtitle), (el) => el.child(Text.new(row.subtitle).size("sm").ink("muted").wrap(open).px(24)))
     .when(open, (el) => el.child(opened(view, agent, panel, key, row, notes, facts, actions)));
 }
 
@@ -302,7 +314,7 @@ function opened(view, agent, panel, key, row, notes, facts, actions) {
   return Card.new()
     .children(notes.map((note) => Text.new(note.trim()).size("sm").mono().wrap()))
     .children(row.task ? [text("Task", row.task)] : [])
-    .children(facts.map(([name, value]) => KeyValueRow.new(name, value)))
+    .children(facts.map(([name, value]) => KeyValueRow.new(name, value).stacked()))
     .children(row.output ? [text("Latest output", row.output)] : [])
     .when(actions.length > 0, (el) =>
       el.child(
@@ -334,7 +346,7 @@ function dock(view, { name, resources }) {
     resources?.length ?? 0,
     (resources ?? []).map(({ alias, method, source, live_write, live_write_warning }) =>
       Card.new()
-        .child(Row.new().spacing("sm").child(Text.new(`${alias}/`).weight("medium").flex_1()).child(Badge.new(method)))
+        .child(Row.new().spacing("sm").child(Text.new(`${alias}/`).weight("medium").flex_1().min_w_0().wrap()).child(Badge.new(method)))
         .when(Boolean(source), (el) => el.child(Text.new(source).size("sm").ink("muted").mono().wrap()))
         .when(live_write === true, (el) => el.child(Text.new(live_write_warning || "Changes affect the original.").size("sm").ink("warning").wrap())),
     ),

@@ -3,7 +3,7 @@
 
 import { Icon, Panel, Row, Stack, Text, Tooltip } from "deckhand-ui";
 import { run } from "deckhand";
-import { agentsOf, clock, crewOf, crewState, currentSession, entriesOf, inFront, isDone, kindOf, panelKind, shellFacts, shellsOf } from "../inspector/model.js";
+import { agentsOf, clock, crewOf, crewState, currentSession, inFront, kindOf, panelKind, shellFacts, shellsOf, todosOf } from "../inspector/model.js";
 import { send } from "./send.js";
 
 const WIDTH = 48;
@@ -20,14 +20,14 @@ export function railOf(s) {
   const front = s.desk.current_session === id ? s.desk.active_tab : s.sessions.open?.find((one) => one.id === id)?.active_tab;
   const panels = inFront(agents, front).flatMap((agent) => agent.panels ?? []);
   const of = (kind) => panels.filter((panel) => panelKind(panel) === kind);
-  const todos = of("todos").flatMap(entriesOf);
+  const todos = of("todos").map(todosOf);
   const runs = of("crew").flatMap((panel) => crewOf(panel).runs).map(({ row }) => crewState(row)[0]);
   const shells = of("shells").flatMap((panel) => shellsOf(panel).shells).map((entry) => shellFacts(entry).tone);
   return {
     unread: noticesOf(s, id).filter((one) => !one.read).length,
     asks: agents.flatMap((agent) => agent.action_items ?? []).filter((item) => item.status === "open").length,
-    todos: todos.length,
-    done: todos.filter(({ row }) => isDone(row)).length,
+    todos: todos.reduce((sum, panel) => sum + panel.total, 0),
+    done: todos.reduce((sum, panel) => sum + panel.done, 0),
     crew: runs.length,
     working: runs.filter((tone) => tone === "info").length,
     waiting: runs.filter((tone) => tone === "warning").length,

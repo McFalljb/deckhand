@@ -127,8 +127,9 @@ const last = (one: Drawn, method: string) => one?.calls.findLast((call) => call.
 const named = (component: string) => draw().filter((one) => one.component === component);
 /** Everything that is said: texts, titles, labels, pills. */
 const said = () => draw().flatMap((one) => [...one.args, ...one.calls.flatMap((call) => call.args)]).filter((value) => typeof value === "string");
-const control = (id: string) => draw().find((one) => ["Button", "IconButton", "Switch", "Checkbox"].includes(one.component) && one.args[0] === id)!;
-const ids = () => draw().filter((one) => ["Button", "IconButton", "Switch", "Checkbox", "Tabs", "ScrollArea", "ModSlot"].includes(one.component)).map((one) => one.args[0]);
+const controlId = (one: Drawn) => one.component === "Row" ? last(one, "id") : ["Button", "IconButton", "Switch", "Checkbox", "Tabs", "ScrollArea", "ModSlot"].includes(one.component) ? one.args[0] : undefined;
+const control = (id: string) => draw().find((one) => controlId(one) === id)!;
+const ids = () => draw().map(controlId).filter(Boolean);
 const settle = async () => void (await Promise.all(spawned.splice(0)));
 
 /** Presses a control that can be pressed, and gives what that did. */
@@ -349,6 +350,7 @@ describe("the session on screen", () => {
     const rows = [{ head: true, text: "Todos" }, { id: "1", text: "Write", actions: [{ id: "done", label: "Mark done" }, { id: "dismiss", label: "Dismiss" }] }, { id: "2", text: "Read", badge: "done", tone: "success" }];
     open(Inspector, { desk: { allowed: { "panel.action": true } }, agents: { items: [{ ...AGENT, panels: [{ id: "todos", rows }] }] } });
     expect(said()).toContain("1/2");
+    expect(named("Text").find((one) => one.args[0] === "Write")!.calls.some((call) => call.name === "wrap")).toBe(true);
     expect(named("div").map((one) => last(one, "w"))).toContain("50%"); // the bar
     expect(said()).not.toContain("Read");
     await press("all-panel-70-todos");
@@ -360,6 +362,16 @@ describe("the session on screen", () => {
     // what the core refuses from here is not offered
     change({ desk: { allowed: { "panel.action": false } } });
     expect(last(control("row-70:todos:1:1-done"), "disabled")).toBe(true);
+  });
+
+  test("a folded todo summary counts the completed tasks, not the visible lines, in both layouts", async () => {
+    const rows = [{ head: true, text: "Todos 31/33" }, { text: "○ Publish" }, { text: "▸ Reviewing", tone: "accent" }, { text: "✓ Build", tone: "dim" }, { text: "✓ 30 done", tone: "dim" }];
+    open(Inspector, { desk: { right_open: false }, agents: { items: [{ ...AGENT, panels: [{ id: "todos", rows }] }] } });
+    expect(Rail.railOf(views)).toMatchObject({ todos: 33, done: 31 });
+    expect(said()).toEqual(expect.arrayContaining(["31/33", "○ Publish", "▸ Reviewing"]));
+    expect(said()).not.toContain("✓ Build");
+    await press("all-panel-70-todos");
+    expect(said()).toEqual(expect.arrayContaining(["✓ Build", "✓ 30 done"]));
   });
 
   /** Presses the row that is called `label`. */

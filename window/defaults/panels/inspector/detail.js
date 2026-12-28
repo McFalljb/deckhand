@@ -72,14 +72,16 @@ function worker(view, cx, { agent, panel, entry }) {
 /** A step of the run: a click goes on to its own details. */
 function stepRow(view, agent, { key, row }) {
   const [tone, status] = crewState(row);
+  const { model } = crewFacts(row);
   return Row.new()
     .label(`Details for ${nameOf(row)}`)
     .spacing("sm")
     .inset("xs")
     .on_click((_, cx) => view.inspect(cx, `${agent.tab}:${key}`))
-    .child(Text.new(nameOf(row)).size("sm").weight("medium").min_w_0())
+    .child(Stack.new().spacing("xxs").flex_1().min_w_0()
+      .child(Text.new(nameOf(row)).size("sm").weight("medium").wrap())
+      .when(Boolean(model), (el) => el.child(Text.new(model).size("xs").ink("muted").wrap())))
     .when(status !== "", (el) => el.child(StatusPill.new(tone, status)))
-    .child(Text.new(crewFacts(row).model ?? "").size("sm").ink("muted").flex_1().min_w_0())
     .child(Text.new(elapsedOf(row)).size("xs").ink("muted").mono());
 }
 

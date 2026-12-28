@@ -3,6 +3,7 @@
 //! and pumps authenticated control frames to the writer alongside R7 pairing probes.
 
 mod outbound;
+mod views;
 
 use std::{
     fs::File,
@@ -20,7 +21,15 @@ use std::{
 #[cfg(test)]
 use std::sync::atomic::AtomicU32;
 
-use deckhand_core::{engine::inbox::Said, limits::HELLO_WAIT, machines as records, model::Model};
+use deckhand_core::{
+    engine::{
+        inbox::Said,
+        outbox::{Next, Outbox, Sending},
+    },
+    limits::HELLO_WAIT,
+    machines as records,
+    model::Model,
+};
 use deckhand_os::wake::Waker;
 use deckhand_protocol::id::MachineId;
 use tokio::{
@@ -91,13 +100,31 @@ pub(crate) struct Mailbox {
     accepted: AuthSnapshot,
     pub(crate) input: mpsc::Receiver<Said>,
     output: Option<mpsc::Sender<Vec<u8>>>,
+    pub(crate) views: Outbox,
+    view_tx: mpsc::Sender<Sending>,
+}
+
+struct Deliveries {
+    control: mpsc::Receiver<Vec<u8>>,
+    views: mpsc::Receiver<Sending>,
 }
 
 impl Mailbox {
-    fn pair(key: PublicKey, accepted: AuthSnapshot) -> (Self, mpsc::Sender<Said>, mpsc::Receiver<Vec<u8>>) {
+    fn pair(key: PublicKey, accepted: AuthSnapshot) -> (Self, mpsc::Sender<Said>, Deliveries) {
         let (from, input) = mpsc::channel(1);
-        let (output, to) = mpsc::channel(1);
-        (Self { key, accepted, input, output: Some(output) }, from, to)
+        let (output, control) = mpsc::channel(1);
+        let (view_tx, views) = mpsc::channel(1);
+        (Self { key, accepted, input, output: Some(output), views: Outbox::default(), view_tx }, from, Deliveries { control, views })
+    }
+
+    pub(crate) fn flush_views(&mut self) -> bool {
+        let Ok(room) = self.view_tx.try_reserve() else { return false };
+        match self.views.take() {
+            Next::Send(next) => room.send(next),
+            Next::AskForView => return true,
+            Next::Nothing => (),
+        }
+        false
     }
 
     pub(crate) fn write(&self, bytes: &[u8]) -> io::Result<usize> {
@@ -130,7 +157,7 @@ impl Mailbox {
 struct Pump {
     link: Link,
     input: mpsc::Sender<Said>,
-    output: mpsc::Receiver<Vec<u8>>,
+    output: Deliveries,
     waker: Option<Waker>,
 }
 
@@ -173,13 +200,13 @@ impl Pump {
         let outgoing = async {
             let mut write = write_half;
             // Nothing is sent until the engine answers the first bounded message.
-            let Ok(Some(mut bytes)) = tokio::time::timeout(HELLO_WAIT, self.output.recv()).await else { return false };
+            let Ok(Some(mut bytes)) = tokio::time::timeout(HELLO_WAIT, self.output.control.recv()).await else { return false };
             loop {
                 wake(); // room for the writer again, even if this write stalls
                 if self.input.is_closed() || !auth.borrow().still_valid(&accepted, &key) || write.write_all(&bytes).await.is_err() {
                     return false;
                 }
-                let Some(next) = self.output.recv().await else { return write.shutdown().await.is_ok() };
+                let Some(next) = self.output.control.recv().await else { return write.shutdown().await.is_ok() };
                 bytes = next;
             }
         };
@@ -198,6 +225,7 @@ impl Pump {
                 probe = incoming => if probe { true } else { return },
                 _ = self.input.closed() => return,
                 finished = outgoing => if finished { false } else { return },
+                _ = views::send(&self.link, self.output.views, &self.waker) => return,
             };
             // A probe already half-closed. Replacement may retire its provisional mailbox,
             // but must not abort its FIN. Revocation cancels either drain immediately.
@@ -1104,7 +1132,7 @@ mod tests {
         }
         links.waker().wake();
         live(&mut core, &links, &mut around).unwrap();
-        assert!(second.is_closed() && output.try_recv().is_err());
+        assert!(second.is_closed() && output.control.try_recv().is_err());
         assert_eq!(core.model().engine.links().count(), 0);
     }
 
@@ -1216,7 +1244,7 @@ mod tests {
             let n = mailbox.write(&large).unwrap();
             assert!(n > 0 && n <= 64 << 10, "one chunk, not a whole large message");
             assert_eq!(mailbox.write(&large).unwrap_err().kind(), io::ErrorKind::WouldBlock);
-            assert_eq!(rx.try_recv().unwrap().len(), n);
+            assert_eq!(rx.control.try_recv().unwrap().len(), n);
             links.incoming(core.model(), vec![mailbox]);
             tx.try_send(Said::Message(hello(machine))).unwrap();
             assert!(matches!(tx.try_send(Said::Message(vec![])), Err(mpsc::error::TrySendError::Full(_))));
@@ -1252,7 +1280,7 @@ mod tests {
         assert!(matches!(closed, Event::Closed { link, .. } if link == id));
         links.dispatch(&mut core, closed).unwrap();
         links.wait(Some(Duration::ZERO), None).unwrap();
-        assert!(replies.try_recv().is_err() && core.model().engine.links().next().is_none());
+        assert!(replies.control.try_recv().is_err() && core.model().engine.links().next().is_none());
         links.check();
     }
 

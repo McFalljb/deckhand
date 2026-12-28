@@ -852,6 +852,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "yamux",
+ "zstd",
 ]
 
 [[package]]

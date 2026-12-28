@@ -186,7 +186,11 @@ impl Link {
     // ---- what goes
     /// Writes what goes now, up to a link's share. `true`: the core has to give it a view.
     fn write(&mut self) -> bool {
-        let (mut left, mut wants_view) = (4 * AT_ONCE, false);
+        let mut left = 4 * AT_ONCE;
+        let mut wants_view = match &mut self.stream {
+            Transport::Machine { mailbox, .. } if !self.is_dropped && self.until.is_none() => mailbox.flush_views(),
+            _ => false,
+        };
         while !self.is_stuck && !self.is_deaf && !self.has_said_all {
             if self.writing.waiting().is_empty() {
                 match self.reading.has_frames() {
@@ -744,7 +748,13 @@ impl MessageBus for Links {
         self.0.borrow_mut().open(to).map_or(Sent::No, |link| link.outbox.call(message))
     }
     fn view(&mut self, to: LinkId, message: Vec<u8>, beside: Option<(Channel, Arc<[u8]>)>) -> Sent {
-        self.0.borrow_mut().open(to).map_or(Sent::No, |link| link.outbox.view(message, beside.map(|(channel, bytes)| Sending::Stream(channel, bytes))))
+        self.0.borrow_mut().open(to).map_or(Sent::No, |link| {
+            let outbox = match &mut link.stream {
+                Transport::Machine { mailbox, .. } => &mut mailbox.views,
+                Transport::Local(_) => &mut link.outbox,
+            };
+            outbox.view(message, beside.map(|(channel, bytes)| Sending::Stream(channel, bytes)))
+        })
     }
     fn stream(&mut self, to: LinkId, channel: Channel, bytes: Arc<[u8]>) -> Sent {
         self.0.borrow_mut().open(to).map_or(Sent::No, |link| link.outbox.send(Sending::Stream(channel, bytes)))
@@ -757,7 +767,11 @@ impl MessageBus for Links {
     }
     fn no_views(&mut self, to: LinkId) {
         if let Some(link) = self.0.borrow_mut().open(to) {
-            link.outbox.no_views();
+            if let Transport::Machine { mailbox, .. } = &mut link.stream {
+                mailbox.views.no_views();
+            } else {
+                link.outbox.no_views();
+            }
         }
     }
     fn end_link(&mut self, link: LinkId, last: Vec<u8>) {

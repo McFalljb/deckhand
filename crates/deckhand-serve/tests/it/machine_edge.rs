@@ -397,25 +397,26 @@ impl WindowClient {
         self.stream.write_all(&out).unwrap();
     }
 
-    fn read_msg(&mut self) -> CoreMessage {
+    fn read_frame(&mut self) -> Vec<u8> {
         let mut chunk = [0u8; 4096];
         loop {
-            if let Some((frame, consumed)) = Frame::split(&self.buf, FRAME_BYTES_MAX).unwrap() {
-                let payload = match frame {
-                    Frame::Message(m) => Some(m.to_vec()),
-                    _ => None,
-                };
-                self.buf.drain(..consumed);
-                if let Some(bytes) = payload
-                    && let Ok(FromCore::Message(msg)) = read_core(&bytes)
-                {
-                    return msg;
-                }
-                continue;
+            if let Some((_, consumed)) = Frame::split(&self.buf, FRAME_BYTES_MAX).unwrap() {
+                return self.buf.drain(..consumed).collect();
             }
             let n = self.stream.read(&mut chunk).expect("core.sock read failed");
             assert!(n > 0, "core.sock closed unexpectedly");
             self.buf.extend_from_slice(&chunk[..n]);
+        }
+    }
+
+    fn read_msg(&mut self) -> CoreMessage {
+        loop {
+            let wire = self.read_frame();
+            if let Some((Frame::Message(bytes), _)) = Frame::split(&wire, FRAME_BYTES_MAX).unwrap()
+                && let Ok(FromCore::Message(msg)) = read_core(bytes)
+            {
+                return msg;
+            }
         }
     }
 
@@ -834,6 +835,10 @@ impl Drop for Stop {
 }
 
 fn serving(system: &System, run: &Path, data: &Path, listen: SocketAddr) -> (Stop, Arc<MachineEdge>, WindowClient) {
+    with_view_limit(system, run, data, listen, FRAME_BYTES_MAX as usize)
+}
+
+fn with_view_limit(system: &System, run: &Path, data: &Path, listen: SocketAddr, large_view: usize) -> (Stop, Arc<MachineEdge>, WindowClient) {
     let (door_tx, door_rx) = mpsc::sync_channel(1);
     let (edge_tx, edge_rx) = mpsc::sync_channel(1);
     let (live_tx, live_rx) = mpsc::sync_channel(1);
@@ -857,7 +862,7 @@ fn serving(system: &System, run: &Path, data: &Path, listen: SocketAddr) -> (Sto
             let notify_live = std::sync::Mutex::new(Some(live_tx));
             Ok(Parts {
                 io: Box::new(world),
-                setup: Box::new(move |window| make_setup(&d_setup, &r_setup, window)),
+                setup: Box::new(move |window| Setup { large_view, ..make_setup(&d_setup, &r_setup, window) }),
                 around: Around {
                     now: || Moment(machine::awake()),
                     ended: Box::new(ended),
@@ -899,6 +904,20 @@ fn watch(win: &mut WindowClient, view: deckhand_protocol::view::ViewName, until:
         assert!(Instant::now() < deadline, "waiting for {view:?}");
         match win.read_msg() {
             CoreMessage::ViewFull(full) => replica.full(full),
+            CoreMessage::ViewLarge(large) => {
+                use deckhand_protocol::{limits::VIEWS_BYTES_MAX, stream::Incoming};
+                let channel = large.views.channel;
+                let mut transfer = Incoming::new(large.views, VIEWS_BYTES_MAX).unwrap();
+                loop {
+                    let wire = win.read_frame();
+                    match Frame::split(&wire, FRAME_BYTES_MAX).unwrap().unwrap().0 {
+                        Frame::Data { channel: c, offset, bytes } if c == channel => transfer.piece(offset, bytes).unwrap(),
+                        Frame::Close { channel: c } if c == channel => break,
+                        _ => panic!("unexpected frame in the local view"),
+                    }
+                }
+                replica.large(large.at, &transfer.done().unwrap()).unwrap();
+            }
             CoreMessage::ViewDelta(delta) => replica.delta(delta).unwrap(),
             _ => (),
         }
@@ -942,7 +961,7 @@ fn restored_one_way_hub_dispatches_over_both_live_transports() {
             .unwrap();
         remote.try_unit(|cx| records::commit_pair_remote(cx, &other, commit.responder_removal_rev)).unwrap().unwrap();
         drop(remote);
-        let (_stop, listener, mut local_win) = serving(&system, &root.path().join("r"), &there, loopback_zero());
+        let (_stop, listener, mut local_win) = with_view_limit(&system, &root.path().join("r"), &there, loopback_zero(), 0);
         let backend = listener.wait_listening(Duration::from_secs(1)).unwrap();
         let (tcp, quic);
         let address = match via {

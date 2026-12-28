@@ -1,6 +1,9 @@
 //! Outgoing machine clients. The network owns the sockets; the writer alone owns Dial and ConnGen.
 
-use super::{CONTROL_CHUNK, Dialer, Identity, Link, MachineEdge, MachineId, Model, PublicKey, Runner, Waker, client_bind, quic, records, sanitize_targets};
+use super::{
+    CONTROL_CHUNK, Dialer, Identity, Link, MachineEdge, MachineId, Model, PublicKey, Runner, Waker, client_bind, quic, records, sanitize_targets,
+    views::{self, View},
+};
 use deckhand_core::engine::{
     Broken, Core,
     io::Sent,
@@ -126,16 +129,17 @@ impl Start {
             let (from, input) = mpsc::channel(1);
             let (output, to) = mpsc::channel(1);
             let (welcome, welcomed) = oneshot::channel();
+            let (view_tx, views) = mpsc::channel(1);
             let mut monitor = link.monitor();
             let generation = monitor.generation();
-            let control = Control { input, output, waiting: Outbox::default(), monitor: monitor.clone(), viewer: false, welcome: Some(welcome) };
+            let control = Control { input, output, views, waiting: Outbox::default(), monitor: monitor.clone(), viewer: false, welcome: Some(welcome) };
             if self.offers.try_send(control).is_err() {
                 return;
             }
             self.waker.wake();
             let waker = self.waker.clone();
             pumps.spawn(async move {
-                pump(link, from, to, waker).await;
+                pump(link, from, to, view_tx, waker).await;
                 generation
             });
             // Keep the old pump until the writer commits the replacement and drops its old queues.
@@ -160,7 +164,7 @@ impl Start {
     }
 }
 
-async fn pump(mut link: Link, input: mpsc::Sender<Vec<u8>>, mut output: mpsc::Receiver<Vec<u8>>, waker: Waker) {
+async fn pump(mut link: Link, input: mpsc::Sender<Vec<u8>>, mut output: mpsc::Receiver<Vec<u8>>, views: mpsc::Sender<View>, waker: Waker) {
     let mut monitor = link.monitor();
     let (mut read, mut send) = tokio::io::split(link.take_control().expect("new outgoing control"));
     let incoming = async {
@@ -206,6 +210,7 @@ async fn pump(mut link: Link, input: mpsc::Sender<Vec<u8>>, mut output: mpsc::Re
         () = incoming => {}
         () = outgoing => {}
         () = health => {}
+        _ = views::receive(&link, views, &waker) => {}
     }
 }
 
@@ -229,6 +234,7 @@ enum Owner {
 struct Control {
     input: mpsc::Receiver<Vec<u8>>,
     output: mpsc::Sender<Vec<u8>>,
+    views: mpsc::Receiver<View>,
     waiting: Outbox,
     monitor: quic::Monitor,
     viewer: bool,
@@ -262,9 +268,8 @@ impl Control {
             {
                 return Ok(false);
             }
-            // Never acknowledge streamed data without a complete, verified transfer. Ordinary
-            // full views and deltas go through the same domain validation as other messages.
-            FromCore::Message(CoreMessage::ViewLarge(_)) => return Ok(false),
+            // There is only one order of views. Control cannot bypass a stalled transfer.
+            FromCore::Message(CoreMessage::ViewFull(_) | CoreMessage::ViewDelta(_) | CoreMessage::ViewLarge(_)) => return Ok(false),
             FromCore::Message(message) => {
                 let Ok(effects) = core.try_unit(|cx| records::on_core_message(cx, machine, generation, message, bytes.len()).map_err(|e| e.0))? else { return Ok(false) };
                 if !records::is_current_gen(core.model(), machine, generation) {
@@ -324,10 +329,27 @@ impl Client {
             .map_err(|_| Broken)?;
         }
         match control.input.try_recv() {
-            Ok(bytes) => control.receive(core, machine, *generation, &bytes),
-            Err(mpsc::error::TryRecvError::Empty) => Ok(!self.offers.is_closed()),
-            Err(mpsc::error::TryRecvError::Disconnected) => Ok(false),
+            Ok(bytes) => {
+                if !control.receive(core, machine, *generation, &bytes)? {
+                    return Ok(false);
+                }
+            }
+            Err(mpsc::error::TryRecvError::Empty) if !self.offers.is_closed() => (),
+            Err(_) => return Ok(false),
         }
+        if control.welcome.is_none()
+            && let Ok(view) = control.views.try_recv()
+        {
+            let Ok(effects) = core.try_unit(|cx| match view {
+                View::Message(message, size) => records::on_core_message(cx, machine, *generation, *message, size).map_err(|e| e.0),
+                View::Large(at, bytes) => Ok(records::on_view_large(cx, machine, *generation, at, &bytes)),
+            })?
+            else {
+                return Ok(false);
+            };
+            return Ok(records::is_current_gen(core.model(), machine, *generation) && effects.send.iter().all(|message| control.queue(write(message))));
+        }
+        Ok(true)
     }
 
     fn end(self, core: &mut Core, machine: MachineId) -> Result<(), Broken> {
@@ -399,7 +421,7 @@ impl Runner {
             more |= !client.offers.is_empty() || client.offers.is_closed();
             if let Owner::Live(_, control) = &mut client.owner {
                 control.flush();
-                more |= !control.input.is_empty() || control.input.is_closed();
+                more |= !control.input.is_empty() || control.input.is_closed() || control.welcome.is_none() && !control.views.is_empty();
             }
         }
         Ok(more)
@@ -468,8 +490,9 @@ mod tests {
         let (send, input) = mpsc::channel(1);
         let (output, mut read) = mpsc::channel(1);
         let (welcome, mut accepted) = oneshot::channel();
+        let (_view_tx, views) = mpsc::channel(1);
         let (_replace, offers) = mpsc::channel(1);
-        let control = Control { input, output, waiting: Outbox::default(), monitor: link.monitor(), viewer: true, welcome: Some(welcome) };
+        let control = Control { input, output, views, waiting: Outbox::default(), monitor: link.monitor(), viewer: true, welcome: Some(welcome) };
         let mut client = Client { peer, offers, owner: Owner::Live(generation, Box::new(control)) };
         let welcome =
             Welcome { protocol: PROTOCOL.speaks, core: info, store_epoch: StoreEpoch(1), caller: Caller::UserElsewhere { machine: core.model().engine.machine() }, commands: vec![], again: None };

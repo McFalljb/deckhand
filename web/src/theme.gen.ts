@@ -101,7 +101,7 @@ export const THEMES: Record<ThemeName, { label: string } & Record<ThemeMode, The
       }
     },
     "light": {
-      "base": "#ffffff",
+      "base": "#f8fafc",
       "terminal": {
         "fg": "#262b33",
         "bg": "#ffffff",

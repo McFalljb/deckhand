@@ -2,6 +2,7 @@
 //! Quint ITF trace replay, exhaustive state-space sweep, and crash/ownership durability.
 
 mod approve;
+mod logs;
 mod run;
 mod spec;
 mod sweep;

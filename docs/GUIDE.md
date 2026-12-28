@@ -666,9 +666,9 @@ can't find, a port another service declares), the error shows under the text and
 
 **Logs** opens the service's log beside the cards (in their place on a narrow window or a phone):
 the end of its log in a monospace face, the newest line at the bottom, read again every second
-while it is open (`service_logs`). **Copy** puts the last 256 KiB on the clipboard. **Logs** again,
-or ×, closes it. Logs are available on your Mac only: a paired browser or a phone shows a service's
-status and controls but no log text (its drawer, if open, says "Logs are available on your Mac.").
+while it is open (`service.logs`). **Copy** puts the last 256 KiB on the clipboard. **Logs** again,
+or ×, closes it. Only your Mac's own window can read logs, including from a paired machine after
+naming that machine for your approval. A paired browser or phone shows status and controls but no log text.
 
 **Making one.** A service is a `service.toml`, saved at your Mac (`service_save`; the save is your
 approval). Deckhand keeps it in `<data dir>/services/<name>/service.toml` with its logs beside it:
@@ -735,12 +735,22 @@ until the last process that inherited the pipe closes it.
 A full disk can stall the program when the pipe fills. The writer reports the problem in `holder.log`
 and retries for up to 30 seconds without progress. If it can't continue, the program may get a broken
 pipe and buffered output can be lost. If the writer can't open the log safely, the service won't start.
-Logs can contain secrets. **Logs** shows the end and follows it on your Mac.
+
+Logs can contain secrets. **Logs** shows the end and follows it on your Mac. A line split between
+files appears once, when it ends. To keep reads small, `service.logs` returns
+up to 64 KiB by default (256 KiB at most).
+
+Without a cursor you get the tail (`log: previous` for the preceding file). Pass `next` as `after`
+to read on, even after the file rotates. A reply with `after` has more complete lines ready now.
+A `gap` means output was lost or skipped: your place expired, the log changed, the oldest fragment
+had no known beginning, or a line was too large for the requested page. Positions count bytes in
+each file, not characters. Only a local read includes the file path. If the writer is busy, try
+again with the same cursor. A window that reconnects must request the log again; Deckhand doesn't
+save a copy of the reply for replay.
 
 **Who can do what.** You, a paired browser, scripts and Atlas see services (`service_list`) and
-Start, Stop and Restart them. You and local interactive Atlas at the Mac can read logs
-(`service_logs`); saving and deleting a service are yours at the Mac. Another machine's Deckhand and job runs can do none of it; agents in tabs and mods can't
-yet.
+Start, Stop and Restart them. Only your Mac's own window can read logs (`service.logs`), not
+Atlas, agents, scripts, plugins, job runs, browsers or phones. Saving and deleting a service are yours at the Mac.
 
 ## Projects, sessions and chats
 

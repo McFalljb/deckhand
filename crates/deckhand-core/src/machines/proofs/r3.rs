@@ -1136,6 +1136,21 @@ proptest! {
 }
 
 #[test]
+fn private_reply_recovery_never_turns_uncertainty_or_refusal_into_success() {
+    use crate::machines::{SavedSlot, TerminalOutcome};
+    use deckhand_protocol::command::desk::NoAnswer;
+    let saved = |seq, terminal| SavedSlot { id: req(1, seq), command: CommandName::ServiceLogs, terminal: Some(terminal) };
+    let unknown = RequestOutcomeReply::Unknown(NoAnswer {});
+    let denied = Refusal::new(ErrorCode::NoAccess, "private refusal detail");
+    let slots = vec![saved(1, TerminalOutcome::Reconciled(unknown.clone())), saved(2, TerminalOutcome::Final(denied.into()))];
+    let mut resume = RequestResume::from_saved(MachineId([5; 8]), ClientId(9), slots);
+    assert!(!serde_json::to_string(&resume.to_saved()).unwrap().contains("private refusal detail"));
+    let delivered = resume.drain_covered(|_| true);
+    assert_eq!(delivered.reconciled, vec![(req(1, 1), unknown)]);
+    assert!(matches!(&delivered.released[0].answer, Final::Refused(no) if no.refusal.code() == ErrorCode::NoAccess));
+}
+
+#[test]
 fn r3_polish_legacy_journal_preserves_in_flight_and_held_slots() {
     let raw = r#"{"last_gen":4,"last_removed_clock":1,"resume":{"client_run":"0000000000000007","peer_epoch":"0000000000000001","next_seq":3,"received":1,"in_flight":[{"id":"req_0000000000000001_0000000000000007_2","command":"project.add"}],"completed":["req_0000000000000001_0000000000000007_1"],"probes":[]},"held":[{"payload":{"final":{"id":"req_0000000000000001_0000000000000007_1","answer":{"end":"ok","reply":{}}}},"needs":{"epoch":"1","rev":2}}]}"#;
     let journal: crate::machines::MachineJournal = serde_json::from_str(raw).unwrap();

@@ -271,6 +271,12 @@ impl Drive for System {
     fn enter(&mut self, within: &Folder, name: &OsStr) -> Result<Folder, Errno> {
         Folder::new(open_folder_as(within.fd.as_fd(), one(name)?, SEARCH)?, within.path.join(name))
     }
+    fn share_logs(&mut self, folder: Folder) -> Result<Folder, Errno> {
+        // Linux's search-only descriptor cannot take a flock. Reopen the pinned directory, not its name.
+        let file = folder.to_read()?;
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockShared)?;
+        Folder::new(file.into(), folder.path)
+    }
     fn real(&mut self, path: &Path) -> Result<(PathBuf, Thing), Errno> {
         // (a Mac's `realpath` goes on from `file/..`, where nothing else does)
         rustix::fs::stat(path)?;

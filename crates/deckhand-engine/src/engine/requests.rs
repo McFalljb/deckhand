@@ -90,13 +90,13 @@ pub(super) enum End {
 }
 
 /// Its answer goes to whoever asked, and is written down nowhere: a code that pairs a browser, and what a page says, logs or loads.
-fn is_secret(command: CommandName) -> bool {
+pub fn is_secret(command: CommandName) -> bool {
     matches!(command, CommandName::WebPair | CommandName::BrowserRead | CommandName::BrowserConsole | CommandName::BrowserNetwork) || tells_texts(command)
 }
 /// Its answer has texts of others. They can be forgotten, or not be for whoever asked any more, before somebody comes back for it.
 fn tells_texts(command: CommandName) -> bool {
     use CommandName::*;
-    matches!(command, PluginStore | PluginExecStatus | PluginPrompt | MemorySearch | MemoryOpen | MemorySql | ConversationSearch | MemoryTimeline | MemoryLog | MemoryNap | MemoryForget)
+    matches!(command, ServiceLogs | PluginStore | PluginExecStatus | PluginPrompt | MemorySearch | MemoryOpen | MemorySql | ConversationSearch | MemoryTimeline | MemoryLog | MemoryNap | MemoryForget)
 }
 /// A refusal can quote a note or a value from the SQL snapshot (for instance, a bad JSON path).
 fn quotes(command: CommandName, why: &Refusal) -> bool {

@@ -280,14 +280,17 @@ fn tab_drop_highlights_only_the_half_that_will_receive_the_tab() {
     let at = |x, y| point(px(x), px(y));
     let carry = |x, y| PlatformInput::MouseMove(MouseMoveEvent { position: at(x, y), pressed_button: Some(button), ..Default::default() });
     let before = rig.pixels();
-    for (x, y, zone, painted) in [
-        (60., 440., "left", [true, false, true, false]),
-        (1140., 440., "right", [false, true, false, true]),
-        (600., 120., "up", [true, true, false, false]),
-        (600., 740., "down", [false, false, true, true]),
-        (600., 440., "center", [true; 4]),
+    for (from, x, y, zone, painted) in [
+        (300., 60., 440., Some("left"), [true, false, true, false]),
+        (300., 1140., 440., Some("right"), [false, true, false, true]),
+        (300., 600., 120., Some("up"), [true, true, false, false]),
+        (300., 600., 740., Some("down"), [false, false, true, true]),
+        (300., 600., 440., Some("center"), [true; 4]),
+        // The other tab can join or split vertically. Its left edge must not fall back to either.
+        (900., 60., 440., None, [false; 4]),
     ] {
-        rig.events([PlatformInput::MouseDown(MouseDownEvent { button, position: at(300., 40.), click_count: 1, ..Default::default() }), carry(300., 52.), carry(x, y)]);
+        let sent = rig.sent().len();
+        rig.events([PlatformInput::MouseDown(MouseDownEvent { button, position: at(from, 40.), click_count: 1, ..Default::default() }), carry(from, 52.), carry(x, y)]);
         #[cfg(target_os = "macos")]
         {
             let image = rig.cx.capture_screenshot(rig.window).unwrap();
@@ -296,23 +299,14 @@ fn tab_drop_highlights_only_the_half_that_will_receive_the_tab() {
                 let p = 4 * (y * scale * image.width() as usize + x * scale);
                 image.as_raw()[p..p + 3] != before[p..p + 3]
             });
-            assert_eq!(changed, painted, "{zone}");
+            assert_eq!(changed, painted, "{zone:?}");
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (&before, painted);
         rig.events([PlatformInput::MouseUp(MouseUpEvent { button, position: at(x, y), click_count: 1, ..Default::default() })]);
-        assert_eq!(rig.sent().last(), Some(&json!({"type":zone,"tab":7})));
+        let expected = zone.map(|zone| json!({"type":zone,"tab":7}));
+        assert_eq!(&rig.sent()[sent..], expected.as_slice());
     }
-    // The second source can join or split vertically, but its left edge must not fall back to either.
-    rig.events([PlatformInput::MouseDown(MouseDownEvent { button, position: at(900., 40.), click_count: 1, ..Default::default() }), carry(900., 52.), carry(60., 440.)]);
-    #[cfg(target_os = "macos")]
-    {
-        let image = rig.cx.capture_screenshot(rig.window).unwrap();
-        let scale = image.width() / 1200;
-        assert_eq!(image.get_pixel(240 * scale, 240 * scale), image.get_pixel(960 * scale, 240 * scale));
-    }
-    rig.events([PlatformInput::MouseUp(MouseUpEvent { button, position: at(60., 440.), click_count: 1, ..Default::default() })]);
-    assert_eq!(rig.sent().len(), 5);
 }
 
 #[test]

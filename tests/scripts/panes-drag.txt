@@ -51,9 +51,20 @@ assert_drawn Zoom
 key escape
 eventually
 assert_not_drawn Zoom
-# B dropped in the middle joins the right pane after A
+# The source has focus, but dragging B below A must split the destination on the right.
+clicknode strip-tab-$last
+eventually
+assert_state open_sessions.0.focused_pane $pane0
+dragnode strip-tab-$last pane-$pane1/body-* down
+waitstate 3000 open_sessions.0.panes.# 3
+assert_state open_sessions.0.layout.b.dir down
+assert_state open_sessions.0.panes.1.tabs.0 $prev
+assert_state open_sessions.0.panes.2.tabs.0 $last
+assert_state open_sessions.0.focused_pane $pane2
+# Dropping B in the middle of A joins it there, collapsing the bottom pane.
 dragnode strip-tab-$last pane-$pane1/body-*
-waitstate 3000 open_sessions.0.panes.1.tabs.# 2
+waitstate 3000 open_sessions.0.panes.# 2
+assert_state open_sessions.0.panes.1.tabs.# 2
 assert_state open_sessions.0.panes.1.tabs.1 $last
 assert_state open_sessions.0.panes.0.tabs.# 1
 # the pi tab, alone in the left pane, to the right pane's strip first: the left pane collapses, it

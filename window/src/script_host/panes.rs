@@ -30,7 +30,7 @@ impl Desk<'_> {
             ("dragnode", _) => {
                 let (from, to) = split_path(rest);
                 let (to, how) = split_path(to);
-                self.drag_node(from, to, how == "esc")
+                self.drag_node(from, to, how)
             }
             ("dropnode", _) => {
                 let (to, paths) = split_path(rest);
@@ -173,12 +173,23 @@ impl Desk<'_> {
         HostStep::Done
     }
 
-    /// Pulls the one node onto the other and lets go there; `escape`: that is pressed first.
-    fn drag_node(&mut self, from: &str, to: &str, escape: bool) -> HostStep {
-        let (from, to) = match (self.node_point(from, 0), self.node_point(to, 0)) {
-            (Ok(from), Ok(to)) => (from.at, to.at),
-            (Err(why), _) | (_, Err(why)) => return HostStep::Missing(why),
+    /// Drag to the middle or an edge of a visible node, independent of window size.
+    fn drag_node(&mut self, from: &str, to: &str, how: &str) -> HostStep {
+        let from = match self.node_point(from, 0) {
+            Ok(from) => from.at,
+            Err(why) => return HostStep::Missing(why),
         };
+        let Some(target) = self.nodes(to).into_iter().next().filter(|node| node.visible()) else { return HostStep::Missing(format!("no visible {to}")) };
+        let bounds = target.bounds();
+        let mut to = bounds.center();
+        match how {
+            "left" => to.x -= bounds.size.width * 0.4,
+            "right" => to.x += bounds.size.width * 0.4,
+            "up" => to.y -= bounds.size.height * 0.4,
+            "down" => to.y += bounds.size.height * 0.4,
+            "" | "esc" => {}
+            _ => return HostStep::Failed(format!("unknown dragnode target {how}")),
+        }
         let none = Modifiers::default();
         self.move_to(from, None, none);
         self.press_at(from, MouseButton::Left, none, 1);
@@ -187,7 +198,7 @@ impl Desk<'_> {
             self.move_to(from + (to - from) * (step as f32 / 8.0), Some(MouseButton::Left), none);
         }
         self.request_frame();
-        if escape {
+        if how == "esc" {
             self.key(Keystroke::parse("escape").expect("a key"));
         }
         self.release_at(to, MouseButton::Left, none, 1);

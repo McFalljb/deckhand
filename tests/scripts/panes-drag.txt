@@ -29,16 +29,20 @@ ui_command {"type":"move_tab","tab_id":$prev,"pane":$pane0,"index":0}
 waitstate 3000 open_sessions.0.tabs.1.id $prev
 assert_state open_sessions.0.tabs.0.id $pitab
 assert_state open_sessions.0.tabs.2.id $last
-# A split out to the right: the first split, A alone in the new right pane ($last now), focused;
-# B ($prev now) stays in the left one
-ui_command {"type":"split_pane","direction":"right","tab_id":$prev}
+# Drag A to the right edge of its own body: the first split. A alone in the new right pane,
+# focused; B ($last) stays in the left one. No shell starts.
+dragnode strip-tab-$prev pane-*/body-* right
 waitstate 3000 open_sessions.0.panes.# 2
 assert_state open_sessions.0.layout.dir right
-assert_state open_sessions.0.panes.1.id $last
+assert_state open_sessions.0.panes.1.tabs.0 $prev
 assert_state open_sessions.0.panes.1.tabs.# 1
 assert_state open_sessions.0.panes.0.tabs.# 2
-assert_state open_sessions.0.panes.0.tabs.1 $prev
-assert_state open_sessions.0.focused_pane $last
+assert_state open_sessions.0.panes.0.tabs.1 $last
+assert_state open_sessions.0.focused_pane $pane1
+# The only tab cannot split off beside itself, even though there is room vertically.
+dragnode strip-tab-$prev pane-$pane1/body-* down
+assert_state open_sessions.0.panes.# 2
+assert_state open_sessions.0.tabs.# 3
 # Zoom is offered now there are two panes
 eventually
 clicknode session-menu
@@ -47,17 +51,28 @@ assert_drawn Zoom
 key escape
 eventually
 assert_not_drawn Zoom
-# B to the right pane's strip, after A
-ui_command {"type":"move_tab","tab_id":$prev,"pane":$last}
-waitstate 3000 open_sessions.0.panes.1.tabs.# 2
-assert_state open_sessions.0.panes.1.tabs.1 $prev
+# The source has focus, but dragging B below A must split the destination on the right.
+clicknode strip-tab-$last
+eventually
+assert_state open_sessions.0.focused_pane $pane0
+dragnode strip-tab-$last pane-$pane1/body-* down
+waitstate 3000 open_sessions.0.panes.# 3
+assert_state open_sessions.0.layout.b.dir down
+assert_state open_sessions.0.panes.1.tabs.0 $prev
+assert_state open_sessions.0.panes.2.tabs.0 $last
+assert_state open_sessions.0.focused_pane $pane2
+# Dropping B in the middle of A joins it there, collapsing the bottom pane.
+dragnode strip-tab-$last pane-$pane1/body-*
+waitstate 3000 open_sessions.0.panes.# 2
+assert_state open_sessions.0.panes.1.tabs.# 2
+assert_state open_sessions.0.panes.1.tabs.1 $last
 assert_state open_sessions.0.panes.0.tabs.# 1
 # the pi tab, alone in the left pane, to the right pane's strip first: the left pane collapses, it
 # stays tabs[0]
-ui_command {"type":"move_tab","tab_id":$pitab,"pane":$last,"index":0}
+ui_command {"type":"move_tab","tab_id":$pitab,"pane":$pane1,"index":0}
 waitstate 3000 open_sessions.0.panes.# 1
 assert_state open_sessions.0.panes.0.tabs.0 $pitab
-assert_state open_sessions.0.panes.0.tabs.2 $prev
+assert_state open_sessions.0.panes.0.tabs.2 $last
 assert_state open_sessions.0.tabs.0.id $pitab
 assert_state open_sessions.0.tabs.# 3
 # the pi tab split out downwards: a split down with it in the new bottom pane, still tabs[0]
@@ -69,13 +84,13 @@ assert_state open_sessions.0.panes.1.tabs.0 $pitab
 assert_state open_sessions.0.tabs.0.id $pitab
 # the top pane's second tab (B) to its left: a third pane, left of A, with B alone
 key up cmd ctrl
-assert_state open_sessions.0.focused_pane $prev
+assert_state open_sessions.0.focused_pane $pane0
 assert_state open_sessions.0.panes.0.tabs.# 2
-ui_command {"type":"split_pane","direction":"left","tab_id":$strip2}
+dragnode strip-tab-$strip2 pane-$pane0/body-* left
 waitstate 3000 open_sessions.0.panes.# 3
 assert_state open_sessions.0.layout.a.dir right
-assert_state open_sessions.0.focused_pane $last
-assert_state open_sessions.0.panes.0.id $last
+assert_state open_sessions.0.focused_pane $pane0
+assert_state open_sessions.0.panes.0.tabs.0 $strip2
 assert_state open_sessions.0.panes.0.tabs.# 1
 assert_state open_sessions.0.panes.1.tabs.# 1
 assert_state open_sessions.0.panes.2.tabs.0 $pitab

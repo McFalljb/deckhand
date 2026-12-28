@@ -2811,11 +2811,15 @@ declare module "deckhand-ui" {
   /**
    * Its children, with files to be dropped anywhere on them, over what the window draws there too. It fills the space there is.
    */
-  export type DropAreaElement = Omit<NativeElement, "on_drop" | "on_outside" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
+  export type DropAreaElement = Omit<NativeElement, "on_drop" | "on_tab_drop" | "on_outside" | "disabled" | "selected" | "on_click" | "role" | "transition" | "spring" | "loop" | "frames" | "spin"> & {
     /**
      * Runs when files are dropped on it, of a tree or of the Finder. It is tinted while they are over it. `copy`: they are the Finder's, or ⌥ was held.
      */
     on_drop(handler: (paths: string[], copy: boolean, cx: Context) => void): DropAreaElement;
+    /**
+     * For internal tab drags: tab IDs allowed to join the center, split left/right, or split up/down. Only an allowed destination is highlighted and runs the handler.
+     */
+    on_tab_drop(handler: (tab: number, zone: 'center' | 'left' | 'right' | 'up' | 'down', cx: Context) => void, center: Array<number>, horizontal: Array<number>, vertical: Array<number>): DropAreaElement;
     /**
      * Instead of `on_drop`: runs when what the Finder has is dropped on it. The window's own rows and tabs are not for it.
      */

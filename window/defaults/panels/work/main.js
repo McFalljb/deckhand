@@ -354,14 +354,28 @@ export default class Work extends View {
   }
 
   /** Another machine has none of this Mac's files: they are for nothing there, and the window does not open them either. */
-  takesFiles(session, pane, split, content) {
+  takesDrops(session, pane, content) {
     if (session.machine) return div().size_full().on_drop(() => {}).child(content);
-    return DropArea.new(`drop-${pane?.id ?? "none"}`)
-      .on_drop((paths, finder) => {
-        if (!droppedOf(paths)) void this.droppedFiles(session, pane, paths, finder);
-        else if (split) this.dropped(paths, (one) => one.pane !== pane.id && { type: "move_tab", tab_id: one.id, pane: pane.id });
-      })
-      .child(content);
+    const area = DropArea.new(`drop-${pane?.id ?? "none"}`).on_drop((paths, finder) => {
+      if (!droppedOf(paths)) void this.droppedFiles(session, pane, paths, finder);
+    });
+    if (pane?.id && canArrange(session)) {
+      // The core accounts for minimum sizes, the pane limit and a source that would disappear.
+      const axes = this.tree.value?.split_axes?.[pane.id];
+      const center = [], horizontal = [], vertical = [];
+      for (const tab of this.tabs.value) {
+        if ((tab.set === "ide") !== this.ide.value) continue;
+        if (tab.pane !== pane.id) center.push(tab.id);
+        const allowed = axes?.[tab.pane] ?? "";
+        if (allowed.includes("x")) horizontal.push(tab.id);
+        if (allowed.includes("y")) vertical.push(tab.id);
+      }
+      area.on_tab_drop((tab_id, zone) => {
+        if (zone === "center") void send({ type: "move_tab", tab_id, pane: pane.id });
+        else void send({ type: "split_pane", tab_id, pane: pane.id, direction: zone });
+      }, center, horizontal, vertical);
+    }
+    return area.child(content);
   }
 
   panes(session) {
@@ -370,7 +384,7 @@ export default class Work extends View {
     const zoomed = tree?.zoomed ? panes.find((pane) => pane.id === tree.zoomed) : null;
     const shown = (pane) => this.pane(session, pane, panes.length > 1);
     let content;
-    if (panes.length === 0) content = this.takesFiles(session, null, false, this.emptySet(session));
+    if (panes.length === 0) content = this.takesDrops(session, null, this.emptySet(session));
     else if (zoomed || panes.length === 1 || !tree?.layout) content = shown(zoomed ?? this.focusedPane());
     else content = this.split(tree.layout, (id) => shown(panes.find((pane) => pane.id === id)));
     return div().flex_1().min_h_0().w_full().child(content);
@@ -452,7 +466,7 @@ export default class Work extends View {
           .min_h_0()
           .w_full()
           .overflow_hidden()
-          .child(front ? content : this.takesFiles(session, pane, split, content)),
+          .child(front ? content : this.takesDrops(session, pane, content)),
       );
   }
 

@@ -75,6 +75,7 @@ export const SECTIONS = [
     specimens: [
       ["table", "Table", "datatable rows columns sort sessions duration tokens"],
       ["tree", "File tree", "treelist treerow contextmenu droparea explorer files folder menu right click git keyboard drag drop"],
+      ["paneDrop", "Drag a tab", "droparea pane split move center edge drag preview"],
       ["list", "Row list", "rowlist search results headings fold virtual long replace strike"],
       ["empty", "Empty state", "emptystate nothing call to action"],
     ],
@@ -600,6 +601,13 @@ export default class KitGallery extends View {
     return framed(DropArea.new("tree-drop").on_drop((paths) => toast(`Would take ${paths.length} files`, "info")).child(Stack.new().inset("xs").size_full().child(list)))
       .h(216)
       .flex_none();
+  }
+
+  paneDrop() {
+    return framed(Stack.new().size_full().spacing("sm").inset("sm")
+      .child(div().id("sample-tab").drag_paths(["/deckhand-tab/1/Notes"]).child(Text.new("Drag Notes ↓").ink("accent")))
+      .child(DropArea.new("sample-pane").flex_1().on_tab_drop((_, zone) => toast(zone === "center" ? "Would move Notes here" : `Would split ${zone}`, "info"), [1], [1], [1])
+        .child(Text.new("Drop on an edge to split, or in the center to move.").wrap()))).h(180).flex_none();
   }
 
   list() {

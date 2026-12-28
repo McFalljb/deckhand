@@ -265,6 +265,51 @@ fn a_file_dropped_beside_every_place_for_it_is_the_windows() {
 }
 
 #[test]
+fn tab_drop_highlights_only_the_half_that_will_receive_the_tab() {
+    let mut rig = drawn(&panel(
+        "",
+        r#"ui.Stack.new().size_full()
+        .child(div().flex().w_full().h(80).flex_none()
+          .child(div().id('tab').flex_1().h_full().drag_paths(['/deckhand-tab/7/notes']))
+          .child(div().id('other').flex_1().h_full().drag_paths(['/deckhand-tab/8/other'])))
+        .child(ui.DropArea.new('pane').flex_1().on_drop(() => command({type:'file'}))
+          .on_tab_drop((tab,zone) => command({type:zone,tab}), [7,8], [7], [7,8]))"#,
+    ));
+    assert_eq!(rig.problems(), json!({}));
+    let button = MouseButton::Left;
+    let at = |x, y| point(px(x), px(y));
+    let carry = |x, y| PlatformInput::MouseMove(MouseMoveEvent { position: at(x, y), pressed_button: Some(button), ..Default::default() });
+    let before = rig.pixels();
+    for (from, x, y, zone, painted) in [
+        (300., 60., 440., Some("left"), [true, false, true, false]),
+        (300., 1140., 440., Some("right"), [false, true, false, true]),
+        (300., 600., 120., Some("up"), [true, true, false, false]),
+        (300., 600., 740., Some("down"), [false, false, true, true]),
+        (300., 600., 440., Some("center"), [true; 4]),
+        // The other tab can join or split vertically. Its left edge must not fall back to either.
+        (900., 60., 440., None, [false; 4]),
+    ] {
+        let sent = rig.sent().len();
+        rig.events([PlatformInput::MouseDown(MouseDownEvent { button, position: at(from, 40.), click_count: 1, ..Default::default() }), carry(from, 52.), carry(x, y)]);
+        #[cfg(target_os = "macos")]
+        {
+            let image = rig.cx.capture_screenshot(rig.window).unwrap();
+            let scale = image.width() as usize / 1200;
+            let changed = [(240, 240), (960, 240), (240, 640), (960, 640)].map(|(x, y)| {
+                let p = 4 * (y * scale * image.width() as usize + x * scale);
+                image.as_raw()[p..p + 3] != before[p..p + 3]
+            });
+            assert_eq!(changed, painted, "{zone:?}");
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (&before, painted);
+        rig.events([PlatformInput::MouseUp(MouseUpEvent { button, position: at(x, y), click_count: 1, ..Default::default() })]);
+        let expected = zone.map(|zone| json!({"type":zone,"tab":7}));
+        assert_eq!(&rig.sent()[sent..], expected.as_slice());
+    }
+}
+
+#[test]
 fn a_tree_has_the_keyboard_for_its_rows_and_a_menu_at_the_pointer() {
     let mut rig = drawn(&panel(INIT, TREE));
     let said = |rig: &mut Rig, what: &str| {

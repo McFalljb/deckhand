@@ -157,7 +157,11 @@ browser gets no dock roots, sources or mount paths.
 - `tabs.items[].set` is `"ide"` for local `editor`, `markdown` and `changes`, `"session"` otherwise.
   `panes.sessions[]` describes Session; its `ide` object describes IDE. Both expose `active`
   (tab ID, 0 if empty), `active_kind`, `focused`, `zoomed`, `panes`, and, where applicable,
-  `layout` and `split_axes`. Pane and split IDs are unique across both trees. `status.active_tab`
+  `layout` and `split_axes`. `split_axes[destinationPane][sourcePane]` lists allowed axes for
+  a tab drag (`x` for left/right, `y` for up/down, `xy` for both, or empty). The Work panel
+  gives `DropArea.on_tab_drop` the tab IDs allowed to join, split horizontally or split
+  vertically. Only internal `/deckhand-tab/<id>/<name>` drags use those targets; Finder
+  drops still go to the file handler. Pane and split IDs are unique across both trees. `status.active_tab`
   follows the current device's `status.left_tab`. Number shortcuts count tabs of the visible
   focused pane. For a path drop onto Session use the Session `active`, not the IDE's.
 - `sessions.open[].comments`, when present, counts unresolved comments for the session,

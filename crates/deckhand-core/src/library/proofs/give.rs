@@ -3033,3 +3033,188 @@ fn pi_launch_uses_only_the_home_its_child_inherits() {
         assert_eq!(env.iter().find_map(|s| s.strip_prefix("PI_CODING_AGENT_DIR=")), (role == AgentRole::TabAgent).then_some("~/chosen"));
     }
 }
+
+#[test]
+fn codex_distinct_scopes_gc_protection_and_crash_grace() {
+    check_staged_expiry("codex");
+}
+
+#[test]
+fn copilot_distinct_scopes_gc_protection_and_crash_grace() {
+    check_staged_expiry("copilot");
+}
+
+fn check_staged_expiry(name: &str) {
+    let (mut desk, _) = a_full_desk();
+    let disk = files(&desk);
+    disk.put(skill_file("common"), a_skill("common", ""));
+    let day = |d| Wall::at(d * 86_400_000i64);
+    let req = req_for(name, None, None);
+    let plan = |desk: &Desk, model: &str| run_give_plan(desk, &GiveRequest { model: Some(line(model)), ..req.clone() }).unwrap().1;
+    let (_, old) = run_give_plan(&desk, &req).unwrap();
+    let copy = desk.there.0.borrow().store.clone();
+    desk.there.0.borrow_mut().copy = Some(copy);
+    let (_, active) = run_full_launch(&mut desk, AgentId::here(1), &req, day(0)).unwrap();
+    assert_eq!(active.stage_dir, old.stage_dir);
+    let collision = plan(&desk, "collision");
+    disk.put(collision.stage_dir.inside("other").unwrap().path(), "not ours");
+    let fallback = run_stage(&mut desk, &collision, day(0)).unwrap();
+    assert_ne!(fallback.stage_dir, collision.stage_dir);
+    assert_eq!(fallback.stage_name.len(), 82);
+    assert!(!fallback.stage_name.contains(desk.model().engine.boot()));
+    let leased = plan(&desk, "leased");
+    run_stage(&mut desk, &leased, day(0)).unwrap();
+    run_stage(&mut desk, &leased, day(9)).unwrap();
+    let young = plan(&desk, "young");
+    run_stage(&mut desk, &young, day(9)).unwrap();
+    let survives = |p: &Place| disk.thing(p.path()).is_some();
+    for how in [testing::Ends::Killed, testing::Ends::PutBack] {
+        desk.restart(how);
+        desk.does(|cx| reads_from(cx, all_five_folders()));
+        if how == testing::Ends::PutBack {
+            desk.there.0.borrow_mut().holder.dies();
+        }
+        let other = plan(&desk, "other");
+        assert_eq!(run_stage(&mut desk, &other, day(10)).unwrap().gc_removed, 0);
+        desk.attaches();
+        assert_eq!(run_stage(&mut desk, &other, day(10)).unwrap().gc_removed, 0);
+        assert!(survives(&active.stage_dir) && survives(&fallback.stage_dir));
+        assert_eq!(run_give_plan(&desk, &req).unwrap().1.stage_dir, old.stage_dir);
+    }
+    desk.restart(testing::Ends::PowerCut);
+    desk.does(|cx| reads_from(cx, all_five_folders()));
+    let (_, current) = run_give_plan(&desk, &req).unwrap();
+    assert_eq!(current.delivery_digest, old.delivery_digest);
+    assert_ne!(current.stage_dir, old.stage_dir);
+    assert_eq!(run_stage(&mut desk, &old, day(10)).unwrap_err().code(), ErrorCode::Stale);
+    assert!(desk.model()[Library].pending_mounts.is_empty());
+    let staged = run_stage(&mut desk, &current, day(10)).unwrap();
+    assert_eq!(staged.gc_removed, 2);
+    assert!(!survives(&active.stage_dir) && !survives(&fallback.stage_dir));
+    assert!(survives(&staged.stage_dir) && survives(&leased.stage_dir) && survives(&young.stage_dir));
+    let other = plan(&desk, "different");
+    assert_eq!(run_stage(&mut desk, &other, day(16)).unwrap().gc_removed, 2);
+    assert!(!survives(&leased.stage_dir) && !survives(&young.stage_dir));
+    for expired in [&old.stage_key, &fallback.stage_name, &leased.stage_key, &young.stage_key] {
+        assert!(!disk.all().iter().any(|(at, ..)| at.to_str().unwrap().contains(expired)), "left a receipt or lease for {expired}");
+    }
+    assert!(survives(&staged.stage_dir));
+    assert_eq!(disk.get(collision.stage_dir.inside("other").unwrap().path()).unwrap(), b"not ours");
+}
+
+#[test]
+fn boot_gc_requires_unique_unchanged_publication_evidence() {
+    for name in ["codex", "copilot"] {
+        let (mut desk, _) = a_full_desk();
+        let disk = files(&desk);
+        disk.put(skill_file("sample"), a_skill("sample", ""));
+        let req = req_for(name, None, None);
+        let root = data_dir(&desk).inside(&format!("v2/library-give/{name}")).unwrap();
+        let mut checked = Vec::new();
+        for issue in ["modified", "replaced", "unsafe", "partial", "no-receipt", "nonempty", "aliased", "wrong-scope", "linked-lease", "malformed-lease", "duplicate"] {
+            let (_, plan) = run_give_plan(&desk, &GiveRequest { model: Some(line(issue)), ..req.clone() }).unwrap();
+            let staged = run_stage(&mut desk, &plan, Wall::at(0)).unwrap();
+            let dir = &staged.stage_dir;
+            let at = dir.inside("skills/sample/SKILL.md").unwrap();
+            let lease = root.inside(&format!(".lease-{}", staged.stage_name)).unwrap();
+            let prefix = format!(".receipt-{}.", staged.stage_name);
+            let marker = disk.all().into_iter().map(|(path, ..)| path).find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&prefix))).unwrap();
+            match issue {
+                "modified" => disk.put(at.path(), "someone's edit"),
+                "replaced" => disk.put_anew(at.path(), disk.get(at.path()).unwrap()),
+                "unsafe" => disk.link(dir.inside("extra").unwrap().path(), "/w/outside"),
+                "partial" => disk.rename(&marker, root.inside(&format!("{prefix}0")).unwrap().path()),
+                "no-receipt" => {
+                    disk.delete(&marker);
+                    run_stage(&mut desk, &plan, Wall::at(1_000)).unwrap();
+                    assert!(disk.thing(&marker).is_none(), "reuse cannot confer ownership");
+                }
+                "nonempty" => disk.put(marker.join("keep"), "not disposable"),
+                "aliased" => {
+                    disk.delete(&marker);
+                    disk.folder("/w/outside");
+                    disk.link(&marker, "/w/outside");
+                }
+                "wrong-scope" => {
+                    let leaf = marker.file_name().unwrap().to_str().unwrap();
+                    let mut fields: Vec<_> = leaf.split('.').collect();
+                    let other = "a".repeat(64);
+                    fields[3] = &other;
+                    disk.rename(&marker, root.inside(&fields.join(".")).unwrap().path());
+                }
+                "linked-lease" => disk.link(lease.path(), "/w/outside"),
+                "malformed-lease" => disk.put(lease.path(), " 0\n"),
+                "duplicate" => {
+                    disk.folder(root.inside(&format!("{prefix}second")).unwrap().path());
+                }
+                _ => unreachable!(),
+            }
+            checked.push(staged.stage_name);
+        }
+        let snapshot = || disk.all().into_iter().filter(|(at, ..)| checked.iter().any(|id| at.to_str().unwrap().contains(id)) || at.starts_with("/w/outside")).collect::<Vec<_>>();
+        let protected = snapshot();
+        let (_, good) = run_give_plan(&desk, &req).unwrap();
+        run_stage(&mut desk, &good, Wall::at(0)).unwrap();
+        desk.restart(testing::Ends::PowerCut);
+        desk.does(|cx| reads_from(cx, all_five_folders()));
+        let (_, new) = run_give_plan(&desk, &req).unwrap();
+        let stage = run_stage(&mut desk, &new, Wall::at(10 * 86_400_000)).unwrap();
+        assert_eq!(stage.gc_removed, 1, "{name}");
+        assert!(disk.thing(good.stage_dir.path()).is_none());
+        assert_eq!(snapshot(), protected, "{name} damaged an uncertain tree or its sidecars");
+    }
+}
+
+#[test]
+fn a_second_receipt_arriving_during_gc_stops_removal() {
+    let (mut desk, _) = a_full_desk();
+    let disk = files(&desk);
+    disk.put(skill_file("sample"), a_skill("sample", ""));
+    let req = req_for("codex", None, None);
+    let (_, old) = run_give_plan(&desk, &req).unwrap();
+    let published = run_stage(&mut desk, &old, Wall::at(0)).unwrap();
+    desk.restart(testing::Ends::PowerCut);
+    desk.does(|cx| reads_from(cx, all_five_folders()));
+    let (_, new) = run_give_plan(&desk, &req).unwrap();
+    let job = desk.tries(|cx| stage_for_launch(cx, &new, Wall::at(10 * 86_400_000))).unwrap();
+    let second = old.stage_dir.folder().unwrap().inside(&format!(".receipt-{}.second", published.stage_name)).unwrap();
+    let raced = disk.clone();
+    let added = second.clone();
+    let mut raw = disk.files();
+    let mut during =
+        LeaseRaceFiles { inner: &mut raw, lease_path: old.stage_dir.inside("skills/sample/SKILL.md").unwrap(), on_read: Some(Box::new(move || raced.folder(added.path()))), on_save: None };
+    let stage = job.work(&mut TestOutside(&mut during)).unwrap();
+    assert!(disk.thing(second.path()).is_some());
+    assert_eq!(stage.gc_removed, 0);
+    assert!(disk.thing(old.stage_dir.path()).is_some());
+}
+
+#[test]
+fn an_unknown_boot_refuses_staging_without_reserving_or_mutating() {
+    let (mut desk, _) = a_full_desk();
+    let req = req_for("copilot", None, None);
+    let (_, plan) = run_give_plan(&desk, &req).unwrap();
+    run_stage(&mut desk, &plan, Wall::at(0)).unwrap();
+    desk.setup.boot.clear();
+    desk.restart(testing::Ends::Killed);
+    desk.does(|cx| reads_from(cx, all_five_folders()));
+    let before = files(&desk).all();
+    assert_eq!(run_give_plan(&desk, &req).unwrap_err().code(), ErrorCode::NotNow);
+    assert_eq!(run_stage(&mut desk, &plan, Wall::at(10 * 86_400_000)).unwrap_err().code(), ErrorCode::NotNow);
+    assert!(desk.model()[Library].pending_mounts.is_empty());
+    assert_eq!(files(&desk).all(), before);
+}
+
+#[test]
+fn agy_alias_launch_stages_under_antigravity_and_rejects_mismatched_plan() {
+    let (mut desk, _) = a_full_desk();
+    let req = req_for("agy", None, None);
+    let (_, plan) = run_give_plan(&desk, &req).unwrap();
+    assert_eq!(plan.harness.as_str(), "antigravity");
+    let staged = run_stage(&mut desk, &plan, Wall::at(0)).unwrap();
+    assert_eq!(staged.stage_dir, plan.stage_dir);
+
+    let mut wrong = plan;
+    wrong.harness = HarnessId::new("codex").unwrap();
+    assert_eq!(run_stage(&mut desk, &wrong, Wall::at(1000)).unwrap_err().code(), ErrorCode::Stale);
+}

@@ -150,12 +150,16 @@ impl Step for Scanned {
             if self.check {
                 checked.extend(row.row(&id, cx.model[Plugins].settings()));
             } else {
-                if old.is_some_and(|r| r.eligible() && !row.eligible()) {
+                let retired = old.is_some_and(|r| r.eligible() && !row.eligible());
+                if retired {
                     holds::retire(cx, &id);
                     row.generation += 1;
                 }
                 if row.archived {
                     super::look::uninstalled(cx, &id);
+                    if !retired {
+                        crate::harness::deactivate_plugin(cx, &id);
+                    }
                 }
                 cx.model[Plugins].records.insert(id, row);
             }

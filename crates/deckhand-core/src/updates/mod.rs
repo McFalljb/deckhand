@@ -29,7 +29,7 @@ use deckhand_protocol::{
     error::{ErrorCode, Refusal},
     id::{RequestId, TabId},
     text::{Line, Text},
-    view::{HolderState, StatusView, UpdateState, UpdateView},
+    view::{StatusView, UpdateState, UpdateView},
 };
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +48,6 @@ use crate::{
         rows::state,
     },
     services,
-    terminal::Terminals,
     views::See,
 };
 
@@ -231,9 +230,19 @@ impl Domain for Updates {
 }
 
 pub fn status(see: &See<'_>) -> Option<StatusView> {
-    let holder = if see.model[Terminals].holder().is_some() { HolderState::Connected } else { HolderState::Connecting };
+    let (holder, holder_sessions) = crate::terminal::holder_status(see.model);
     let version = see.model.engine.setup().version.clone().unwrap_or_else(|| Line::cleaned("development"));
-    Some(StatusView { version, holder, update: update(see), offers: vec![], holder_sessions: None, not_saved: None, failed_version: None, shell_env_problem: None, watch: None })
+    Some(StatusView {
+        version,
+        holder,
+        update: update(see),
+        offers: vec![],
+        holder_sessions: holder_sessions.and_then(|n| deckhand_protocol::number::Count::new(u64::from(n))),
+        not_saved: None,
+        failed_version: None,
+        shell_env_problem: None,
+        watch: None,
+    })
 }
 fn update(see: &See<'_>) -> UpdateView {
     let updates = &see.model[Updates];
@@ -328,3 +337,37 @@ fn change_checks(cx: &mut Cx<'_>, change: impl FnOnce(&mut Checks)) {
 
 // (services, jobs and apps are still to say what of theirs ends with a quit)
 stubs! {}
+
+#[cfg(test)]
+mod status_tests {
+    use deckhand_protocol::{number::Count, view::HolderState};
+
+    use crate::{engine::testing::Desk, terminal::holder_from_another_build};
+
+    #[test]
+    fn regression_status_view_reflects_lost_and_foreign_holder_states() {
+        let mut desk = Desk::new();
+        let mut view = None;
+        desk.does(|cx| view = super::status(&cx.see()));
+        assert_eq!(view.take().unwrap().holder, HolderState::Connecting);
+
+        desk.attaches();
+        desk.does(|cx| view = super::status(&cx.see()));
+        assert_eq!(view.take().unwrap().holder, HolderState::Connected);
+
+        desk.holder_dies();
+        desk.does(|cx| view = super::status(&cx.see()));
+        let lost = view.take().unwrap();
+        assert_eq!(lost.holder, HolderState::Lost, "StatusView must reflect Lost holder");
+        assert_eq!(lost.holder_sessions, Count::new(0));
+
+        let mut desk2 = Desk::new();
+        desk2.does(|cx| {
+            holder_from_another_build(cx, 4242, 3);
+            view = super::status(&cx.see());
+        });
+        let foreign = view.take().unwrap();
+        assert_eq!(foreign.holder, HolderState::FromAnotherBuild, "StatusView must reflect FromAnotherBuild");
+        assert_eq!(foreign.holder_sessions, Count::new(3));
+    }
+}

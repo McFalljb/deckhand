@@ -61,7 +61,7 @@ domains! {
     memory: Memory [Policy Workspace Ledger];
     library: Library [Policy Launches Workspace Ledger Activity Memory];
     services: Services [Workspace Terminals Launches Activity Ledger];
-    harness: Harnesses [Settings Policy Terminals Launches Workspace Ledger Activity Usage Memory Library];
+    harness: Harnesses [Policy Terminals Launches Workspace Ledger Activity];
     acp: Acp [Terminals Launches Activity Harnesses];
     claude: Claude [Terminals Launches Activity Usage Memory Harnesses];
     agents: Agents [Terminals Launches Activity Usage Memory Harnesses Acp];

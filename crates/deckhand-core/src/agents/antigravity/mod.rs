@@ -81,6 +81,22 @@ impl Harness for Antigravity {
     fn facts(&self) -> &'static Facts {
         &FACTS
     }
+    fn capabilities(&self) -> harness::Capabilities {
+        use deckhand_protocol::command::agents::{Applies, Support};
+        use harness::LibraryCap;
+        const DELIVER: &[&str] = &["read", "deliver"];
+        const LIB: &[LibraryCap] = &[
+            LibraryCap { kind: "instructions", can: DELIVER, applies: Applies::NextStart, managed_elsewhere: false, note: None },
+            LibraryCap { kind: "skills", can: DELIVER, applies: Applies::NextStart, managed_elsewhere: false, note: None },
+            LibraryCap { kind: "agents", can: DELIVER, applies: Applies::NextStart, managed_elsewhere: false, note: None },
+        ];
+        harness::Capabilities {
+            isolation: Support::Partly,
+            isolation_note: Some("Sets DECKHAND_AGY_MANAGED_ONLY=1 without modifying ~/.gemini/; stages Deckhand skills, subagents, and instructions for delivery."),
+            instructions: &["AGENTS.md", "GEMINI.md"],
+            library: LIB,
+        }
+    }
     fn check_installation(&self, files: &mut dyn Files, data: &Place, installed: Option<&str>) -> Result<(), Refusal> {
         let file = files.at(&cli(data, installed)?, Last::Itself)?;
         if !file.is.is_some_and(|it| it.kind == Kind::File && it.mode & 0o111 != 0 && it.size > 0) {

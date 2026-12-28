@@ -225,6 +225,8 @@ pub(super) struct Turn {
     pub to_clients: Vec<(LinkId, ForClient)>,
     /// After everything that this unit waits for is registered.
     pub to_holder: Vec<ForHolder>,
+    /// Lifecycle control actions for the runtime holder link (`holder.recover`, `holder.replace`).
+    pub holder_controls: Vec<super::io::HolderControl>,
     /// See `Cx::watches`.
     pub watches: Option<BTreeSet<Place>>,
     /// Before anything that this unit begins. See `Cx::guards`.
@@ -513,6 +515,14 @@ impl Cx<'_> {
             T::Hello { .. } | T::Upgrade { .. } | T::Stored { .. } | T::Ping { .. } | T::Supervise(_) | T::Goodbye(_) | T::KeepLock | T::Keep { .. } => None,
         };
         self.say_to_holder(child, message, effect)
+    }
+    /// Whether the runtime edge supports holder lifecycle control (`holder.recover`, `holder.replace`).
+    pub fn holder_can_control(&self) -> bool {
+        self.io.has_control()
+    }
+    /// Request a lifecycle control action on the runtime holder link. Only `terminal` can call this.
+    pub fn control_holder(&mut self, _: impl SpeaksForTerminals, action: super::io::HolderControl) {
+        self.turn.holder_controls.push(action);
     }
     /// Starts this child, once its key is on the drive. Only `launch` can call this.
     pub fn start_child(&mut self, _: impl StartsPrograms, child: ChildKey, launch: Launch) -> Result<(), Fault> {

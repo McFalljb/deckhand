@@ -17,6 +17,7 @@ mod child;
 mod look;
 mod marks;
 mod picture;
+mod recover;
 mod size;
 mod tail;
 mod typing;
@@ -46,6 +47,7 @@ use adopt::{Arrived, Returns};
 use child::Child;
 pub use marks::Prompt;
 use picture::{For, Later};
+pub use recover::{AUTO_DELAYS, AUTO_STEADY, AutoSchedule, HolderAction, holder_action, holder_from_another_build, holder_recover_failed, holder_status};
 use size::LaidOut;
 pub use size::{StartsWith, room_for, size_for};
 use tail::Tail;
@@ -59,7 +61,7 @@ use crate::{
     engine::{
         Cx, LinkId,
         above::{self, ForEngine},
-        command::{commands, stubs},
+        command::commands,
         io::{Effect, ProcessId},
         links,
     },
@@ -78,6 +80,10 @@ state! {
     pub struct Terminals {
         /// The holder that there is a link to.
         holder: Live<(), (Instance, u32)>,
+        /// Session holder lifecycle for `holder.{replace,recover,restart}` and `StatusView`.
+        life: Live<(), recover::HolderLife>,
+        /// Automatic recovery backoff schedule for a proven-dead holder.
+        auto_recover: Live<(), recover::AutoSchedule>,
         /// Per link: Child may arrive before the last Output and Errors frames.
         stdio: Live<ChildKey, Stdio>,
         /// The terminals that the holder was asked to start, until their programs run.
@@ -177,6 +183,8 @@ pub enum News {
     Accepted(ChildKey),
     /// The program changed what it reports (OSC 7501) or whether it takes bracketed pastes.
     Status(ChildKey),
+    /// The program printed live bytes on its terminal.
+    Printed(ChildKey),
     /// This client has said how large its panes are: `size_for`.
     Panes(LinkId),
     /// Bytes printed on stdout by a non-terminal (`Kind::Stdio`) child.
@@ -225,6 +233,7 @@ impl Domain for Terminals {
         }
         it.check_viewers();
         it.check_children();
+        recover::check(model);
     }
 }
 /// What it does for the engine.
@@ -233,6 +242,8 @@ pub const FOR_ENGINE: above::Terminals = above::Terminals {
     holder_said,
     holder_has_room,
     holder_gone,
+    holder_from_another_build,
+    holder_recover_failed,
     says_whether_to_keep,
     starts: |cx, child| starts_with(cx, child, None),
     work_at: |model| model[Terminals].work_at(),
@@ -244,6 +255,11 @@ pub const FOR_ENGINE: above::Terminals = above::Terminals {
     panes,
     keeps_screens: checkpoint::keeps_screens,
 };
+/// Up to the last `max_bytes` printed bytes of a terminal, decoded lossily for status-rule matching.
+pub fn recent_text(model: &Model, child: ChildKey, max_bytes: usize) -> Option<String> {
+    let bytes = model[Terminals].screen(child)?.tail.recent(max_bytes);
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
 /// Forward only what a viewer can read, and only on its own local channel.
 pub fn relay(cx: &mut Cx<'_>, link: LinkId, channel: Channel, frame: Frame<'_>) {
     let local = match frame {
@@ -283,6 +299,7 @@ pub fn says_whether_to_keep(cx: &mut Cx<'_>) {
 
 pub fn attached(cx: &mut Cx<'_>, it: Attached) {
     cx.model[Terminals].holder.insert((), (it.instance, it.holder.revision));
+    recover::on_attached(cx, &it);
     for (key, _, record) in &it.children {
         cx.model[Terminals].initial_age_ms.insert(*key, record.age_ms);
     }
@@ -322,6 +339,7 @@ pub fn settled(cx: &mut Cx<'_>, all: &[(ChildKey, Kind, ChildRecord)], wants: im
 pub fn holder_gone(cx: &mut Cx<'_>) {
     adopt::loses_its_link(cx);
     cx.model[Terminals].holder.remove(&());
+    recover::on_gone(cx);
     cx.model[Terminals].stdio.remove_each(|_, _| true);
     cx.model[Terminals].front_seen.remove_each(|_, _| true);
     cx.model[Terminals].front_ask.remove_each(|_, _| true);
@@ -571,6 +589,11 @@ impl Terminals {
         let all = self.children.iter().map(|(key, child)| (key, &child.record)).chain(self.returns.iter().map(|(key, it)| (key, &it.record)));
         all.filter_map(|(key, record)| Some((*key, exit(record)?)))
     }
+    /// Number of running terminal processes across active and returning children.
+    pub(super) fn running_count(&self) -> u32 {
+        let count = self.children.iter().map(|(_, child)| &child.record).chain(self.returns.iter().map(|(_, it)| &it.record)).filter(|record| record.process == Process::Running).count();
+        u32::try_from(count).unwrap_or(u32::MAX)
+    }
     /// Its program runs, and what it showed isn't here yet. Whoever draws its tab says so.
     pub fn is_coming_back(&self, child: ChildKey) -> bool {
         self.returns.get(&child).is_some() || self.children.get(&child).is_some_and(|it| self.read(child) < it.told())
@@ -699,11 +722,6 @@ pub fn type_if_idle(cx: &mut Cx<'_>, child: ChildKey, needs: Needs, text: &str) 
     cx.tell_holder(Sole(()), &ToHolder::InputIfIdle { key: child, ask, needs, text: text.as_bytes() }, Effect::Acts).expect("a piece fits");
     cx.model[Terminals].has_key.insert((), ());
     Some(ask)
-}
-
-stubs! {
-    Terminals;
-    desk: HolderReplace HolderRecover HolderRestart;
 }
 
 #[cfg(any(test, feature = "testing"))]

@@ -3,7 +3,6 @@
 use std::{
     env,
     ffi::OsString,
-    os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
 };
 
@@ -47,6 +46,19 @@ impl Place {
         let home = || places::account().map(|account| account.home);
         Ok(Self { who: Who::Program { token: token_in(token)? }, socket: socket_in(socket, home)?, version })
     }
+
+    /// Verifies that `socket` is a real Unix socket owned by this user inside a real directory owned
+    /// by this user that nobody else can modify (`O_DIRECTORY | O_NOFOLLOW` + `AT_SYMLINK_NOFOLLOW`).
+    pub fn check_socket(socket: &Path) -> Result<(), Why> {
+        check_socket_for(socket, rustix::process::geteuid().as_raw())
+    }
+
+    /// Constructs a `Place` for an explicit socket path after enforcing the same socket ownership
+    /// and directory permission checks as [`Self::of_this_program`].
+    pub fn trusted(socket: PathBuf, who: Who, version: Option<Line>) -> Result<Self, Why> {
+        Self::check_socket(&socket)?;
+        Ok(Self { socket, who, version })
+    }
 }
 fn token_in(said: Option<OsString>) -> Result<Secret, Why> {
     said.and_then(|token| token.into_string().ok()).filter(|token| !token.is_empty()).map(Secret::new).ok_or(Why::NoToken)
@@ -61,13 +73,20 @@ fn socket_in(said: Option<OsString>, home: impl FnOnce() -> Option<PathBuf>) -> 
 fn users_own(home: &Path, user: u32) -> Result<PathBuf, Why> {
     let folder = places::run_v2(&places::folders(home).map_err(Why::NotThere)?.run);
     let socket = folder.join(places::CORE_SOCKET);
-    let about = |path: &Path| path.symlink_metadata().map_err(|e| Why::NotThere(format!("{}: {e}", path.display())));
-    let (outer, inner) = (about(&folder)?, about(&socket)?);
-    if outer.is_dir() && inner.file_type().is_socket() && is_only_theirs(user, outer.uid(), outer.mode(), inner.uid()) {
-        Ok(socket)
-    } else {
-        Err(Why::NotThere(format!("{} isn't a socket of yours in a folder that only you can change", socket.display())))
-    }
+    check_socket_for(&socket, user)?;
+    Ok(socket)
+}
+fn check_socket_for(socket: &Path, user: u32) -> Result<(), Why> {
+    let not_theirs = || Why::NotThere(format!("{} isn't a socket of yours in a folder that only you can change", socket.display()));
+    let (Some(folder), Some(name)) = (socket.parent(), socket.file_name()) else {
+        return Err(not_theirs());
+    };
+    let dir = places::SafeDir::open(folder).map_err(|e| match rustix::io::Errno::from_io_error(&e) {
+        Some(rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP) => not_theirs(),
+        _ => Why::NotThere(format!("{}: {e}", folder.display())),
+    })?;
+    let entry = dir.stat_entry(name).map_err(|e| Why::NotThere(format!("{}: {e}", socket.display())))?;
+    if entry.is_socket && is_only_theirs(user, dir.uid(), dir.mode(), entry.uid) { Ok(()) } else { Err(not_theirs()) }
 }
 fn is_only_theirs(user: u32, owns_folder: u32, mode: u32, owns_socket: u32) -> bool {
     [owns_folder, owns_socket] == [user; 2] && mode & 0o022 == 0

@@ -19,7 +19,7 @@ use deckhand_holder_wire::ChildKey;
 use deckhand_protocol::{
     activity::Reporter,
     agent::Confinement,
-    command::agents::OfferKind,
+    command::agents::{Applies, OfferKind, Support},
     error::{ErrorCode, Refusal},
     id::{AgentId, ConversationId},
     text::{HarnessId, Line, Text, Wall},
@@ -148,6 +148,29 @@ pub trait Harness: Sync {
     fn set_extension(&self, cx: &mut Cx<'_>, extension: &Line, on: bool) -> Result<(), Refusal> {
         Err(Refusal::new(ErrorCode::Unsupported, format!("{} has no optional Deckhand extensions.", self.facts().name)))
     }
+    /// Adapter-owned isolation, instruction filename, and library delivery capabilities for `agent.capabilities`.
+    fn capabilities(&self) -> Capabilities {
+        Capabilities { isolation: if self.facts().accounts.is_some() { Support::Partly } else { Support::No }, isolation_note: None, instructions: &[], library: &[] }
+    }
+}
+
+/// Static capabilities owned by each adapter (derived from the actual adapter and its library exporter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    pub isolation: Support,
+    pub isolation_note: Option<&'static str>,
+    pub instructions: &'static [&'static str],
+    pub library: &'static [LibraryCap],
+}
+
+/// One library delivery row owned by an adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LibraryCap {
+    pub kind: &'static str,
+    pub can: &'static [&'static str],
+    pub applies: Applies,
+    pub managed_elsewhere: bool,
+    pub note: Option<&'static str>,
 }
 /// (There is one of each harness.)
 impl PartialEq for dyn Harness {

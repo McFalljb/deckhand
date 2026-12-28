@@ -21,7 +21,7 @@ use std::{
     time::Duration,
 };
 
-use deckhand_core::engine::io::{FromHolder, Holder, Mark, Marked};
+use deckhand_core::engine::io::{FromHolder, Holder, HolderControl, Mark, Marked, ProcessId};
 use deckhand_holder_wire::{
     Moment,
     attach::{AttachError, Attached, Attaching},
@@ -117,6 +117,10 @@ struct All {
     children: Vec<Pid>,
     /// One is there, or may be, and couldn't be used the last time.
     is_away: bool,
+    /// Last holder process identity observed (for verified stop on `holder.recover(stop: true)` or `holder.replace(stop: true)`).
+    last_who: Option<ProcessId>,
+    /// A `holder.recover` or `holder.replace(stop: true)` attempt is currently in flight; failure must emit `FromHolder::RecoverFailed`.
+    recovering: bool,
     /// For the core's log.
     notes: Vec<String>,
 }
@@ -134,9 +138,16 @@ enum State {
     /// `HELLO` was said, and the holder's list isn't whole.
     Greeting {
         link: Framed,
+        who: ProcessId,
         it: Attaching,
     },
     Attached(Talk),
+    /// A session holder from another build is running; awaiting `holder.replace`.
+    Foreign {
+        who: ProcessId,
+    },
+    /// The user chose to continue without replacing a holder from another build.
+    WithoutHolder,
     /// For good: it has heard the goodbye, or nobody is there to hear it. `reserved`: or it doesn't want this core.
     Over {
         reserved: bool,
@@ -155,7 +166,7 @@ impl State {
     fn link(&mut self) -> Option<&mut Framed> {
         match self {
             Self::Greeting { link, .. } | Self::Attached(Talk { link, .. }) => Some(link),
-            Self::Apart { .. } | Self::Looking { .. } | Self::Over { .. } => None,
+            Self::Apart { .. } | Self::Looking { .. } | Self::Foreign { .. } | Self::WithoutHolder | Self::Over { .. } => None,
         }
     }
 }
@@ -190,6 +201,8 @@ impl Link {
             events: VecDeque::new(),
             children: vec![],
             is_away: false,
+            last_who: None,
+            recovering: false,
             notes: vec![],
         })))
     }
@@ -210,6 +223,7 @@ impl Link {
                     return Ok(First::Goes(Marked::read(&it.mark)));
                 }
                 State::Over { .. } => return Ok(First::Reserved),
+                State::Foreign { .. } | State::WithoutHolder => return Ok(First::Goes(Marked::Unknown)),
                 State::Apart { until } if *until > now() => return Ok(First::Goes(if all.is_away { Marked::Unknown } else { Marked::Nothing })),
                 State::Apart { .. } | State::Looking { .. } | State::Greeting { .. } if late > now() => {}
                 _ => return Ok(First::Goes(Marked::Unknown)),
@@ -314,12 +328,13 @@ impl Link {
     pub fn leave(&self, how: Option<Leave>, keeps: Option<bool>) {
         let all = &mut *self.0.borrow_mut();
         assert!(all.leaves.replace((how, keeps)).is_none(), "a core leaves once");
-        (all.is_told, all.wants_room, all.pause) = (false, false, Duration::ZERO);
+        (all.is_told, all.wants_room, all.pause, all.recovering) = (false, false, Duration::ZERO, false);
         all.events.clear();
         all.is_watched = false;
         match &mut all.state {
             State::Attached(_) => all.says_goodbye(),
             State::Apart { until } => *until = Moment(0),
+            State::Foreign { .. } | State::WithoutHolder => all.state = State::Over { reserved: false },
             State::Looking { .. } | State::Greeting { .. } | State::Over { .. } => {}
         }
     }
@@ -359,6 +374,12 @@ impl Holder for Link {
         let has_room = all.is_told && all.state.link().is_some_and(|link| link.outgoing.waiting().len() < ROOM);
         all.wants_room = all.is_told && !has_room;
         has_room
+    }
+    fn has_control(&self) -> bool {
+        true
+    }
+    fn control_holder(&mut self, action: HolderControl) -> bool {
+        self.0.borrow_mut().control_holder(action)
     }
 }
 impl HolderLink for Link {
@@ -453,7 +474,76 @@ impl All {
             State::Greeting { it, .. } => Some(it.deadline()),
             State::Attached(it) => Some(it.asked.after(self.waits.ping).min(it.heard.after(SILENCE_MAX))),
             State::Looking { named_at, .. } => *named_at,
-            State::Over { .. } => None,
+            State::Foreign { .. } | State::WithoutHolder | State::Over { .. } => None,
+        }
+    }
+
+    fn control_holder(&mut self, action: HolderControl) -> bool {
+        if self.leaves.is_some() {
+            return false;
+        }
+        let now = (self.clock)();
+        match action {
+            HolderControl::Recover { pid, stop } => {
+                if matches!(self.state, State::Attached(_) | State::Over { .. }) {
+                    return false;
+                }
+                if stop {
+                    let Some(who) = self.last_who.filter(|w| i32::try_from(w.pid).ok() == Some(pid) && w.started != 0) else {
+                        return false;
+                    };
+                    self.reap();
+                    match Looking::begin_after(move |say| look::stop_holder_process(who, say), self.looks.clone(), true, self.waker.clone()) {
+                        Ok(it) => {
+                            self.recovering = true;
+                            self.pause = Duration::ZERO;
+                            self.state = State::Looking { it, named_at: Some(now.after(LOOK_MOST)) };
+                            true
+                        }
+                        Err(e) => {
+                            self.notes.push(format!("cannot stop and restart session holder: {e}"));
+                            false
+                        }
+                    }
+                } else {
+                    self.recovering = true;
+                    self.pause = Duration::ZERO;
+                    if matches!(self.state, State::Apart { .. } | State::WithoutHolder) {
+                        self.look(now);
+                    }
+                    true
+                }
+            }
+            HolderControl::Replace { pid, stop } => {
+                let who = match self.state {
+                    State::Foreign { who, .. } => Some(who),
+                    _ => self.last_who,
+                };
+                let Some(who) = who.filter(|w| i32::try_from(w.pid).ok() == Some(pid)) else {
+                    return false;
+                };
+                if !stop {
+                    self.recovering = false;
+                    self.state = State::WithoutHolder;
+                    return true;
+                }
+                if who.started == 0 {
+                    return false;
+                }
+                self.reap();
+                match Looking::begin_after(move |say| look::stop_holder_process(who, say), self.looks.clone(), true, self.waker.clone()) {
+                    Ok(it) => {
+                        self.recovering = true;
+                        self.pause = Duration::ZERO;
+                        self.state = State::Looking { it, named_at: Some(now.after(LOOK_MOST)) };
+                        true
+                    }
+                    Err(e) => {
+                        self.notes.push(format!("cannot replace session holder: {e}"));
+                        false
+                    }
+                }
+            }
         }
     }
 
@@ -481,15 +571,26 @@ impl All {
         let there = match found {
             Ok(Some(there)) => there,
             // (that is only an answer if none was to be started: there is nobody to say goodbye to)
-            Ok(None) => return self.state = State::Over { reserved: false },
+            Ok(None) => {
+                if mem::take(&mut self.recovering) {
+                    self.events.push_back(FromHolder::RecoverFailed);
+                }
+                self.state = State::Over { reserved: false };
+                return;
+            }
+            Err(Not::Foreign { who, sessions, why }) => {
+                self.foreign(who, sessions, why);
+                return;
+            }
             Err(Not::IsAway(why) | Not::IsNone(why)) => return self.ends(&why, None, now),
         };
+        self.last_who = Some(there.who);
         self.children.extend(there.child.into_iter().chain(Pid::from_raw(there.who.pid.cast_signed())));
         self.reap(); // (the system says of the others at once that they aren't its children)
         self.clients.starts_no_window(there.who);
         match Framed::new(there.link, HEADER_BYTES, HEADER_BYTES + DATA_MAX, WAITS_MOST) {
             Ok(link) => {
-                self.state = State::Greeting { link, it: Attaching::new(WIRE, now) };
+                self.state = State::Greeting { link, who: there.who, it: Attaching::new(WIRE, now) };
                 self.put(&ToHolder::Hello { wire: WIRE, secret: None });
                 self.write();
             }
@@ -497,7 +598,9 @@ impl All {
         }
     }
     fn attached(&mut self, it: Attached, now: Moment) {
-        let State::Greeting { link, .. } = mem::replace(&mut self.state, State::Apart { until: now }) else { unreachable!("it was said there") };
+        let State::Greeting { link, who, .. } = mem::replace(&mut self.state, State::Apart { until: now }) else { unreachable!("it was said there") };
+        self.recovering = false;
+        self.last_who = Some(who);
         self.state = State::Attached(Talk { link, wire: it.wire, since: now, heard: now, asked: now, asks: 0 });
         (self.is_watched, self.question, self.has_heard) = (false, None, false);
         self.says_mark();
@@ -559,7 +662,8 @@ impl All {
     fn said(&mut self, (frame, has_descriptor): (Vec<u8>, bool), now: Moment) {
         let parsed = Frame::parse(&frame, has_descriptor);
         let said = parsed.as_ref().ok().and_then(|frame| ToCore::read(frame).ok());
-        if let State::Greeting { it, .. } = &mut self.state {
+        if let State::Greeting { who, it, .. } = &mut self.state {
+            let who = *who;
             let Some(said) = said else { return self.ends("what it answers to a hello is no message", None, now) };
             return match it.take(said, now) {
                 Ok(None) => {}
@@ -568,9 +672,14 @@ impl All {
                     self.notes.push("the session holder waits for another core, so this one ends".into());
                     self.state = State::Over { reserved: true };
                 }
+                Err(AttachError::Refused { code: Code::Wire, wire, text }) => {
+                    self.foreign(who, 0, format!("incompatible wire version {wire}: {text}"));
+                }
                 Err(AttachError::Late) => self.is_late(now),
                 Err(AttachError::Refused { text, .. }) => self.ends(&format!("it refuses this core: {text}"), None, now),
-                Err(AttachError::TooOld { wire }) => self.ends(&format!("it is too old for this core, and speaks version {wire}"), None, now),
+                Err(AttachError::TooOld { wire }) => {
+                    self.foreign(who, 0, format!("it is too old for this core, and speaks version {wire}"));
+                }
                 Err(AttachError::Nonsense(what)) => self.ends(&format!("it answers a hello with {what}"), None, now),
             };
         }
@@ -579,6 +688,11 @@ impl All {
             Some(ToCore::Pong { ask }) => return self.has_heard |= self.question == Some(ask),
             Some(ToCore::Supervision(_)) => return self.is_watched = true,
             Some(ToCore::Bye { .. }) if self.leaves.is_some() => return self.state = State::Over { reserved: false },
+            Some(ToCore::Bye { .. }) => {
+                self.pause = Duration::ZERO;
+                self.ends("the session holder ended as requested", Some(Duration::ZERO), now);
+                return;
+            }
             Some(ToCore::Refused { key: None, text, .. }) => self.notes.push(format!("the session holder refuses something: {text}")),
             _ => {}
         }
@@ -588,6 +702,16 @@ impl All {
     }
 
     // ---- a link ends
+    fn foreign(&mut self, who: ProcessId, sessions: u32, why: String) {
+        self.notes.push(format!("session holder from another build (pid {}): {why}", who.pid));
+        self.last_who = Some(who);
+        self.recovering = false;
+        self.state = State::Foreign { who };
+        (self.wants_room, self.is_ready, self.is_deaf) = (false, false, false);
+        if let Some(pid) = i32::try_from(who.pid).ok().filter(|&p| p > 0) {
+            self.events.push_back(FromHolder::FromAnotherBuild { pid, sessions });
+        }
+    }
     fn is_late(&mut self, now: Moment) {
         self.ends("it doesn't answer. What it runs goes on, and is found again once it does", None, now);
     }
@@ -606,6 +730,9 @@ impl All {
             self.events.push_back(FromHolder::Gone);
         } else {
             self.events.clear(); // (it never heard of it)
+        }
+        if mem::take(&mut self.recovering) {
+            self.events.push_back(FromHolder::RecoverFailed);
         }
     }
     fn reap(&mut self) {

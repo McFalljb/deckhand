@@ -109,6 +109,12 @@ impl<B, H: HolderLink> Holder for World<B, H> {
     fn has_room(&self) -> bool {
         self.holder.has_room()
     }
+    fn has_control(&self) -> bool {
+        self.holder.has_control()
+    }
+    fn control_holder(&mut self, action: deckhand_core::engine::io::HolderControl) -> bool {
+        self.holder.control_holder(action)
+    }
 }
 impl<B, H> Watch for World<B, H> {
     fn watches(&mut self, folders: &BTreeSet<Place>) {

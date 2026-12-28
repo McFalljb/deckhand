@@ -1030,3 +1030,52 @@ fn codex_app_server_refuses_staged_instructions_while_terminal_delivers_them() {
         }
     }
 }
+
+#[test]
+fn regression_capabilities_modern_codex_not_plain_and_copilot_antigravity_deliver() {
+    use deckhand_protocol::command::agents::AgentCapabilities;
+
+    let query = |version: &str| {
+        let (mut desk, _) = desk(version);
+        desk.does(harness::looks_anew);
+        while !desk.there.0.borrow().jobs.is_empty() {
+            desk.works("");
+        }
+        let mut window = desk.window();
+        desk.asks(&mut window, AgentCapabilities { harness: None });
+        desk.hears(&mut window)
+            .into_iter()
+            .find_map(|msg| match msg {
+                deckhand_protocol::message::CoreMessage::Result(deckhand_protocol::message::ResultMessage {
+                    result: deckhand_protocol::message::Said::Final(deckhand_protocol::message::Finally { answer }),
+                    ..
+                }) => Some(answer.read::<AgentCapabilities>().unwrap()),
+                _ => None,
+            })
+            .expect("AgentCapabilities reply")
+    };
+
+    // Modern Codex 0.165.0 must NOT be reported as plain terminal.
+    let reply = query("0.165.0");
+    let codex = reply.harnesses.iter().find(|r| r.harness.as_str() == "codex").unwrap();
+    assert!(codex.installed && codex.version.as_ref().map(Line::as_str) == Some("0.165.0"), "codex={codex:?}");
+    let notes = codex.notes.as_deref().unwrap_or(&[]);
+    assert!(!notes.iter().any(|n| n.as_str().contains("plain terminal")), "modern Codex 0.165.0 must NOT be reported as plain terminal: {notes:?}");
+
+    // Legacy Codex 0.160.0 (< 0.163.0) MUST still report the plain-terminal note.
+    let old = query("0.160.0");
+    let old_codex = old.harnesses.iter().find(|r| r.harness.as_str() == "codex").unwrap();
+    let old_notes = old_codex.notes.as_deref().unwrap_or(&[]);
+    assert!(old_notes.iter().any(|n| n.as_str().contains("plain terminal")), "legacy Codex 0.160.0 should report plain terminal: {old_notes:?}");
+
+    // Copilot and Antigravity must report real library delivery (not read-only / managed_elsewhere).
+    for name in ["copilot", "antigravity"] {
+        let row = reply.harnesses.iter().find(|r| r.harness.as_str() == name).unwrap();
+        let lib = row.library.as_deref().expect("library rows present");
+        assert!(!lib.is_empty());
+        for item in lib {
+            assert!(item.can.iter().any(|c| c.as_str() == "deliver"), "{name} library `{}` must not be misreported as read-only: {:?}", item.kind, item);
+            assert!(!item.managed_elsewhere, "{name} library `{}` must not claim managed_elsewhere: {:?}", item.kind, item);
+        }
+    }
+}

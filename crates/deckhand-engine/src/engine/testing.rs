@@ -268,6 +268,10 @@ pub struct World {
     /// The requests for which something left that does more than look.
     pub did: BTreeSet<RequestId>,
     pub holder: holder::Scripted,
+    /// When true, `Holder::has_control` returns false (simulating an edge with no holder lifecycle controller).
+    pub no_holder_control: bool,
+    /// Holder lifecycle control actions dispatched by `terminal` (`holder.recover`, `holder.replace`).
+    pub holder_controls: Vec<super::io::HolderControl>,
     pub services: ServiceWorld,
     random: u32,
 }
@@ -513,6 +517,17 @@ impl Holder for There {
     }
     fn has_room(&self) -> bool {
         self.0.borrow().holder.has_room()
+    }
+    fn has_control(&self) -> bool {
+        !self.0.borrow().no_holder_control
+    }
+    fn control_holder(&mut self, action: super::io::HolderControl) -> bool {
+        let mut world = self.0.borrow_mut();
+        if world.no_holder_control {
+            return false;
+        }
+        world.holder_controls.push(action);
+        true
     }
 }
 impl Watch for There {

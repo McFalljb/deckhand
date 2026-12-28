@@ -248,7 +248,7 @@ fn serve(run: &Path, data: &Path, goes_on: bool) -> ExitCode {
     // SAFETY: the handler only sets a flag.
     unsafe { libc::signal(libc::SIGTERM, told as libc::sighandler_t) };
     let say_it = &mut |line: String| println!("{line}");
-    if matches!(launch::reach_holder(&system(data), run, say_it), Ok(None)) {
+    if matches!(launch::reach_holder(&system(data), run, say_it), Ok(launch::HolderReach::None)) {
         launch::start_holder(&system(data), run, data, that_is_this(data), None, Instant::now() + crate::rig::SOON, say_it).unwrap();
     }
     let place = places::run_v2(run);

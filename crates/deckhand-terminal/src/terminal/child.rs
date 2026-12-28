@@ -238,6 +238,7 @@ fn reads(cx: &mut Cx<'_>, key: ChildKey) {
         (vt.terminal().dec_mode(2004) == Some(true), alt, vt.marks().prompt(), vt.terminal().pwd(), [Working, Waiting, Idle, Done, Error].map(|state| vt.marks().says(state)))
     };
     let mut fresh_prompt = false;
+    let mut live_printed = false;
     let before = status(&cx.model[Terminals].screen(key).expect("it is there").vt);
     let Child { told, record, .. } = cx.model[Terminals].children.get(&key).expect("whoever asks has looked").clone();
     loop {
@@ -253,6 +254,7 @@ fn reads(cx: &mut Cx<'_>, key: ChildKey) {
         let screen = cx.model[Terminals].screen_mut(key).expect("whoever asks has looked");
         let heard = screen.vt.feed(&slice, how, now);
         fresh_prompt |= heard.prompt && how == Read::First && read >= fence;
+        live_printed |= how == Read::First && !slice.is_empty();
         screen.tail.printed(&slice);
         screen.answers(&heard.answers);
         typing::send(cx, key);
@@ -269,6 +271,9 @@ fn reads(cx: &mut Cx<'_>, key: ChildKey) {
     }
     if before != after || fresh_prompt {
         cx.tell(super::News::Status(key));
+    }
+    if live_printed {
+        cx.tell(super::News::Printed(key));
     }
     viewers::show(cx, key);
     asks_for_the_rest(cx, key);

@@ -34,7 +34,7 @@ use crate::{
     handover::{HAS_ENDED, NOT_YET},
     versions::{self, trial},
 };
-pub use answers::Found;
+pub use answers::{ForeignHolder, Found, HolderReach};
 use system::{Manager, System};
 
 /// So often the current core may end by itself while another version is on trial. Then that one is started without it.
@@ -96,7 +96,7 @@ struct Launch<'a> {
 }
 
 /// For a core: the holder of this folder, if there is one. An error: one is there, or may be, and can't be used now.
-pub fn reach_holder(system: &System, run: &Path, say: &mut dyn FnMut(String)) -> Result<Option<Found>, String> {
+pub fn reach_holder(system: &System, run: &Path, say: &mut dyn FnMut(String)) -> Result<HolderReach, String> {
     let mut strangers = vec![];
     let found = answers::holder(&proof()?, run, &mut strangers, system.waits.knocks);
     strangers.into_iter().for_each(say);
@@ -135,7 +135,7 @@ impl Launch<'_> {
         // The core first: it says goodbye to its holder. (What else is wrong with a holder, the core says that looks for one)
         let core = answers::core(&self.proof, &self.place, self.system.waits.knocks)?;
         self.ends_what_is_left(Part::Core, core)?;
-        let holder = answers::holder(&self.proof, self.run, &mut vec![], self.system.waits.knocks).unwrap_or_default();
+        let holder = answers::holder(&self.proof, self.run, &mut vec![], self.system.waits.knocks).ok().and_then(HolderReach::into_found);
         if let Err(why) = self.ends_what_is_left(Part::Holder, holder) {
             (self.say)(why);
         }
@@ -217,7 +217,7 @@ impl Launch<'_> {
             let stands = (matches!(started, Started::Child(_)) || is_over || now >= ask_at).then(|| self.now(&started));
             let found = match part {
                 Part::Core => answers::core(&self.proof, &self.place, self.system.waits.knocks)?,
-                Part::Holder => answers::holder(&self.proof, self.run, &mut vec![], self.system.waits.knocks)?,
+                Part::Holder => answers::holder(&self.proof, self.run, &mut vec![], self.system.waits.knocks)?.into_found(),
             };
             if stands.is_none() && found.is_some() {
                 ask_at = now;

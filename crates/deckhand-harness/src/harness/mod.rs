@@ -18,6 +18,7 @@
 
 mod accounts;
 mod adapter;
+mod capabilities;
 mod choices;
 mod composer;
 mod find;
@@ -30,6 +31,7 @@ mod node;
 mod pick;
 #[cfg(test)]
 mod proofs;
+mod rules;
 #[cfg(any(test, feature = "testing"))]
 pub mod scripted;
 mod setup;
@@ -42,7 +44,7 @@ use deckhand_protocol::{
         agents::{AgentExtension, AgentReloadLater, OfferKind},
         desk::Done,
     },
-    id::{AgentId, ChangeId, ConversationId, ProjectId},
+    id::{AgentId, ChangeId, ConversationId, ProjectId, RuleId},
     number::Count,
     text::HarnessId,
     version::Release,
@@ -50,7 +52,7 @@ use deckhand_protocol::{
 };
 
 pub use accounts::{ANTIGRAVITY as ANTIGRAVITYS_ACCOUNTS, Accounts, CLAUDE as CLAUDES_ACCOUNTS, CODEX as CODEXS_ACCOUNTS, From, SharedAccount, shared_account};
-pub use adapter::{AllAbove, Can, Cans, Conversation, Do, Facts, Found, Harness, Lists, Opening, Own, Preparation, Prepared, Ready, Retained, Types, Way, Which, of};
+pub use adapter::{AllAbove, Can, Cans, Capabilities, Conversation, Do, Facts, Found, Harness, LibraryCap, Lists, Opening, Own, Preparation, Prepared, Ready, Retained, Types, Way, Which, of};
 pub use choices::{Applied, Choice, account_for, asks_for, brings_choice, default_harness, is_another_account, stored_choices};
 pub use composer::{Give, HeldId, How, What, drop_all, give, held_count, held_revision, in_tab, line_is_free, may as may_give, send_first, take_back, until_taken, words as words_for};
 pub use find::{Installed, installed};
@@ -60,6 +62,7 @@ pub use install::{InstallTabs, installer, installer_closed};
 pub use manifest::Installs;
 pub use node::{Folder, Keeps};
 pub use pick::{Has, Models, Picked, Profile, Tools, Wants, on as with_its_profile, pick};
+pub use rules::{deactivate_all_plugins, deactivate_plugin, effective_install, effective_min_version, effective_update, eval_status};
 pub use start::{
     AtlasLaunch, Begun, Chosen, EffectiveLaunch, LaunchInputs, Looks, McpFacts, Program, Saw, Sought, Talk, Wish, agreed, another_account, effective_launch, hold_resume, looks, may_resume, restarts,
     restarts_prepared, resume_holds, start, start_prepared, warns, warns_of,
@@ -68,10 +71,7 @@ pub use started::{Started, begins, can, first_pending, has_run, last_delivery, n
 
 use crate::{
     activity,
-    engine::{
-        Cx, Handle, Now, Outcome,
-        command::{commands, stubs},
-    },
+    engine::{Cx, Handle, Now, Outcome, command::commands},
     launch, ledger,
     model::{self, Domain, Model, place::Place, rows::state},
     views::See,
@@ -117,6 +117,8 @@ state! {
         /// The installer and its output, including while the core is away.
         installer: Kept<(), install::Run> = "installer",
         folders: Kept<(), folders::Choices> = "folder_choices",
+        /// User and plugin rules for harnesses: version floors, install/update overrides, status rules.
+        rules: Kept<RuleId, rules::Rule> = "agent_rules",
         /// Agents that still have an undelivered initial prompt waiting in `sessions.first`.
         first_pending: Live<AgentId, ()>,
         sheet: Live<(), ()>,
@@ -183,6 +185,9 @@ impl Domain for Harnesses {
         if let Some(news) = news.of() {
             install::hear(cx, news);
         }
+        if let Some(crate::terminal::News::Printed(child) | crate::terminal::News::Status(child)) = news.of() {
+            rules::on_terminal_output(cx, *child);
+        }
         match news.of() {
             Some(activity::News::Saw { agent, seen }) => {
                 if let Some(it) = &seen.conversation {
@@ -209,6 +214,7 @@ impl Domain for Harnesses {
         choices::check(model);
         accounts::check(model);
         install::check(model);
+        rules::check(model);
     }
 }
 
@@ -331,9 +337,4 @@ pub fn in_settings(see: &See<'_>, view: &mut SettingsView) {
 /// Why the login shell gave no environment.
 pub fn in_status(see: &See<'_>, status: &mut StatusView) {
     status.shell_env_problem = login::why(see.model);
-}
-
-stubs! {
-    Harnesses;
-    agents: AgentCapabilities AgentRuleList AgentRuleSet AgentRuleApprove AgentRuleReject AgentRuleRemove;
 }

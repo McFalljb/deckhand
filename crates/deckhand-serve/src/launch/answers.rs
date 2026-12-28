@@ -22,10 +22,36 @@ pub struct Found {
     pub socket: OwnedFd,
 }
 
+/// A session holder from another build listening on a holder socket.
+#[derive(Debug)]
+pub struct ForeignHolder {
+    pub pid: Pid,
+    pub born: u64,
+    pub why: String,
+}
+
+/// Outcome of probing holder sockets in a runtime folder.
+#[derive(Debug)]
+pub enum HolderReach {
+    Found(Found),
+    Foreign(ForeignHolder),
+    None,
+}
+
+impl HolderReach {
+    pub fn into_found(self) -> Option<Found> {
+        match self {
+            Self::Found(found) => Some(found),
+            Self::Foreign(_) | Self::None => None,
+        }
+    }
+}
+
 enum Knock {
     Nobody,
     /// It is somebody else's program, and what is wrong with it.
     Stranger(String),
+    Foreign(ForeignHolder),
     Found(Found),
 }
 
@@ -51,16 +77,29 @@ fn knock(proof: &NotForked, path: &Path, most: Duration) -> Result<Knock, String
     }
 }
 
+fn classify_rejection(peer_decision: Decision, decision: Decision, raw_pid: i32, path: &Path, born: impl FnOnce(Pid) -> Option<u64>) -> Knock {
+    let why = format!("process {raw_pid} listens on {}, and isn't Deckhand's ({})", path.display(), decision.odin_name());
+    if peer_decision == Decision::Allow
+        && matches!(decision, Decision::WrongSigner | Decision::BadSignature | Decision::NoRuntime | Decision::Debuggable)
+        && let Some(pid) = Pid::from_raw(raw_pid)
+        && let Some(born) = born(pid)
+    {
+        return Knock::Foreign(ForeignHolder { pid, born, why });
+    }
+    Knock::Stranger(why)
+}
+
 /// `None`: they have hung up, and macOS doesn't know any more who that was. (Linux does.)
 fn who_is(proof: &NotForked, path: &Path, socket: OwnedFd) -> Option<Knock> {
     let (peer, token) = peer_read_token(socket.as_raw_fd());
-    let decision = match peer_allowed(own_uid(), peer) {
+    let peer_decision = peer_allowed(own_uid(), peer);
+    let decision = match peer_decision {
         Decision::Allow => check_peer(proof, &token, CORE_IDS).0,
         Decision::NoPeer => return None,
         other => other,
     };
     if decision != Decision::Allow {
-        return Some(Knock::Stranger(format!("process {} listens on {}, and isn't Deckhand's ({})", peer.pid, path.display(), decision.odin_name())));
+        return Some(classify_rejection(peer_decision, decision, peer.pid, path, process::born));
     }
     let Some(pid) = Pid::from_raw(peer.pid) else { return Some(Knock::Nobody) };
     Some(process::born(pid).map_or(Knock::Nobody, |born| Knock::Found(Found { pid, born, token, socket })))
@@ -72,22 +111,28 @@ pub(super) fn core(proof: &NotForked, place: &Path, most: Duration) -> Result<Op
         Knock::Nobody => Ok(None),
         Knock::Found(found) => Ok(Some(found)),
         // a core couldn't listen there either
-        Knock::Stranger(who) => Err(format!("{who}. End it, and try again")),
+        Knock::Stranger(who) | Knock::Foreign(ForeignHolder { why: who, .. }) => Err(format!("{who}. End it, and try again")),
     }
 }
 
 /// The holder that listens for this runtime folder, if there is one: whoever says `HELLO` to it hears whether it answers. `None`:
 /// nobody listens there, also not when asked again. (macOS says the same of one that has too much to do.) `strangers`: whoever
 /// else has a holder's name there. That is told and passed over, since a new holder has a name of its own.
-pub(super) fn holder(proof: &NotForked, run: &Path, strangers: &mut Vec<String>, most: Duration) -> Result<Option<Found>, String> {
+pub(super) fn holder(proof: &NotForked, run: &Path, strangers: &mut Vec<String>, most: Duration) -> Result<HolderReach, String> {
     const ASKED: u32 = if cfg!(target_os = "macos") { 5 } else { 2 };
+    let mut foreign: Option<ForeignHolder> = None;
     for n in 1..=ASKED {
         let sockets = places::holder_sockets(run).map_err(|e| format!("{} can't be read: {e}", run.display()))?;
         for path in &sockets {
             match knock(proof, path, most)? {
                 Knock::Nobody => {}
                 Knock::Stranger(who) => strangers.extend((!strangers.contains(&who)).then_some(who)),
-                Knock::Found(found) => return Ok(Some(found)),
+                Knock::Foreign(f) => {
+                    if foreign.is_none() {
+                        foreign = Some(f);
+                    }
+                }
+                Knock::Found(found) => return Ok(HolderReach::Found(found)),
             }
         }
         if sockets.is_empty() || n == ASKED {
@@ -95,7 +140,10 @@ pub(super) fn holder(proof: &NotForked, run: &Path, strangers: &mut Vec<String>,
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    Ok(None)
+    Ok(match foreign {
+        Some(f) => HolderReach::Foreign(f),
+        None => HolderReach::None,
+    })
 }
 
 /// Sends a signal to exactly this process. Whether that is done, or it has ended.
@@ -197,5 +245,20 @@ mod tests {
         child.wait().unwrap();
         assert_eq!(seen, process::Life::Unknown);
         assert!(still_runs && done.is_err(), "{done:?}");
+    }
+
+    #[test]
+    fn foreign_build_decisions_are_classified_without_claiming_strangers() {
+        let path = Path::new("/tmp/holder-12345678.sock");
+        for decision in [Decision::WrongSigner, Decision::BadSignature, Decision::NoRuntime, Decision::Debuggable] {
+            let knock = classify_rejection(Decision::Allow, decision, 4242, path, |_| Some(999));
+            assert!(matches!(knock, Knock::Foreign(ForeignHolder { pid, born: 999, .. }) if pid.as_raw_nonzero().get() == 4242), "{decision:?} must map to Knock::Foreign");
+            // Missing pid or missing process::born falls back to Knock::Stranger.
+            assert!(matches!(classify_rejection(Decision::Allow, decision, 0, path, |_| Some(999)), Knock::Stranger(_)));
+            assert!(matches!(classify_rejection(Decision::Allow, decision, 4242, path, |_| None), Knock::Stranger(_)));
+        }
+        for (peer_dec, dec) in [(Decision::OtherUser, Decision::OtherUser), (Decision::Allow, Decision::WrongIdentity)] {
+            assert!(matches!(classify_rejection(peer_dec, dec, 4242, path, |_| Some(999)), Knock::Stranger(_)), "{dec:?} must remain Knock::Stranger");
+        }
     }
 }

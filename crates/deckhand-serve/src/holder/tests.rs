@@ -666,7 +666,7 @@ fn nobody_who_answers_isnt_nobody() {
     hangs.hear(1);
     assert!(hangs.is_closed && desk.notes().contains("doesn't answer") && desk.heard.is_empty());
     // this one speaks no language of ours, and this one refuses us
-    for (says, why) in [(ToCore::Listed, "a message out of its turn"), (ToCore::Refused { key: None, code: Code::Wire, wire: 9, text: "too new" }, "too new")] {
+    for (says, why) in [(ToCore::Listed, "a message out of its turn"), (ToCore::Refused { key: None, code: Code::Busy, wire: 1, text: "busy right now" }, "busy right now")] {
         desk.later(PAUSE_MOST);
         let mut other = desk.holder();
         desk.rounds(&mut other);
@@ -829,4 +829,92 @@ fn a_round_has_an_end() {
     }
     drop(desk); // (and with it the link, or the flood would wait for ever)
     floods.join().unwrap();
+}
+
+#[test]
+fn regression_holder_link_control_drives_recover_replace_and_restart_reconnect() {
+    use deckhand_core::engine::io::{Holder, HolderControl, ProcessId};
+
+    // 1. HolderRestart: ToCore::Bye while core is running resets pause to 0 and immediately reconnects without advancing the clock.
+    let mut desk = Desk::new();
+    assert!(desk.link.has_control());
+    let mut holder = desk.attached();
+    let mut restarted = desk.holder();
+    holder.says(&ToCore::Bye { secret: None });
+    desk.rounds(&mut holder);
+    assert!(desk.heard.iter().any(|ev| matches!(ev, FromHolder::Gone)), "expected Gone after Bye: {:?}", desk.heard);
+    desk.heard.clear();
+    restarted.lets_in(b"");
+    desk.rounds(&mut restarted);
+    assert!(desk.heard.iter().any(|ev| matches!(ev, FromHolder::Attached(_))), "ToCore::Bye on HolderRestart must reconnect immediately without backoff: {:?}", desk.heard);
+
+    // 2. Recover(stop: false) triggers immediate retry even while backed off, emits RecoverFailed on failure, and attaches when healthy.
+    let mut desk = Desk::new();
+    let holder = desk.attached();
+    drop(holder);
+    desk.round();
+    assert!(matches!(desk.heard.pop(), Some(FromHolder::Gone)));
+    // Fail once so backoff is active.
+    desk.finds.lock().unwrap().push_back(Err(Not::IsAway("temporarily unreachable".into())));
+    desk.round();
+    assert!(desk.next_due().unwrap() > Duration::ZERO);
+
+    // Ask Link to recover while backed off -> fails -> must emit RecoverFailed so retries are never stranded at Busy!
+    desk.finds.lock().unwrap().push_back(Err(Not::IsAway("still down".into())));
+    assert!(desk.link.control_holder(HolderControl::Recover { pid: 1, stop: false }));
+    desk.round();
+    assert!(desk.heard.iter().any(|ev| matches!(ev, FromHolder::RecoverFailed)), "failed recovery must emit FromHolder::RecoverFailed: {:?}", desk.heard);
+    desk.heard.clear();
+
+    // Retry recover when holder is back -> attaches!
+    let mut back = desk.holder();
+    assert!(desk.link.control_holder(HolderControl::Recover { pid: 1, stop: false }));
+    desk.rounds(&mut back);
+    back.lets_in(b"");
+    desk.rounds(&mut back);
+    assert!(desk.heard.iter().any(|ev| matches!(ev, FromHolder::Attached(_))), "recovery should attach: {:?}", desk.heard);
+
+    // 3. Foreign holder emits FromHolder::FromAnotherBuild; Replace(stop: false) enters WithoutHolder and stops polling.
+    let mut desk = Desk::new();
+    let foreign = ProcessId { pid: 4242, started: 99 };
+    desk.finds.lock().unwrap().push_back(Err(Not::Foreign { who: foreign, sessions: 3, why: "different build".into() }));
+    desk.round();
+    assert!(matches!(desk.heard.pop(), Some(FromHolder::FromAnotherBuild { pid: 4242, sessions: 3 })), "foreign holder must emit FromHolder::FromAnotherBuild");
+    assert!(desk.next_due().is_none(), "foreign holder awaits user decision without polling");
+    assert!(desk.link.control_holder(HolderControl::Replace { pid: 4242, stop: false }));
+    assert!(desk.next_due().is_none(), "continue without holder stops polling");
+    assert!(matches!(desk.link.0.borrow().state, State::WithoutHolder));
+}
+
+#[test]
+fn regression_incompatible_wire_enters_foreign_and_emits_from_another_build() {
+    use deckhand_holder_wire::Versions;
+
+    // 1. Holder too new: ToCore::Refused { code: Code::Wire, .. } enters State::Foreign and emits FromAnotherBuild.
+    let mut desk = Desk::new();
+    let mut newer = desk.holder();
+    desk.rounds(&mut newer);
+    newer.says(&ToCore::Refused { key: None, code: Code::Wire, wire: 9, text: "too new" });
+    desk.rounds(&mut newer);
+    assert!(newer.is_closed, "incompatible holder link must close");
+    assert!(matches!(desk.link.0.borrow().state, State::Foreign { .. }), "Code::Wire must enter State::Foreign");
+    assert!(desk.heard.iter().any(|ev| matches!(ev, FromHolder::FromAnotherBuild { pid: 1, sessions: 0 })), "Code::Wire must emit FromHolder::FromAnotherBuild: {:?}", desk.heard);
+    assert!(desk.next_due().is_none(), "State::Foreign must stop polling");
+
+    // 2. Holder too old: AttachError::TooOld enters State::Foreign and emits FromAnotherBuild.
+    let mut desk = Desk::new();
+    let mut older = desk.holder();
+    desk.round();
+    desk.round();
+    if let State::Greeting { it, .. } = &mut desk.link.0.borrow_mut().state {
+        *it = Attaching::new(Versions { oldest: 2, newest: 2 }, desk.now);
+    } else {
+        panic!("expected State::Greeting");
+    }
+    older.says(&ToCore::Welcome { wire: 1, instance: Instance([1; 16]), mark: b"" });
+    desk.rounds(&mut older);
+    assert!(older.is_closed, "too-old holder link must close");
+    assert!(matches!(desk.link.0.borrow().state, State::Foreign { .. }), "TooOld must enter State::Foreign");
+    assert!(desk.heard.iter().any(|ev| matches!(ev, FromHolder::FromAnotherBuild { pid: 1, sessions: 0 })), "TooOld must emit FromHolder::FromAnotherBuild: {:?}", desk.heard);
+    assert!(desk.next_due().is_none(), "State::Foreign must stop polling");
 }

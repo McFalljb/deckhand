@@ -763,6 +763,12 @@ fn select(see: &See<'_>, wish: &Wish, saw: &Saw) -> Result<Selected, Refusal> {
         let has = program.version.expect("one that nobody can tell counts as new");
         Refusal::new(ErrorCode::NotInstalled, format!("{} {} is too old: Deckhand can start {} and later.", facts.name, said(has), said(oldest)))
     })?;
+    if let Some(has) = program.version
+        && let Some(floor) = super::rules::effective_min_version(see.model, &wish.harness, wish.harness.as_str())
+        && has < floor
+    {
+        return Err(Refusal::new(ErrorCode::NotInstalled, format!("{} {} is too old: active harness rules require {} and later.", facts.name, said(has), said(floor))));
+    }
     does(way, wish, &asked.settled.own.model, &asked.settled.own.thinking)?;
     if program.version.is_none() {
         asked.warnings.push(Line::cleaned(&format!("Deckhand can't tell which release of {} this is.", facts.name)));

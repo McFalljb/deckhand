@@ -6,6 +6,7 @@
 
 mod answers;
 mod commands;
+mod diagnostics;
 mod ends;
 mod from_v1;
 mod hooks;

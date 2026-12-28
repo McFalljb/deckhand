@@ -476,6 +476,7 @@ impl Domain for Launches {
             | T::Typed { .. }
             | T::Accepted(_)
             | T::Status(_)
+            | T::Printed(_)
             | T::Panes(_)
             | T::Front { .. }
             | T::InputResult { .. }

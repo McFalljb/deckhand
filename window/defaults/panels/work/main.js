@@ -61,6 +61,7 @@ export default class Work extends View {
     this.named = null;
     /** Which opening of the form this is: an answer to what an earlier one sent is not for it. */
     this.renameGen = 0;
+    this.savingName = false;
 
     this.notices = new Notices(cx);
     this.handoff = new Handoff();
@@ -197,6 +198,7 @@ export default class Work extends View {
 
   startRename(session) {
     this.renameGen++;
+    this.savingName = false;
     this.named = session;
     this.renaming.open();
     this.name.set_value(session.title ?? "");
@@ -209,15 +211,23 @@ export default class Work extends View {
     return FormModal.new(this.renaming, "Rename session")
       .submit_label("Rename")
       .submit_disabled(name === "")
+      .submitting(this.savingName)
       .on_submit(() => void this.rename(name))
       .on_close(() => void this.renameGen++)
-      .child(Input.new(this.name).label("Name"));
+      .child(Input.new(this.name).label("Name").disabled(this.savingName));
   }
 
   async rename(name) {
+    if (this.savingName || !name) return;
     const gen = this.renameGen;
     const wanted = () => gen === this.renameGen;
-    if ((await send(renameOf(this.named, name), wanted)).ok && wanted()) this.renaming.commit();
+    this.savingName = true;
+    this.cx.notify();
+    const { ok } = await send(renameOf(this.named, name), wanted);
+    if (!wanted()) return;
+    this.savingName = false;
+    if (ok) this.renaming.commit();
+    this.cx.notify();
   }
 
   actions(session) {

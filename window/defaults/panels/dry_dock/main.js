@@ -5,7 +5,7 @@
 import { View } from "gpui-kit";
 import { Area, Badge, Button, ConfirmModal, Icon, IconButton, Input, InputState, OverlayState, Row, SearchInput, SegmentedControl, Stack, StatusPill, Text } from "deckhand-ui";
 import { setUi, store, toast, watch } from "deckhand";
-import { body, detail, frame, group, header, inside, railNote, railRow, railTitle, row, split, toolbar } from "../modals/chrome.js";
+import { body, buttons, detail, frame, group, header, inside, railNote, railRow, railTitle, row, split, toolbar } from "../modals/chrome.js";
 import { browseButton } from "../modals/folder.js";
 import { count, follow, inner, send } from "../sidebar/act.js";
 import { matches, placesOf, projectRows, statusOf, titleOf } from "../sidebar/model.js";
@@ -361,11 +361,15 @@ export default class DryDocks extends View {
   }
 
   resourceRow(dock, { alias, method, branch, source, mount, live_write, live_write_warning }, latest) {
-    return Stack.new()
+    const identity = Row.new().flex_1().flex_basis(180).min_w_0().spacing("sm")
+      .child(Icon.new(hasBranch(method) ? "worktree" : "folder").ink("muted"))
+      .child(Stack.new().flex_1().min_w_0()
+        .child(Text.new(`${alias}/`).weight("medium").wrap())
+        .when(!!source, (it) => it.child(Text.new(source).size("xs").ink("muted").wrap()))
+        .when(!!branch, (it) => it.child(Text.new(branch).size("sm").ink("secondary").mono().wrap())));
+    return Stack.new().inset("md", "sm").spacing("xs")
       .child(
-        row(
-          { icon: Icon.new(hasBranch(method) ? "worktree" : "folder").ink("muted"), name: `${alias}/`, about: source },
-          !!branch && Text.new(branch).size("sm").ink("secondary").mono(),
+        Row.new().spacing("sm").flex_wrap().child(identity).child(buttons(
           Badge.new(methodName(method)).tone(live_write ? "warning" : "accent"),
           // the core merges nothing itself: a folder's changes are committed and taken over from there
           hasBranch(method) &&
@@ -384,9 +388,9 @@ export default class DryDocks extends View {
             .label(method === "symlink" ? "Unlink" : "Discard")
             .size("sm")
             .on_click(() => void send({ type: "dry_dock_remove_resource", dock_id: dock.id, alias })),
-        ),
+        )),
       )
-      .when(!!live_write, (it) => it.child(Row.new().inset("lg", "xs").child(Text.new(live_write_warning || EXPLAINED[method]).size("sm").ink("warning").wrap())));
+      .when(!!live_write, (it) => it.child(Text.new(live_write_warning || EXPLAINED[method]).size("sm").ink("warning").wrap()));
   }
 
   /** A folder is in its dock: its draft goes, unless another is in its place or it is of another folder by now. */

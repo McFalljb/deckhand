@@ -540,7 +540,8 @@ export default class Sidebar extends View {
     if (at.sessions.open === undefined) return this.empty("Waiting for Deckhand", "circle-alert", this.core.value || "The sessions come with its background core.", null);
     if (isNarrowed(at)) return this.empty("No matching sessions", "search", "No open session fits this filter.", clear);
     if (some && !at.hidden) return this.empty("Every session is hidden", "eye-off", "They run on. Show them to get back to them.", show);
-    return this.empty("No open sessions", "terminal", "Start an agent in one of your projects.", start);
+    // The Deck beside this list already explains how to start. Leave room for the Bridge destinations.
+    return Stack.new().h(80).flex_none().child(EmptyState.new("No open sessions").action(start.size("sm")));
   }
 
   // ---- machines ----

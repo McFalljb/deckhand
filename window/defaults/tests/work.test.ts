@@ -999,8 +999,11 @@ describe("the header", () => {
       answers.claude_rename = new Promise((done) => (answer = done));
       await press("rename");
       work.name.set_value("First");
-      last(named("FormModal").find((one) => one.args[1] === "Rename session")!, "on_submit")(cx);
-      draw();
+      const rename = () => named("FormModal").find((one) => one.args[1] === "Rename session")!;
+      const submitRename = last(rename(), "on_submit");
+      submitRename(cx);
+      submitRename(cx); // double Enter before the next draw must submit only once
+      expect(last(rename(), "submitting")).toBe(true);
       work.renaming.dismiss();
       await press("rename");
       work.name.set_value("Second");

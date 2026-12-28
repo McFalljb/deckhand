@@ -70,6 +70,7 @@ impl Handle<Plugins> for UiLookSet {
             }
             _ => {}
         }
+        let before = look.panels.clone();
         match self.change {
             LookChange::Theme(source) => look.theme = source,
             LookChange::Layout(source) => look.layout = source,
@@ -81,6 +82,13 @@ impl Handle<Plugins> for UiLookSet {
                 look.layout = LayoutSource::Shipped(ShippedLook {});
                 look.panels = ELIGIBLE_REPLACEMENT_SLOTS.iter().map(|slot| (Line::cleaned(slot), PanelSource::Shipped(ShippedLook {}))).collect();
                 look.reset_epoch = look.reset_epoch.plus(1);
+            }
+        }
+        for (slot, source) in &before {
+            if let PanelSource::Plugin(pin) = source
+                && look.panels.get(slot) != Some(source)
+            {
+                super::bundles::deselected(cx, pin);
             }
         }
         cx.model[Settings].set_ui_look(look);

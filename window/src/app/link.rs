@@ -168,7 +168,11 @@ impl DeckhandApp {
         self.shows(cx);
         for news in heard {
             match news {
-                News::Plugin(one) => self.shell.update(cx, |shell, cx| shell.run_mods(vec![one], cx)),
+                News::PluginRefresh(header) => self.shell.update(cx, |shell, cx| shell.refreshing(header, cx)),
+                News::Plugin(one) => {
+                    self.shell.update(cx, |shell, cx| shell.run_mods(vec![one], cx));
+                    self.finish_look(cx);
+                }
                 News::PluginGone(id) => self.shell.update(cx, |shell, cx| shell.forget_mods(Some(id), cx)),
                 News::Says(CoreMessage::Toast(it)) => {
                     let tone = match it.tone {
@@ -228,6 +232,7 @@ impl DeckhandApp {
                 self.set_connection(ConnectionState::Connected(info), cx);
                 self.reset_waits_for_room = false;
                 self.sync_reset(cx);
+                self.finish_look(cx);
                 self.with_tabs(cx, |tabs, _, cx| tabs.link_is(Some(its), cx));
                 self.dress(cx); // (without a link nothing waits for the user, and the views can be the same ones as before)
                 self.launch_goes_on(cx);

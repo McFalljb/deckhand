@@ -26,7 +26,7 @@ pub(crate) enum After {
     /// The epoch this protected reset compared against.
     Reset(deckhand_protocol::number::Count),
     /// Only the protected chooser may leave recovery, after this exact state arrives.
-    Look(Box<(deckhand_protocol::settings::UiLook, deckhand_shell::LookOption)>),
+    Look(reset::Selection),
     /// The user answered in protected chrome.
     Decision { ticket: Ticket, text: Option<String> },
     /// A notification answer stays here for Copy Reply until delivery is known.
@@ -197,7 +197,8 @@ impl DeckhandApp {
             }
             After::Look(expected) => {
                 if matches!(end, End::Done { .. } | End::AlreadyDone) {
-                    self.finish_look(*expected, cx);
+                    self.acknowledged_look = Some(expected);
+                    self.finish_look(cx);
                 }
             }
             After::Reset(sent) => {
@@ -235,6 +236,9 @@ impl DeckhandApp {
                 let closed = flags.map(|flag| (flag.to_owned(), Value::Null)).into_iter().collect();
                 self.shell.update(cx, |shell, cx| shell.set_ui(closed, cx));
             }
+            // A report is about a particular run. Quarantine or revocation can win
+            // this race before the window sees the corresponding view.
+            After::Nothing if asked.name == CommandName::PluginReport && matches!(&end, End::Refused(r) if r.code()==ErrorCode::Stale) => return,
             After::Nothing | After::Opened(_) => {}
         }
         if let Some(why) = why {

@@ -262,12 +262,12 @@ fn management_is_drawn_once_above_a_layout_without_work_or_layers() {
 }
 
 fn status(id: &str, source: &str) -> ModCode {
-    let mut one = a_mod(id, "v1", &[("main.js", source)]);
+    let mut one = a_mod(id, "v1", &[("main.js", source), ("status/main.js", source)]);
     one.bundle.capabilities.push(deckhand_protocol::plugin::PluginCapability::UiOverride);
     one.bundle.manifest.capabilities.clone_from(&one.bundle.capabilities);
     one.bundle.manifest.panel_overrides = Some(serde_json::from_value(json!([{"panel":"status_bar","pane":"bar","title":"Status"}])).unwrap());
     let panes = one.bundle.manifest.panes.as_mut().unwrap();
-    panes.push(serde_json::from_value(json!({"id":"bar","kind":"panel","title":"Status","entry":"ui/main.js"})).unwrap());
+    panes.push(serde_json::from_value(json!({"id":"bar","kind":"panel","title":"Status","entry":"ui/status/main.js"})).unwrap());
     one
 }
 
@@ -302,6 +302,7 @@ fn status_placement_changes_neither_authority_nor_provenance() {
     let buttons = |rig: &mut Rig| rig.nodes().into_iter().filter(|n| n.role == "button" && n.provider == "mod:tidy").collect::<Vec<_>>();
     let both = buttons(&mut rig);
     assert_eq!(both.len(), 2, "{:?}", rig.problems());
+    assert_eq!(both.iter().map(|n| n.file.as_ref()).collect::<Vec<_>>(), ["mods/tidy/ui/main.js", "mods/tidy/ui/status/main.js"]);
     assert!(!rig.nodes().iter().any(|n| n.visible == "shipped"));
     for node in both {
         assert_eq!(serde_json::from_str::<Value>(&node.label).unwrap(), json!([{"plugins":{"tidy":{"data":{"tick":0,"own":"store-tidy"}}}},"undefined","undefined"]));
@@ -343,7 +344,7 @@ fn status_strikes_follow_the_exact_root_and_successful_rebuilds_only() {
     for rev in 1..=6 {
         rig.tick(rev);
     }
-    assert!(rig.nodes().iter().any(|n| n.visible == "shipped"));
+    assert!(rig.nodes().iter().any(|n| n.visible == "shipped" && n.file == "panels/status_bar/main.js" && n.provider == "bundled:deckhand"));
     assert!(rig.nodes().iter().any(|n| n.visible == "ordinary"));
     assert!(!rig.nodes().iter().any(|n| n.visible == "personal"));
     let reports = rig.events.borrow().iter().filter_map(|e| if let ShellEvent::PanelReport(r) = e { Some(json!(r)) } else { None }).collect::<Vec<_>>();

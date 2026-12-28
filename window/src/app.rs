@@ -339,6 +339,7 @@ pub struct DeckhandApp {
     explorer_asks: u64,
     data_dir: Option<PathBuf>,
     reset: Option<ResetMarker>,
+    acknowledged_look: Option<reset::Selection>,
     reset_dirty: bool,
     reset_waits_for_room: bool,
     user_files: UserFiles,
@@ -507,6 +508,7 @@ impl DeckhandApp {
                 user_files: UserFiles::new(&Env::process(TEST_HOOKS), setup.data_dir.clone().unwrap_or_default()),
                 data_dir: setup.data_dir,
                 reset: if setup.shot { None } else { reset.as_ref().ok().copied().flatten() },
+                acknowledged_look: None,
                 reset_dirty: false,
                 reset_waits_for_room: false,
                 leaving: false,
@@ -1673,6 +1675,9 @@ impl DeckhandApp {
             Differs::Whole => true,
             Differs::Part(moved) => is(moved),
         };
+        if moved(|it| it.plugins.is_some() || it.settings.is_some()) {
+            self.finish_look(cx);
+        }
         if moved(|it| it.confirmations.is_some() || it.plugins.is_some()) {
             let shell = self.shell.read(cx);
             self.questions.step(shell.shown().core().expect("a whole revision"), shell.views());

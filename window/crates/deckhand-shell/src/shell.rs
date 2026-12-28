@@ -297,6 +297,17 @@ impl Shell {
         });
     }
 
+    /// The core streams the same files again to add or remove a replacement entry.
+    /// Keep the ordinary views only for the identical, still-authorized package.
+    /// Nothing in the header is mounted before the completed delivery.
+    pub fn refreshing(&mut self, header: PluginBundle, cx: &mut Context<Self>) {
+        let keep =
+            self.mods.get(&header.plugin.to_string()).is_some_and(|old| old.verified && same_files(&old.bundle, &header) && approved(&old.bundle, self.views()) && approved(&header, self.views()));
+        if !keep {
+            self.forget_mods(Some(header.plugin), cx);
+        }
+    }
+
     /// A removal, a refresh that may never finish, or (with `None`) the end of this link.
     pub fn forget_mods(&mut self, plugin: Option<PluginId>, cx: &mut Context<Self>) {
         self.pend(cx, |pending| {
@@ -889,16 +900,7 @@ impl Shell {
             let next = next.filter(|one| approved(&one.bundle, self.views()));
             let checked = next.map(|mut one| {
                 let sources = mod_sources(&one.bundle, one.code);
-                // The core only includes replacement descriptors after selection. Never
-                // cache an unsolicited entry for a later gesture, even if its bytes match.
-                let selected = self.views().settings.as_ref().and_then(|s| s.ui_look.as_ref()).and_then(|look| look.get().panels.get(&Line::cleaned("status_bar")));
-                let spec = &mut one.bundle.manifest;
-                if let Some(panes) = &mut spec.panes {
-                    panes.retain(|p| {
-                        !spec.panel_overrides.iter().flatten().any(|s| s.pane == p.id)
-                            || matches!(selected,Some(PanelSource::Plugin(pin)) if pin.plugin==one.bundle.plugin && pin.package==one.bundle.package && p.id==pin.pane)
-                    });
-                }
+                deckhand_session::retain_selected(&mut one.bundle, self.views());
                 (one.bundle, sources)
             });
             if !reset
@@ -1385,16 +1387,14 @@ impl Shell {
 
     /// Tells the recorder whose each view is, and what the tabs are called.
     fn note_inspected(&self, recorder: &InspectRecorder) {
-        let panels = self.panels.iter().filter_map(|(name, panel)| Some((panel.view.as_ref().ok()?.entity_id(), PanelMeta::new(&panel.origin, name))));
-        let rows = |value: &Value, list: &str| value[list].as_array().cloned().unwrap_or_default();
-        let entry = |id: &str, pane: &str| {
-            let one = rows(&self.mods_slice, "items").into_iter().find(|one| one["id"] == id)?;
-            rows(&one["contributes"], "panes").into_iter().find(|own| own["id"] == pane)?["entry"].as_str().map(String::from)
-        };
+        let panels = self.panels.iter().map(|(name, panel)| (name.as_str(), panel)).chain(self.shipped_status.iter().map(|p| ("status_bar", p)));
+        let panels = panels.filter_map(|(name, panel)| Some((panel.view.as_ref().ok()?.entity_id(), PanelMeta::new(&panel.origin, name))));
+        // The public destinations omit replacements. Inspect the actual verified entry instead.
         let panes = self.link.panes.borrow();
-        let panes = panes.iter().filter_map(|((id, pane), shown)| match shown {
-            Pane::View(view) => Some((view.entity_id(), PanelMeta::new(&Origin::Mod(id.clone()), entry(id, pane).as_deref().unwrap_or("ui/main.js")))),
-            Pane::Failed(_) => None,
+        let panes = panes.iter().filter_map(|((id, pane), shown)| {
+            let Pane::View(view) = shown else { return None };
+            let (_, entry) = script_panes(&self.mods.get(id)?.bundle).find(|(own, _)| *own == pane)?;
+            Some((view.entity_id(), PanelMeta::new(&Origin::Mod(id.clone()), entry)))
         });
         recorder.note(panels.chain(panes), TabNames::of(self.views()));
     }
@@ -1541,7 +1541,10 @@ fn script_panes(bundle: &PluginBundle) -> impl Iterator<Item = (&str, &str)> {
 
 /// Channel numbers are transport details: a repeat must not reset a provider's budgets.
 fn same_files(a: &PluginBundle, b: &PluginBundle) -> bool {
-    a.package == b.package && a.generation == b.generation && a.files.len() == b.files.len() && a.files.iter().zip(&b.files).all(|(x, y)| x.path == y.path && x.code.hash == y.code.hash)
+    a.package == b.package
+        && a.generation == b.generation
+        && a.files.len() == b.files.len()
+        && a.files.iter().zip(&b.files).all(|(x, y)| x.path == y.path && x.code.bytes == y.code.bytes && x.code.hash == y.code.hash)
 }
 
 /// Verify every announced source before parsing any of them, even on a same-run refresh.

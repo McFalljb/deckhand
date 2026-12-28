@@ -11,7 +11,8 @@ use deckhand_protocol::{
 
 use super::*;
 use crate::protected::{LookPicker, Wants};
-use deckhand_shell::LookOption;
+
+pub(super) type Selection = Box<(UiLook, deckhand_shell::LookOption)>;
 
 impl DeckhandApp {
     fn ui_look<'a>(&self, cx: &'a App) -> Option<&'a UiLook> {
@@ -23,6 +24,7 @@ impl DeckhandApp {
     }
 
     pub(super) fn reset_to_shipped(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.acknowledged_look = None;
         self.shell.update(cx, |shell, cx| shell.reset_to_shipped(window, cx));
         let next = self.look_epoch(cx).unwrap_or_default().plus(1);
         // Coalesce repeats while offline: one pending reset needs only one compare-and-set.
@@ -115,14 +117,31 @@ impl DeckhandApp {
         }
         let command = UiLookSet { reset_epoch: expected.reset_epoch, change: option.change.clone() };
         let after = if picker.recovery { After::Look(Box::new((expected, option.clone()))) } else { After::Nothing };
+        self.acknowledged_look = None;
         self.command(command, after, cx);
     }
 
-    pub(super) fn finish_look(&mut self, (expected, option): (UiLook, LookOption), cx: &mut Context<Self>) {
-        self.in_window(cx, move |this, window, cx| {
+    /// An outcome can precede Live on reconnect, and the replacement link must
+    /// verify a theme or layout again. Retry only on Live or a complete bundle.
+    pub(super) fn finish_look(&mut self, cx: &mut Context<Self>) {
+        if self.acknowledged_look.is_none() {
+            return;
+        }
+        self.in_window(cx, |this, window, cx| {
+            if !this.is_live() {
+                return;
+            }
+            let Some(pick) = this.acknowledged_look.take() else { return };
+            let (expected, option) = &*pick;
             let Some(marker) = this.reset.filter(|m| !m.pending && m.epoch == expected.reset_epoch) else { return };
-            if !this.is_live() || this.reset_dirty || this.ui_look(cx) != Some(&expected) || !this.shell.read(cx).acknowledges(&option) {
-                return this.toast(Tone::Warning, "The look could not be verified. Recovery is still on.", cx);
+            let exact = !this.reset_dirty && this.ui_look(cx) == Some(expected);
+            match this.shell.read(cx).acknowledges(option) {
+                None if exact => {
+                    this.acknowledged_look = Some(pick);
+                    return;
+                }
+                Some(true) if exact => {}
+                _ => return this.toast(Tone::Warning, "The look could not be verified. Recovery is still on.", cx),
             }
             let Some(data) = this.data_dir.as_deref() else { return };
             if let Err(error) = marker.release(data) {

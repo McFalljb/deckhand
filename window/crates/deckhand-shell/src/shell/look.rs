@@ -66,29 +66,36 @@ impl Shell {
         options
     }
 
-    /// Selection changes the pane descriptors. The session withdraws the old bundle
-    /// on the next header; a successful reply can arrive before the last file. Only
-    /// the same live grant can acknowledge the pick. Mounting still requires the bytes.
-    pub fn acknowledges(&self, option: &LookOption) -> bool {
-        let LookChange::Panel(PanelChoice { panel, source: PanelSource::Plugin(pin) }) = &option.change else {
-            return self.look_options().contains(option);
-        };
-        if self.mods.contains_key(&pin.plugin.to_string()) {
-            return self.look_options().contains(option);
-        }
-        let Some(row) = self.views().plugins.as_ref().and_then(|all| all.0.get(&pin.plugin)).map(|v| &v.about) else { return false };
+    /// A recovered answer may precede the new link's files. None means wait for
+    /// them, but only while the exact grant remains live. A status choice itself
+    /// requests a new descriptor: only its placement needs the completed stream.
+    pub fn acknowledges(&self, option: &LookOption) -> Option<bool> {
         use deckhand_protocol::command::automation::PluginState;
-        pin.plugin.machine.is_none()
-            && row.plugin == pin.plugin
-            && row.approved == Some(pin.package)
+        let (plugin, package) = match &option.change {
+            LookChange::Theme(ThemeSource::Plugin(pin)) | LookChange::Layout(LayoutSource::Plugin(pin)) => (&pin.plugin, pin.package),
+            LookChange::Panel(PanelChoice { source: PanelSource::Plugin(pin), .. }) => (&pin.plugin, pin.package),
+            _ => return Some(self.look_options().contains(option)),
+        };
+        if self.mods.contains_key(&plugin.to_string()) {
+            return Some(self.look_options().contains(option));
+        }
+        let Some(row) = self.views().plugins.as_ref().and_then(|all| all.0.get(plugin)).map(|v| &v.about) else { return Some(false) };
+        let live = plugin.machine.is_none()
+            && row.plugin == *plugin
+            && row.approved == Some(package)
             && option.generation.is_some()
             && row.generation == option.generation
             && row.archived != Some(true)
-            && (row.state == PluginState::WaitingForReview || row.state == PluginState::Running && row.package == pin.package)
+            && (row.state == PluginState::WaitingForReview || row.state == PluginState::Running && row.package == package)
             && row.capabilities.contains(&PluginCapability::Display)
-            && row.capabilities.contains(&PluginCapability::UiOverride)
-            && self.views().settings.as_ref().is_some_and(|s| s.plugins_on && !s.plugins_paused)
-            && row.adds.iter().flat_map(|a| a.panel_overrides.iter().flatten()).any(|s| s.panel == *panel && s.pane == pin.pane)
+            && self.views().settings.as_ref().is_some_and(|s| s.plugins_on && !s.plugins_paused);
+        if !live {
+            return Some(false);
+        }
+        if let LookChange::Panel(PanelChoice { panel, source: PanelSource::Plugin(pin) }) = &option.change {
+            return Some(row.capabilities.contains(&PluginCapability::UiOverride) && row.adds.iter().flat_map(|a| a.panel_overrides.iter().flatten()).any(|s| s.panel == *panel && s.pane == pin.pane));
+        }
+        None
     }
 
     pub(super) fn choose_layout(&mut self) {

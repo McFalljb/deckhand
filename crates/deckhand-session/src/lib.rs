@@ -62,13 +62,26 @@ mod session;
 #[cfg(unix)]
 mod terminals;
 
-use deckhand_protocol::{command::automation::PluginState, error::Refusal, json::Typed, plugin::PluginBundle, view::Views};
+use deckhand_protocol::{command::automation::PluginState, error::Refusal, json::Typed, plugin::PluginBundle, settings::PanelSource, view::Views};
 
 /// All files of a local UI package, in the order announced by the core.
 #[derive(Clone, Debug)]
 pub struct ModCode {
     pub bundle: PluginBundle,
     pub code: Vec<String>,
+}
+
+/// A placement entry belongs to the selection that requested its delivery. Drop
+/// it on deselection even mid-stream; a later choice needs a fresh descriptor.
+/// Ordinary destinations and the bytes being verified are unchanged.
+pub fn retain_selected(bundle: &mut PluginBundle, views: &Views) {
+    let spec = &mut bundle.manifest;
+    let (Some(panes), Some(slots)) = (&mut spec.panes, &spec.panel_overrides) else { return };
+    let look = views.settings.as_ref().and_then(|s| s.ui_look.as_ref()).map(|l| l.get());
+    panes.retain(|pane| {
+        let Some(slot) = slots.iter().find(|s| s.pane == pane.id) else { return true };
+        matches!(look.and_then(|l|l.panels.get(&slot.panel)),Some(PanelSource::Plugin(pin)) if pin.plugin==bundle.plugin && pin.package==bundle.package && pane.id==pin.pane)
+    });
 }
 
 /// The displayed package can be awaiting review while a different, approved version runs.

@@ -1,7 +1,11 @@
 //! The user, the panel and the core on opposite ends of the actual window link.
 
 use super::*;
-use deckhand_protocol::id::AskId;
+use deckhand_protocol::{
+    frame::{Channel, Frame},
+    id::AskId,
+    stream::Streamed,
+};
 
 #[test]
 fn a_sign_in_and_a_plugin_prompt_survive_a_cut_and_end_only_once() {
@@ -350,6 +354,11 @@ fn a_full_queue_retries_reset_when_a_request_ends() {
     assert_eq!(desk.toasts(), before);
 }
 
+fn plugin_file(desk: &mut Desk, channel: Channel, source: &str) {
+    desk.core.streams(&Frame::Data { channel, offset: 0, bytes: source.as_bytes() });
+    desk.core.streams(&Frame::Close { channel });
+}
+
 #[test]
 fn the_appearance_picker_needs_a_fresh_host_selection_and_acknowledgment() {
     let data = tempfile::tempdir().unwrap();
@@ -365,14 +374,19 @@ fn the_appearance_picker_needs_a_fresh_host_selection_and_acknowledgment() {
     let layouts = json!([{"id":"minimal","title":"Minimal","file":"ui/minimal.json"}]);
     let row = json!({"about":{"plugin":"tidy","name":"Tidy","version":"1","state":"running","package":hash,"approved":hash,"generation":1,"capabilities":["display"],"errors":0,"adds":{"panes":[],"layouts":layouts,"actions":[],"events":[],"link_handlers":[],"services":[]}},"shown":{"bars":[],"styles":[],"actions":[]},"data":{}});
     let source = r#"{"name":"tiny","root":{"slot":"status_bar"}}"#;
-    let bundle = |generation: u64| {
-        deckhand_shell::ModCode { bundle: serde_json::from_value(json!({"plugin":"tidy","package":hash,"generation":generation,"local":true,"capabilities":["display"],"files":[{"path":"minimal.json","code":{"channel":1,"bytes":source.len(),"hash":"440709a2708485a97d77a48b866ef3c660682a8c6230574da7b0fe66e68af9fd"}}],"manifest":{"id":"tidy","name":"Tidy","version":"1","api":1,"capabilities":["display"],"layouts":layouts}})).unwrap(),code:vec![source.into()] }
+    let bundle = |desk: &mut Desk, generation: u32| {
+        let channel = Channel::new(generation).unwrap();
+        desk.core.says(json!({"type":"plugin.bundles","removed":[],"plugins":[{"plugin":"tidy","package":hash,"generation":generation,"local":true,"capabilities":["display"],
+            "files":[{"path":"minimal.json","code":Streamed::new(channel,source.as_bytes())}],
+            "manifest":{"id":"tidy","name":"Tidy","version":"1","api":1,"capabilities":["display"],"layouts":layouts}}]}));
+        plugin_file(desk, channel, source);
+        assert!(desk.settle().is_empty());
     };
     let show = |desk: &mut Desk, generation| {
         let mut row = row.clone();
         row["about"]["generation"] = json!(generation);
         desk.views(json!({"settings":current,"plugins":{"tidy":row}}));
-        desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.shell.update(cx, |shell, cx| shell.run_mods(vec![bundle(generation)], cx))));
+        bundle(desk, generation);
     };
     show(&mut desk, 1);
     let open = |desk: &mut Desk| {
@@ -409,11 +423,16 @@ fn the_appearance_picker_needs_a_fresh_host_selection_and_acknowledgment() {
     let sent = desk.hears().into_iter().find(|m| m["type"] == "command").unwrap();
     current["ui_look"]["layout"] = target;
     desk.shown["settings"] = current;
-    desk.core.shows(&desk.shown);
-    desk.hears();
+    // Core committed, but the link died before either the view or the answer came back.
+    desk.core.is_cut(&mut desk.cx);
+    desk.core.welcomes(1, &desk.shown);
+    let outcome = desk.hears().into_iter().find(|m| m["type"] == "command").unwrap();
+    assert_eq!(outcome["command"], json!({"type":"request.outcome","request":sent["id"]}));
     assert!(marker.exists());
-    desk.core.ends(&sent, json!({"end":"ok","reply":{}}));
-    desk.settle();
+    desk.core.ends(&outcome, json!({"end":"ok","reply":{"state":"done","answer":{"command":"ui.look.set","reply":{}}}}));
+    assert!(desk.settle().is_empty());
+    assert!(marker.exists(), "the replacement link has not verified the layout yet");
+    bundle(&mut desk, 2);
     assert!(!marker.exists());
     desk.cx.read_entity(&desk.view, |app, cx| assert_eq!(app.shell.read(cx).state()["layout"], "tiny"));
     // A reset chosen from the menu still latches locally before the core acknowledges it.
@@ -429,26 +448,42 @@ fn a_selected_status_waits_for_its_descriptor_even_when_the_header_precedes_the_
     let data = tempfile::tempdir().unwrap();
     let marker = data.path().join("ui-reset.json");
     std::fs::write(&marker, r#"{"epoch":4,"pending":false}"#).unwrap();
-    let app = open_with_data(defaults_with(|_| false).path(), Launch::None, None, WINDOW_MIN, Some(data.path().to_owned()));
+    let defaults = defaults_with(|_| false);
+    fixture_panel(defaults.path(), "work", "work", "deckhand.ModSlot.new('ordinary', {mod:'tidy',pane:'main'})");
+    let app = open_with_data(defaults.path(), Launch::None, None, WINDOW_MIN, Some(data.path().to_owned()));
     let mut desk = Desk::from_window(json!([]), tempfile::tempdir().unwrap(), app);
     let hash = "a".repeat(64);
     let overrides = json!([{"panel":"status_bar","pane":"bar","title":"Compact"}]);
     let caps = json!(["display", "ui_override"]);
+    let main = json!({"id":"main","kind":"panel","entry":"ui/main.js","title":"Ordinary"});
     let row = json!({"about":{"plugin":"tidy","name":"Tidy","version":"1","state":"running","package":hash,"approved":hash,"generation":5,"capabilities":caps,"errors":0,
-        "adds":{"panes":[],"panel_overrides":overrides,"actions":[],"events":[],"link_handlers":[],"services":[]}},"shown":{"bars":[],"styles":[],"actions":[]},"data":{}});
+        "adds":{"panes":[main],"panel_overrides":overrides,"actions":[],"events":[],"link_handlers":[],"services":[]}},"shown":{"bars":[],"styles":[],"actions":[]},"data":{}});
     let look = json!({"theme":{"kind":"shipped"},"layout":{"kind":"shipped"},"panels":{"status_bar":{"kind":"shipped"}},"reset_epoch":4});
     let current = of(settings(json!([])), json!({"ui_look":look,"plugins_on":true}));
     desk.views(json!({"settings":current,"plugins":{"tidy":row}}));
-    let source = "throw Error('bad entry');";
-    let mut one = deckhand_shell::ModCode {
-        bundle: serde_json::from_value(json!({"plugin":"tidy","package":hash,"generation":5,"local":true,"capabilities":caps,
-        "files":[{"path":"bar.js","code":{"channel":1,"bytes":source.len(),"hash":"8c51a493b0b522f66ae674294b559c5329f9bfb79822bee621607ac8fbf038f1"}}],
-        "manifest":{"id":"tidy","name":"Tidy","version":"1","api":1,"capabilities":caps,"panel_overrides":overrides}}))
-        .unwrap(),
-        code: vec![source.into()],
+    let source = r#"import {View,div} from 'gpui-kit'; import {action} from 'deckhand'; export default class extends View {
+        init(props) { if (props.pane==='bar') throw Error('bad entry'); this.n=0; }
+        render(){return div().id('count').size_full().on_click(()=>action('tap'+(++this.n)))}
+    }"#;
+    let announce = |desk: &mut Desk, n, selected| {
+        let channel = Channel::new(n).unwrap();
+        let mut panes = vec![main.clone()];
+        if selected {
+            panes.push(json!({"id":"bar","kind":"panel","entry":"ui/main.js","title":"Compact"}));
+        }
+        desk.core.says(json!({"type":"plugin.bundles","removed":[],"plugins":[{"plugin":"tidy","package":hash,"generation":5,"local":true,"capabilities":caps,
+          "files":[{"path":"main.js","code":Streamed::new(channel,source.as_bytes())}],
+          "manifest":{"id":"tidy","name":"Tidy","version":"1","api":1,"capabilities":caps,"panel_overrides":overrides,"panes":panes}}]}));
+        channel
     };
-    let shell = desk.cx.read_entity(&desk.view, |v, _| v.shell.clone());
-    desk.cx.update(|cx| shell.update(cx, |s, cx| s.run_mods(vec![one.clone()], cx)));
+    let tap = |desk: &mut Desk| {
+        click(&mut desk.cx, desk.handle, middle());
+        desk.settle().into_iter().map(|m| m["action"].clone()).collect::<Vec<_>>()
+    };
+    let first = announce(&mut desk, 1, false);
+    plugin_file(&mut desk, first, source);
+    assert!(desk.settle().is_empty());
+    assert_eq!(tap(&mut desk), ["tap1"]);
     desk.cx.update(|cx| desk.view.update(cx, |v, cx| v.run_menu(MenuCommand::ChooseUi, cx)));
     draw(&mut desk.cx, desk.handle);
     desk.cx.advance_clock(crate::protected::ARM_DELAY);
@@ -460,14 +495,33 @@ fn a_selected_status_waits_for_its_descriptor_even_when_the_header_precedes_the_
     assert_eq!(sent["command"], json!({"type":"ui.look.set","reset_epoch":4,"change":{"panel":{"panel":"status_bar","source":target}}}));
     desk.shown["settings"]["ui_look"]["panels"]["status_bar"] = target;
     desk.core.shows(&desk.shown);
-    desk.cx.update(|cx| shell.update(cx, |s, cx| s.forget_mods(Some(one.bundle.plugin.clone()), cx)));
+    let next = announce(&mut desk, 2, true);
     desk.core.ends(&sent, json!({"end":"ok","reply":{}}));
     assert!(desk.settle().is_empty());
     assert!(!marker.exists());
-    one.bundle.manifest.panes = Some(serde_json::from_value(json!([{"id":"bar","kind":"panel","entry":"ui/bar.js","title":"Compact"}])).unwrap());
-    desk.cx.update(|cx| shell.update(cx, |s, cx| s.run_mods(vec![one], cx)));
-    let [report]: [Value; 1] = desk.settle().try_into().unwrap();
+    let during = tap(&mut desk);
+    // A selection withdrawn while the files are streaming cannot authorize that
+    // descriptor again. Only the new selection's delivery may run the entry.
+    desk.shown["settings"]["ui_look"]["panels"]["status_bar"] = json!({"kind":"shipped"});
+    desk.core.shows(&desk.shown);
+    assert!(desk.settle().is_empty());
+    desk.shown["settings"]["ui_look"]["panels"]["status_bar"] = sent["command"]["change"]["panel"]["source"].clone();
+    desk.core.shows(&desk.shown);
+    plugin_file(&mut desk, next, source);
+    assert!(desk.settle().is_empty(), "a retired descriptor ran");
+    let before = desk.toasts();
+    let fresh = announce(&mut desk, 3, true);
+    plugin_file(&mut desk, fresh, source);
+    let message = desk.hears().into_iter().find(|m| m["type"] == "command").unwrap();
+    let report = &message["command"];
     assert_eq!(report["type"], "plugin.report");
     assert_eq!(report["panel"], json!({"plugin":"tidy","package":hash,"generation":5,"pane":"bar"}));
     assert_eq!(report["ended"]["during"], "panel");
+    desk.core.ends(&message, json!({"end":"refused","refusal":{"code":"stale","message":"Changed"}}));
+    assert!(desk.settle().is_empty());
+    assert_eq!((during, tap(&mut desk), desk.toasts()), (vec![json!("tap2")], vec![json!("tap3")], before));
+    let bad = announce(&mut desk, 4, false);
+    plugin_file(&mut desk, bad, "bad");
+    assert!(desk.settle().is_empty());
+    assert!(tap(&mut desk).is_empty(), "bad stream must still revoke the old provider");
 }

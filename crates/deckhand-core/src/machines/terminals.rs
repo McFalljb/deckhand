@@ -1,4 +1,4 @@
-//! The hub's terminal streams. Only the viewer's last drawn place and numbered input survive a cut.
+//! The hub resumes from retained contiguous output. Each viewer draws independently of the machine link.
 //! The edge keeps the stream handle with its frames, including while waiting for the window to draw them.
 
 use std::{
@@ -55,6 +55,9 @@ struct Viewer {
     input: Arc<InputStream>,
     sent: u64,
     drawn: Option<Count>,
+    // The hub can replay these bytes to its own viewers even when they have not drawn them yet.
+    retained: Option<Count>,
+    redraw: bool,
     asking: Option<Count>,
     live: Option<Attachment>,
 }
@@ -140,7 +143,8 @@ fn replaced() -> Refusal {
     Refusal::new(ErrorCode::Stale, "The program in this terminal changed. Pending input was dropped.")
 }
 
-/// Called after the welcome. The peer sees its own tab id and chooses whether it can continue at `have`.
+/// Called after the welcome or when a single stream breaks. Keep the subscription and typing;
+/// a hub can continue from its retained head even if its viewers are at different places.
 pub fn open_terminal(cx: &mut Cx<'_>, tab: TabId) -> Result<TerminalAttach, Refusal> {
     let machine = tab.machine.ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Choose a terminal on another machine."))?;
     let link = cx.model[Machines]
@@ -174,9 +178,10 @@ impl RemoteTerminals {
         let viewer = self.viewers.get_mut(&tab).expect("a wanted terminal");
         viewer.live = None;
         viewer.asking = Some(attach);
-        let have = viewer.drawn.map(|offset| TerminalPlace {
-            offset,
-            run: viewer.input.run().expect("a picture has a run").to_owned(),
+        // The same run, but no usable picture: MAX is outside the peer's tail (the page's NOWHERE).
+        let have = viewer.input.run().map(|run| TerminalPlace {
+            offset: if viewer.redraw { Count::MAX } else { viewer.retained.or(viewer.drawn).unwrap_or(Count::MAX) },
+            run: run.to_owned(),
             refused: Count::new(viewer.input.refused_seen()).expect("from the peer's Count"),
         });
         TerminalAttach { tab: TabId::here(tab.local), attach, formats: vec![PictureFormat::Vt], have }
@@ -235,6 +240,8 @@ impl RemoteTerminals {
         let (changed, chunks) = Arc::make_mut(&mut viewer.input).on_attached(generation, stream.serial.get(), &run, input.get(), refused.get(), takes);
         let dropped = if changed {
             viewer.drawn = None;
+            viewer.retained = None;
+            viewer.redraw = false;
             pending.then(replaced)
         } else if lost {
             Some(Refusal::new(ErrorCode::NotNow, "The program didn't take all the input. The rest was dropped."))
@@ -242,8 +249,10 @@ impl RemoteTerminals {
             None
         };
         let mut at = OutputStream::new(generation, stream.serial.get());
-        if viewer.drawn == Some(output) {
+        if !viewer.redraw && viewer.retained.or(viewer.drawn) == Some(output) {
             at.on_snapshot(generation, stream.serial.get(), output.get());
+        } else if viewer.retained.is_some() {
+            viewer.redraw = true;
         }
         viewer.asking = None;
         viewer.last = Some(stream);
@@ -299,7 +308,7 @@ impl TerminalStream {
     pub fn typed(self, cx: &mut Cx<'_>, by_user: bool, bytes: &[u8]) -> Result<Option<TerminalInput>, Refusal> {
         let link = self.tab.machine.and_then(|id| cx.model[Machines].links.change(&id)).ok_or_else(replaced)?;
         let viewer = link.terminals.viewers.get_mut(&self.tab).filter(|v| v.last == Some(self)).ok_or_else(replaced)?;
-        if viewer.drawn.is_none() {
+        if viewer.drawn.is_none() && viewer.retained.is_none() {
             return Err(Refusal::new(ErrorCode::NotNow, "Wait for the first terminal picture before typing."));
         }
         let input = &viewer.input;
@@ -442,12 +451,33 @@ pub(super) const FOR_ENGINE: above::Terminals = above::Terminals { attach, detac
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Screens {
     clients: BTreeMap<LinkId, Screen>,
+    history: History,
     through: Option<TerminalReceipt>,
     stream: Option<TerminalStream>,
     run: String,
+    grid: Option<Grid>,
+    takes: bool,
+    decides: Option<LinkId>,
     // Input goes out in one sequence. Keep the original owner even when that client has since left.
     owners: VecDeque<(Channel, u64)>,
     taken: u64,
+}
+
+// One VT picture (FRAME_MAX) plus at most one DATA window and a bounded number of marks/pieces.
+// A mark advances next but not offset, so consecutive resizes at one byte are replayed in order.
+#[derive(Clone, Default, PartialEq)]
+struct History {
+    snapshot: Option<Arc<[u8]>>,
+    tail: VecDeque<(Arc<[u8]>, u32)>,
+    base: u64,
+    bytes: u32,
+    head: Count,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Cursor {
+    next: u64,
+    offset: Count,
 }
 
 #[derive(Clone, PartialEq)]
@@ -457,65 +487,178 @@ struct Screen {
     run: String,
     input: Count,
     refused: Count,
+    refusing: bool,
     pending: u32,
     credit: u32,
+    sent: Option<Cursor>,
     unread: u32,
+    // Late returns for superseded output consume local room but can never credit a new picture.
     retired: u32,
-    waiting: u32,
-    picture_waits: bool,
-    queue: VecDeque<Arc<[u8]>>,
+    lagging: bool,
+    fits: Option<Grid>,
+    focused: bool,
+}
+
+impl History {
+    fn push(&mut self, frame: Frame<'_>, head: Count) {
+        let mut wire = Vec::new();
+        frame.write(&mut wire);
+        self.head = head;
+        if matches!(frame, Frame::Snapshot { .. }) {
+            self.snapshot = Some(wire.into());
+            self.tail.clear();
+            self.base = 0;
+            self.bytes = 0;
+            return;
+        }
+        let len = if let Frame::Data { bytes, .. } = frame { bytes.len() as u32 } else { 0 };
+        self.bytes += len;
+        self.tail.push_back((wire.into(), len));
+        while self.bytes > TERMINAL_CREDIT_MAX || self.tail.len() > WAITING_FRAMES_MAX {
+            self.snapshot = None;
+            self.bytes -= self.tail.pop_front().unwrap().1;
+            self.base += 1;
+        }
+    }
+
+    fn first(&self) -> Count {
+        Count::new(self.head.get() - u64::from(self.bytes)).unwrap()
+    }
+}
+
+impl Screen {
+    fn new(cx: &mut Cx<'_>, to: TerminalTo) -> Self {
+        Self {
+            owner: cx.new_channel(),
+            to,
+            run: String::new(),
+            input: Count::default(),
+            refused: Count::default(),
+            refusing: false,
+            pending: 0,
+            credit: 0,
+            sent: None,
+            unread: 0,
+            retired: 0,
+            lagging: false,
+            fits: None,
+            focused: false,
+        }
+    }
+
+    fn retire(&mut self, lagging: bool) {
+        self.retired += std::mem::take(&mut self.unread);
+        self.sent = None;
+        self.lagging = lagging;
+    }
+
+    fn drawn(&self) -> Option<u64> {
+        if self.lagging {
+            return None;
+        }
+        Some(self.sent.map_or(0, |place| place.offset.get() - u64::from(self.unread)))
+    }
+
+    fn tell(&mut self, cx: &mut Cx<'_>, link: LinkId, tab: TabId, grid: Grid, takes: bool, start: Count) {
+        let channel = cx.new_channel();
+        let to = std::mem::replace(&mut self.to, TerminalTo::Channel(channel));
+        let output = self.sent.map_or(start, |place| place.offset);
+        self.credit = 0;
+        self.unread = 0;
+        self.retired = 0;
+        if self.refusing && self.pending == 0 {
+            self.refused = self.refused.plus(1);
+            self.refusing = false;
+        }
+        cx.send(link, CoreMessage::TerminalAttached(TerminalAttached { tab, to, channel, run: self.run.clone(), input: self.input, refused: self.refused, output, grid, takes }));
+    }
+
+    fn send(&mut self, cx: &mut Cx<'_>, link: LinkId, history: &History) {
+        let TerminalTo::Channel(channel) = self.to else { return };
+        if self.credit > 0 && !self.refusing && cx.flows(link) {
+            terminal::relay(cx, link, channel, Frame::Credit { channel, bytes: std::mem::take(&mut self.credit) });
+        }
+        if self.sent.is_none()
+            && (!self.lagging || self.retired == 0)
+            && cx.flows(link)
+            && let Some(picture) = &history.snapshot
+        {
+            terminal::relay(cx, link, channel, Frame::split(picture, FRAME_MAX).unwrap().unwrap().0);
+            self.sent = Some(Cursor { next: history.base, offset: history.first() });
+            self.lagging = false;
+        }
+        let Some(place) = self.sent.as_mut() else { return };
+        while let Some((wire, len)) = history.tail.get((place.next - history.base) as usize) {
+            if self.unread + self.retired + len > TERMINAL_CREDIT_MAX || !cx.flows(link) {
+                break;
+            }
+            let (frame, _) = Frame::split(wire, FRAME_MAX).unwrap().unwrap();
+            terminal::relay(cx, link, channel, frame);
+            place.next += 1;
+            place.offset = place.offset.plus(u64::from(*len));
+            self.unread += len;
+        }
+    }
 }
 
 fn attach(cx: &mut Cx<'_>, link: LinkId, it: TerminalAttach) {
     let tab = it.tab;
     let Some(machine) = tab.machine else { return terminal::attach(cx, link, it) };
-    leave(cx, link, tab, true);
     let to = TerminalTo::Attach(it.attach);
-    let refusal = if !matches!(cx.caller, Caller::UserHere {} | Caller::UserInBrowser { .. }) {
-        Refusal::new(ErrorCode::NotAccepting, "A machine cannot attach through another machine.")
+    let state = &cx.model[Machines];
+    let denial = if !matches!(cx.caller, Caller::UserHere {} | Caller::UserInBrowser { .. }) {
+        Some(Refusal::new(ErrorCode::NotAccepting, "A machine cannot attach through another machine."))
     } else if !it.formats.contains(&PictureFormat::Vt) {
-        Refusal::new(ErrorCode::Unsupported, "Remote terminals require text pictures.")
-    } else if let Err(why) = subscribe(cx, machine, tab) {
-        why
+        Some(Refusal::new(ErrorCode::Unsupported, "Remote terminals require text pictures."))
+    } else if !state.links.get(&machine).is_some_and(|l| l.current_gen().is_some() && matches!(l.state, MachineState::Online | MachineState::Stale)) {
+        Some(Refusal::new(ErrorCode::MachineOffline, "This machine isn't connected."))
+    } else if state.screens.get(&tab).is_none() && state.screens.len() >= TERMINALS_MAX {
+        Some(Refusal::new(ErrorCode::QueueFull, "Too many remote terminals are attached."))
     } else {
-        let owner = cx.new_channel();
-        let screen = Screen {
-            owner,
-            to,
-            run: String::new(),
-            input: Count::default(),
-            refused: Count::default(),
-            pending: 0,
-            credit: 0,
-            unread: 0,
-            retired: 0,
-            waiting: 0,
-            picture_waits: false,
-            queue: VecDeque::new(),
-        };
-        let state = &mut cx.model[Machines];
-        if state.screens.get(&tab).is_none() {
-            state.screens.insert(tab, Screens::default());
-        }
-        state.screens.change(&tab).unwrap().clients.insert(link, screen);
-        return;
+        None
     };
-    cx.send(link, CoreMessage::TerminalGone(TerminalGone { tab, to, refusal }));
-}
-
-fn subscribe(cx: &mut Cx<'_>, machine: MachineId, tab: TabId) -> Result<(), Refusal> {
-    let Some(generation) = super::current_gen(cx.model, machine) else { return Err(Refusal::new(ErrorCode::MachineOffline, "This machine isn't connected.")) };
-    if let Some(viewer) = cx.model[Machines].links.change(&machine).and_then(|l| l.terminals.viewers.get_mut(&tab)) {
-        // Reopening without a picture starts a new run there. Let preceding typing finish first.
-        if viewer.input.unacked_len() != 0 || viewer.asking.is_some() && viewer.drawn.is_none() {
-            return Ok(());
-        }
-        // A new viewer has no picture. Never borrow a resume place supplied by another client.
-        viewer.drawn = None;
+    if let Some(refusal) = denial {
+        leave(cx, link, tab, true);
+        cx.send(link, CoreMessage::TerminalGone(TerminalGone { tab, to, refusal }));
+        return;
     }
-    let ask = open_terminal(cx, tab)?;
-    super::queue_send(cx, machine, generation, vec![ClientMessage::TerminalAttach(ask)]);
-    Ok(())
+    let mut screens = if let Some(screens) = cx.model[Machines].screens.remove(&tab) {
+        screens
+    } else {
+        let ask = match open_terminal(cx, tab) {
+            Ok(ask) => ask,
+            Err(refusal) => return cx.send(link, CoreMessage::TerminalGone(TerminalGone { tab, to, refusal })),
+        };
+        super::queue_send(cx, machine, super::current_gen(cx.model, machine).unwrap(), vec![ClientMessage::TerminalAttach(ask)]);
+        Screens::default()
+    };
+    let mut screen = match screens.clients.remove(&link) {
+        Some(mut old) if it.have.as_ref().is_some_and(|have| have.run == old.run && !old.run.is_empty()) => {
+            old.to = to;
+            old.sent = None;
+            old.lagging = false;
+            old
+        }
+        old => {
+            if let Some(old) = old {
+                if matches!(old.to, TerminalTo::Attach(_)) {
+                    let refusal = Refusal::new(ErrorCode::Cancelled, "This terminal isn't requested any more.");
+                    cx.send(link, CoreMessage::TerminalGone(TerminalGone { tab, to: old.to, refusal }));
+                }
+                screens.lost_focus(cx, link, old.focused);
+            }
+            Screen::new(cx, to)
+        }
+    };
+    if let Some(grid) = screens.grid {
+        if screen.run.is_empty() {
+            screen.run = cx.random_secret().reveal()[..16].to_string();
+        }
+        screen.tell(cx, link, tab, grid, screens.takes, screens.history.first());
+    }
+    screens.clients.insert(link, screen);
+    cx.model[Machines].screens.insert(tab, screens);
+    flush(cx, tab);
 }
 
 fn detach(cx: &mut Cx<'_>, link: LinkId, it: TerminalDetach) {
@@ -542,7 +685,10 @@ fn leave(cx: &mut Cx<'_>, link: LinkId, tab: TabId, answer: bool) {
         cx.model[Machines].screens.remove(&tab);
         end(cx, tab);
     } else {
-        acknowledge(cx, tab);
+        let mut screens = cx.model[Machines].screens.remove(&tab).unwrap();
+        screens.lost_focus(cx, link, old.focused);
+        cx.model[Machines].screens.insert(tab, screens);
+        flush(cx, tab);
     }
 }
 
@@ -556,6 +702,9 @@ fn end(cx: &mut Cx<'_>, tab: TabId) {
 }
 
 pub(super) fn removed(cx: &mut Cx<'_>, machine: MachineId) {
+    if let Some(link) = cx.model[Machines].links.change(&machine) {
+        link.terminals.viewers.clear();
+    }
     let tabs: Vec<_> = cx.model[Machines].screens.iter().filter_map(|(tab, _)| (tab.machine == Some(machine)).then_some(*tab)).collect();
     for tab in tabs {
         gone(cx, tab, Refusal::new(ErrorCode::Gone, "This machine is no longer available."));
@@ -571,73 +720,60 @@ fn gone(cx: &mut Cx<'_>, tab: TabId, refusal: Refusal) {
 }
 
 pub(super) fn changed(cx: &mut Cx<'_>, change: &TerminalChange) {
-    let TerminalChange::Attached { stream, grid, takes, replay, dropped } = change else {
-        if let TerminalChange::Gone { tab, why } = change {
-            gone(cx, *tab, why.clone());
-        }
-        return;
+    let (stream, grid, takes, replay, dropped) = match change {
+        TerminalChange::Gone { tab, why } => return gone(cx, *tab, why.clone()),
+        TerminalChange::Attached { stream, grid, takes, replay, dropped } => (*stream, *grid, *takes, replay, dropped),
     };
     let tab = stream.tab;
     let Some(mut screens) = cx.model[Machines].screens.remove(&tab) else { return };
     let viewer = &cx.model[Machines].links.get(&tab.machine.unwrap()).unwrap().terminals.viewers[&tab];
-    let output = viewer.live.as_ref().unwrap().start;
+    let start = viewer.live.as_ref().unwrap().start;
     let run = viewer.input.run().unwrap();
     let new = screens.run != run;
-    let continuing = !new && viewer.drawn.is_some();
+    let rebind = screens.stream.is_none_or(|old| old.generation != stream.generation) || screens.takes != takes;
     if new {
         screens.run = run.to_owned();
         screens.taken = 0;
+        screens.history = History::default();
     } else {
         screens.accept(viewer.input.acked_offset());
     }
     screens.through = None;
-    screens.stream = Some(*stream);
+    screens.stream = Some(stream);
+    screens.grid = Some(grid);
+    screens.takes = takes;
     if new || dropped.is_some() {
         screens.owners.clear();
     }
     for (&link, screen) in &mut screens.clients {
-        if continuing && matches!(screen.to, TerminalTo::Attach(_)) {
-            continue;
-        }
-        if new || screen.run.is_empty() {
+        if new {
             screen.run = cx.random_secret().reveal()[..16].to_string();
             screen.input = Count::default();
             screen.refused = Count::default();
-        } else if dropped.is_some() && screen.pending != 0 {
-            screen.refused = screen.refused.plus(1);
+            screen.refusing = false;
+            screen.sent = None;
+            screen.lagging = false;
         }
-        if new || dropped.is_some() {
-            if let Some(why) = dropped
-                && screen.pending != 0
-            {
-                warn(cx, link, why);
-            }
+        if let Some(why) = dropped
+            && screen.pending != 0
+        {
+            warn(cx, link, why);
             screen.pending = 0;
+            screen.refusing = !new;
         }
-        screen.unread = 0;
-        screen.retired = 0;
-        screen.waiting = 0;
-        screen.picture_waits = false;
-        screen.queue.clear();
-        screen.credit = 0;
-        let channel = cx.new_channel();
-        let to = std::mem::replace(&mut screen.to, TerminalTo::Channel(channel));
-        cx.send(link, CoreMessage::TerminalAttached(TerminalAttached { tab, to, channel, run: screen.run.clone(), input: screen.input, refused: screen.refused, output, grid: *grid, takes: *takes }));
+        // A cache refresh on this machine connection is invisible to existing clients.
+        if new || rebind || screen.refusing && screen.pending == 0 {
+            screen.tell(cx, link, tab, grid, takes, start);
+        }
     }
+    screens.restore_keyboard(cx, stream);
     cx.model[Machines].screens.insert(tab, screens);
-    refresh_if_ready(cx, tab);
     for key in replay {
         if let Some(frame) = key.frame(cx.model) {
-            queue(cx, *stream, frame);
+            queue(cx, stream, frame);
         }
     }
-}
-
-fn refresh_if_ready(cx: &mut Cx<'_>, tab: TabId) {
-    let Some(screens) = cx.model[Machines].screens.get(&tab) else { return };
-    if screens.owners.is_empty() && screens.clients.values().any(|s| matches!(s.to, TerminalTo::Attach(_))) {
-        let _ = subscribe(cx, tab.machine.unwrap(), tab);
-    }
+    flush(cx, tab);
 }
 
 fn warn(cx: &mut Cx<'_>, link: LinkId, why: &Refusal) {
@@ -682,48 +818,30 @@ pub fn on_terminal_frame(cx: &mut Cx<'_>, stream: TerminalStream, wire: &[u8]) {
             {
                 screens.accept(taken);
                 flush(cx, tab);
-                refresh_if_ready(cx, tab);
             }
         }
         TerminalOutput::Show { frame, through, credit: due } => {
             if let Some(it) = due {
                 credit(cx, it);
             }
-            let Some(screens) = cx.model[Machines].screens.change(&tab) else { return };
+            let state = &mut cx.model[Machines];
+            let Some(screens) = state.screens.change(&tab) else { return };
+            let viewer = state.links.change(&tab.machine.unwrap()).unwrap().terminals.viewers.get_mut(&tab).unwrap();
+            viewer.retained = Some(through.end);
+            viewer.redraw = false;
             screens.through = Some(through);
-            let mut bytes = Vec::new();
-            frame.write(&mut bytes);
-            let bytes: Arc<[u8]> = bytes.into();
-            let mut full = Vec::new();
-            for (&link, screen) in &mut screens.clients {
-                if matches!(screen.to, TerminalTo::Attach(_)) {
-                    continue;
-                }
-                if matches!(frame, Frame::Snapshot { .. }) {
-                    // Delayed returns for a superseded picture must still be consumed, but never credited twice.
-                    screen.picture_waits = true;
-                    screen.retired += screen.unread;
-                    screen.unread = 0;
-                    screen.waiting = 0;
-                    screen.queue.clear();
-                }
-                if screen.queue.len() >= WAITING_FRAMES_MAX {
-                    full.push(link);
-                    continue;
-                }
-                if let Frame::Data { bytes, .. } = frame {
-                    screen.waiting += bytes.len() as u32;
-                }
-                screen.queue.push_back(bytes.clone());
+            screens.history.push(frame, through.end);
+            if let Frame::Snapshot { grid, .. } | Frame::Resize { grid, .. } = frame {
+                screens.grid = Some(grid);
             }
-            for link in full {
-                let to = cx.model[Machines].screens.get(&tab).unwrap().clients[&link].to.clone();
-                let refusal = Refusal::new(ErrorCode::QueueFull, "The terminal viewer is too far behind. Reopen it to redraw.");
-                cx.send(link, CoreMessage::TerminalGone(TerminalGone { tab, to, refusal }));
-                leave(cx, link, tab, false);
+            for screen in screens.clients.values_mut() {
+                if matches!(frame, Frame::Snapshot { .. }) {
+                    screen.retire(screen.lagging);
+                } else if screen.sent.is_some_and(|place| place.next < screens.history.base) {
+                    screen.retire(true);
+                }
             }
             flush(cx, tab);
-            acknowledge(cx, tab);
         }
     }
 }
@@ -735,12 +853,17 @@ impl Screens {
         assert_eq!(self.taken, viewer.input.acked_offset());
         assert_eq!(self.owners.back().map_or(self.taken, |(_, end)| *end), viewer.input.next_offset());
         assert_eq!(self.owners.len(), viewer.input.unacked_len());
+        assert!(self.history.bytes <= TERMINAL_CREDIT_MAX && self.history.tail.len() <= WAITING_FRAMES_MAX);
+        assert!(self.decides.is_none_or(|link| self.clients.contains_key(&link)));
+        assert!(viewer.retained.is_none_or(|at| at == self.history.head));
         for screen in self.clients.values() {
             assert!(screen.unread + screen.retired <= TERMINAL_CREDIT_MAX);
-            assert!(screen.waiting + screen.unread <= TERMINAL_CREDIT_MAX);
-            assert!(screen.queue.len() <= WAITING_FRAMES_MAX);
-            assert!(screen.pending <= TERMINAL_CREDIT_MAX);
+            assert!(screen.pending + screen.credit <= TERMINAL_CREDIT_MAX);
             assert!(matches!(screen.to, TerminalTo::Attach(_)) || self.stream == viewer.last);
+            if let Some(place) = screen.sent {
+                assert!(!screen.lagging && place.offset <= self.history.head && u64::from(screen.unread) <= place.offset.get());
+                assert!((self.history.base..=self.history.base + self.history.tail.len() as u64).contains(&place.next));
+            }
         }
     }
 
@@ -759,19 +882,55 @@ impl Screens {
             }
         }
     }
-}
-
-fn acknowledge(cx: &mut Cx<'_>, tab: TabId) {
-    let Some(screens) = cx.model[Machines].screens.get(&tab) else { return };
-    let Some(mut through) = screens.through else { return };
-    if screens.clients.values().any(|s| s.picture_waits) {
-        return;
+    fn focused(&self) -> bool {
+        self.clients.values().any(|s| s.focused)
     }
-    // A returned byte covers all copies of it, never the sum of viewers' windows.
-    let owed = screens.clients.values().map(|s| s.unread + s.waiting).max().unwrap_or_default();
-    through.end = Count::new(through.end.get() - u64::from(owed)).unwrap();
-    if let Some(it) = through.drawn(cx) {
-        credit(cx, it);
+
+    fn lost_focus(&mut self, cx: &mut Cx<'_>, link: LinkId, focused: bool) {
+        if self.decides == Some(link) {
+            self.decides = None;
+        }
+        if focused
+            && !self.focused()
+            && let Some(stream) = self.stream
+            && let Some(frame) = stream.focus(cx.model, false)
+        {
+            queue(cx, stream, frame);
+        }
+    }
+
+    fn restore_keyboard(&self, cx: &mut Cx<'_>, stream: TerminalStream) {
+        if let Some(grid) = self.decides.and_then(|link| self.clients[&link].fits)
+            && let Some(frame) = stream.resize(cx.model, grid)
+        {
+            queue(cx, stream, frame);
+        }
+        if self.focused()
+            && let Some(frame) = stream.focus(cx.model, true)
+        {
+            queue(cx, stream, frame);
+        }
+    }
+
+    fn acknowledge(&mut self, cx: &mut Cx<'_>, unread: u32) {
+        let Some(mut through) = self.through else { return };
+        // With no room upstream, a paused viewer cannot hold everybody else at its draw point.
+        // Retire its copies, not the live viewer's bytes. Its stale replies must drain before redraw.
+        if unread == TERMINAL_CREDIT_MAX
+            && let Some(fast) = self.clients.values().filter_map(Screen::drawn).max()
+            && fast > through.end.get() - u64::from(unread)
+        {
+            for screen in self.clients.values_mut() {
+                if screen.drawn().is_some_and(|offset| offset < fast) {
+                    screen.retire(true);
+                }
+            }
+        }
+        let Some(offset) = self.clients.values().filter_map(Screen::drawn).min() else { return };
+        through.end = Count::new(offset).unwrap();
+        if let Some(it) = through.drawn(cx) {
+            credit(cx, it);
+        }
     }
 }
 
@@ -780,79 +939,104 @@ fn flows(cx: &mut Cx<'_>, link: LinkId) {
     let tabs: Vec<_> = cx.model[Machines].screens.iter().filter_map(|(tab, s)| s.clients.contains_key(&link).then_some(*tab)).collect();
     for tab in tabs {
         flush(cx, tab);
-        acknowledge(cx, tab);
     }
 }
 
 fn flush(cx: &mut Cx<'_>, tab: TabId) {
-    let Some(mut screens) = cx.model[Machines].screens.remove(&tab) else { return };
+    let Some(stream) = cx.model[Machines].screens.get(&tab).and_then(|s| s.stream).filter(|s| s.is_current(cx.model)) else { return };
+    let machine = tab.machine.unwrap();
+    let mut screens = cx.model[Machines].screens.remove(&tab).unwrap();
+    let live = cx.model[Machines].links.get(&machine).unwrap().terminals.viewers[&tab].live.as_ref().unwrap();
+    let (ready, unread) = (live.output.has_picture(), live.unread);
+    let mut redraw = false;
     for (&link, screen) in &mut screens.clients {
-        let TerminalTo::Channel(channel) = screen.to else { continue };
-        if screen.credit > 0 && cx.flows(link) {
-            terminal::relay(cx, link, channel, Frame::Credit { channel, bytes: std::mem::take(&mut screen.credit) });
+        if screen.refusing && screen.pending == 0 {
+            screen.tell(cx, link, tab, screens.grid.unwrap(), screens.takes, screens.history.first());
         }
-        while let Some(bytes) = screen.queue.front().filter(|_| cx.flows(link)) {
-            let (frame, _) = Frame::split(bytes, FRAME_MAX).unwrap().unwrap();
-            if let Frame::Data { bytes, .. } = frame {
-                let len = bytes.len() as u32;
-                if screen.unread + screen.retired + len > TERMINAL_CREDIT_MAX {
-                    break;
-                }
-                screen.waiting -= len;
-                screen.unread += len;
-            }
-            if matches!(frame, Frame::Snapshot { .. }) {
-                screen.picture_waits = false;
-            }
-            terminal::relay(cx, link, channel, frame);
-            screen.queue.pop_front();
+        if ready {
+            screen.send(cx, link, &screens.history);
+            redraw |= screen.sent.is_none() && screen.retired == 0 && screens.history.snapshot.is_none() && cx.flows(link);
         }
     }
+    screens.acknowledge(cx, unread);
     cx.model[Machines].screens.insert(tab, screens);
+    if redraw {
+        let terms = &mut cx.model[Machines].links.change(&machine).unwrap().terminals;
+        terms.viewers.get_mut(&tab).unwrap().redraw = true;
+        let ask = terms.ask(tab);
+        super::queue_send(cx, machine, stream.generation, vec![ClientMessage::TerminalAttach(ask)]);
+    }
 }
 
 fn said_on(cx: &mut Cx<'_>, link: LinkId, channel: Channel, said: OnChannel) {
     let found = cx.model[Machines].screens.iter().find_map(|(tab, s)| (s.clients.get(&link)?.to == TerminalTo::Channel(channel)).then_some((*tab, s.stream?)));
     let Some((tab, stream)) = found else { return terminal::said_on(cx, link, channel, said) };
+    let mut screens = cx.model[Machines].screens.remove(&tab).unwrap();
+    let focused = screens.focused();
+    let screen = screens.clients.get_mut(&link).unwrap();
+    let mut key = None;
+    let mut decide = false;
+    let mut resize = false;
     match said {
         OnChannel::Took(bytes) => {
-            let screen = cx.model[Machines].screens.change(&tab).unwrap().clients.get_mut(&link).unwrap();
-            let old = screen.retired.min(bytes);
-            screen.retired -= old;
-            screen.unread = screen.unread.saturating_sub(bytes - old);
-            acknowledge(cx, tab);
-            flush(cx, tab);
-        }
-        OnChannel::Fits(grid) => {
-            if let Some(frame) = stream.resize(cx.model, grid) {
-                queue(cx, stream, frame);
+            if bytes <= screen.retired + screen.unread {
+                let old = screen.retired.min(bytes);
+                screen.retired -= old;
+                screen.unread -= bytes - old;
             }
+        }
+        OnChannel::Fits(grid) if fits(grid) => {
+            screen.fits = Some(grid);
+            resize = screens.decides == Some(link);
         }
         OnChannel::Focus(gained) => {
-            if let Some(frame) = stream.focus(cx.model, gained) {
-                queue(cx, stream, frame);
-            }
+            decide = gained && !screen.focused;
+            screen.focused = gained;
         }
-        OnChannel::Typed { by_user, offset, bytes } => {
-            let screen = &cx.model[Machines].screens.get(&tab).unwrap().clients[&link];
+        OnChannel::Typed { by_user, offset, bytes } if !screen.refusing => {
             let expected = screen.input.get() + u64::from(screen.pending);
-            let Some(skip) = expected.checked_sub(offset) else { return warn(cx, link, &Refusal::new(ErrorCode::BadMessage, "Missing earlier input for this terminal.")) };
-            if skip >= bytes.len() as u64 {
-                return;
-            }
-            let bytes = &bytes[skip as usize..];
-            let key = match stream.typed(cx, by_user, bytes) {
-                Ok(key) => key,
-                Err(why) => return warn(cx, link, &why),
+            let result = if offset > expected {
+                Err(Refusal::new(ErrorCode::BadMessage, "Missing earlier input for this terminal."))
+            } else if expected - offset >= bytes.len() as u64 {
+                Ok(None)
+            } else if bytes.len() as u64 - (expected - offset) > u64::from(TERMINAL_CREDIT_MAX - screen.pending - screen.credit) {
+                Err(Refusal::new(ErrorCode::QueueFull, "Wait until the previous input has been acknowledged."))
+            } else if screen.sent.is_none() {
+                Err(Refusal::new(ErrorCode::NotNow, "Wait for the first terminal picture before typing."))
+            } else {
+                let bytes = &bytes[(expected - offset) as usize..];
+                stream.typed(cx, by_user, bytes).inspect(|_| {
+                    screen.pending += bytes.len() as u32;
+                    let start = screens.owners.back().map_or(screens.taken, |(_, end)| *end);
+                    screens.owners.push_back((screen.owner, start + bytes.len() as u64));
+                    decide = by_user;
+                })
             };
-            let screens = cx.model[Machines].screens.change(&tab).unwrap();
-            let screen = screens.clients.get_mut(&link).unwrap();
-            screen.pending += bytes.len() as u32;
-            let start = screens.owners.back().map_or(screens.taken, |(_, end)| *end);
-            screens.owners.push_back((screen.owner, start + bytes.len() as u64));
-            if let Some(frame) = key.as_ref().and_then(|key| key.frame(cx.model)) {
-                queue(cx, stream, frame);
+            match result {
+                Ok(chunk) => key = chunk,
+                Err(why) => {
+                    screen.refusing = true;
+                    warn(cx, link, &why);
+                }
             }
         }
+        _ => (),
     }
+    if decide && screens.decides != Some(link) {
+        screens.decides = Some(link);
+        resize = true;
+    }
+    if resize && let Some(frame) = screen.fits.and_then(|grid| stream.resize(cx.model, grid)) {
+        queue(cx, stream, frame);
+    }
+    if focused != screens.focused()
+        && let Some(frame) = stream.focus(cx.model, !focused)
+    {
+        queue(cx, stream, frame);
+    }
+    if let Some(frame) = key.as_ref().and_then(|key| key.frame(cx.model)) {
+        queue(cx, stream, frame);
+    }
+    cx.model[Machines].screens.insert(tab, screens);
+    flush(cx, tab);
 }

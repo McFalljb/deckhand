@@ -547,6 +547,7 @@ pub fn set_machine_enabled(cx: &mut Cx<'_>, machine: MachineId, enabled: bool) -
         end_incoming(cx, Some(machine), "Connections from this machine are turned off.");
         let wall = cx.now().wall;
         cx.model[Machines].pending_effects.remove(&machine);
+        terminals::removed(cx, machine);
         let old = cx.model[Machines].links.change(&machine).and_then(|link| link.stop_for_disabled(wall));
         if let Some(old_gen) = old {
             publish_disconnect(cx, machine, old_gen, MachineState::Offline);
@@ -1304,6 +1305,7 @@ impl Handle<Machines> for MachineSetEnabled {
             let ids: Vec<MachineId> = cx.model[Machines].links.iter().map(|(id, _)| *id).collect();
             for id in ids {
                 cx.model[Machines].pending_effects.remove(&id);
+                terminals::removed(cx, id);
                 let old = cx.model[Machines].links.change(&id).and_then(|link| link.stop_for_disabled(wall));
                 if let Some(old_gen) = old {
                     publish_disconnect(cx, id, old_gen, MachineState::Offline);
@@ -1583,6 +1585,9 @@ fn sync_journal(cx: &mut Cx<'_>, machine: MachineId) {
 }
 
 fn publish_disconnect(cx: &mut Cx<'_>, machine: MachineId, conn_gen: ConnGen, next_state: MachineState) {
+    if matches!(next_state, MachineState::Refused | MachineState::NeedsLogin) {
+        terminals::removed(cx, machine);
+    }
     pass_on::cut(cx, machine, false);
     clear_conn_effects(cx, machine, conn_gen);
     sync_journal(cx, machine);

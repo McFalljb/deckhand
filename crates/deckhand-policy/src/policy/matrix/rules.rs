@@ -38,6 +38,7 @@ const AREAS: &[(Option<Capability>, &str, &str)] = {
         (Some(Library), "plugin. ledger. proposal.", "what is installed, what was changed in it, and what agents want to change"),
         (None, "help request. confirm. ask. ask_user panel. action_item.", "what somebody sent themselves, and the answers"),
         (None, "policy. standing_approval. grant. token. update. holder. web. machine. workspace. folder.", "§3.13, §3.7: only the user's"),
+        (None, "ui.look.set", "§3.10: only the user in the local window selects a look"),
     ]
 };
 fn area_of(command: CommandName) -> Option<Capability> {

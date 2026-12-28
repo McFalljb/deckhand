@@ -399,8 +399,8 @@ AUDITED = {
     ("retired", "web"): "e36ba18d1da98d2ceff31584f197b03284270de58dd33fd6871fa2a405659df1",  # 192
     ("retired", "window"): "9f7b1c6b817967f925c531a248accd791265881caceab44280f80c684f99513e",  # 528
     ("suite", "panels"): "aff2b9094928875a8429622959233399d54b700bae200ea3597bf023e46977ba",  # 4
-    ("suite", "pi"): "2f339754d79ecbc152e30878fd8ea45028feab766c5d34cb71912dc71f2b3631",  # 44
-    ("suite", "window-macos"): "66b8a74a03450341a5d96e94d58041dff21e36ae5f0c583bd2567eefa330b087",  # 3
+    ("suite", "pi"): "cebc009e27e1eca6cc3add7638914df956256efdecc1ada49a4fca7446b021f9",  # 41
+    ("suite", "window-macos"): "8c0dafe65465f17b9c175e512ae4096e4ab06f9cc4b860aeb153768cf34939f1",  # 1
     ("suite", "window-rows"): "74083cece7d6a0c240c420277510727f071560ee3a78a85e9e2b94fc546d9d82",  # 475
 }
 
@@ -546,7 +546,7 @@ def check_guide(p, report):
         if fence:
             if re.fullmatch(r" {0,3}" + fence[0] + "{" + str(len(fence)) + r",}\s*", line):
                 fence = None
-        elif start := re.match(r" {0,3}(`{3,}|~{3,})", line):
+        elif start := re.match(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})", line):
             fence = start[1]
         elif heading := re.match(r" {0,3}##[ \t]+(.+)", line):
             current = heading[1].strip()
@@ -636,6 +636,7 @@ def manifest(directory, sha):
     }
     suites = {name: {"platform": platform, "min_cases": 1, "junit": [f"rust-junit-{file}" for file in files.get(name, [f"{name}/{name}-junit.xml"])]} for name, platform in SUITES.items()}
     path = pathlib.Path(directory) / "evidence.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"sha": sha, "suites": suites}, indent=2) + "\n")
     return path
 
@@ -1319,12 +1320,15 @@ def planted():
         ("minimum not met", manifest_change(lambda d: d["suites"]["pi"].update(min_cases=4)), matrix, [("evidence.empty", "fewer than 4")]),
         ("unreferenced failure", edit("formal.xml", lambda s: RAN), matrix, [("evidence.failed", "formal")]),
         ("missing XML", lambda t, p: (t.root / "web.xml").unlink(), matrix, [("evidence.empty", "web")]),
+        ("no artifacts downloaded", lambda t, p: manifest(t.root / "target/junit", git(t.root, "rev-parse", "HEAD").strip()),
+         {"manifest_path": "target/junit/evidence.json"}, [("evidence.empty", "core-linux"), ("action.dispatch", "window-rows")]),
         ("zero commands", edit(COMMANDS, lambda s: "{}"), {}, [("evidence.manifest-nonempty", COMMANDS), ("row.command", "v2 has no command")]),
         ("missing dispatch proof", edit("window-rows.xml", lambda s: s.replace("action_dispatch", "anything")), matrix, [("action.dispatch", "action_dispatch")]),
         ("dropped action", edit(ACTIONS, lambda s: s.replace("add_cursor_above", "gone")), {}, [("action.registry", "add_cursor_above"), ("action.dispatch", "gone")]),
         ("different action command", edit(ACTIONS, lambda s: s.replace('"", "Editor tabs"', '"tab.close", "Editor tabs"')), {}, [("action.registry", "add_cursor_above")]),
         ("dead action", edit("window/src/commands.rs", lambda s: ""), {}, [("action.dispatch", "add_cursor_above")]),
         ("unsigned section", both(release, edit(GUIDE, lambda s: s + "## New\nMore.\n")), final, [("guide.unsigned", "New")]),
+        ("inline code before a heading", both(release, edit(GUIDE, lambda s: "```foo```\n" + s)), final, []),
         ("edited fenced example", both(release, edit(GUIDE, lambda s: s.replace("Prompt", "Script"))), final, [("guide.stale", "First")]),
         ("duplicate heading", both(release, edit(GUIDE, lambda s: s + s)), final, [("guide.unsigned", "ambiguous")]),
         ("a lane signs its own guide", in_lane(lambda t, p: p.signoffs.clear()), lane, [("lane.judge", "GUIDE"), *USUAL]),

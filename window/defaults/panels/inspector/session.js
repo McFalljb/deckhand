@@ -50,10 +50,12 @@ function document(view, { name, kind, dirty, open, unsaved }) {
         Row.new()
           .spacing("sm")
           .child(Icon.new(kind === "markdown" ? "book-open" : "file-text").size("sm").ink("muted"))
-          .child(Text.new(name).weight("medium").flex_1().min_w_0().wrap())
-          .when(dirty, (el) => el.child(Badge.new("Modified").tone("accent"))),
+          .align("start")
+          .child(Text.new(name).weight("medium").flex_1().min_w_0().wrap()),
       )
-      .when(open > 0, (el) => el.child(Text.new(`${open} open · ${unsaved} unsaved`).size("sm").ink("muted"))),
+      .when(open > 0 || dirty, (el) => el.child(Row.new().spacing("sm").flex_wrap()
+        .when(dirty, (row) => row.child(Badge.new("Modified").tone("accent")))
+        .when(open > 0, (row) => row.child(Text.new(`${open} open · ${unsaved} unsaved`).size("sm").ink("muted"))))),
   ];
 }
 
@@ -360,14 +362,11 @@ function handoff(view, targets) {
     "Continue on another machine",
     null,
     targets.map(({ label, project_id, pi_session_id, to_project_id, run, folder }, i) =>
-      Row.new().child(
-        Button.new(`handoff-${i}`)
-          .label(label)
-          .icon("external-link")
-          .size("sm")
-          .disabled(!to_project_id)
-          .on_click(() => void view.send({ type: "pi_handoff", project_id, pi_session_id, to_project_id, run, folder })),
-      ),
+      Row.new().id(`handoff-${i}`).label(label).spacing("sm").inset("xs", "sm")
+        .disabled(!to_project_id)
+        .on_click(() => void view.send({ type: "pi_handoff", project_id, pi_session_id, to_project_id, run, folder }))
+        .child(Icon.new("external-link").size("sm").ink(to_project_id ? "accent" : "muted"))
+        .child(Text.new(label).size("sm").flex_1().min_w_0().wrap()),
     ),
   );
 }

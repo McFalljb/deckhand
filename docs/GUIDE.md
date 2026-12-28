@@ -247,8 +247,8 @@ icon. Every part of it is optional.
 - **Agents on this Mac**: pi, Claude Code, Codex, Antigravity and Copilot, each **Installed** or
   **Not installed**. Deckhand finds them by looking where the binary links to; it never runs one
   to ask. One agent is enough; Settings › **Harnesses** has their accounts. The exact command is
-  under an agent that is missing or too old. **Install** or **Update** runs it in a terminal below
-  the agent: answer it there, or press **Control-C** to stop it. Setup stays open until the command
+  under an agent that is missing or too old. **Install** or **Update** opens a terminal at the top
+  of Setup with the agent's name and status. Answer prompts there or press **Control-C** to stop it. Setup stays open until the command
   exits (Esc does not close it), and **Close output** then takes the terminal away. The button with two sheets copies the command
   without running it. Where Deckhand cannot run it, there is only **Copy install command** or
   **Copy update command**; where another package manager has the agent, Setup says which.
@@ -1016,7 +1016,8 @@ counted once at its most urgent. Its glyph is the most urgent kind present. Hove
 breakdown: **waiting** (a permission, a question, a login), **approvals**, **questions**,
 **errors** and **unread** (a count of nothing is left out). Click the line to open **Fleet**. **Next** goes to the next session that needs you, as ⌥⌘A does ([To go to
 what needs you](#tabs)). **Fleet** opens every agent and subagent running, across sessions and
-machines. The same numbers are on the Dock icon (the sessions that need you) and next to each
+machines. A finished session marked **Unread** has output to review. **Waiting** means the
+agent needs a response. The same numbers are on the Dock icon (the sessions that need you) and next to each
 machine's name in the navigator (that machine's alone, also while it is folded; an offline machine
 shows none). On a phone, **Bridge** opens the actions above the vertical list.
 

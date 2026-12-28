@@ -14,7 +14,7 @@ import { Find } from "./find.js";
 import { machineRows } from "./machines.js";
 import { BROWSE, HARNESSES, OPENS, canName, canTell, defaultHarness, folderItems, installed, isTab, jump, launch, nameOf, opensFor, paletteItems, projectsOf } from "./model.js";
 import { switcher, switcherOf } from "./recent.js";
-import { agents, mainFolder } from "./setup.js";
+import { agents, mainFolder, running } from "./setup.js";
 
 /** A session's name, as the core takes it. */
 const TITLE_MAX = 80;
@@ -566,7 +566,7 @@ export default class Overlays extends View {
         cx.notify();
       })
       .child(
-        Row.new()
+        this.run.value.term_id ? running(this) : Row.new()
           .spacing("sm")
           .align("center")
           .child(BrandMark.new().size("xl"))

@@ -49,7 +49,7 @@ export class Fleet {
       sessionRow(
         s,
         {
-          about: words(places.get(s.project)?.name ?? "Chats", harness(s)[1], linked.size > 0 && (linked.get(s.machine)?.name ?? (host || "this Mac")), ago(s.shown_at)),
+          about: words(s.unseen && s.done && "Unread", places.get(s.project)?.name ?? "Chats", harness(s)[1], linked.size > 0 && (linked.get(s.machine)?.name ?? (host || "this Mac")), ago(s.shown_at)),
           verb: "Go to", online: online(s), selected: s.id === current, go: () => this.go(focusOn(s.id)),
         },
         ...(s.unseen ? [IconButton.new(`fleet-read-${sessionKey(s)}`, "check", `Mark ${titleOf(s)} as read`).size("sm").on_click(inner(() => markUnread(s, false)))] : []),

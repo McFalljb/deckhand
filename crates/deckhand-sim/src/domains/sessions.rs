@@ -54,15 +54,14 @@ const RACE_REFUSALS: &[ErrorCode] = &[
 
 struct ShellOpenAttempt {
     req: usize,
-    session: SessionId,
-    before_tabs: BTreeSet<TabId>,
-    provisional_tab: Option<TabId>,
+    tab: TabId,
+    child: ChildKey,
 }
 
 struct SendTextAttempt {
     req: usize,
     child: ChildKey,
-    before_bytes: usize,
+    bytes: Vec<u8>,
     verified: bool,
 }
 
@@ -176,32 +175,39 @@ impl Sessions {
             let see = See { model, who: &Caller::UserHere {}, client: None };
             sessions::tabs(&see)
         };
-        for attempt in &mut self.shell_opens {
-            if attempt.provisional_tab.is_none() {
-                attempt.provisional_tab =
-                    tabs_table.0.iter().find(|(tid, row)| row.session == attempt.session && !attempt.before_tabs.contains(tid) && matches!(row.shows, TabShows::Shell(_))).map(|(tid, _)| *tid);
+        self.shell_opens.retain(|attempt| {
+            // Count only the turn in which this provisional tab disappears. A failed holder child
+            // is over without ever having run; a refusal by the gate has no such child.
+            if tabs_table.0.contains_key(&attempt.tab) {
+                return true;
             }
+            let failed = {
+                let h = &run.desk.there.0.borrow().holder;
+                h.over().contains(&attempt.child) && !h.ran.iter().any(|it| it.key == attempt.child)
+            };
             let asked = &run.judge.book[attempt.req];
-            if let Some(provisional) = attempt.provisional_tab
-                && asked.is_heard
-                && asked.refused().is_some()
-                && !tabs_table.0.contains_key(&provisional)
-            {
+            if failed && asked.is_heard && asked.refused() == Some(ErrorCode::NotFound) {
                 run.reached("a shell start failed and cleaned up");
             }
-        }
+            false
+        });
         for &n in &self.pane_splits {
             if matches!(run.judge.book[n].end, Some(Final::Ok(_))) {
                 run.reached("a pane split opened a shell");
             }
         }
         for attempt in &mut self.send_texts {
-            if !attempt.verified && matches!(run.judge.book[attempt.req].end, Some(Final::Ok(_))) {
+            if matches!(run.judge.book[attempt.req].end, Some(Final::Ok(_))) {
                 let delivered = {
                     let h = &run.desk.there.0.borrow().holder;
-                    (h.running().contains(&attempt.child) || h.over().contains(&attempt.child)) && h.got(attempt.child).0.len() > attempt.before_bytes
+                    if !h.running().contains(&attempt.child) && !h.over().contains(&attempt.child) {
+                        continue;
+                    }
+                    let copies = h.got(attempt.child).0.windows(attempt.bytes.len()).filter(|chunk| *chunk == attempt.bytes).count();
+                    assert!(copies <= 1, "duplicate send {} to {:?}", attempt.req, attempt.child);
+                    copies == 1
                 };
-                if delivered {
+                if delivered && !attempt.verified {
                     attempt.verified = true;
                     run.reached("a shell received text");
                 }
@@ -292,8 +298,11 @@ impl Sessions {
         let n = run.next_request();
         let asked = run.asks(who, ShellOpen { session, folder: None, pane: None, size }, vec![Does::runs("/bin/sh").perhaps()]);
         asked.in_own_words(RACE_REFUSALS.iter().copied());
-        let provisional_tab = self.shell_tabs(run).into_iter().find(|(t, s)| *s == session && !before_tabs.contains(t)).map(|(t, _)| t);
-        self.shell_opens.push(ShellOpenAttempt { req: n, session, before_tabs, provisional_tab });
+        if let Some((tab, _)) = self.shell_tabs(run).into_iter().find(|(t, s)| *s == session && !before_tabs.contains(t))
+            && let Some(child) = run.desk.model()[SessionsDomain].tab(tab).ok().and_then(|row| row.child).and_then(ChildKey::new)
+        {
+            self.shell_opens.push(ShellOpenAttempt { req: n, tab, child });
+        }
         Some(())
     }
 
@@ -380,13 +389,14 @@ impl Sessions {
         let who = dice.one_of([WINDOW, WINDOW, AGENT].into_iter().filter(|&w| run.is_here(w)))?;
         let tracked = run.desk.model()[SessionsDomain].tab(tab).ok().and_then(|row| row.child).and_then(ChildKey::new).and_then(|child| {
             let h = &run.desk.there.0.borrow().holder;
-            h.running().contains(&child).then(|| (child, h.got(child).0.len()))
+            h.running().contains(&child).then_some(child)
         });
         let n = run.next_request();
-        let asked = run.asks(who, TerminalSendText { tab, text: Text::new("echo ok").expect("text"), submit: Some(true), generated: None }, vec![Does::runs("input_if_idle").perhaps()]);
+        let text = format!("echo request-{n}");
+        let asked = run.asks(who, TerminalSendText { tab, text: Text::new(&text).expect("text"), submit: Some(true), generated: None }, vec![Does::runs("input_if_idle").perhaps()]);
         asked.in_own_words(RACE_REFUSALS.iter().copied());
-        if let Some((child, before_bytes)) = tracked {
-            self.send_texts.push(SendTextAttempt { req: n, child, before_bytes, verified: false });
+        if let Some(child) = tracked {
+            self.send_texts.push(SendTextAttempt { req: n, child, bytes: format!("{text}\r").into_bytes(), verified: false });
         }
         Some(())
     }

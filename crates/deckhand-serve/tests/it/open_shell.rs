@@ -92,6 +92,7 @@ const STAND_IN: &str = r#"#!/usr/bin/python3 -I
 import os, signal, sys
 
 signal.alarm(20)
+initial = os.get_terminal_size(0)
 assert sys.argv[1:] == ["-l"], f"expected ['-l'], got {sys.argv[1:]!r}"
 
 # Exact 13-key For::User + DECKHAND_{SOCKET,TOKEN} allowlist, plus __PYVENV_LAUNCHER__
@@ -128,8 +129,7 @@ while True:
     elif cmd == "PID_2":
         print(f"PID_2={os.getpid()}", flush=True)
     elif cmd == "SIZE_1":
-        sz = os.get_terminal_size(0)
-        print(f"SIZE_1={sz.columns}x{sz.lines}", flush=True)
+        print(f"SIZE_1={initial.columns}x{initial.lines}", flush=True)
     elif cmd == "SIZE_2":
         sz = os.get_terminal_size(0)
         print(f"SIZE_2={sz.columns}x{sz.lines}", flush=True)
@@ -1039,11 +1039,11 @@ fn real_holder_opens_shell_streams_pty_and_closes_by_prompt() {
     );
     assert_eq!(env_line, expected, "live PTY process env/cwd mismatch");
 
-    // 3. Emit pure OSC 133;C (no foreground child process): proves real PTY -> Ghostty VT OSC 133;C -> Running.
+    // 3. The submitted command is running without a foreground child; the stand-in also reports OSC 133;C.
     let _: Done = desk.call(TerminalSendText { tab: shell.tab, text: Text::new("OSC_C").unwrap(), submit: Some(true), generated: None });
     desk.wait_output(ch, "RUN_MARK");
     desk.wait_until(|d| d.shell_tab(shell.tab).is_some_and(|(state, _)| state == ShellState::Running));
-    assert_eq!(desk.shell_tab(shell.tab).and_then(|(_, prog)| prog), None, "Running must come from OSC 133;C, not a foreground child");
+    assert_eq!(desk.shell_tab(shell.tab).and_then(|(_, prog)| prog), None, "the stand-in has no foreground child");
 
     let close_running = desk.ask(TabClose { tab: shell.tab, comments: None, unsaved: None });
     let needs = desk.wait_confirmation(close_running);
@@ -1128,6 +1128,21 @@ fn real_holder_survives_abrupt_core_crash_and_tracks_split_and_resize() {
     // Send SIZE_2 after the resize frame has been flushed to the holder (ordered on the same holder socket).
     let _: Done = desk.call(TerminalSendText { tab: split_tab, text: Text::new("SIZE_2").unwrap(), submit: Some(true), generated: None });
     assert_eq!(desk.wait_line(ch, "SIZE_2="), "SIZE_2=110x35", "font/pane resize must propagate to real PTY");
+
+    // With a new font the same pane has a different grid. Start another child there, not just a resize.
+    desk.send(&ClientMessage::Panes(Panes {
+        panes: vec![PaneSize { pane: split_pane, grid: Grid { cols: 88, rows: 28, width: 880, height: 560 } }],
+        room: Some(PaneRoom { width: 1800, height: 900, cell_w: 10.0, cell_h: 20.0, around_w: 0.0, around_h: 0.0 }),
+    }));
+    let next: TabReply = desk.call(ShellOpen { session, folder: None, pane: Some(split_pane), size: Some(StartSize::NotLaidOut) });
+    assert_ne!(next.tab, split_tab);
+    let next_ch = desk.attach_terminal(next.tab, 2);
+    let _: Done = desk.call(TerminalSendText { tab: next.tab, text: Text::new("SIZE_1").unwrap(), submit: Some(true), generated: None });
+    assert_eq!(desk.wait_line(next_ch, "SIZE_1="), "SIZE_1=88x28");
+    let _: Done = desk.call(TerminalSendText { tab: next.tab, text: Text::new("OSC_A").unwrap(), submit: Some(true), generated: None });
+    desk.wait_output(next_ch, "PROMPT_MARK");
+    desk.wait_until(|d| d.shell_tab(next.tab).is_some_and(|(state, _)| state == ShellState::AtPrompt));
+    let _: Done = desk.call(TabClose { tab: next.tab, comments: None, unsaved: None });
 
     // 4. Crash Core #1 abruptly (NO Leave::Stay!) -> Core #2 reconnects and the exact same PTY survives!
     desk.crash_and_restart_core();

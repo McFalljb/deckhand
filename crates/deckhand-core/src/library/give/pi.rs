@@ -13,20 +13,21 @@
 //!   (skipping flags already passed by the user; NEVER `--no-extensions`); sets `DECKHAND_AGY_MANAGED_ONLY=1`
 //!   when the library default managed-only policy is on (`harness_pi.odin:66,94,112,119-133`).
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use deckhand_files::parsers::frontmatter;
-use deckhand_protocol::error::Refusal;
+use deckhand_protocol::{error::Refusal, text::Line};
 
 use crate::model::place::Place;
 
-use super::{ExportFile, ExportOutput, GiveRequest, Given, GivenProfile, profile_mcp_servers_effective, skill_files_under, yaml_list};
+use super::{ExportFile, ExportOutput, GiveRequest, Given, GivenProfile, profile_mcp_servers_effective, profile_tool_id, skill_files_under, yaml_list};
 
 /// Export Pi's files, arguments and environment purely from `given` and `req`.
 pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Result<ExportOutput, Refusal> {
     let mut files = Vec::new();
     let mut args = Vec::new();
     let mut env = Vec::new();
+    let mut emitted_tools = BTreeSet::new();
 
     // 1. Active discovery skills (`skills/<slug>/...`) and Pi-only explicit draft skills (`explicit/<slug>/...`).
     let mut has_discovery_skills = false;
@@ -38,6 +39,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Res
         } else {
             has_discovery_skills = true;
             files.extend(skill_files_under("skills", skill)?);
+            emitted_tools.insert(Line::cleaned(&format!("skill:{}", skill.name)));
         }
     }
     let mut pi_skill_dirs = Vec::new();
@@ -60,12 +62,18 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Res
     for profile in &given.profiles {
         let rendered = render_profile(profile);
         files.push(ExportFile::try_new(format!("agents/{}.md", profile.role), Arc::from(rendered.into_bytes()), false)?);
+        emitted_tools.insert(profile_tool_id(profile));
     }
 
     // 3. Managed prompts (`prompts/<name>.md`) passed via `--prompt-template`.
     for prompt in &given.prompts {
         let rel = format!("prompts/{}.md", prompt.name);
         files.push(ExportFile::try_new(rel.clone(), Arc::from(prompt.text.as_bytes()), false)?);
+        if prompt.is_bundled {
+            emitted_tools.insert(Line::cleaned(&format!("prompt:pi:{}", prompt.name)));
+        } else {
+            emitted_tools.insert(Line::cleaned(&format!("prompt:{}", prompt.name)));
+        }
         if let Some(at) = stage_dir.inside(&rel) {
             args.push("--prompt-template".into());
             args.push(at.told().into_string());
@@ -110,7 +118,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Res
         env.push(("DECKHAND_AGY_MANAGED_ONLY".into(), "1".into()));
     }
 
-    Ok(ExportOutput { files, args, env, codex_skills_catalog: None })
+    Ok(ExportOutput { files, args, env, codex_skills_catalog: None, emitted_tools })
 }
 
 /// Pure Pi profile preview/export rendered strictly from authorized `GivenProfile` fields

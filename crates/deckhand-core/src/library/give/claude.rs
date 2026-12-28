@@ -16,14 +16,14 @@
 //!   `--strict-mcp-config --mcp-config {"mcpServers":{}}` (unless enterprise managed-mcp exists or user passed
 //!   `--strict-mcp-config`/`--mcp-config`), plus `ENABLE_CLAUDEAI_MCP_SERVERS=false` (`harness_claude.odin:82,106-120`).
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use deckhand_files::parsers::frontmatter;
-use deckhand_protocol::error::Refusal;
+use deckhand_protocol::{error::Refusal, text::Line};
 
 use crate::model::place::Place;
 
-use super::{ExportFile, ExportOutput, GiveRequest, Given, GivenProfile, ProfileOrigin, clean_mcp_servers, profile_mcp_servers_effective, skill_files_under};
+use super::{ExportFile, ExportOutput, GiveRequest, Given, GivenProfile, ProfileOrigin, clean_mcp_servers, profile_mcp_servers_effective, profile_tool_id, skill_files_under};
 
 pub(super) const AGENTS_JSON_MAX_BYTES: usize = 128 * 1024;
 const GLOBAL_PLUGIN_JSON: &str = "{\"name\":\"deckhand-skills\",\"description\":\"Deckhand-managed session library\",\"version\":\"1.0.0\"}\n";
@@ -34,6 +34,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Res
     let mut files = Vec::new();
     let mut args = Vec::new();
     let mut env = Vec::new();
+    let mut emitted_tools = BTreeSet::new();
 
     // 1. Active skills inside plugin `skills/<slug>/...` (drafts NEVER reach Claude).
     let mut has_project_skills = false;
@@ -42,6 +43,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Res
         has_project_skills |= skill.is_project_scoped;
         has_plugin_content = true;
         files.extend(skill_files_under("skills", skill)?);
+        emitted_tools.insert(Line::cleaned(&format!("skill:{}", skill.name)));
     }
 
     // 2. Profiles inside plugin `agents/<slug>.md` (gated: profiles with lint errors or empty custom body skipped).
@@ -52,12 +54,14 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Res
         has_plugin_content = true;
         let rendered = render_profile(profile);
         files.push(ExportFile::try_new(format!("agents/{}.md", profile.role), Arc::from(rendered.into_bytes()), false)?);
+        emitted_tools.insert(profile_tool_id(profile));
     }
 
     // 3. Managed prompts as Claude commands (`commands/<name>.md`).
     for prompt in given.prompts.iter().filter(|p| !p.is_bundled) {
         has_plugin_content = true;
         files.push(ExportFile::try_new(format!("commands/{}.md", prompt.name), Arc::from(prompt.text.as_bytes()), false)?);
+        emitted_tools.insert(Line::cleaned(&format!("prompt:{}", prompt.name)));
     }
 
     if has_plugin_content {
@@ -97,7 +101,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Res
         env.push(("ENABLE_CLAUDEAI_MCP_SERVERS".into(), "false".into()));
     }
 
-    Ok(ExportOutput { files, args, env, codex_skills_catalog: None })
+    Ok(ExportOutput { files, args, env, codex_skills_catalog: None, emitted_tools })
 }
 
 /// Render one profile as Claude Code `agents/<slug>.md` (`subagent_export.odin:805-848`).

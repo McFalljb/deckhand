@@ -12,16 +12,16 @@
 //! - Managed-only isolation keeps `COPILOT_HOME` intact and passes `--disable-builtin-mcps` plus
 //!   `--disable-mcp-server=<name>` for each user MCP server excluding `"deckhand"` (`harness_copilot.odin:102-150`).
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use deckhand_files::parsers::frontmatter;
-use deckhand_protocol::error::Refusal;
+use deckhand_protocol::{error::Refusal, text::Line};
 
 use crate::model::place::Place;
 
 use super::{
-    ExportFile, ExportOutput, GiveRequest, Given, GivenProfile, claude, clean_mcp_servers, profile_mcp_servers_effective, sanitize_scalar, skill_files_under, truncate_chars_line_boundary,
-    yaml_double_quote, yaml_list,
+    ExportFile, ExportOutput, GiveRequest, Given, GivenProfile, claude, clean_mcp_servers, profile_mcp_servers_effective, profile_tool_id, sanitize_scalar, skill_files_under,
+    truncate_chars_line_boundary, yaml_double_quote, yaml_list,
 };
 
 pub(super) const BODY_MAX_CHARS: usize = 30_000;
@@ -31,6 +31,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Res
     let mut files = Vec::new();
     let mut args = Vec::new();
     let mut env = Vec::new();
+    let mut emitted_tools = BTreeSet::new();
 
     // 1. Active skills inside plugin `skills/<slug>/...` (drafts NEVER reach Copilot).
     let mut has_skills = false;
@@ -39,6 +40,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Res
         has_skills = true;
         has_project_skills |= skill.is_project_scoped;
         files.extend(skill_files_under("skills", skill)?);
+        emitted_tools.insert(Line::cleaned(&format!("skill:{}", skill.name)));
     }
 
     // 2. Profiles inside plugin `agents/<slug>.agent.md`.
@@ -47,6 +49,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Res
         has_agents = true;
         let rendered = render_profile(profile);
         files.push(ExportFile::try_new(format!("agents/{}.agent.md", profile.role), Arc::from(rendered.into_bytes()), false)?);
+        emitted_tools.insert(profile_tool_id(profile));
     }
 
     if has_skills || has_agents {
@@ -85,7 +88,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Res
         }
     }
 
-    Ok(ExportOutput { files, args, env, codex_skills_catalog: None })
+    Ok(ExportOutput { files, args, env, codex_skills_catalog: None, emitted_tools })
 }
 
 /// Render one Copilot `agents/<slug>.agent.md` file (`subagent_export.odin:1282-1324`).

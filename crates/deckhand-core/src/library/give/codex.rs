@@ -16,14 +16,14 @@
 //!   `-c mcp_servers.<id>.enabled=false` for user MCP servers excluding `"deckhand"` and any key the user
 //!   explicitly set (`harness_codex.odin:126-181`).
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use deckhand_files::secrets;
-use deckhand_protocol::{error::Refusal, version::Release};
+use deckhand_protocol::{error::Refusal, text::Line, version::Release};
 
 use crate::model::place::Place;
 
-use super::{ExportFile, ExportOutput, GiveRequest, Given, GivenProfile, GivenSkill, skill_files_under};
+use super::{ExportFile, ExportOutput, GiveRequest, Given, GivenProfile, GivenSkill, profile_tool_id, skill_files_under};
 
 pub(super) const CODEX_AGENTS_MIN_VERSION: Release = Release { major: 0, minor: 163, patch: 0 };
 const READONLY_HEADER: &str = "READ-ONLY ROLE: Do not modify, create, or delete files, and do not run mutating shell commands.\n\n";
@@ -34,11 +34,13 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Res
     let mut files = Vec::new();
     let mut args = Vec::new();
     let mut env = Vec::new();
+    let mut emitted_tools = BTreeSet::new();
 
     // 1. Active skills (`skills/<slug>/SKILL.md` + trusted assets). Drafts NEVER reach Codex.
     let active_skills: Vec<&GivenSkill> = given.skills.iter().filter(|s| !s.explicit_only).collect();
     for skill in &active_skills {
         files.extend(skill_files_under("skills", skill)?);
+        emitted_tools.insert(Line::cleaned(&format!("skill:{}", skill.name)));
     }
 
     // 2. Compact UTF-16-bounded `<deckhand_skills>` catalog for SessionStart (`skill_assets.odin:1121-1140`).
@@ -51,6 +53,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Res
             let rel = format!("agents/deckhand-{}.toml", profile.role);
             let rendered = render_profile(profile);
             files.push(ExportFile::try_new(rel.clone(), Arc::from(rendered.into_bytes()), false)?);
+            emitted_tools.insert(profile_tool_id(profile));
             if let Some(abs) = stage_dir.inside(&rel) {
                 let qpath = toml_string(&abs.told().into_string());
                 args.push("-c".into());
@@ -84,7 +87,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, req: &GiveRequest) -> Res
         }
     }
 
-    Ok(ExportOutput { files, args, env, codex_skills_catalog })
+    Ok(ExportOutput { files, args, env, codex_skills_catalog, emitted_tools })
 }
 
 /// Whether Codex agent `-c` overrides may be passed (`subagent_export.odin:1509-1514`).

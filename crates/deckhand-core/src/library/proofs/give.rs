@@ -148,12 +148,26 @@ fn run_stage(desk: &mut Desk, plan: &ExportPlan, now: Wall, nonce: u64) -> Resul
     res
 }
 
+fn run_verify(desk: &Desk, req: &GiveRequest, staged: &StagedGive, plan: &ExportPlan) -> Result<VerifiedDelivery, Refusal> {
+    let job = verify_for_handoff(desk.model(), req, staged, plan)?;
+    let mut disk_files = files(desk).files();
+    let mut out = TestOutside(&mut disk_files);
+    job.work(&mut out)
+}
+
 fn run_full_launch(desk: &mut Desk, agent: AgentId, req: &GiveRequest, now: Wall, nonce: u64) -> Result<LaunchDelivery, Refusal> {
     let (given, plan) = run_give_plan(desk, req)?;
     let staged = run_stage(desk, &plan, now, nonce)?;
+    let verified = match run_verify(desk, req, &staged, &plan) {
+        Ok(v) => v,
+        Err(err) => {
+            desk.does(|cx| release_stage(cx, nonce));
+            return Err(err);
+        }
+    };
     let mut res = Err(Refusal::new(ErrorCode::NotNow, "unrun"));
     desk.does(|cx| {
-        res = pin_delivery(cx, agent, req, given.clone(), plan.clone(), &staged);
+        res = pin_delivery(cx, agent, req, given.clone(), plan.clone(), verified);
     });
     res
 }
@@ -985,16 +999,17 @@ fn trust_frontmatter_ledger_holds_nested_git_and_tamper_detection() {
     assert!(!plan_mut.files.iter().any(|f| f.rel == "skills/user-sk/scripts/run.sh"), "tampered asset must NOT be exported");
     assert!(given_mut.omitted.iter().any(|o| o.item.contains("user-sk")));
 
-    // Restore asset, verify `pin_delivery` rejects if stored trust changes between gather and pin!
+    // Restore asset, verify `pin_delivery` rejects if stored trust changes between verify and pin!
     disk.put(main_folder("skills/user-sk/scripts/run.sh"), "#!/bin/sh\necho ok\n");
     let (given_ok, plan_ok) = run_give_plan(&desk, &req).unwrap();
     let staged_ok = run_stage(&mut desk, &plan_ok, Wall::at(20_000), 99).unwrap();
+    let verified_ok = run_verify(&desk, &req, &staged_ok, &plan_ok).unwrap();
     desk.does(|cx| {
         cx.model[Library].skill_trust.remove(&skill_id("user-sk"));
     });
     let mut pin_err = Ok(());
     desk.does(|cx| {
-        pin_err = pin_delivery(cx, AgentId::here(1), &req, given_ok.clone(), plan_ok.clone(), &staged_ok).map(|_| ());
+        pin_err = pin_delivery(cx, AgentId::here(1), &req, given_ok.clone(), plan_ok.clone(), verified_ok).map(|_| ());
     });
     assert_eq!(pin_err.unwrap_err().code(), ErrorCode::Stale, "revoked trust before pin must refuse");
 
@@ -1152,9 +1167,9 @@ fn loaded_requires_matching_agent_report_and_clears_on_exit() {
     assert_eq!(res.as_ref().unwrap_err().code(), ErrorCode::Stale);
     assert_eq!(list_state(&mut desk, &mut user), ToolState::Configured);
 
-    // 5. Real agent report matching `del1.given.digest` -> transitions to `Loaded` for BOTH user and agent!
+    // 5. Real agent report matching `del1.delivery_digest` -> transitions to `Loaded` for BOTH user and agent!
     desk.does(|cx| {
-        res = note_loaded(cx, AgentId::here(1), del1.given.digest);
+        res = note_loaded(cx, AgentId::here(1), del1.delivery_digest);
     });
     assert!(res.is_ok());
     assert_eq!(list_state(&mut desk, &mut user), ToolState::Loaded);
@@ -1166,7 +1181,7 @@ fn loaded_requires_matching_agent_report_and_clears_on_exit() {
     assert_eq!(list_state(&mut desk, &mut user), ToolState::Configured, "unreported sibling tab must block Loaded");
     // Once agent 2 also reports matching digest -> Loaded again!
     desk.does(|cx| {
-        note_loaded(cx, AgentId::here(2), del2.given.digest).unwrap();
+        note_loaded(cx, AgentId::here(2), del2.delivery_digest).unwrap();
     });
     assert_eq!(list_state(&mut desk, &mut user), ToolState::Loaded);
 
@@ -1353,15 +1368,21 @@ fn r1_1_request_and_handoff_stale_binding() {
     req_diff_project.project = Some(other);
     assert_eq!(resolve_given(desk.model(), &req_diff_project, &gathered).unwrap_err().code(), ErrorCode::Stale, "resolve_given must refuse a request whose project differs from GatherGive");
 
-    // 2. Gather + resolve + stage, then mutate source SKILL.md on disk BEFORE staging finishes -> MUST refuse `Stale`!
-    let (_given, plan) = run_give_plan(&desk, &req).unwrap();
+    // 2. Gather + resolve + stage, then mutate source SKILL.md on disk BEFORE verify+pin -> MUST refuse `Stale`!
+    let (given1, plan) = run_give_plan(&desk, &req).unwrap();
+    let staged1 = run_stage(&mut desk, &plan, Wall::at(10_000), 1).unwrap();
     disk.put(skill_file("alpha"), a_skill("alpha", "description: edited after gather\n"));
-    let staged_after_edit = run_stage(&mut desk, &plan, Wall::at(10_000), 1);
-    assert_eq!(staged_after_edit.unwrap_err().code(), ErrorCode::Stale, "StageGive must re-check watched source inputs and refuse when source bytes changed after gather");
+    let verified1 = run_verify(&desk, &req, &staged1, &plan).unwrap();
+    let mut pin_after_edit = Ok(());
+    desk.does(|cx| {
+        pin_after_edit = pin_delivery(cx, AgentId::here(1), &req, given1.clone(), plan.clone(), verified1).map(|_| ());
+    });
+    assert_eq!(pin_after_edit.unwrap_err().code(), ErrorCode::Stale, "post-publish VerifyDelivery + pin_delivery must refuse when source bytes changed after gather");
 
-    // 3. Gather + resolve + stage cleanly, then mutate folders/model before `pin_delivery` -> MUST refuse `Stale`!
+    // 3. Gather + resolve + stage + verify cleanly, then mutate folders/model before `pin_delivery` -> MUST refuse `Stale`!
     let (given2, plan2) = run_give_plan(&desk, &req).unwrap();
     let staged2 = run_stage(&mut desk, &plan2, Wall::at(20_000), 2).unwrap();
+    let verified2 = run_verify(&desk, &req, &staged2, &plan2).unwrap();
     desk.does(|cx| {
         let mut next = all_five_folders();
         next.own.pop();
@@ -1369,16 +1390,17 @@ fn r1_1_request_and_handoff_stale_binding() {
     });
     let mut pin_res = Ok(());
     desk.does(|cx| {
-        pin_res = pin_delivery(cx, AgentId::here(1), &req, given2.clone(), plan2.clone(), &staged2).map(|_| ());
+        pin_res = pin_delivery(cx, AgentId::here(1), &req, given2.clone(), plan2.clone(), verified2).map(|_| ());
     });
     assert_eq!(pin_res.unwrap_err().code(), ErrorCode::Stale, "pin_delivery must refuse when library folders changed after gather");
 
     // 4. `pin_delivery` with mismatched `req` (different model/args than `given`) -> MUST refuse `Stale`!
     let (given3, plan3) = run_give_plan(&desk, &req).unwrap();
     let staged3 = run_stage(&mut desk, &plan3, Wall::at(30_000), 3).unwrap();
+    let verified3 = run_verify(&desk, &req, &staged3, &plan3).unwrap();
     let mut pin_mismatch = Ok(());
     desk.does(|cx| {
-        pin_mismatch = pin_delivery(cx, AgentId::here(2), &req_diff_model, given3.clone(), plan3.clone(), &staged3).map(|_| ());
+        pin_mismatch = pin_delivery(cx, AgentId::here(2), &req_diff_model, given3.clone(), plan3.clone(), verified3).map(|_| ());
     });
     assert_eq!(pin_mismatch.unwrap_err().code(), ErrorCode::Stale, "pin_delivery must refuse when request differs from Given/ExportPlan");
 }
@@ -1399,17 +1421,17 @@ fn r1_2_authoritative_restrictive_profiles_never_fallback() {
     disk.folder(format!("{SITE}/.deckhand/agents"));
     disk.link(format!("{SITE}/.deckhand/agents/helper.md"), "/tmp/unreadable-project-helper.md");
 
-    // 3. Global custom profile `scoped-guard` is a `writer`, while project `.deckhand/agents/scoped-guard.md`
-    //    exists and restricts to `codex` only (does not match `pi`):
-    //    Project file is authoritative for this slug — launching `pi` MUST NOT fall back to global writer!
-    disk.put(main_folder("instructions/agents/scoped-guard.md"), "---\ndescription: Global writer guard\nmode: writer\n---\nGlobal writer body.\n");
-    disk.put(format!("{SITE}/.deckhand/agents/scoped-guard.md"), "---\ndescription: Project read-only codex guard\nmode: read-only\nharnesses: [codex]\n---\nProject body.\n");
+    // 3. Global custom profile `bad-guard` is a `writer`, while project `.deckhand/agents/bad-guard.md`
+    //    has an invalid scope:
+    //    Unreadable/invalid project override MUST withhold `bad-guard`, never falling back to global writer!
+    disk.put(main_folder("instructions/agents/bad-guard.md"), "---\ndescription: Global writer guard\nmode: writer\n---\nGlobal writer body.\n");
+    disk.put(format!("{SITE}/.deckhand/agents/bad-guard.md"), "---\ndescription: Invalid project guard\nmode: read-only\nprojects: [not-an-abs-path]\n---\nProject body.\n");
 
     let req = req_for("pi", Some(site), Some(SITE));
     let (given, _) = run_give_plan(&desk, &req).unwrap();
     assert!(!given.profiles.iter().any(|p| p.role == "worker"), "unreadable global worker.md must withhold worker, not fall back to shipped writer");
     assert!(!given.profiles.iter().any(|p| p.role == "helper"), "unreadable project helper.md must withhold helper, not fall back to global writer");
-    assert!(!given.profiles.iter().any(|p| p.role == "scoped-guard"), "project override out-of-scope for pi must withhold scoped-guard, not fall back to global writer");
+    assert!(!given.profiles.iter().any(|p| p.role == "bad-guard"), "invalid-scope project override must withhold bad-guard, not fall back to global writer");
 }
 
 #[test]
@@ -1530,7 +1552,7 @@ fn r1_7_disabled_stays_configured_and_content_edit_invalidates_loaded() {
     let req = req_for("pi", Some(site), Some(SITE));
     let del1 = run_full_launch(&mut desk, AgentId::here(1), &req, Wall::at(10_000), 1).unwrap();
     desk.does(|cx| {
-        note_loaded(cx, AgentId::here(1), del1.given.digest).unwrap();
+        note_loaded(cx, AgentId::here(1), del1.delivery_digest).unwrap();
     });
 
     let rows = run_cmd(&mut desk, &mut user, LibraryTools { place: Some(ToolPlace::Project(site)), harness: Some(harness("pi")), model: None, kind: None, trace: None, compare: None }).unwrap().tools;
@@ -1656,7 +1678,7 @@ fn r1_6_chats_override_and_isolation() {
     let _agent = an_agent(&mut desk, 1, None, &PI);
     let del = run_full_launch(&mut desk, AgentId::here(1), &req_chat, Wall::at(10_000), 1).unwrap();
     desk.does(|cx| {
-        note_loaded(cx, AgentId::here(1), del.given.digest).unwrap();
+        note_loaded(cx, AgentId::here(1), del.delivery_digest).unwrap();
     });
     let chats_alpha = run_cmd(&mut desk, &mut user, LibraryTools { place: Some(ToolPlace::Chats(Yes)), harness: Some(harness("pi")), model: None, kind: None, trace: None, compare: None })
         .unwrap()
@@ -1740,4 +1762,267 @@ fn r1_11_competing_publish_race_and_trusted_root_aliases() {
     disk.link(copilot_root.path(), "/tmp/evil-copilot");
     let (_, plan_cop) = run_give_plan(&desk, &req_for("copilot", Some(site), Some(SITE))).unwrap();
     assert_eq!(run_stage(&mut desk, &plan_cop, Wall::at(20_000), 104).unwrap_err().code(), ErrorCode::NotReadable);
+}
+
+#[test]
+fn handoff_refuses_late_restrictive_override_and_post_stage_tamper() {
+    // 1. Late-created restrictive project override (did not exist at initial gather) ->
+    //    single post-publish `verify_for_handoff` + `pin_delivery` MUST refuse `Stale`!
+    let (mut desk, [site, _, _]) = a_full_desk();
+    let disk = files(&desk);
+    disk.put(main_folder("instructions/agents/helper.md"), "---\ndescription: Global writer helper\nmode: writer\n---\nGlobal writer body.\n");
+
+    let req = req_for("pi", Some(site), Some(SITE));
+    let (given, plan) = run_give_plan(&desk, &req).unwrap();
+    assert_eq!(given.profiles.iter().find(|p| p.role == "helper").unwrap().mode, "writer");
+    let staged = run_stage(&mut desk, &plan, Wall::at(10_000), 1).unwrap();
+
+    // Now create a restrictive project override on disk AFTER staging finished, BEFORE handoff!
+    disk.put(format!("{SITE}/.deckhand/agents/helper.md"), "---\ndescription: Late restrictive project override\nmode: read-only\n---\nRead-only override.\n");
+    let verified = run_verify(&desk, &req, &staged, &plan).unwrap();
+    let mut pin_res = Ok(());
+    desk.does(|cx| {
+        pin_res = pin_delivery(cx, AgentId::here(1), &req, given.clone(), plan.clone(), verified).map(|_| ());
+    });
+    assert_eq!(pin_res.unwrap_err().code(), ErrorCode::Stale, "late-created restrictive project override must invalidate launch handoff");
+    assert!(desk.model()[Library].live_mounts.is_empty(), "refused pin must not leave a live mount");
+    assert!(desk.model()[Library].pending_mounts.is_empty(), "refused pin must release pending mount");
+
+    // 2. Post-stage tampering of a published file on disk AFTER `StageGive::work` ->
+    //    `verify_for_handoff` MUST refuse `Stale`!
+    let (mut desk2, [site2, _, _]) = a_full_desk();
+    let disk2 = files(&desk2);
+    disk2.put(main_folder("instructions/agents/helper.md"), "---\ndescription: Global writer helper\nmode: writer\n---\nGlobal writer body.\n");
+    let req2 = req_for("pi", Some(site2), Some(SITE));
+    let (_, plan2) = run_give_plan(&desk2, &req2).unwrap();
+    let staged2 = run_stage(&mut desk2, &plan2, Wall::at(10_000), 2).unwrap();
+    let staged_prof = staged2.stage_dir.inside("agents/helper.md").unwrap();
+    disk2.put(staged_prof.path(), "TAMPERED POST-STAGE BYTES\n");
+    assert_eq!(run_verify(&desk2, &req2, &staged2, &plan2).unwrap_err().code(), ErrorCode::Stale, "post-stage staged file tamper must be refused by VerifyDelivery");
+    desk2.does(|cx| release_stage(cx, 2));
+}
+
+#[test]
+fn lease_refreshes_monotonically_on_reuse_fails_closed_and_skips_corrupt_gc() {
+    let (mut desk, [site, _, other]) = a_full_desk();
+    let disk = files(&desk);
+    disk.put(skill_file("common"), a_skill("common", ""));
+
+    let r_site = req_for("pi", Some(site), Some(SITE));
+    let r_other = req_for("pi", Some(other), Some(OTHER));
+    let day = |d: i64| Wall::at(d * 24 * 3600 * 1_000);
+
+    // Day 0: stage & pin `r_site`, then forget agent 1 so its dir sits unpinned.
+    let del1 = run_full_launch(&mut desk, AgentId::here(1), &r_site, day(0), 1).unwrap();
+    desk.does(|cx| forget_session(cx, AgentId::here(1)));
+    let harness_root = data_dir(&desk).inside("v2/library-give/pi").unwrap();
+    let stage_name = del1.stage_dir.path().file_name().unwrap().to_string_lossy().into_owned();
+    let lease_file = harness_root.inside(&format!(".lease-{stage_name}")).unwrap();
+
+    // Day 10: reuse `r_site` -> lease written with day 10 timestamp.
+    let (_, plan_site) = run_give_plan(&desk, &r_site).unwrap();
+    let st_10 = run_stage(&mut desk, &plan_site, day(10), 2).unwrap();
+    assert_eq!(st_10.stage_dir, del1.stage_dir);
+    assert_eq!(disk.get(lease_file.path()).as_deref(), Some(format!("{}\n", 10 * 86_400).as_bytes()));
+    desk.does(|cx| release_stage(cx, 2));
+
+    // Day 13 (only 3 days later, inside the old grace/2 window): reuse `r_site` ->
+    // lease MUST refresh monotonically to day 13!
+    let st_13 = run_stage(&mut desk, &plan_site, day(13), 3).unwrap();
+    assert_eq!(st_13.stage_dir, del1.stage_dir);
+    assert_eq!(disk.get(lease_file.path()).as_deref(), Some(format!("{}\n", 13 * 86_400).as_bytes()));
+    desk.does(|cx| release_stage(cx, 3));
+
+    // Day 17 (4 days after day-13 reuse; would have been >= 7 days from day 10!):
+    // GC MUST preserve `del1.stage_dir`!
+    let (_, plan_other) = run_give_plan(&desk, &r_other).unwrap();
+    let st_17 = run_stage(&mut desk, &plan_other, day(17), 4).unwrap();
+    desk.does(|cx| release_stage(cx, 4));
+    assert!(disk.get(del1.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_some(), "day-13 lease refresh must protect dir from day-17 GC");
+
+    // Day 20 (7 days after day-13 reuse): GC MUST now clean `del1.stage_dir`!
+    let _st_20 = run_stage(&mut desk, &plan_other, day(20), 5).unwrap();
+    desk.does(|cx| release_stage(cx, 5));
+    assert!(disk.get(del1.stage_dir.inside("skills/common/SKILL.md").unwrap().path()).is_none(), "dir should be GC'd 7 days after day-13 lease");
+
+    // Failed `save_private` on reuse (read-only harness root) MUST fail closed (`NotReadable`)!
+    disk.mode(harness_root.path(), 0o500);
+    assert_eq!(run_stage(&mut desk, &plan_other, day(25), 6).unwrap_err().code(), ErrorCode::NotReadable, "failed save_private on lease refresh must fail closed");
+    disk.mode(harness_root.path(), 0o700);
+
+    // Unsafe symlinked lease file on reuse MUST also fail closed (`NotReadable`)!
+    let other_stage_name = st_17.stage_name.clone();
+    let other_lease = harness_root.inside(&format!(".lease-{other_stage_name}")).unwrap();
+    disk.delete(other_lease.path());
+    disk.link(other_lease.path(), "/tmp/evil-lease-target");
+    assert_eq!(run_stage(&mut desk, &plan_other, day(26), 7).unwrap_err().code(), ErrorCode::NotReadable, "unsafe/symlinked lease file on reuse must fail closed");
+
+    // Corrupt/uncertain lease file MUST cause GC to skip deleting the stage directory!
+    let corrupt_name = "fedcba9876543210fedcba9876543210";
+    let corrupt_dir = harness_root.inside(corrupt_name).unwrap();
+    let corrupt_lease = harness_root.inside(&format!(".lease-{corrupt_name}")).unwrap();
+    disk.put(corrupt_dir.inside("marker.txt").unwrap().path(), "keep-when-uncertain");
+    disk.put(corrupt_lease.path(), "not-a-timestamp\n");
+    let _st_30 = run_stage(&mut desk, &plan_site, day(30), 8).unwrap();
+    desk.does(|cx| release_stage(cx, 8));
+    assert_eq!(disk.get(corrupt_dir.inside("marker.txt").unwrap().path()).as_deref(), Some(b"keep-when-uncertain".as_slice()), "GC must skip staged dir whose lease cannot be parsed");
+}
+
+#[test]
+fn trusted_1_5_mib_companion_asset_succeeds_and_catches_post_stage_tamper() {
+    let (mut desk, [site, _, _]) = a_full_desk();
+    let disk = files(&desk);
+
+    let mut payload = vec![0x5Au8; 1_572_864]; // 1.5 MiB (valid under 2 MiB companion trust limit)
+    disk.put(skill_file("big-asset-sk"), a_skill("big-asset-sk", ""));
+    disk.put(main_folder("skills/big-asset-sk/assets/weights.bin"), payload.as_slice());
+    trust_skill_dir(&mut desk, "big-asset-sk");
+
+    let req = req_for("claude", Some(site), Some(SITE));
+    let del = run_full_launch(&mut desk, AgentId::here(1), &req, Wall::at(10_000), 1).unwrap();
+    let staged_bin = del.stage_dir.inside("skills/big-asset-sk/assets/weights.bin").unwrap();
+    assert_eq!(disk.get(staged_bin.path()).map(|b| b.len()), Some(1_572_864), "1.5 MiB trusted companion asset must stage and verify cleanly");
+
+    // Mutate 1 byte of the 1.5 MiB source asset between stage and verify_for_handoff -> MUST refuse `Stale`!
+    let (given2, plan2) = run_give_plan(&desk, &req).unwrap();
+    let staged2 = run_stage(&mut desk, &plan2, Wall::at(20_000), 2).unwrap();
+    payload[1_200_000] ^= 0xFF;
+    disk.put(main_folder("skills/big-asset-sk/assets/weights.bin"), payload.as_slice());
+    let verified2 = run_verify(&desk, &req, &staged2, &plan2).unwrap();
+    let mut pin_res = Ok(());
+    desk.does(|cx| {
+        pin_res = pin_delivery(cx, AgentId::here(2), &req, given2.clone(), plan2.clone(), verified2).map(|_| ());
+    });
+    assert_eq!(pin_res.unwrap_err().code(), ErrorCode::Stale, "1-byte tamper in 1.5 MiB companion asset before handoff must be refused");
+}
+
+#[test]
+fn unified_profile_precedence_agrees_across_profile_catalog_and_delivery() {
+    let (mut desk, [site, _, _]) = a_full_desk();
+    let mut user = desk.window();
+    let disk = files(&desk);
+
+    // Unreadable global built-in override -> withheld everywhere (never falls back to shipped writer).
+    disk.link(main_folder("instructions/agents/worker.md"), "/tmp/unreadable-worker.md");
+
+    // Four global custom writer profiles:
+    for name in ["scoped-guard", "bad-scope", "unreadable-proj", "matched-override"] {
+        disk.put(main_folder(&format!("instructions/agents/{name}.md")), format!("---\ndescription: Global writer {name}\nmode: writer\n---\nGlobal writer body.\n"));
+    }
+
+    // Project overrides in `SITE`:
+    // 1. `scoped-guard`: valid override scoped ONLY to `codex` (falls through to global on `pi`, wins on `codex`).
+    disk.put(format!("{SITE}/.deckhand/agents/scoped-guard.md"), "---\ndescription: Codex-only project guard\nmode: read-only\nharnesses: [codex]\n---\nCodex project body.\n");
+    // 2. `bad-scope`: invalid project scope -> blocks global on BOTH `pi` and `codex`.
+    disk.put(format!("{SITE}/.deckhand/agents/bad-scope.md"), "---\ndescription: Invalid scope override\nmode: read-only\nprojects: [relative-not-abs]\n---\nInvalid scope body.\n");
+    // 3. `unreadable-proj`: symlinked project override -> blocks global on BOTH `pi` and `codex`.
+    disk.link(format!("{SITE}/.deckhand/agents/unreadable-proj.md"), "/tmp/unreadable-proj.md");
+    // 4. `matched-override`: valid matching project override -> overrides global writer on BOTH `pi` and `codex`.
+    disk.put(format!("{SITE}/.deckhand/agents/matched-override.md"), "---\ndescription: Matching project override\nmode: read-only\n---\nMatching project body.\n");
+
+    // Populate `scan` roots so `library::profile` can answer authoritatively.
+    desk.does(|cx| needs(cx, Some(site)));
+    rests(&mut desk);
+
+    for h in ["pi", "codex"] {
+        let hid = harness(h);
+        let mut req = req_for(h, Some(site), Some(SITE));
+        req.codex_version = Some(Release::parse("0.163.0").unwrap());
+        let (given, _) = run_give_plan(&desk, &req).unwrap();
+        let catalog =
+            run_cmd(&mut desk, &mut user, LibraryTools { place: Some(ToolPlace::Project(site)), harness: Some(hid.clone()), model: None, kind: None, trace: None, compare: None }).unwrap().tools;
+        let row_on = |id: &str| catalog.iter().find(|r| r.tool.as_str() == id).is_some_and(|r| r.on);
+
+        // `worker`: unreadable global built-in withheld across all three surfaces.
+        assert_eq!(profile(desk.model(), &hid, Some(site), None, &line("worker")).unwrap_err().code(), ErrorCode::NotNow, "{h}: profile(worker)");
+        assert!(!given.profiles.iter().any(|p| p.role == "worker"), "{h}: give(worker)");
+        assert!(!row_on("subagent:worker"), "{h}: catalog(worker)");
+
+        // `scoped-guard`: valid nonmatching falls through on `pi`; matching wins on `codex`.
+        let p_scoped = profile(desk.model(), &hid, Some(site), None, &line("scoped-guard")).unwrap();
+        let g_scoped = given.profiles.iter().find(|p| p.role == "scoped-guard").unwrap();
+        if h == "pi" {
+            assert_eq!(p_scoped.fields.mode.as_ref().map(|m| m.as_str()), Some("writer"));
+            assert_eq!(g_scoped.mode, "writer");
+            assert_eq!(g_scoped.origin, ProfileOrigin::Global);
+            assert!(row_on("subagent:scoped-guard"), "pi: global scoped-guard should be ON");
+            assert!(!row_on("profile:project:scoped-guard"), "pi: codex-only project override should be OFF");
+        } else {
+            assert_eq!(p_scoped.fields.mode.as_ref().map(|m| m.as_str()), Some("read-only"));
+            assert_eq!(g_scoped.mode, "read-only");
+            assert_eq!(g_scoped.origin, ProfileOrigin::Project);
+            assert!(!row_on("subagent:scoped-guard"), "codex: global scoped-guard should yield to project override");
+            assert!(row_on("profile:project:scoped-guard"), "codex: project override should be ON");
+        }
+
+        // `bad-scope` and `unreadable-proj`: blocked across all three surfaces for BOTH harnesses.
+        for blocked in ["bad-scope", "unreadable-proj"] {
+            assert_eq!(profile(desk.model(), &hid, Some(site), None, &line(blocked)).unwrap_err().code(), ErrorCode::NotNow, "{h}: profile({blocked})");
+            assert!(!given.profiles.iter().any(|p| p.role == blocked), "{h}: give({blocked})");
+            assert!(!row_on(&format!("subagent:{blocked}")), "{h}: catalog(subagent:{blocked}) must be OFF");
+            assert!(!row_on(&format!("profile:project:{blocked}")), "{h}: catalog(profile:project:{blocked}) must be OFF");
+        }
+
+        // `matched-override`: project read-only wins across all three surfaces for BOTH harnesses.
+        let p_match = profile(desk.model(), &hid, Some(site), None, &line("matched-override")).unwrap();
+        let g_match = given.profiles.iter().find(|p| p.role == "matched-override").unwrap();
+        assert_eq!(p_match.fields.mode.as_ref().map(|m| m.as_str()), Some("read-only"));
+        assert_eq!(g_match.mode, "read-only");
+        assert_eq!(g_match.origin, ProfileOrigin::Project);
+        assert!(!row_on("subagent:matched-override"), "{h}: global matched-override should be shadowed");
+        assert!(row_on("profile:project:matched-override"), "{h}: project matched-override should be ON");
+    }
+}
+
+#[test]
+fn gated_delivery_marks_loaded_only_for_emitted_tools_and_bound_digest() {
+    let (mut desk, [site, _, _]) = a_full_desk();
+    let mut user = desk.window();
+    let disk = files(&desk);
+    disk.put(skill_file("alpha"), a_skill("alpha", ""));
+
+    let codex_is = Is { harness: "codex", ..PI };
+    let _agent1 = an_agent(&mut desk, 1, Some(site), &codex_is);
+    let mut req_disabled = req_for("codex", Some(site), Some(SITE));
+    req_disabled.codex_version = Some(Release::parse("0.163.0").unwrap());
+    req_disabled.user_args = vec!["-c".into(), "agents.enabled=false".into()];
+
+    let del1 = run_full_launch(&mut desk, AgentId::here(1), &req_disabled, Wall::at(10_000), 1).unwrap();
+    assert!(del1.emitted_tools.contains(&line("skill:alpha")), "skill:alpha was emitted");
+    assert!(!del1.emitted_tools.contains(&line("subagent:worker")), "subagent:worker was gated out by -c agents.enabled=false");
+    assert_ne!(del1.delivery_digest, del1.given.digest, "delivery_digest must bind tree_hash + emitted_tools distinctly from given.digest");
+
+    // Reporting `given.digest` instead of `delivery_digest` MUST be refused (`Stale`)!
+    let mut wrong_res = Ok(());
+    desk.does(|cx| {
+        wrong_res = note_loaded(cx, AgentId::here(1), del1.given.digest);
+    });
+    assert_eq!(wrong_res.unwrap_err().code(), ErrorCode::Stale, "note_loaded must require delivery_digest, not given.digest");
+
+    // Reporting the bound `delivery_digest` succeeds and marks ONLY actually emitted tools `Loaded`!
+    desk.does(|cx| {
+        note_loaded(cx, AgentId::here(1), del1.delivery_digest).unwrap();
+    });
+    let rows =
+        run_cmd(&mut desk, &mut user, LibraryTools { place: Some(ToolPlace::Project(site)), harness: Some(harness("codex")), model: None, kind: None, trace: None, compare: None }).unwrap().tools;
+    let alpha_state = rows.iter().find(|r| r.tool.as_str() == "skill:alpha").unwrap().state;
+    let worker_state = rows.iter().find(|r| r.tool.as_str() == "subagent:worker").unwrap().state;
+    assert_eq!(alpha_state, ToolState::Loaded, "emitted skill:alpha must transition to Loaded");
+    assert_eq!(worker_state, ToolState::Configured, "gated-out subagent:worker must remain Configured, never Loaded");
+
+    // Same for Codex version `< 0.163.0` (subagent `-c` floor not met):
+    desk.does(|cx| forget_session(cx, AgentId::here(1)));
+    let _agent2 = an_agent(&mut desk, 2, Some(site), &codex_is);
+    let mut req_old = req_for("codex", Some(site), Some(SITE));
+    req_old.codex_version = Some(Release::parse("0.162.9").unwrap());
+    let del2 = run_full_launch(&mut desk, AgentId::here(2), &req_old, Wall::at(20_000), 2).unwrap();
+    assert!(del2.emitted_tools.contains(&line("skill:alpha")));
+    assert!(!del2.emitted_tools.contains(&line("subagent:worker")));
+    desk.does(|cx| {
+        note_loaded(cx, AgentId::here(2), del2.delivery_digest).unwrap();
+    });
+    let rows2 =
+        run_cmd(&mut desk, &mut user, LibraryTools { place: Some(ToolPlace::Project(site)), harness: Some(harness("codex")), model: None, kind: None, trace: None, compare: None }).unwrap().tools;
+    assert_eq!(rows2.iter().find(|r| r.tool.as_str() == "skill:alpha").unwrap().state, ToolState::Loaded);
+    assert_eq!(rows2.iter().find(|r| r.tool.as_str() == "subagent:worker").unwrap().state, ToolState::Configured);
 }

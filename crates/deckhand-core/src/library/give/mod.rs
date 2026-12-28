@@ -27,7 +27,12 @@ use std::{
     time::Duration,
 };
 
-use deckhand_files::{parsers::frontmatter, secrets, tree::is_unfinished};
+use deckhand_files::{
+    parsers::frontmatter,
+    save::{Saved, Why},
+    secrets,
+    tree::is_unfinished,
+};
 use deckhand_protocol::{
     caller::Caller,
     command::{
@@ -86,6 +91,7 @@ pub const TMP_GRACE_SECS: u64 = 3600;
 const SCOPE_DOMAIN: &[u8] = b"deckhand-give-scope-v2\0";
 const REVISION_DOMAIN: &[u8] = b"deckhand-give-rev-v2\0";
 const GIVEN_DOMAIN: &[u8] = b"deckhand-give-digest-v2\0";
+const DELIVERY_DOMAIN: &[u8] = b"deckhand-give-delivery-v2\0";
 const TREE_DOMAIN: &[u8] = b"deckhand-give-tree-v2\0";
 const STAGE_DOMAIN: &[u8] = b"deckhand-give-stage-v2\0";
 
@@ -340,13 +346,6 @@ pub struct Omission {
     pub why: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct WatchInput {
-    path: Place,
-    hash: Option<Sha256>,
-    allow_link: bool,
-}
-
 /// One resolved library delivery snapshot for a single session launch.
 /// Both the explanation list (`tools`) and all five harness exporters derive from this single value.
 #[derive(Debug, Clone, PartialEq)]
@@ -371,14 +370,8 @@ pub struct Given {
     model_revision: u64,
     folders_snapshot: Option<Folders>,
     project_snapshot: Option<(Place, Option<Place>)>,
-    /// Snapshot of config paths that must remain unheld at handoff.
-    config_paths: Vec<Place>,
-    /// Watched disk files that must keep their gathered SHA-256 bytes through staging.
-    watch_inputs: Vec<WatchInput>,
     /// Exact stored trust rows observed at gather/resolve for all candidate skills.
     expected_trust: BTreeMap<SkillId, Option<Trusted>>,
-    /// Managed tool IDs actually enabled and delivered by this snapshot.
-    delivered_tools: BTreeSet<Line>,
 }
 impl Given {
     /// Explanation rows for this launch (the exact same `ToolRow`s that drove delivery).
@@ -411,6 +404,8 @@ pub(super) struct ExportOutput {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub codex_skills_catalog: Option<String>,
+    /// Managed tool IDs actually emitted by this exporter (recorded at emission time).
+    pub emitted_tools: BTreeSet<Line>,
 }
 
 /// Complete, pure per-harness export plan derived from a [`Given`] without any disk I/O.
@@ -425,11 +420,14 @@ pub struct ExportPlan {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub codex_skills_catalog: Option<String>,
+    /// Managed tool IDs actually emitted by the harness exporter.
+    pub emitted_tools: BTreeSet<Line>,
+    /// Delivery digest binding `(given.digest, tree_hash, emitted_tools)` for agent `Loaded` reports.
+    pub delivery_digest: Sha256,
     request: GiveRequest,
     scope_key: Sha256,
     given_digest: Sha256,
     input_revision: Sha256,
-    watch_inputs: Vec<WatchInput>,
 }
 
 /// Final verified delivery handed to `harness::start` / `LaunchPlan`.
@@ -440,6 +438,10 @@ pub struct LaunchDelivery {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub codex_skills_catalog: Option<String>,
+    /// Managed tool IDs actually emitted by the harness exporter.
+    pub emitted_tools: BTreeSet<Line>,
+    /// Bound delivery digest expected from the running agent's `Loaded` acknowledgement.
+    pub delivery_digest: Sha256,
 }
 
 // ---- Live session tracking & agent-reported Loaded state ----
@@ -464,13 +466,13 @@ pub struct LiveMount {
     pub scope_key: Sha256,
     pub stage_dir: Place,
     pub stage_name: String,
-    pub given_digest: Sha256,
+    pub delivery_digest: Sha256,
     pub selection_digest: Sha256,
     pub delivered_tools: BTreeSet<Line>,
     pub pinned_at: Wall,
 }
 
-/// Agent-reported confirmation that a session loaded a specific [`Given`] digest (`Library::loaded_reports`).
+/// Agent-reported confirmation that a session loaded a specific [`LaunchDelivery`] digest (`Library::loaded_reports`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoadedReport {
     pub harness: HarnessId,
@@ -478,7 +480,7 @@ pub struct LoadedReport {
     pub tool_place: ToolPlace,
     pub account: Option<Place>,
     pub scope_key: Sha256,
-    pub given_digest: Sha256,
+    pub delivery_digest: Sha256,
     pub selection_digest: Sha256,
     pub delivered_tools: BTreeSet<Line>,
     pub reported_at: Wall,
@@ -548,8 +550,6 @@ struct RawProfile {
     text: Arc<str>,
     /// Effective text SHA-256 (shipped v2 text for unchanged versioned built-in copies).
     hash: Sha256,
-    /// Exact on-disk byte SHA-256 for post-gather tamper/change revalidation.
-    disk_hash: Sha256,
     says: ProfileSays,
 }
 
@@ -591,7 +591,6 @@ pub struct GatheredGive {
     prompts: Vec<RawPrompt>,
     instruction_sources: Option<SessionSources>,
     instruction_docs: Documents,
-    watch_inputs: Vec<WatchInput>,
 }
 
 /// Prepare the single-read worker job for a session launch.
@@ -776,34 +775,6 @@ impl Work for GatherGive {
             return Err(Refusal::new(ErrorCode::Cancelled, "Session library preparation was cancelled."));
         }
 
-        // Record every read input file + raw byte hash for post-gather revalidation in StageGive.
-        let mut watch_inputs = Vec::new();
-        let mut push_doc = |doc: &Document| {
-            let h = doc.hash.map(|_| Sha256(sha2::Sha256::digest(doc.text.as_bytes()).into()));
-            watch_inputs.push(WatchInput { path: doc.at.clone(), hash: h, allow_link: doc.is_link || doc.under_link });
-        };
-        push_doc(&cat_doc);
-        push_doc(&tmpl_doc);
-        for doc in instruction_docs.values() {
-            push_doc(doc);
-        }
-        for sk in &skills {
-            watch_inputs.push(WatchInput { path: sk.at.clone(), hash: Some(sk.hash), allow_link: false });
-            if let Some(assets) = &sk.assets {
-                for f in &assets.files {
-                    if let Some(p) = sk.dir.inside(&f.way) {
-                        watch_inputs.push(WatchInput { path: p, hash: Some(Sha256(sha2::Sha256::digest(&f.bytes).into())), allow_link: false });
-                    }
-                }
-            }
-        }
-        for p in global_profiles.values().chain(project_profiles.values()) {
-            watch_inputs.push(WatchInput { path: p.at.clone(), hash: Some(p.disk_hash), allow_link: false });
-        }
-        for pr in &prompts {
-            watch_inputs.push(WatchInput { path: pr.at.clone(), hash: Some(pr.hash), allow_link: pr.native.is_some() });
-        }
-
         Ok(GatheredGive {
             request: self.req,
             harness: self.harness,
@@ -831,7 +802,6 @@ impl Work for GatherGive {
             prompts,
             instruction_sources,
             instruction_docs,
-            watch_inputs,
         })
     }
 }
@@ -1141,7 +1111,6 @@ fn gather_profiles_dir(
                 continue;
             }
         };
-        let disk_hash = Sha256(sha2::Sha256::digest(&read.bytes).into());
         let Ok(text) = String::from_utf8(read.bytes) else {
             unreadable_slugs.insert(stem.clone());
             errors.push(Omission { item: format!("profile:{stem}"), why: "Profile is not UTF-8".into() });
@@ -1153,7 +1122,7 @@ fn gather_profiles_dir(
         if let Ok(scope) = &mut says.scope {
             scope.look(files, mains);
         }
-        out.insert(stem.clone(), RawProfile { name: stem, origin, at: read.is.at, text: effective.into(), hash: eff_hash, disk_hash, says });
+        out.insert(stem.clone(), RawProfile { name: stem, origin, at: read.is.at, text: effective.into(), hash: eff_hash, says });
     }
     Ok(Some(agents_dir))
 }
@@ -1406,8 +1375,10 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
         }
     }
 
-    // Custom profiles: any project file (present, out-of-scope, unreadable, or ledger-held) is authoritative
-    // for that slug and blocks fallback to a global custom profile of the same slug.
+    // Custom profiles: match `list::for_owner` and `list/catalog/resolve.rs`:
+    // - A held, unreadable, or invalid-scope project override (or unreadable project agents dir) blocks global fallback.
+    // - A valid, readable, unheld project override whose `Scope::holds(&who)` is true takes precedence over global.
+    // - A valid, readable, unheld project override whose `Scope::holds(&who)` is false falls through to global.
     let mut custom_slugs: BTreeSet<&str> = gathered.global_profiles.keys().filter(|k| role(k).is_none()).map(String::as_str).collect();
     custom_slugs.extend(gathered.project_profiles.keys().filter(|k| role(k).is_none()).map(String::as_str));
     custom_slugs.extend(gathered.unreadable_global_profiles.iter().filter(|k| role(k).is_none()).map(String::as_str));
@@ -1419,8 +1390,9 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
         let proj_path = gathered.project_agents_dir.as_ref().and_then(|d| d.inside(&format!("{slug}.md")));
         let proj_held = proj_raw.is_some_and(|r| ledger::is_open(model, &r.at)) || proj_path.as_ref().is_some_and(|p| ledger::is_open(model, p));
         let proj_unreadable = gathered.project_profiles_unreadable || gathered.unreadable_project_profiles.contains(slug);
-        // Any project override (readable or not, held or not, in-scope or not) blocks fallback to global custom!
-        let proj_blocks_global = proj_raw.is_some() || proj_unreadable || proj_held;
+        let proj_invalid_or_unavailable = proj_unreadable || proj_held || proj_raw.is_some_and(|r| r.says.scope.is_err());
+        let proj_matches = proj_raw.is_some_and(|r| !proj_unreadable && !proj_held && r.says.scope.as_ref().is_ok_and(|s| s.holds(&who)));
+        let proj_blocks_global = proj_invalid_or_unavailable || proj_matches;
 
         let glob_path = gathered.global_agents_dir.as_ref().and_then(|d| d.inside(&format!("{slug}.md")));
         let glob_held = glob_raw.is_some_and(|r| ledger::is_open(model, &r.at)) || glob_path.as_ref().is_some_and(|p| ledger::is_open(model, p));
@@ -1446,7 +1418,7 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
                 def.restricted = Some("Shared profile delivers global profiles only");
             }
             if proj_blocks_global {
-                def.restricted = Some(if proj_unreadable || proj_held { "Profile unavailable" } else { "Project profile takes precedence" });
+                def.restricted = Some(if proj_invalid_or_unavailable { "Profile unavailable" } else { "Project profile takes precedence" });
             }
             let row = resolve_tool(&gathered.catalog, def, &who, &tool_place);
             let on = row.on;
@@ -1577,7 +1549,6 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
     };
 
     let mut tools: Vec<ToolRow> = rows_map.into_values().collect();
-    let delivered_tools: BTreeSet<Line> = tools.iter().filter(|r| r.on && r.managed).map(|r| r.tool.clone()).collect();
     let sel_digest = selection_digest(&tools, &managed_only, Some(&harness), &active_hashes);
     apply_runtime_state(model, &Caller::Core {}, &tool_place, Some(&harness), scope.account.as_ref(), sel_digest, &mut tools);
 
@@ -1603,10 +1574,7 @@ pub fn resolve_given(model: &Model, req: &GiveRequest, gathered: &GatheredGive) 
         model_revision: gathered.model_revision,
         folders_snapshot: gathered.folders_snapshot.clone(),
         project_snapshot: gathered.project_snapshot.clone(),
-        config_paths,
-        watch_inputs: gathered.watch_inputs.clone(),
         expected_trust,
-        delivered_tools,
     })
 }
 
@@ -1771,9 +1739,18 @@ fn compute_input_revision(gathered: &GatheredGive, instructions: &GivenInstructi
         }
     }
     for (name, p) in gathered.global_profiles.iter().chain(&gathered.project_profiles) {
+        h.update([match p.origin {
+            ProfileOrigin::Global => 0u8,
+            ProfileOrigin::Project => 1u8,
+        }]);
         h.update(name.as_bytes());
         h.update([0]);
         h.update(p.hash.0);
+    }
+    h.update([u8::from(gathered.global_profiles_unreadable), u8::from(gathered.project_profiles_unreadable)]);
+    for slug in gathered.unreadable_global_profiles.iter().chain(&gathered.unreadable_project_profiles) {
+        h.update(slug.as_bytes());
+        h.update([0]);
     }
     for p in &gathered.prompts {
         h.update(p.name.as_bytes());
@@ -1813,7 +1790,14 @@ fn compute_given_digest(
     h.update((profiles.len() as u64).to_be_bytes());
     for p in profiles {
         h.update(p.role.as_bytes());
-        h.update([u8::from(p.staged_eligible), u8::from(p.read_only)]);
+        h.update([
+            match p.origin {
+                ProfileOrigin::Global => 0u8,
+                ProfileOrigin::Project => 1u8,
+            },
+            u8::from(p.staged_eligible),
+            u8::from(p.read_only),
+        ]);
         h.update(p.source_hash.0);
     }
     h.update((prompts.len() as u64).to_be_bytes());
@@ -1823,6 +1807,19 @@ fn compute_given_digest(
         h.update(p.hash.0);
     }
     h.update(instructions.digest.0);
+    Sha256(h.finalize().into())
+}
+
+fn compute_delivery_digest(given_digest: Sha256, tree_hash: Sha256, emitted_tools: &BTreeSet<Line>) -> Sha256 {
+    let mut h = sha2::Sha256::new();
+    h.update(DELIVERY_DOMAIN);
+    h.update(given_digest.0);
+    h.update(tree_hash.0);
+    h.update((emitted_tools.len() as u64).to_be_bytes());
+    for tool in emitted_tools {
+        h.update((tool.as_str().len() as u64).to_be_bytes());
+        h.update(tool.as_str().as_bytes());
+    }
     Sha256(h.finalize().into())
 }
 
@@ -1854,6 +1851,7 @@ pub fn export_given(given: &Given, data_dir: &Place, req: &GiveRequest) -> Resul
 
     // Pass 2: render final argv, env and Codex catalog referencing the exact content+scope-addressed `stage_dir`.
     let final_out = dispatch_export(given, &stage_dir, req)?;
+    let delivery_digest = compute_delivery_digest(given.digest, tree_hash, &final_out.emitted_tools);
     Ok(ExportPlan {
         harness: harness.clone(),
         data_dir: data_dir.clone(),
@@ -1864,11 +1862,12 @@ pub fn export_given(given: &Given, data_dir: &Place, req: &GiveRequest) -> Resul
         args: final_out.args,
         env: final_out.env,
         codex_skills_catalog: final_out.codex_skills_catalog,
+        emitted_tools: final_out.emitted_tools,
+        delivery_digest,
         request: given.request.clone(),
         scope_key: given.scope_key,
         given_digest: given.digest,
         input_revision: given.input_revision,
-        watch_inputs: given.watch_inputs.clone(),
     })
 }
 
@@ -1939,7 +1938,6 @@ pub struct StageGive {
     given_digest: Sha256,
     input_revision: Sha256,
     files: Vec<ExportFile>,
-    watch_inputs: Vec<WatchInput>,
     keep_dirs: BTreeSet<String>,
     now: Wall,
     nonce: u64,
@@ -1960,7 +1958,8 @@ pub struct StagedGive {
 }
 
 /// Reserve the target stage directory in `pending_mounts` and prepare the worker job that writes
-/// and verifies a staged session delivery. Call [`pin_delivery`] on handoff or [`release_stage`] on abort.
+/// and verifies a staged session delivery. Call [`verify_for_handoff`] + [`pin_delivery`] on handoff
+/// or [`release_stage`] on abort.
 pub fn stage_for_launch(cx: &mut Cx<'_>, plan: &ExportPlan, now: Wall, nonce: u64) -> Result<StageGive, Refusal> {
     stage_for_launch_with_grace(cx, plan, now, nonce, UNTRACKED_GRACE_SECS)
 }
@@ -1989,7 +1988,6 @@ pub(super) fn stage_for_launch_with_grace(cx: &mut Cx<'_>, plan: &ExportPlan, no
         given_digest: plan.given_digest,
         input_revision: plan.input_revision,
         files: plan.files.clone(),
-        watch_inputs: plan.watch_inputs.clone(),
         keep_dirs,
         now,
         nonce,
@@ -2006,9 +2004,6 @@ impl Work for StageGive {
 
     fn work(self, outside: &mut dyn Outside) -> Result<StagedGive, Refusal> {
         let files = outside.files();
-        // Re-verify all watched source files on disk before staging so out-of-band edits refuse `Stale`.
-        verify_watch_inputs(files, &self.watch_inputs)?;
-
         let harness_dir = ensure_real_stage_root(files, &self.data_dir, &self.harness)?;
         let requested_dir = harness_dir.inside(&self.stage_key).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Staged directory path is too long."))?;
         let now_secs = self.now.ms().max(0) as u64 / 1_000;
@@ -2040,16 +2035,14 @@ impl Work for StageGive {
             }
         };
 
-        // On reuse of an existing directory, refresh its lease timestamp so concurrent/subsequent GC
-        // respects a fresh grace window from `now` without touching files inside `published_dir`.
+        // On every later reuse of an existing directory, require a durable monotonic lease refresh
+        // (fails closed on write/read errors so an unprotected reused directory is never handed out).
         if reused {
-            refresh_stage_lease(files, &harness_dir, &published_name, now_secs, self.grace_secs);
+            refresh_stage_lease(files, &harness_dir, &published_name, now_secs)?;
         }
 
         // Mandatory post-publish read-back verification by hash & executable bit before handing off!
         verify_staged_tree(files, &published_dir, &self.files)?;
-        // Re-check watched source inputs after publishing to narrow any TOCTOU window before handoff.
-        verify_watch_inputs(files, &self.watch_inputs)?;
 
         // Crash-safe GC: keep live mounts, pending mounts, newly published dir, requested dir, and untracked < grace_secs.
         let mut keep = self.keep_dirs;
@@ -2070,57 +2063,106 @@ impl Work for StageGive {
     }
 }
 
-fn verify_watch_inputs(files: &mut dyn Files, inputs: &[WatchInput]) -> Result<(), Refusal> {
-    for input in inputs {
-        let last = if input.allow_link { Last::Followed } else { Last::Itself };
-        let found = files.at(&input.path, last)?;
-        match (found.is, input.hash) {
-            (None, None) => {}
-            (Some(is), Some(want)) => {
-                if is.kind != Kind::File || is.names != 1 || (!input.allow_link && found.real != input.path) {
-                    return Err(Refusal::new(ErrorCode::Stale, "A library source file changed during launch preparation."));
-                }
-                let within = if input.allow_link { None } else { found.real.folder() };
-                let read = files.read_to_remember(&found.real, within.as_ref(), 1024 * 1024)?;
-                if read.cut || read.is.is.names != 1 || Sha256(sha2::Sha256::digest(&read.bytes).into()) != want {
-                    return Err(Refusal::new(ErrorCode::Stale, "A library source file changed during launch preparation."));
-                }
+/// Final post-publish `Pool::Files` check: reruns [`GatherGive`] through the exact same checked
+/// readers and trust manifest, and verifies the published directory on disk via [`verify_staged_tree`].
+/// Consume the resulting [`VerifiedDelivery`] once in [`pin_delivery`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct VerifyDelivery {
+    gather: GatherGive,
+    stage_dir: Place,
+    stage_name: String,
+    tree_hash: Sha256,
+    expected_files: Vec<ExportFile>,
+    nonce: u64,
+}
+
+/// One-shot verified post-publish snapshot consumed by [`pin_delivery`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct VerifiedDelivery {
+    gathered: GatheredGive,
+    pub stage_dir: Place,
+    pub stage_name: String,
+    pub tree_hash: Sha256,
+    pub nonce: u64,
+}
+
+/// Prepare the single post-publish `Pool::Files` verification pass before [`pin_delivery`].
+pub fn verify_for_handoff(model: &Model, req: &GiveRequest, staged: &StagedGive, plan: &ExportPlan) -> Result<VerifyDelivery, Refusal> {
+    if plan.request != *req || staged.tree_hash != plan.tree_hash || staged.given_digest != plan.given_digest || staged.input_revision != plan.input_revision {
+        return Err(Refusal::new(ErrorCode::Stale, "Staged delivery does not match the launch request or export plan."));
+    }
+    let gather = gather_for_launch(model, req)?;
+    Ok(VerifyDelivery { gather, stage_dir: staged.stage_dir.clone(), stage_name: staged.stage_name.clone(), tree_hash: staged.tree_hash, expected_files: plan.files.clone(), nonce: staged.nonce })
+}
+
+impl Work for VerifyDelivery {
+    type Made = VerifiedDelivery;
+    const POOL: Pool = Pool::Files;
+    const EFFECT: Effect = Effect::Looks;
+    const AT_MOST: Duration = Duration::from_secs(30);
+
+    fn work(self, outside: &mut dyn Outside) -> Result<VerifiedDelivery, Refusal> {
+        let gathered = self.gather.work(outside)?;
+        verify_staged_tree(outside.files(), &self.stage_dir, &self.expected_files)?;
+        Ok(VerifiedDelivery { gathered, stage_dir: self.stage_dir, stage_name: self.stage_name, tree_hash: self.tree_hash, nonce: self.nonce })
+    }
+}
+
+fn read_stage_lease(files: &mut dyn Files, harness_dir: &Place, stage_name: &str) -> Result<Option<u64>, Refusal> {
+    let lease_at = harness_dir.inside(&format!(".lease-{stage_name}")).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Stage lease path is too long."))?;
+    let found = files.at(&lease_at, Last::Itself)?;
+    let Some(is) = found.is else { return Ok(None) };
+    if found.real != lease_at || is.kind != Kind::File || is.names != 1 {
+        return Err(Refusal::new(ErrorCode::NotReadable, "Stage lease file is unsafe or a link."));
+    }
+    let read = files.read_to_remember(&lease_at, Some(harness_dir), 64)?;
+    if read.cut || read.is.is.names != 1 {
+        return Err(Refusal::new(ErrorCode::NotReadable, "Stage lease file is truncated or unsafe."));
+    }
+    let ts = std::str::from_utf8(&read.bytes).ok().and_then(|s| s.trim().parse::<u64>().ok()).ok_or_else(|| Refusal::new(ErrorCode::NotReadable, "Stage lease file is corrupt."))?;
+    Ok(Some(ts))
+}
+
+fn refresh_stage_lease(files: &mut dyn Files, harness_dir: &Place, stage_name: &str, now_secs: u64) -> Result<(), Refusal> {
+    let lease_at = harness_dir.inside(&format!(".lease-{stage_name}")).ok_or_else(|| Refusal::new(ErrorCode::BadArguments, "Stage lease path is too long."))?;
+    let within =
+        files.at(harness_dir, Last::Itself)?.is.filter(|is| is.kind == Kind::Folder).map(|is| is.id).ok_or_else(|| Refusal::new(ErrorCode::NotReadable, "Staged harness root is unavailable."))?;
+
+    for attempt in 0..2 {
+        if let Some(prev) = read_stage_lease(files, harness_dir, stage_name)?
+            && prev >= now_secs
+        {
+            return Ok(());
+        }
+        let found = files.at(&lease_at, Last::Itself)?;
+        let existing = match &found.is {
+            None => None,
+            Some(is) if found.real == lease_at && is.kind == Kind::File && is.names == 1 => Some(is),
+            Some(_) => return Err(Refusal::new(ErrorCode::NotReadable, "Stage lease file is unsafe or a link.")),
+        };
+        let instead_of = match existing {
+            Some(_) => {
+                let read = files.read_to_remember(&lease_at, Some(harness_dir), 64)?;
+                OnDisk::File(DiskHas { hash: ledger::Image::of_text(&read.bytes).hash() })
             }
-            _ => return Err(Refusal::new(ErrorCode::Stale, "A library source file changed during launch preparation.")),
+            None => OnDisk::Nothing(DiskHasNothing {}),
+        };
+        let save = Save { to: lease_at.clone(), text: Arc::from(format!("{now_secs}\n").into_bytes()), instead_of, within: Some(within) };
+        match files.save_private(existing, &save) {
+            Saved::Saved(_) => return Ok(()),
+            Saved::Untouched(Why::Changed) if attempt == 0 => continue,
+            Saved::NotKept(_, err) => {
+                return Err(Refusal::new(ErrorCode::NotReadable, format!("Failed to persist stage lease durably: {err}")));
+            }
+            Saved::Untouched(why) => {
+                return Err(Refusal::new(ErrorCode::NotReadable, format!("Failed to refresh stage lease: {why:?}")));
+            }
+            Saved::KeptBeside(_, _) => {
+                return Err(Refusal::new(ErrorCode::NotReadable, "Stage lease conflicted during refresh."));
+            }
         }
     }
-    Ok(())
-}
-
-fn read_stage_lease(files: &mut dyn Files, harness_dir: &Place, stage_name: &str) -> Option<u64> {
-    let lease_at = harness_dir.inside(&format!(".lease-{stage_name}"))?;
-    let found = files.at(&lease_at, Last::Itself).ok()?;
-    if found.real != lease_at || found.is.as_ref().is_none_or(|is| is.kind != Kind::File || is.names != 1) {
-        return None;
-    }
-    let read = files.read_to_remember(&lease_at, Some(harness_dir), 64).ok()?;
-    std::str::from_utf8(&read.bytes).ok()?.trim().parse::<u64>().ok()
-}
-
-fn refresh_stage_lease(files: &mut dyn Files, harness_dir: &Place, stage_name: &str, now_secs: u64, grace_secs: u64) {
-    if let Some(prev) = read_stage_lease(files, harness_dir, stage_name)
-        && prev >= now_secs.saturating_sub(grace_secs / 2)
-    {
-        return;
-    }
-    let Some(lease_at) = harness_dir.inside(&format!(".lease-{stage_name}")) else { return };
-    let found = files.at(&lease_at, Last::Itself).ok();
-    let existing = found.as_ref().filter(|f| f.real == lease_at).and_then(|f| f.is.as_ref()).filter(|is| is.kind == Kind::File && is.names == 1);
-    let instead_of = match existing {
-        Some(_) => match files.read_to_remember(&lease_at, Some(harness_dir), 64) {
-            Ok(read) => OnDisk::File(DiskHas { hash: ledger::Image::of_text(&read.bytes).hash() }),
-            Err(_) => OnDisk::Nothing(DiskHasNothing {}),
-        },
-        None => OnDisk::Nothing(DiskHasNothing {}),
-    };
-    let within = files.at(harness_dir, Last::Itself).ok().and_then(|f| f.is).map(|is| is.id);
-    let save = Save { to: lease_at, text: Arc::from(format!("{now_secs}\n").into_bytes()), instead_of, within };
-    let _ = files.save_private(existing, &save);
+    Err(Refusal::new(ErrorCode::NotReadable, "Stage lease refresh failed after retry."))
 }
 
 enum PublishError {
@@ -2291,7 +2333,16 @@ fn gc_harness_dir(files: &mut dyn Files, harness_dir: &Place, keep: &BTreeSet<St
             continue;
         }
         let mtime_secs = entry.is.written.max(0) as u64 / 1_000_000_000;
-        let lease_secs = if is_stage_dir_name(name) { read_stage_lease(files, harness_dir, name).unwrap_or(0) } else { 0 };
+        let lease_secs = if is_stage_dir_name(name) {
+            match read_stage_lease(files, harness_dir, name) {
+                Ok(Some(ts)) => ts,
+                Ok(None) => 0,
+                // Skip GC on uncertain/unreadable lease files (fail closed: never delete potentially live mount).
+                Err(_) => continue,
+            }
+        } else {
+            0
+        };
         let effective_ts = mtime_secs.max(lease_secs);
         let age = now_secs.saturating_sub(effective_ts);
         let expired = if is_stage_dir_name(name) {
@@ -2322,7 +2373,9 @@ fn gc_harness_dir(files: &mut dyn Files, harness_dir: &Place, keep: &BTreeSet<St
         if !is_stage_dir_name(stage_name) || keep.contains(stage_name) || existing_folders.contains(stage_name) {
             continue;
         }
-        let lease_secs = read_stage_lease(files, harness_dir, stage_name).unwrap_or(0);
+        let Ok(Some(lease_secs)) = read_stage_lease(files, harness_dir, stage_name) else {
+            continue;
+        };
         let mtime_secs = entry.is.written.max(0) as u64 / 1_000_000_000;
         if now_secs.saturating_sub(mtime_secs.max(lease_secs)) >= grace_secs
             && let Some(lease_at) = harness_dir.inside(name)
@@ -2365,78 +2418,57 @@ fn is_stage_dir_name(name: &str) -> bool {
 
 // ---- Step 5: Pin at handoff & Agent-reported Loaded ----
 
-/// Pin the verified staged directory to a launching agent and return its final [`LaunchDelivery`].
-/// Revalidates request/revision binding, folders, workspace snapshot, ledger holds, and stored trust at handoff.
+/// Consume the post-publish [`VerifiedDelivery`] once, re-resolve against the live model/ledger/trust,
+/// verify exact delivery agreement, and pin the staged directory to the launching agent.
 /// NEVER sets `Loaded`.
-pub fn pin_delivery(cx: &mut Cx<'_>, agent: AgentId, req: &GiveRequest, given: Given, plan: ExportPlan, staged: &StagedGive) -> Result<LaunchDelivery, Refusal> {
+pub fn pin_delivery(cx: &mut Cx<'_>, agent: AgentId, req: &GiveRequest, given: Given, plan: ExportPlan, verified: VerifiedDelivery) -> Result<LaunchDelivery, Refusal> {
     // Always consume the in-flight pending mount reservation for this staging attempt.
-    cx.model[Library].pending_mounts.remove(&staged.nonce);
+    cx.model[Library].pending_mounts.remove(&verified.nonce);
 
     if given.request != *req || plan.request != *req {
         return Err(Refusal::new(ErrorCode::Stale, "Launch request does not match prepared delivery."));
     }
-    if plan.given_digest != given.digest || staged.given_digest != given.digest || staged.input_revision != given.input_revision || staged.tree_hash != plan.tree_hash {
+    if plan.given_digest != given.digest || verified.tree_hash != plan.tree_hash {
         return Err(Refusal::new(ErrorCode::Stale, "Staged delivery digest does not match the resolved Given snapshot."));
     }
     if given.model_revision != current_revision(cx.model) || given.folders_snapshot != cx.model[Library].folders.get(&()).cloned() || project_snapshot(cx.model, req.project)? != given.project_snapshot
     {
         return Err(Refusal::new(ErrorCode::Stale, "Library or workspace state changed before launch handoff."));
     }
-    let expected_root = stage_harness_root(cx.model.engine.data(), &given.scope.harness)?;
-    if expected_root.way_to(&staged.stage_dir).is_none() {
-        return Err(Refusal::new(ErrorCode::NotReadable, "Staged directory is outside Deckhand's library-give root."));
-    }
-    // Recheck ledger holds and stored trust at handoff so no stale/held delivery ever leaves.
-    for path in &given.config_paths {
-        if ledger::is_open(cx.model, path) {
-            return Err(Refusal::new(ErrorCode::NotNow, "A library configuration file changed before launch."));
-        }
-    }
-    for input in &given.watch_inputs {
-        if ledger::is_open(cx.model, &input.path) {
-            return Err(Refusal::new(ErrorCode::NotNow, "A library source file is under a ledger change."));
-        }
-    }
-    let removed_skills: BTreeSet<&Place> = ledger::removed_folders(cx.model, LedgerKind::Skill).collect();
     for (id, expected) in &given.expected_trust {
         if cx.model[Library].skill_trust.get(id) != expected.as_ref() {
             return Err(Refusal::new(ErrorCode::Stale, format!("Skill {} companion file trust changed before launch.", id)));
         }
     }
-    for s in &given.skills {
-        if ledger::is_open(cx.model, &s.source_at) || ledger::is_open(cx.model, &s.source_dir) || removed_skills.contains(&s.source_dir) {
-            return Err(Refusal::new(ErrorCode::Stale, format!("Skill {} is under a ledger change.", s.name)));
-        }
-        if let Some(assets) = &s.assets {
-            let live = cx.model[Library].skill_trust.get(&s.id);
-            if live.is_none_or(|t| t.hash != assets.hash || t.count != assets.count) {
-                return Err(Refusal::new(ErrorCode::Stale, format!("Skill {} companion file trust changed before launch.", s.name)));
-            }
-        }
+
+    // Re-resolve the post-publish gather against the live model/ledger/trust so any newly created
+    // restrictive override, edited source, ledger hold, or trust drift is caught identically to initial resolution.
+    let fresh = resolve_given(cx.model, req, &verified.gathered)?;
+    if fresh.digest != given.digest || fresh.scope_key != given.scope_key || fresh.selection_digest != given.selection_digest || fresh.input_revision != given.input_revision {
+        return Err(Refusal::new(ErrorCode::Stale, "Library inputs or authority changed during launch preparation."));
     }
-    for p in &given.profiles {
-        if p.source_at.as_ref().is_some_and(|at| ledger::is_open(cx.model, at)) {
-            return Err(Refusal::new(ErrorCode::Stale, format!("Profile {} is under a ledger change.", p.role)));
-        }
-    }
-    for p in &given.prompts {
-        if p.source_at.as_ref().is_some_and(|at| ledger::is_open(cx.model, at)) {
-            return Err(Refusal::new(ErrorCode::Stale, format!("Prompt {} is under a ledger change.", p.name)));
-        }
+
+    let expected_root = stage_harness_root(cx.model.engine.data(), &given.scope.harness)?;
+    if expected_root.way_to(&verified.stage_dir).is_none() {
+        return Err(Refusal::new(ErrorCode::NotReadable, "Staged directory is outside Deckhand's library-give root."));
     }
 
     // Never share a staged directory across distinct scopes!
-    if cx.model[Library].live_mounts.iter().any(|(other, m)| *other != agent && m.stage_dir == staged.stage_dir && m.scope_key != given.scope_key) {
+    if cx.model[Library].live_mounts.iter().any(|(other, m)| *other != agent && m.stage_dir == verified.stage_dir && m.scope_key != given.scope_key) {
         return Err(Refusal::new(ErrorCode::Stale, "Staged directory collision across distinct scopes."));
     }
 
-    // If a collision forced a fallback stage_dir, re-render pure argv/env against the actual published `staged.stage_dir`.
-    let (args, env, codex_skills_catalog) = if staged.stage_dir == plan.stage_dir {
-        (plan.args, plan.env, plan.codex_skills_catalog)
+    // If a collision forced a fallback stage_dir, re-render pure argv/env against the actual published `verified.stage_dir`.
+    let (args, env, codex_skills_catalog, emitted_tools) = if verified.stage_dir == plan.stage_dir {
+        (plan.args, plan.env, plan.codex_skills_catalog, plan.emitted_tools)
     } else {
-        let rerendered = dispatch_export(&given, &staged.stage_dir, req)?;
-        (rerendered.args, rerendered.env, rerendered.codex_skills_catalog)
+        let rerendered = dispatch_export(&given, &verified.stage_dir, req)?;
+        if rerendered.emitted_tools != plan.emitted_tools {
+            return Err(Refusal::new(ErrorCode::Stale, "Fallback export emitted a different tool set."));
+        }
+        (rerendered.args, rerendered.env, rerendered.codex_skills_catalog, rerendered.emitted_tools)
     };
+    let delivery_digest = plan.delivery_digest;
 
     // Pin live mount; clear any prior loaded report (new launch is NEVER pre-Loaded!).
     let now = cx.now().wall;
@@ -2449,23 +2481,23 @@ pub fn pin_delivery(cx: &mut Cx<'_>, agent: AgentId, req: &GiveRequest, given: G
             tool_place: given.scope.tool_place(),
             account: given.scope.account.clone(),
             scope_key: given.scope_key,
-            stage_dir: staged.stage_dir.clone(),
-            stage_name: staged.stage_name.clone(),
-            given_digest: given.digest,
+            stage_dir: verified.stage_dir.clone(),
+            stage_name: verified.stage_name,
+            delivery_digest,
             selection_digest: given.selection_digest,
-            delivered_tools: given.delivered_tools.clone(),
+            delivered_tools: emitted_tools.clone(),
             pinned_at: now,
         },
     );
 
-    Ok(LaunchDelivery { given, stage_dir: staged.stage_dir.clone(), args, env, codex_skills_catalog })
+    Ok(LaunchDelivery { given, stage_dir: verified.stage_dir, args, env, codex_skills_catalog, emitted_tools, delivery_digest })
 }
 
 /// Record that a running agent actually reported loading `reported_digest`.
 /// Refuses any spurious report for an unknown agent or mismatched digest (NEVER marks `Loaded` falsely!).
 pub fn note_loaded(cx: &mut Cx<'_>, agent: AgentId, reported_digest: Sha256) -> Result<(), Refusal> {
     let mount = cx.model[Library].live_mounts.get(&agent).cloned().ok_or_else(|| Refusal::new(ErrorCode::NotFound, "No active library delivery is pinned for this agent."))?;
-    if mount.given_digest != reported_digest {
+    if mount.delivery_digest != reported_digest {
         return Err(Refusal::new(ErrorCode::Stale, "Reported library digest does not match what this session was given."));
     }
     let now = cx.now().wall;
@@ -2477,7 +2509,7 @@ pub fn note_loaded(cx: &mut Cx<'_>, agent: AgentId, reported_digest: Sha256) -> 
             tool_place: mount.tool_place,
             account: mount.account,
             scope_key: mount.scope_key,
-            given_digest: mount.given_digest,
+            delivery_digest: mount.delivery_digest,
             selection_digest: mount.selection_digest,
             delivered_tools: mount.delivered_tools,
             reported_at: now,
@@ -2577,10 +2609,11 @@ pub(super) fn check(model: &Model) {
     // 1. Every LoadedReport must correspond to an active LiveMount with the exact same digest and scope_key.
     for (agent, report) in lib.loaded_reports.iter() {
         let mount = lib.live_mounts.get(agent).expect("loaded report without live mount");
-        assert_eq!(mount.given_digest, report.given_digest, "loaded report digest must match live mount");
+        assert_eq!(mount.delivery_digest, report.delivery_digest, "loaded report digest must match live mount");
         assert_eq!(mount.scope_key, report.scope_key, "loaded report scope must match live mount");
         assert_eq!(mount.selection_digest, report.selection_digest, "loaded report selection must match live mount");
         assert_eq!(mount.tool_place, report.tool_place, "loaded report tool_place must match live mount");
+        assert_eq!(mount.delivered_tools, report.delivered_tools, "loaded report emitted tools must match live mount");
     }
     // 2. Every LiveMount stays strictly under `<data>/v2/library-give/<harness>` (never user harness folders).
     // 3. No two LiveMounts with different scopes share a staged directory.
@@ -2602,6 +2635,13 @@ pub(super) fn check(model: &Model) {
 }
 
 // ---- Shared pure sanitization & formatting helpers for the five exporters ----
+
+pub(super) fn profile_tool_id(profile: &GivenProfile) -> Line {
+    match profile.origin {
+        ProfileOrigin::Project => Line::cleaned(&format!("profile:project:{}", profile.role)),
+        ProfileOrigin::Global => Line::cleaned(&format!("subagent:{}", profile.role)),
+    }
+}
 
 pub(super) fn skill_files_under(prefix: &str, skill: &GivenSkill) -> Result<Vec<ExportFile>, Refusal> {
     let mut out = vec![ExportFile::try_new(format!("{prefix}/{}/SKILL.md", skill.name), Arc::from(skill.export_markdown.as_bytes()), false)?];

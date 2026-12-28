@@ -207,6 +207,10 @@ impl Setup {
             add(d, (content_hash, asset_hash));
         }
         let profiles = profiles(&reader, None);
+        let glob_missed = reader.root(&Root::Instructions).is_some_and(|s| s.missed);
+        let proj_root = reader.place().cloned().map(Root::Project);
+        let proj_missed = proj_root.as_ref().and_then(|r| reader.root(r)).is_some_and(|s| s.missed);
+        let proj_holds = proj_root.as_ref().and_then(|r| reader.holds(r));
         for profile in &profiles {
             if profile.archived {
                 continue;
@@ -214,7 +218,7 @@ impl Setup {
             let mut d = ToolDef::new(if profile.project.is_some() { "profile:project" } else { "subagent" }, profile.role, "subagents", if profile.is_builtin() { "deckhand" } else { "user" });
             d.project = profile.project;
             d.origin = profile.file().map(|f| line(&reader.see.named(&f.at)));
-            let root = if d.project.is_some() { reader.place().cloned().map(Root::Project) } else { Some(Root::Instructions) };
+            let root = if d.project.is_some() { proj_root.clone() } else { Some(Root::Instructions) };
             if let Ok(scope) = profile.scope() {
                 d.harnesses = scope.harnesses.clone();
                 if !scope.is_for_place(who.place.as_ref()) {
@@ -223,11 +227,27 @@ impl Setup {
             } else {
                 d.restricted = Some("Invalid scope");
             }
-            if profile.known.is_some_and(|k| k.unread.is_some()) || root.and_then(|r| reader.holds(&r)).is_some_and(|holds| held(cx.model, holds, profile.role)) {
+            if profile.known.is_some_and(|k| k.unread.is_some())
+                || (profile.project.is_none() && glob_missed)
+                || (profile.project.is_some() && proj_missed)
+                || root.and_then(|r| reader.holds(&r)).is_some_and(|holds| held(cx.model, holds, profile.role))
+            {
                 d.restricted = Some("Profile unavailable");
             }
-            if profile.project.is_none() && profiles.iter().any(|other| other.project.is_some() && !other.archived && other.role == profile.role && other.scope().is_ok_and(|s| s.holds(&who))) {
-                d.restricted = Some("Project profile takes precedence");
+            // Match `list::for_owner`: for global custom profiles, a held, unreadable, or invalid-scope
+            // project override (or truncated project root) blocks fallback, while a valid matching project
+            // override takes precedence and a valid nonmatching one falls through.
+            if profile.project.is_none() && !profile.is_builtin() {
+                let proj_blocks_unavailable = proj_missed
+                    || proj_holds.is_some_and(|holds| held(cx.model, holds, profile.role))
+                    || profiles
+                        .iter()
+                        .any(|other| other.project.is_some() && !other.archived && other.role == profile.role && (other.known.is_some_and(|k| k.unread.is_some()) || other.scope().is_err()));
+                if proj_blocks_unavailable {
+                    d.restricted = Some("Profile unavailable");
+                } else if profiles.iter().any(|other| other.project.is_some() && !other.archived && other.role == profile.role && other.scope().is_ok_and(|s| s.holds(&who))) {
+                    d.restricted = Some("Project profile takes precedence");
+                }
             }
             let prof_hash = if profile.project.is_none()
                 && let Some(r) = super::super::role(profile.role)

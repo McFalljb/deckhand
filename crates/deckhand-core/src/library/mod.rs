@@ -55,8 +55,8 @@ use crate::{
 };
 pub use give::{
     ExportFile, ExportPlan, GatherGive, GatheredGive, GiveRequest, GiveScope, Given, GivenInstructions, GivenProfile, GivenPrompt, GivenSkill, HARNESS_DIFFERENCES, HarnessDiffRow, LaunchDelivery,
-    LiveMount, LoadedReport, Omission, PendingMount, ProfileOrigin, StageGive, StagedGive, TMP_GRACE_SECS, UNTRACKED_GRACE_SECS, export_given, forget_session, gather_for_launch, note_loaded,
-    pin_delivery, preview_profile_export, release_stage, resolve_given, stage_for_launch,
+    LiveMount, LoadedReport, Omission, PendingMount, ProfileOrigin, StageGive, StagedGive, TMP_GRACE_SECS, UNTRACKED_GRACE_SECS, VerifiedDelivery, VerifyDelivery, export_given, forget_session,
+    gather_for_launch, note_loaded, pin_delivery, preview_profile_export, release_stage, resolve_given, stage_for_launch, verify_for_handoff,
 };
 pub use list::{Searchable, for_search, library};
 use profile::{ROLES, role};

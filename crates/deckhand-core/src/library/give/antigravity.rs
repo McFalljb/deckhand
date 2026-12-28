@@ -15,14 +15,14 @@
 //! - Managed-only isolation sets `DECKHAND_AGY_MANAGED_ONLY=1` (`harness_agy.odin:89`).
 //! - ZERO writes to `~/.gemini/`.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use deckhand_files::parsers::frontmatter;
-use deckhand_protocol::error::Refusal;
+use deckhand_protocol::{error::Refusal, text::Line};
 
 use crate::model::place::Place;
 
-use super::{ExportFile, ExportOutput, GiveRequest, Given, GivenProfile, ProfileOrigin, profile_mcp_servers_effective, skill_files_under, yaml_list};
+use super::{ExportFile, ExportOutput, GiveRequest, Given, GivenProfile, ProfileOrigin, profile_mcp_servers_effective, profile_tool_id, skill_files_under, yaml_list};
 
 const SKILLS_PLUGIN_JSON: &str = "{\"name\":\"deckhand-skills\"}\n";
 const SKILLS_HOOKS_JSON: &str = "{\"hooks\":{\"SessionStart\":[],\"PostToolUse\":[]}}\n";
@@ -35,6 +35,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, _req: &GiveRequest) -> Re
     let mut files = Vec::new();
     let args = Vec::new();
     let mut env = Vec::new();
+    let mut emitted_tools = BTreeSet::new();
 
     // 1. Skills plugin: ALWAYS emit `plugin.json` + `hooks.json`, even when 0 skills apply (`skills.odin:1656-1679`).
     files.push(ExportFile::try_new("plugin.json".into(), Arc::from(SKILLS_PLUGIN_JSON.as_bytes()), false)?);
@@ -44,6 +45,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, _req: &GiveRequest) -> Re
             continue;
         }
         files.extend(skill_files_under("skills", skill)?);
+        emitted_tools.insert(Line::cleaned(&format!("skill:{}", skill.name)));
     }
 
     // 2. Subagents plugin (`subagents/plugin.json` + `subagents/agents/<slug>.md`).
@@ -54,6 +56,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, _req: &GiveRequest) -> Re
         for profile in subagents {
             let rendered = render_profile(profile);
             files.push(ExportFile::try_new(format!("subagents/agents/{}.md", profile.role), Arc::from(rendered.into_bytes()), false)?);
+            emitted_tools.insert(profile_tool_id(profile));
         }
     }
 
@@ -70,7 +73,7 @@ pub(super) fn export(given: &Given, stage_dir: &Place, _req: &GiveRequest) -> Re
         env.push(("DECKHAND_AGY_MANAGED_ONLY".into(), "1".into()));
     }
 
-    Ok(ExportOutput { files, args, env, codex_skills_catalog: None })
+    Ok(ExportOutput { files, args, env, codex_skills_catalog: None, emitted_tools })
 }
 
 /// Render one Antigravity subagent markdown file (`subagent_export.odin:1089-1120`).

@@ -99,6 +99,7 @@ pub struct MachineEdge {
     state: Mutex<EdgeState>,
     notify: Condvar,
     authorized: watch::Sender<AuthSnapshot>,
+    accepted_tx: watch::Sender<u64>,
     stopped: AtomicBool,
     #[cfg(test)]
     fail_spawns: AtomicU32,
@@ -123,6 +124,7 @@ impl MachineEdge {
 
     fn from_identity(identity: Identity, origin: Origin, listen: SocketAddr, goes_on: bool) -> Arc<Self> {
         let (authorized, _) = watch::channel(AuthSnapshot::default());
+        let (accepted_tx, _) = watch::channel(0u64);
         Arc::new(Self {
             identity,
             origin,
@@ -143,6 +145,7 @@ impl MachineEdge {
             }),
             notify: Condvar::new(),
             authorized,
+            accepted_tx,
             stopped: AtomicBool::new(false),
             #[cfg(test)]
             fail_spawns: AtomicU32::new(0),
@@ -207,6 +210,22 @@ impl MachineEdge {
         let state = self.state.lock().unwrap();
         let (state, _) = self.notify.wait_timeout_while(state, timeout, |s| s.accepted < count && !s.shutting_down).unwrap();
         state.accepted >= count
+    }
+
+    /// Wait asynchronously until at least `count` authorized incoming links have been admitted, or `false` on shutdown.
+    pub async fn wait_accepted_async(&self, count: u64) -> bool {
+        let mut rx = self.accepted_tx.subscribe();
+        loop {
+            if *rx.borrow_and_update() >= count {
+                return true;
+            }
+            if self.stopped.load(Ordering::Acquire) {
+                return false;
+            }
+            if rx.changed().await.is_err() {
+                return *rx.borrow() >= count;
+            }
+        }
     }
 
     /// Remaining delay until the next bounded start retry, if a transient thread/runtime start failure is pending.
@@ -303,6 +322,7 @@ impl MachineEdge {
             state.next_start_retry = None;
             let global_epoch = self.authorized.borrow().global_epoch.saturating_add(1);
             self.authorized.send_replace(AuthSnapshot { global_epoch, peers: Arc::from([]) });
+            self.accepted_tx.send_replace(state.accepted);
             self.notify.notify_all();
             state.worker.take()
         };
@@ -445,7 +465,12 @@ impl MachineEdge {
                                     if !self.stopped.load(Ordering::Acquire) && latest.still_valid(&accepted_auth, &peer) {
                                         // R3 seam: once live link delivery is wired, hand `link` to core instead of holding it idle here.
                                         active.insert(peer, link);
-                                        self.state.lock().unwrap().accepted += 1;
+                                        let count = {
+                                            let mut state = self.state.lock().unwrap();
+                                            state.accepted += 1;
+                                            state.accepted
+                                        };
+                                        self.accepted_tx.send_replace(count);
                                         self.notify.notify_all();
                                     } else {
                                         drop(link);

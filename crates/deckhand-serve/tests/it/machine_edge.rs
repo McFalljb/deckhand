@@ -47,8 +47,9 @@ use deckhand_serve::{
         machine::{MachineEdge, Runner},
         quic::{Dialer, Identity as QuicIdentity, Incoming, Server, Transport},
     },
+    handover,
     io::{HolderLink, World, logs::Logs, store::Store, watch::Eyes, workers::Workers},
-    launch::system::{Manager, System, Waits},
+    launch::system::{Manager, Names, System, WAITS, Waits},
     link::{Around, ByteStream, Door, End, Parts, serve as link_serve, the_lock},
     machines::{Edge, Failure, Hub, Identity, Service, pair, ssh::Ssh},
 };
@@ -175,69 +176,94 @@ fn assert_peer_closed(res: io::Result<usize>, context: &str) {
     }
 }
 
+fn synthetic_system(root: &Path, home: &Path) -> System {
+    System {
+        names: Names {
+            holder_jobs: "dev.deckhand.test.hold.",
+            core_jobs: "dev.deckhand.test.core.",
+            holder_scopes: "deckhand-test-holder-",
+            core_scopes: "deckhand-test-core-",
+            unit: "deckhand-core-test.service",
+        },
+        account: Some(places::Account { home: home.to_path_buf(), name: "test".into(), shell: "/bin/sh".into() }),
+        manager: Manager::Launchd { launchctl: root.join("no-launchctl") },
+        is_left_over: |_, _| false,
+        limit: Duration::from_secs(2),
+        trial: handover::LIMITS,
+        waits: Waits { other: Duration::from_millis(50), holder: Duration::from_millis(50), goodbye: Duration::from_millis(200), ..WAITS },
+    }
+}
+
 async fn assert_link_closed(control: &mut deckhand_serve::edge::quic::Pipe, context: &str) {
     let mut byte = [0u8; 1];
-    let res = tokio::time::timeout(Duration::from_secs(2), control.read(&mut byte)).await.unwrap_or_else(|_| panic!("{context}: timed out waiting for revoked link to close"));
+    let res = tokio::time::timeout(Duration::from_secs(1), control.read(&mut byte)).await.unwrap_or_else(|_| panic!("{context}: timed out waiting for revoked link to close"));
     assert_peer_closed(res, context);
 }
 
-/// Connect and keep pumping the caller's current-thread runtime until the server admits the link into `active`.
+/// Connect and asynchronously await server admission into `active` via `MachineEdge`'s watch notification (zero polling sleeps).
 async fn connect_admitted(edge: &MachineEdge, dial: &Dialer, via: Transport) -> deckhand_serve::edge::quic::Link {
     let target = edge.accepted_count() + 1;
     let link = dial.connect(via).await.unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while edge.accepted_count() < target {
-        assert!(tokio::time::Instant::now() < deadline, "server did not admit link over {via:?}");
-        tokio::task::yield_now().await;
-        if edge.accepted_count() < target {
-            tokio::time::sleep(Duration::from_millis(1)).await;
+    let admitted = tokio::time::timeout(Duration::from_secs(1), edge.wait_accepted_async(target)).await.unwrap_or_else(|_| panic!("server did not admit link over {via:?}"));
+    assert!(admitted, "server stopped before admitting link over {via:?}");
+    link
+}
+
+fn bind_loopback_pair() -> (TcpListener, UdpSocket, SocketAddr) {
+    for _ in 0..16 {
+        let tcp = TcpListener::bind(loopback_zero()).unwrap();
+        let addr = tcp.local_addr().unwrap();
+        if let Ok(udp) = UdpSocket::bind(addr) {
+            return (tcp, udp, addr);
         }
     }
-    link
+    panic!("failed to reserve a matching loopback TCP/UDP port pair");
 }
 
 /// Bind a loopback address where UDP is blackholed (silently dropped) and TCP is forwarded
 /// transparently to `backend`. Forces `Edge::direct` to complete selection over TCP/yamux.
 struct TcpOnlyProxy {
     addr: SocketAddr,
-    stop: Arc<AtomicBool>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
 impl TcpOnlyProxy {
     fn start(backend: SocketAddr) -> Self {
-        let tcp = TcpListener::bind(loopback_zero()).unwrap();
-        let addr = tcp.local_addr().unwrap();
         // Bind UDP on the exact same loopback port without ever answering: blackholes all QUIC packets.
-        let blackhole_udp = UdpSocket::bind(addr).unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
-        let (tx, rx) = mpsc::sync_channel(1);
+        let (tcp, blackhole_udp, addr) = bind_loopback_pair();
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let handle = thread::spawn(move || {
             let _hold_udp = blackhole_udp;
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             rt.block_on(async move {
                 tcp.set_nonblocking(true).unwrap();
                 let listener = tokio::net::TcpListener::from_std(tcp).unwrap();
-                tx.send(()).unwrap();
+                ready_tx.send(()).unwrap();
                 let mut tasks = tokio::task::JoinSet::new();
-                while !flag.load(Ordering::Acquire) {
-                    if let Ok(Ok((mut inbound, _))) = tokio::time::timeout(Duration::from_millis(25), listener.accept()).await {
-                        let _ = inbound.set_nodelay(true);
-                        tasks.spawn(async move {
-                            if let Ok(mut outbound) = tokio::net::TcpStream::connect(backend).await {
-                                let _ = outbound.set_nodelay(true);
-                                let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
-                            }
-                        });
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut stop_rx => break,
+                        got = listener.accept() => {
+                            let Ok((mut inbound, _)) = got else { break };
+                            let _ = inbound.set_nodelay(true);
+                            tasks.spawn(async move {
+                                if let Ok(mut outbound) = tokio::net::TcpStream::connect(backend).await {
+                                    let _ = outbound.set_nodelay(true);
+                                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                                }
+                            });
+                        }
+                        _ = tasks.join_next(), if !tasks.is_empty() => {}
                     }
-                    while tasks.try_join_next().is_some() {}
                 }
                 tasks.abort_all();
             });
         });
-        rx.recv().unwrap();
-        Self { addr, stop, handle: Some(handle) }
+        ready_rx.recv().unwrap();
+        Self { addr, stop: Some(stop_tx), handle: Some(handle) }
     }
 
     fn addr(&self) -> SocketAddr {
@@ -247,8 +273,74 @@ impl TcpOnlyProxy {
 
 impl Drop for TcpOnlyProxy {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        let _ = TcpStream::connect(self.addr);
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Bind a loopback address where TCP is blackholed (accepted but never answered) and UDP is forwarded
+/// transparently to `backend`. Forces `Edge::direct` to complete selection over QUIC.
+struct QuicOnlyProxy {
+    addr: SocketAddr,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl QuicOnlyProxy {
+    fn start(backend: SocketAddr) -> Self {
+        // Bind TCP on the exact same loopback port without answering TLS: blackholes TCP probes.
+        let (blackhole_tcp, udp, addr) = bind_loopback_pair();
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let handle = thread::spawn(move || {
+            let _hold_tcp = blackhole_tcp;
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async move {
+                udp.set_nonblocking(true).unwrap();
+                let front = tokio::net::UdpSocket::from_std(udp).unwrap();
+                let back = tokio::net::UdpSocket::bind(loopback_zero()).await.unwrap();
+                ready_tx.send(()).unwrap();
+                let mut client: Option<SocketAddr> = None;
+                let (mut up, mut down) = ([0u8; 4096], [0u8; 4096]);
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut stop_rx => break,
+                        got = front.recv_from(&mut up) => {
+                            let Ok((len, from)) = got else { break };
+                            client = Some(from);
+                            let _ = back.send_to(&up[..len], backend).await;
+                        }
+                        got = back.recv_from(&mut down) => {
+                            let Ok((len, from)) = got else { break };
+                            if from == backend
+                                && let Some(peer) = client
+                            {
+                                let _ = front.send_to(&down[..len], peer).await;
+                            }
+                        }
+                    }
+                }
+            });
+        });
+        ready_rx.recv().unwrap();
+        Self { addr, stop: Some(stop_tx), handle: Some(handle) }
+    }
+
+    fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+}
+
+impl Drop for QuicOnlyProxy {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -266,20 +358,16 @@ struct WindowClient {
 }
 
 impl WindowClient {
-    fn open(door: &Door, run: &Path, timeout: Duration) -> Self {
+    fn open(door: &Door, run: &Path, ready_rx: &mpsc::Receiver<()>) -> Self {
+        ready_rx.recv_timeout(Duration::from_secs(2)).expect("live() loop did not become ready after publishing window.token");
         let tok_path = places::run_v2(run).join(places::WINDOW_TOKEN);
-        let deadline = Instant::now() + timeout;
-        while !tok_path.is_file() {
-            assert!(Instant::now() < deadline, "window.token never appeared at {}", tok_path.display());
-            thread::park_timeout(Duration::from_millis(5));
-        }
         let (here, there) = sock::pair().unwrap();
         let self_proc = ProcessId { pid: std::process::id(), started: 1 };
         assert!(door.open(ByteStream::socket(here).unwrap(), Peer::Program { line: vec![self_proc], ours: Some(Signed { version: None }) }));
         let stream = UnixStream::from(there);
         stream.set_nonblocking(false).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(1))).unwrap();
         let token = Secret::new(fs::read_to_string(&tok_path).unwrap());
         let client_run = 1;
         let mut client = Self { stream, buf: Vec::new(), epoch: StoreEpoch(0), client_run, seq: 0 };
@@ -541,7 +629,7 @@ fn lazy_listener_exposure_refresh_revocation_rapid_restore_and_clean_shutdown() 
 }
 
 #[test]
-fn direct_probe_rejects_raw_sockets_wrong_keys_cancellation_and_proves_forced_tcp_selection() {
+fn direct_probe_rejects_raw_sockets_wrong_keys_cancellation_and_proves_forced_quic_and_tcp() {
     let hub_dir = tempfile::tempdir().unwrap();
     let hub_v2 = hub_dir.path().join("v2");
     fs::create_dir_all(&hub_v2).unwrap();
@@ -574,10 +662,9 @@ fn direct_probe_rejects_raw_sockets_wrong_keys_cancellation_and_proves_forced_tc
     raw_accept.join().unwrap();
 
     // 2. Real R2 Server with a wrong key (fake peer / MitM) must be rejected.
-    let (fake_addr, fake_done) = {
+    let (fake_addr, fake_stop, fake_handle) = {
         let (tx, rx) = mpsc::sync_channel(1);
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
         let hub_pub = hub.public();
         let fake = fake_id.clone();
         let handle = thread::spawn(move || {
@@ -585,18 +672,27 @@ fn direct_probe_rejects_raw_sockets_wrong_keys_cancellation_and_proves_forced_tc
             rt.block_on(async move {
                 let server = Server::bind(loopback_zero(), &fake, &[hub_pub]).await.unwrap();
                 tx.send(server.addr()).unwrap();
-                while !flag.load(Ordering::Acquire) {
-                    if let Ok(Ok(pending)) = tokio::time::timeout(Duration::from_millis(25), server.accept()).await {
-                        let _ = pending.finish().await;
+                let mut tasks = tokio::task::JoinSet::new();
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut stop_rx => break,
+                        got = server.accept() => {
+                            if let Ok(pending) = got {
+                                tasks.spawn(async move { pending.finish().await });
+                            }
+                        }
+                        _ = tasks.join_next(), if !tasks.is_empty() => {}
                     }
                 }
+                tasks.abort_all();
             });
         });
-        (rx.recv().unwrap(), (stop, handle))
+        (rx.recv().unwrap(), stop_tx, handle)
     };
     assert!(!hub.direct(peer, &[fake_addr], Instant::now() + Duration::from_millis(300), &|| false));
-    fake_done.0.store(true, Ordering::Release);
-    fake_done.1.join().unwrap();
+    let _ = fake_stop.send(());
+    fake_handle.join().unwrap();
 
     // 3. Hung TCP listener cancelled deterministically on accept (no raw sleep!) stops promptly.
     let hung = TcpListener::bind(loopback_zero()).unwrap();
@@ -610,7 +706,7 @@ fn direct_probe_rejects_raw_sockets_wrong_keys_cancellation_and_proves_forced_tc
         _stalled_peer
     });
     let started = Instant::now();
-    assert!(!hub.direct(peer, &[hung_addr], Instant::now() + Duration::from_secs(5), &|| cancel.load(Ordering::Acquire)));
+    assert!(!hub.direct(peer, &[hung_addr], Instant::now() + Duration::from_secs(2), &|| cancel.load(Ordering::Acquire)));
     assert!(started.elapsed() < Duration::from_millis(800), "cancellation took {:?}", started.elapsed());
     drop(canceller.join().unwrap());
 
@@ -618,8 +714,7 @@ fn direct_probe_rejects_raw_sockets_wrong_keys_cancellation_and_proves_forced_tc
     let (real_addr, seen_rx, real_stop, real_handle) = {
         let (addr_tx, addr_rx) = mpsc::sync_channel(1);
         let (seen_tx, seen_rx) = mpsc::channel::<Transport>();
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
         let hub_pub = hub.public();
         let remote = remote_id.clone();
         let handle = thread::spawn(move || {
@@ -629,17 +724,18 @@ fn direct_probe_rejects_raw_sockets_wrong_keys_cancellation_and_proves_forced_tc
                 addr_tx.send(server.addr()).unwrap();
                 let mut tasks = tokio::task::JoinSet::new();
                 let mut admitted = Vec::new();
-                while !flag.load(Ordering::Acquire) {
+                loop {
                     tokio::select! {
                         biased;
+                        _ = &mut stop_rx => break,
                         done = tasks.join_next(), if !tasks.is_empty() => {
                             if let Some(Ok(Ok(Incoming::Machine(link)))) = done {
                                 let _ = seen_tx.send(link.transport());
                                 admitted.push(link);
                             }
                         }
-                        got = tokio::time::timeout(Duration::from_millis(25), server.accept()) => {
-                            if let Ok(Ok(pending)) = got {
+                        got = server.accept() => {
+                            if let Ok(pending) = got {
                                 tasks.spawn(async move { pending.finish().await });
                             }
                         }
@@ -649,26 +745,29 @@ fn direct_probe_rejects_raw_sockets_wrong_keys_cancellation_and_proves_forced_tc
                 drop(admitted);
             });
         });
-        (addr_rx.recv().unwrap(), seen_rx, stop, handle)
+        (addr_rx.recv().unwrap(), seen_rx, stop_tx, handle)
     };
 
     // Pre-cancelled or expired deadline returns false immediately without selecting a connection.
-    assert!(!hub.direct(peer, &[real_addr], Instant::now() + Duration::from_secs(2), &|| true));
+    assert!(!hub.direct(peer, &[real_addr], Instant::now() + Duration::from_secs(1), &|| true));
     assert!(!hub.direct(peer, &[real_addr], Instant::now(), &|| false));
     assert!(seen_rx.try_recv().is_err(), "cancelled or expired attempt must never be selected");
 
     // 5. FORCED-TCP PROOF: UDP blackholed on proxy port; TCP selection `1u8` MUST reach receiver BEFORE direct() returns true.
     let tcp_only = TcpOnlyProxy::start(real_addr);
-    assert!(hub.direct(peer, &[tcp_only.addr()], Instant::now() + Duration::from_secs(3), &|| false), "forced-TCP direct probe must succeed");
-    let transport = seen_rx.recv_timeout(Duration::from_secs(1)).expect("receiver MUST complete TCP selection (Incoming::Machine) when direct() returns true");
-    assert_eq!(transport, Transport::Tcp, "forced-TCP probe must arrive on receiver over TCP");
+    assert!(hub.direct(peer, &[tcp_only.addr()], Instant::now() + Duration::from_secs(2), &|| false), "forced-TCP direct probe must succeed");
+    let tcp_transport = seen_rx.recv_timeout(Duration::from_secs(1)).expect("receiver MUST complete TCP selection (Incoming::Machine) when direct() returns true");
+    assert_eq!(tcp_transport, Transport::Tcp, "forced-TCP probe must arrive on receiver over TCP");
     drop(tcp_only);
 
-    // 6. Normal QUIC/TCP direct probe also reaches receiver cleanly.
-    assert!(hub.direct(peer, &[real_addr], Instant::now() + Duration::from_secs(3), &|| false));
-    let _ = seen_rx.recv_timeout(Duration::from_secs(1)).expect("receiver must observe Incoming::Machine");
+    // 6. FORCED-QUIC PROOF: TCP blackholed on proxy port; QUIC selection `1u8` MUST reach receiver BEFORE direct() returns true.
+    let quic_only = QuicOnlyProxy::start(real_addr);
+    assert!(hub.direct(peer, &[quic_only.addr()], Instant::now() + Duration::from_secs(2), &|| false), "forced-QUIC direct probe must succeed");
+    let quic_transport = seen_rx.recv_timeout(Duration::from_secs(1)).expect("receiver MUST complete QUIC selection (Incoming::Machine) when direct() returns true");
+    assert_eq!(quic_transport, Transport::Quic, "forced-QUIC probe must arrive on receiver over QUIC");
+    drop(quic_only);
 
-    real_stop.store(true, Ordering::Release);
+    let _ = real_stop.send(());
     real_handle.join().unwrap();
 }
 
@@ -682,12 +781,7 @@ fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
         fs::create_dir_all(dir).unwrap();
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let system = System {
-        account: Some(places::Account { home: home.clone(), name: "test".into(), shell: "/bin/sh".into() }),
-        manager: Manager::Launchd { launchctl: tmp.path().join("no-launchctl") },
-        waits: Waits { other: Duration::from_millis(50), holder: Duration::from_millis(50), goodbye: Duration::from_millis(200), ..System::here().waits },
-        ..System::here()
-    };
+    let system = synthetic_system(tmp.path(), &home);
 
     // Reserve a fixture-injected loopback listen address (never 0.0.0.0:7434 in tests).
     let listen = SocketAddr::from(([127, 0, 0, 1], TcpListener::bind(loopback_zero()).unwrap().local_addr().unwrap().port()));
@@ -742,6 +836,7 @@ fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
     // Part A: Real `link::serve` + `live()` loop with production `Service` + `MachineEdge` + `Runner`.
     let (door_tx, door_rx) = mpsc::sync_channel(1);
     let (edge_tx, edge_rx) = mpsc::sync_channel(1);
+    let (live_tx, live_rx) = mpsc::sync_channel(1);
     let (sys1, run1, data1) = (system.clone(), run.clone(), data.clone());
     let server_thread = thread::spawn(move || {
         let lock = the_lock(&data1, Duration::from_secs(1)).unwrap().unwrap();
@@ -758,13 +853,19 @@ fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
             let (ends, closes) = (workers.clone(), eyes.clone());
             let ended = move || workers.take().or_else(|| eyes.take());
             let (d_setup, r_setup) = (data1.clone(), run1.clone());
+            let notify_live = std::sync::Mutex::new(Some(live_tx));
             Ok(Parts {
                 io: Box::new(world),
                 setup: Box::new(move |window| make_setup(&d_setup, &r_setup, window)),
                 around: Around {
                     now: || Moment(machine::awake()),
                     ended: Box::new(ended),
-                    is_told_to_end: Box::new(|| false),
+                    is_told_to_end: Box::new(move || {
+                        if let Some(tx) = notify_live.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        false
+                    }),
                     gives_way: None,
                     holder: None,
                     machines: Some(service),
@@ -780,7 +881,7 @@ fn production_serve_loop_syncs_edge_on_startup_and_live_commands() {
 
     let edge = edge_rx.recv().unwrap();
     let door = door_rx.recv().unwrap();
-    let mut win = WindowClient::open(&door, &run, Duration::from_secs(3));
+    let mut win = WindowClient::open(&door, &run, &live_rx);
     assert!(places::run_v2(&run).join("pair.sock").exists(), "Service::prepare must open pair.sock");
     assert!(!edge.is_listening() && TcpStream::connect(listen).is_err(), "listener must stay closed while reachable=false");
 
@@ -908,16 +1009,50 @@ struct WireConfirm {
 }
 
 #[test]
-fn two_core_r7_pairing_succeeds_over_real_loopback_and_forced_tcp() {
-    for force_tcp in [false, true] {
+fn two_core_r7_pairing_succeeds_over_forced_quic_and_forced_tcp() {
+    struct RecvGuard {
+        done_tx: Option<mpsc::SyncSender<bool>>,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+    impl RecvGuard {
+        fn finish(mut self) {
+            if let Some(tx) = self.done_tx.take() {
+                let _ = tx.send(true);
+            }
+            if let Some(handle) = self.handle.take() {
+                handle.join().unwrap();
+            }
+        }
+    }
+    impl Drop for RecvGuard {
+        fn drop(&mut self) {
+            // Unblock and reap the receiver thread even if the hub panics or fails early.
+            drop(self.done_tx.take());
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    for via in [Transport::Quic, Transport::Tcp] {
         let hub_tmp = tempfile::tempdir().unwrap();
         let recv_tmp = tempfile::tempdir().unwrap();
         let mut hub_core = make_core(hub_tmp.path());
 
         let probe_port = TcpListener::bind(loopback_zero()).unwrap().local_addr().unwrap().port();
         let recv_listen = SocketAddr::from(([127, 0, 0, 1], probe_port));
-        let tcp_proxy = force_tcp.then(|| TcpOnlyProxy::start(recv_listen));
-        let advertised_addr = tcp_proxy.as_ref().map_or(recv_listen, TcpOnlyProxy::addr);
+        let (quic_proxy, tcp_proxy, advertised_addr) = match via {
+            Transport::Quic => {
+                let proxy = QuicOnlyProxy::start(recv_listen);
+                let addr = proxy.addr();
+                (Some(proxy), None, addr)
+            }
+            Transport::Tcp => {
+                let proxy = TcpOnlyProxy::start(recv_listen);
+                let addr = proxy.addr();
+                (None, Some(proxy), addr)
+            }
+        };
 
         let hub_edge = MachineEdge::open(&places::data_v2(hub_tmp.path()), loopback_zero(), false).unwrap();
         let hub_id = Identity { machine: hub_core.model().engine.machine(), key: PublicKey(hub_edge.public()) };
@@ -933,6 +1068,7 @@ fn two_core_r7_pairing_succeeds_over_real_loopback_and_forced_tcp() {
         let bridge_addr = ssh_bridge.local_addr().unwrap();
         let recv_path = recv_tmp.path().to_path_buf();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let (hub_done_tx, hub_done_rx) = mpsc::sync_channel::<bool>(1);
         let recv_thread = thread::spawn(move || {
             let mut recv_core = make_core(&recv_path);
             let recv_edge = MachineEdge::open(&places::data_v2(&recv_path), recv_listen, false).unwrap();
@@ -950,7 +1086,7 @@ fn two_core_r7_pairing_succeeds_over_real_loopback_and_forced_tcp() {
             ready_tx.send((recv_id, recv_edge.clone())).unwrap();
 
             let (mut stream, _) = ssh_bridge.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             writeln!(stream, "{}", serde_json::to_string(&recv_id).unwrap()).unwrap();
             stream.flush().unwrap();
@@ -977,12 +1113,18 @@ fn two_core_r7_pairing_succeeds_over_real_loopback_and_forced_tcp() {
             assert_eq!((confirm.peer, confirm.hub, confirm.attempt, confirm.revision), (recv_id, hub_id, handle.attempt, revision));
             recv_core.try_unit(|cx| records::confirm_ssh(cx, &handle, revision, true)).unwrap().unwrap();
             recv_runner.sync(recv_core.model());
-            assert!(recv_edge.wait_listening(Duration::from_secs(2)).is_some());
+            assert!(recv_edge.wait_listening(Duration::from_secs(1)).is_some());
             writeln!(stream, "true").unwrap();
             stream.flush().unwrap();
-            assert!(recv_edge.wait_accepted(1, Duration::from_secs(3)), "receiver must observe hub's pinned selection (force_tcp={force_tcp})");
+
+            // Wait for explicit hub completion barrier BEFORE dropping recv_runner so receiver shutdown
+            // can never race the hub's control-stream confirmation; if hub aborts/panics, hub_done_rx closes immediately.
+            if matches!(hub_done_rx.recv(), Ok(true)) {
+                assert!(recv_edge.wait_accepted(1, Duration::from_secs(1)), "receiver must observe hub's pinned selection ({via:?})");
+            }
             drop(recv_runner);
         });
+        let recv_guard = RecvGuard { done_tx: Some(hub_done_tx), handle: Some(recv_thread) };
         let (recv_id, recv_edge) = ready_rx.recv().unwrap();
 
         let helper = hub_tmp.path().join("fake-ssh");
@@ -1048,13 +1190,13 @@ for i in range(3):
         let mut hub_bridge = CoreHub { core: &mut hub_core, handle: PairHandle { key: job.key, attempt: job.attempt }, committed: None };
         let mut ssh = Ssh::open(&helper, "example.invalid").unwrap();
         let outcome = pair(&mut ssh, &mut hub_bridge, hub_id, None, hub_edge.as_ref(), |_| Err(Failure::Package));
-        assert_eq!(outcome, Ok(()), "pairing with production MachineEdge must complete (force_tcp={force_tcp})");
+        assert_eq!(outcome, Ok(()), "pairing with production MachineEdge must complete ({via:?})");
         let rev = hub_bridge.committed.unwrap();
         let handle = hub_bridge.handle;
         hub_core.try_unit(|cx| records::ssh_finished(cx, &handle, rev, None)).unwrap().unwrap();
         assert!(records::record_of(hub_core.model(), recv_id.machine).is_some());
-        recv_thread.join().unwrap();
-        drop(tcp_proxy);
+        recv_guard.finish();
+        drop((quic_proxy, tcp_proxy));
         assert!(!recv_edge.is_listening() && !recv_edge.has_worker());
     }
 }

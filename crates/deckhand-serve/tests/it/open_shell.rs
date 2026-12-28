@@ -9,8 +9,8 @@ use std::{
     fs::{self, File},
     io::{ErrorKind, Read, Write},
     os::{fd::AsFd, unix::process::CommandExt},
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    path::{Component, Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -35,8 +35,8 @@ use deckhand_core::{
 use deckhand_files::{credentials::Places, sqlite::memory::Index, system::Trash};
 use deckhand_holder_wire::{
     Moment,
-    frame::{Frame as HolderFrame, Type as HolderType},
-    launch::Launch,
+    frame::Frame as HolderFrame,
+    launch::{Launch, Role},
     message::{Leave, ToHolder},
 };
 use deckhand_os::{machine, places, poll, process, sock, wake::Waker};
@@ -66,41 +66,189 @@ use deckhand_serve::{
     link::{Around, ByteStream, Door, End, Instead, Parts, serve, the_lock},
 };
 use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
+use rustix::{
+    fs::{Access, access},
+    process::Pid,
+};
 use serde_json::{Map, Value};
 
 const SOON: Duration = Duration::from_secs(30);
+const STOP_GRACE: Duration = Duration::from_secs(3);
 const CREDIT_CHUNK: u32 = 256 * 1024;
+const PINNED_SHELL: &str = "/bin/sh";
+/// Exact login env probe command constructed by `deckhand_harness::harness::login`.
+const EXPECTED_LOGIN_PROBE: &str = r"printf '\000%s%s\000' __deckhand_asks _for_it__; /usr/bin/env -0; printf '\000%s%s\000' __deckhand_asks _for_it__";
+/// Pipe-bound abort watchdog (in its own process group, clean minimal env):
+/// blocks on stdin EOF; if the test process exits/aborts without sending `disarm`, verifies the
+/// holder PID still carries this test's unique throwaway directory marker before signalling
+/// `SIGTERM` (so `deckhand-core` runs `end_everything()` and tears down its PTY children) and
+/// falls back to `SIGKILL` after bounded grace if still matching.
+const ABORT_GUARD_SCRIPT: &str = concat!(
+    "holder_pid=$1; marker=$2; ",
+    "if IFS= read -r msg && [ \"$msg\" = disarm ]; then exit 0; fi; ",
+    "matches() { case \"$(ps -ww -o args= -p \"$holder_pid\" 2>/dev/null)\" in *\"$marker\"*) return 0;; *) return 1;; esac; }; ",
+    "matches || exit 0; ",
+    "kill -TERM \"$holder_pid\" 2>/dev/null || exit 0; ",
+    "i=0; while [ \"$i\" -lt 3 ] && matches; do sleep 1; i=$((i + 1)); done; ",
+    "matches && kill -KILL \"$holder_pid\" 2>/dev/null || true"
+);
 
-/// A child process in its own process group. Dropping it sends `SIGKILL` to the whole group
-/// and reaps the child so no holder or shell process ever outlives a test.
-struct GroupChild {
-    child: Option<Child>,
-    pgid: libc::pid_t,
-}
-
-impl GroupChild {
-    fn spawn(mut command: Command) -> Self {
-        command.process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit());
-        let child = command.spawn().expect("spawn child binary");
-        let pgid = child.id() as libc::pid_t;
-        Self { child: Some(child), pgid }
+/// Event-driven bounded wait for an unreaped child to exit (checked via `WNOWAIT`, never reaping).
+fn wait_for_exit(pid: Pid, limit: Duration) -> bool {
+    if process::ended(pid).ok().flatten().is_some() {
+        return true;
+    }
+    let Ok(mut ends) = process::Ends::new() else {
+        return false;
+    };
+    if ends.watch(pid).is_err() {
+        return process::ended(pid).ok().flatten().is_some();
+    }
+    if process::ended(pid).ok().flatten().is_some() {
+        return true;
+    }
+    let deadline = Instant::now() + limit;
+    loop {
+        if process::ended(pid).ok().flatten().is_some() {
+            return true;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        let want = [poll::Want { name: (), fd: ends.as_fd(), read: true, write: false }];
+        if poll::wait(&want, Some(left)).is_err() {
+            return process::ended(pid).ok().flatten().is_some();
+        }
+        let _ = ends.read();
     }
 }
 
-impl Drop for GroupChild {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            // SAFETY: killing the process group we spawned with process_group(0).
-            unsafe { libc::kill(-self.pgid, libc::SIGKILL) };
-            let _ = child.wait();
+/// Terminates and reaps an unreaped child without ever signalling a reaped PID/pgid.
+fn stop_unreaped(mut child: Child, graceful_term: bool) {
+    let Some(pid) = Pid::from_raw(child.id() as i32) else {
+        let _ = child.wait();
+        return;
+    };
+    // `process::ended` uses `waitid(..., WNOWAIT)` so `pid` and its process group stay pinned to
+    // this unreaped child until `child.wait()` below. `Err` (`ECHILD`) means already reaped.
+    let already_exited = match process::ended(pid) {
+        Ok(Some(_)) => true,
+        Ok(None) => false,
+        Err(_) => return,
+    };
+    if !already_exited {
+        if graceful_term {
+            // `SIGTERM` causes `deckhand-core` to run `end_everything()`, cleaning up PTY children.
+            let _ = process::signal(pid, libc::SIGTERM);
+            let _ = wait_for_exit(pid, STOP_GRACE);
+        }
+        if matches!(process::ended(pid), Ok(None)) {
+            let _ = process::signal_group(pid, libc::SIGKILL);
+            let _ = process::signal(pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.wait();
+}
+
+/// Bounded guard for the spawned `deckhand-core` holder:
+/// - Normal / panic teardown (`Drop`): disarms and reaps the abort watchdog first, then gracefully
+///   stops and reaps the holder (never targeting a reaped PID/pgid).
+/// - Process abort (`SIGKILL` / `abort()` where `Drop` cannot run): the pipe-bound watchdog in its
+///   own process group wakes on stdin EOF and ends the holder cleanly.
+struct HolderGuard {
+    abort_guard: Option<Child>,
+    holder: Option<Child>,
+}
+
+impl HolderGuard {
+    fn spawn(sandbox: &Sandbox) -> Self {
+        let holder_exe = holder_bin();
+        let mut hcmd = Command::new(&holder_exe);
+        hcmd.env_clear()
+            .envs(&sandbox.env)
+            .current_dir(&sandbox.home)
+            .args(["hold", "--run"])
+            .arg(&sandbox.run)
+            .arg("--data")
+            .arg(&sandbox.data)
+            .arg("--again")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit());
+        let holder = hcmd.spawn().expect("spawn deckhand-core holder");
+        let holder_pid = holder.id().to_string();
+        // Store holder immediately so even a failure spawning the abort guard still cleans up holder.
+        let mut guard = Self { abort_guard: None, holder: Some(holder) };
+
+        assert_pinned_sh(PINNED_SHELL);
+        let mut gcmd = Command::new(PINNED_SHELL);
+        gcmd.env_clear()
+            .envs(&sandbox.env)
+            .current_dir(&sandbox.home)
+            .args(["-c", ABORT_GUARD_SCRIPT, "deckhand-abort-guard", &holder_pid, &sandbox.root_name])
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        guard.abort_guard = Some(gcmd.spawn().expect("spawn abort guard"));
+        guard
+    }
+
+    fn pid(&self) -> Pid {
+        let raw = self.holder.as_ref().expect("holder child still owned").id() as i32;
+        Pid::from_raw(raw).expect("valid holder pid")
+    }
+
+    fn try_wait(&mut self) -> Option<ExitStatus> {
+        let child = self.holder.as_mut()?;
+        match child.try_wait().expect("try_wait holder") {
+            Some(status) => {
+                // Clear immediately once reaped so Drop never signals a reaped PID/pgid.
+                self.holder = None;
+                Some(status)
+            }
+            None => None,
         }
     }
 }
 
+impl Drop for HolderGuard {
+    fn drop(&mut self) {
+        // 1. Disarm and reap the abort watchdog FIRST while `holder` (if alive) is still unreaped,
+        //    so `holder`'s PID cannot be recycled before the watchdog exits.
+        if let Some(mut guard) = self.abort_guard.take() {
+            if let Some(mut stdin) = guard.stdin.take() {
+                let _ = stdin.write_all(b"disarm\n");
+            }
+            if let Some(pid) = Pid::from_raw(guard.id() as i32) {
+                let _ = wait_for_exit(pid, STOP_GRACE);
+            }
+            stop_unreaped(guard, false);
+        }
+        // 2. Stop and reap the holder ONLY if not already reaped by `try_wait`.
+        if let Some(holder) = self.holder.take() {
+            stop_unreaped(holder, true);
+        }
+    }
+}
+
+fn assert_pinned_sh(executable: &str) {
+    assert_eq!(executable, PINNED_SHELL, "executable must be pinned {PINNED_SHELL}, got {executable:?}");
+    let path = Path::new(executable);
+    assert!(path.is_file(), "{PINNED_SHELL} must exist as a regular file");
+    assert!(access(path, Access::EXEC_OK).is_ok(), "{PINNED_SHELL} must be executable");
+}
+
 fn holder_bin() -> PathBuf {
     let holder = Path::new(env!("CARGO_BIN_EXE_deckhand-core-serve")).with_file_name("deckhand-core");
-    assert!(holder.exists(), "the session holder binary is missing beside deckhand-core-serve; run: cargo build -p deckhand-holder --bin deckhand-core");
-    holder
+    assert!(holder.is_file(), "the session holder binary is missing beside deckhand-core-serve; run: cargo build -p deckhand-holder --bin deckhand-core");
+    let canonical = fs::canonicalize(&holder).expect("canonicalize holder binary");
+    assert!(canonical.is_file(), "holder executable must be a regular file: {}", canonical.display());
+    assert_eq!(canonical.file_name().and_then(|n| n.to_str()), Some("deckhand-core"), "unexpected holder executable name: {}", canonical.display());
+    assert!(access(&canonical, Access::EXEC_OK).is_ok(), "holder binary must be executable: {}", canonical.display());
+    canonical
 }
 
 fn this_process() -> ProcessId {
@@ -108,11 +256,26 @@ fn this_process() -> ProcessId {
     ProcessId { pid: pid.as_raw_nonzero().get() as u32, started: process::born(pid).unwrap() }
 }
 
+fn parse_strict_env(entries: &[String]) -> BTreeMap<&str, &str> {
+    let mut vars = BTreeMap::new();
+    for entry in entries {
+        assert!(!entry.contains('\0'), "env entry must not contain NUL: {entry:?}");
+        let (key, val) = entry.split_once('=').unwrap_or_else(|| panic!("malformed env entry without '=': {entry:?}"));
+        let mut bytes = key.bytes();
+        let valid_first = bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+        let valid_rest = bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        assert!(valid_first && valid_rest, "unsafe env key {key:?} in {entry:?}");
+        assert!(vars.insert(key, val).is_none(), "duplicate env key {key:?}");
+    }
+    vars
+}
+
 /// Fresh throwaway filesystem and minimal environment for one test.
 /// Never reads `System::here()`, `places::account()`, `users_trash()`, or ambient `std::env::vars()`.
 #[derive(Debug)]
 struct Sandbox {
-    root_str: String,
+    root: PathBuf,
+    root_name: String,
     run: PathBuf,
     data: PathBuf,
     data_str: String,
@@ -127,7 +290,12 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(root: &Path) -> Arc<Self> {
-        let root_str = root.to_str().expect("utf8 root").to_owned();
+        let root = fs::canonicalize(root).expect("canonicalize sandbox root");
+        let root_name = root.file_name().and_then(|n| n.to_str()).expect("utf8 root dir name").to_owned();
+        assert!(
+            root_name.starts_with("dhs") && root_name.len() >= 9 && root_name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+            "unexpected sandbox root name: {root_name:?}"
+        );
         let run = root.join("r");
         let data = root.join("d");
         let home = root.join("h");
@@ -139,6 +307,8 @@ impl Sandbox {
         for dir in [&data, &home, &tmp, &trash, &bin, &work] {
             fs::create_dir_all(dir).unwrap();
         }
+        // Keep holder shutdown (`SIGTERM` -> `end_everything`) crisp in debug builds.
+        fs::write(data.join("holder-waits.json"), r#"{"end":200,"reap":200}"#).unwrap();
         fs::write(work.join("note.txt"), "hello real holder\n").unwrap();
 
         let data_str = data.to_str().expect("utf8 data").to_owned();
@@ -152,36 +322,111 @@ impl Sandbox {
             ("HOME".into(), home_str.clone()),
             ("LOGNAME".into(), "deckhand-test".into()),
             ("PATH".into(), path_str.clone()),
-            ("SHELL".into(), "/bin/sh".into()),
+            ("SHELL".into(), PINNED_SHELL.into()),
             ("TMPDIR".into(), tmp_str.clone()),
             ("USER".into(), "deckhand-test".into()),
         ]);
-        Arc::new(Self { root_str, run, data, data_str, home, home_str, tmp_str, trash, path_str, work, env })
+        Arc::new(Self { root, root_name, run, data, data_str, home, home_str, tmp_str, trash, path_str, work, env })
     }
 
-    fn assert_minimal_vars(&self, entries: &[String]) {
-        let vars: BTreeMap<&str, &str> = entries.iter().filter_map(|e| e.split_once('=')).collect();
+    fn assert_contained_cwd(&self, raw_cwd: &str) -> PathBuf {
+        assert!(!raw_cwd.is_empty() && !raw_cwd.contains('\0'), "cwd must be non-empty without NUL: {raw_cwd:?}");
+        let path = Path::new(raw_cwd);
+        assert!(path.is_absolute(), "cwd must be absolute: {raw_cwd:?}");
+        assert!(!path.components().any(|c| matches!(c, Component::ParentDir)), "cwd must not contain '..' components: {raw_cwd:?}");
+        let canonical = fs::canonicalize(path).unwrap_or_else(|e| panic!("cwd must resolve to an existing directory inside sandbox ({raw_cwd:?}): {e}"));
+        assert!(canonical.is_dir(), "cwd must be a directory: {}", canonical.display());
+        assert!(canonical.starts_with(&self.root), "canonical cwd {} escapes canonical sandbox root {}", canonical.display(), self.root.display());
+        canonical
+    }
+
+    fn assert_base_vars(&self, vars: &BTreeMap<&str, &str>) {
         assert_eq!(vars.get("HOME").copied(), Some(self.home_str.as_str()), "HOME must be throwaway home");
-        assert_eq!(vars.get("SHELL").copied(), Some("/bin/sh"), "SHELL must be pinned /bin/sh");
+        assert_eq!(vars.get("SHELL").copied(), Some(PINNED_SHELL), "SHELL must be pinned {PINNED_SHELL}");
         assert_eq!(vars.get("PATH").copied(), Some(self.path_str.as_str()), "PATH must stay strictly minimal");
         assert_eq!(vars.get("TMPDIR").copied(), Some(self.tmp_str.as_str()), "TMPDIR must be throwaway tmp");
         assert_eq!(vars.get("USER").copied(), Some("deckhand-test"));
         assert_eq!(vars.get("LOGNAME").copied(), Some("deckhand-test"));
-        for forbidden in ["ENV", "BASH_ENV", "ZDOTDIR"] {
-            assert!(!vars.contains_key(forbidden), "shell startup var {forbidden} must not be set");
+        for forbidden in ["ENV", "BASH_ENV", "ZDOTDIR", "IFS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"] {
+            assert!(!vars.contains_key(forbidden), "forbidden env var {forbidden} must not be set");
         }
     }
 
-    fn assert_look_launch(&self, launch: &Launch) {
-        assert_eq!(launch.argv.first().map(String::as_str), Some("/bin/sh"), "env probe must use pinned /bin/sh, got {:?}", launch.argv);
-        assert_eq!(launch.cwd, self.home_str, "env probe must run inside throwaway HOME");
-        self.assert_minimal_vars(&launch.env);
+    fn assert_look_env(&self, entries: &[String]) {
+        const ALLOWED: [&str; 6] = ["HOME", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER"];
+        let vars = parse_strict_env(entries);
+        self.assert_base_vars(&vars);
+        for key in vars.keys() {
+            assert!(ALLOWED.contains(key), "unexpected env key {key:?} in worker look");
+        }
+        assert_eq!(vars.len(), ALLOWED.len(), "worker look env must contain only the exact minimal key set");
+    }
+
+    fn assert_spawn_env(&self, entries: &[String]) {
+        const ALLOWED: [&str; 13] = [
+            "COLORTERM",
+            "DECKHAND_SOCKET",
+            "DECKHAND_TOKEN",
+            "HOME",
+            "LANG",
+            "LOGNAME",
+            "PATH",
+            "PI_HYPERLINKS",
+            "SHELL",
+            "TERM",
+            "TERM_PROGRAM",
+            "TMPDIR",
+            "USER",
+        ];
+        let vars = parse_strict_env(entries);
+        self.assert_base_vars(&vars);
+        for key in vars.keys() {
+            assert!(ALLOWED.contains(key), "unexpected env key {key:?} in shell spawn");
+        }
+        if let Some(socket) = vars.get("DECKHAND_SOCKET") {
+            assert!(!socket.is_empty() && !socket.contains('\0'), "invalid DECKHAND_SOCKET: {socket:?}");
+            let socket_path = Path::new(socket);
+            assert!(socket_path.is_absolute(), "DECKHAND_SOCKET must be absolute: {socket:?}");
+            assert!(!socket_path.components().any(|c| matches!(c, Component::ParentDir)), "DECKHAND_SOCKET must not contain '..': {socket:?}");
+            let parent = socket_path.parent().expect("DECKHAND_SOCKET parent");
+            let canonical_parent = fs::canonicalize(parent).expect("canonicalize DECKHAND_SOCKET parent");
+            assert_eq!(canonical_parent, places::run_v2(&self.run), "DECKHAND_SOCKET parent must be sandbox run/v2");
+            assert!(canonical_parent.starts_with(&self.root), "DECKHAND_SOCKET parent escapes sandbox root");
+        }
+        if let Some(token) = vars.get("DECKHAND_TOKEN") {
+            assert!(!token.is_empty(), "DECKHAND_TOKEN must not be empty");
+        }
+    }
+
+    fn validate_and_rewrite_look(&self, launch: &Launch) -> Launch {
+        assert_eq!(launch.role, Role::Stdio, "worker look must use Role::Stdio, got {:?}", launch.role);
+        let executable = launch.argv.first().map(String::as_str).unwrap_or("");
+        assert_pinned_sh(executable);
+        let argv: Vec<&str> = launch.argv.iter().map(String::as_str).collect();
+        match argv.as_slice() {
+            [PINNED_SHELL, "-i", "-l", "-c", script] | [PINNED_SHELL, "-l", "-c", script] => {
+                assert_eq!(*script, EXPECTED_LOGIN_PROBE, "unexpected login env probe script: {script:?}");
+            }
+            other => panic!("unexpected worker look argv rejected (fail-closed): {other:?}"),
+        }
+        let cwd = self.assert_contained_cwd(&launch.cwd);
+        assert_eq!(cwd, self.home, "env probe cwd must equal canonical throwaway HOME");
+        self.assert_look_env(&launch.env);
+        let mut rewritten = launch.clone();
+        // Reconstruct strictly as non-login `/bin/sh -c <exact probe>` so neither `-i` nor `-l`
+        // can source `/etc/profile`, `/etc/bashrc`, `/etc/profile.d/*`, or any user/system login file.
+        rewritten.argv = vec![PINNED_SHELL.into(), "-c".into(), EXPECTED_LOGIN_PROBE.into()];
+        rewritten.cwd = self.home_str.clone();
+        rewritten
     }
 
     fn assert_shell_spawn(&self, launch: &Launch) {
-        assert_eq!(launch.argv, vec!["/bin/sh".to_owned()], "shell spawn must pin non-login /bin/sh without -l/-i, got {:?}", launch.argv);
-        assert!(launch.cwd.starts_with(&self.root_str), "shell cwd must stay inside throwaway root, got {}", launch.cwd);
-        self.assert_minimal_vars(&launch.env);
+        assert!(matches!(launch.role, Role::Terminal(_)), "shell spawn must use Role::Terminal, got {:?}", launch.role);
+        let executable = launch.argv.first().map(String::as_str).unwrap_or("");
+        assert_pinned_sh(executable);
+        assert_eq!(launch.argv, vec![PINNED_SHELL.to_owned()], "shell spawn must pin non-login /bin/sh without -l/-i, got {:?}", launch.argv);
+        let _ = self.assert_contained_cwd(&launch.cwd);
+        self.assert_spawn_env(&launch.env);
     }
 }
 
@@ -268,10 +513,10 @@ impl<B, H: HolderLink> Process for IsolatedWorld<B, H> {
 
 impl<B, H: HolderLink> Holder for IsolatedWorld<B, H> {
     fn tell_holder(&mut self, frame: Vec<u8>) {
-        if let Ok(wire) = HolderFrame::parse(&frame, false)
-            && wire.number_of_type == HolderType::Spawn as u8
-        {
-            let ToHolder::Spawn { launch, .. } = ToHolder::read(&wire).expect("valid Spawn frame") else { unreachable!() };
+        // Fail-closed: reject any frame that does not parse or decode as a valid `ToHolder` message.
+        let wire = HolderFrame::parse(&frame, false).unwrap_or_else(|e| panic!("unparsed holder frame rejected (len={}): {e:?}", frame.len()));
+        let msg = ToHolder::read(&wire).unwrap_or_else(|e| panic!("undecodable ToHolder frame rejected (type={}): {e:?}", wire.number_of_type));
+        if let ToHolder::Spawn { launch, .. } = msg {
             self.sandbox.assert_shell_spawn(&launch);
         }
         self.inner.tell_holder(frame);
@@ -336,16 +581,7 @@ impl Outside for CleanOutside<'_> {
         self.inner.index()
     }
     fn look(&mut self, look: &Look) -> Result<Looked, Refusal> {
-        let mut launch = look.launch().clone();
-        self.sandbox.assert_look_launch(&launch);
-        // Strip `-i`/`-l` from the `/bin/sh` probe so it never sources `/etc/profile`,
-        // `/etc/bashrc`, `/etc/profile.d/*`, or any user/system login file.
-        if launch.argv.len() >= 3 && launch.argv[0] == "/bin/sh" {
-            let script = launch.argv.last().cloned().expect("script arg");
-            if launch.argv[1..launch.argv.len() - 1].iter().any(|arg| arg == "-c") {
-                launch.argv = vec!["/bin/sh".into(), "-c".into(), script];
-            }
-        }
+        let launch = self.sandbox.validate_and_rewrite_look(look.launch());
         let stop = AtomicBool::new(self.inner.cancelled());
         programs::look(&launch, &stop)
     }
@@ -507,21 +743,27 @@ fn run_real_core(sandbox: Arc<Sandbox>, holder_who: ProcessId, stop: Arc<AtomicB
 }
 
 struct RealDesk {
-    _root: tempfile::TempDir,
+    // Field declaration order defines drop order (top-to-bottom):
+    // 1. Stop and join the core thread first while holder and temp root are still alive.
+    core: Option<RunningCore>,
+    // 2. Disarm the abort watchdog, then terminate and reap the holder (and its PTY children).
+    _holder: HolderGuard,
+    // 3. Release sandbox metadata before deleting the temp root.
     sandbox: Arc<Sandbox>,
     holder_who: ProcessId,
-    _holder: GroupChild,
-    core: Option<RunningCore>,
+    // 4. Delete the temporary root directory LAST, strictly after core and holder are gone.
+    _root: tempfile::TempDir,
 }
 
 impl RealDesk {
     fn start() -> Self {
         // Keep socket paths short (macOS sun_path is 104 bytes).
+        // Create `root` first so even an early panic drops `core` -> `holder` -> `root` in reverse order.
         let root = tempfile::Builder::new().prefix("dhs").tempdir_in(fs::canonicalize("/tmp").unwrap()).unwrap();
         let sandbox = Sandbox::new(root.path());
         let (holder, holder_who) = start_holder(&sandbox);
         let core = RunningCore::spawn(sandbox.clone(), holder_who);
-        Self { _root: root, sandbox, holder_who, _holder: holder, core: Some(core) }
+        Self { core: Some(core), _holder: holder, sandbox, holder_who, _root: root }
     }
 
     fn restart_core(&mut self) -> WindowClient {
@@ -546,7 +788,7 @@ impl RealDesk {
     }
 }
 
-fn start_holder(sandbox: &Sandbox) -> (GroupChild, ProcessId) {
+fn start_holder(sandbox: &Sandbox) -> (HolderGuard, ProcessId) {
     let run_v2 = places::run_v2(&sandbox.run);
     let (tx, rx) = mpsc::channel();
     let config = Config::default().with_event_kinds(EventKindMask::CORE).with_follow_symlinks(false);
@@ -559,9 +801,7 @@ fn start_holder(sandbox: &Sandbox) -> (GroupChild, ProcessId) {
     .expect("watch holder run dir");
     watcher.watch(&run_v2, RecursiveMode::NonRecursive).expect("watch run_v2");
 
-    let mut hcmd = Command::new(holder_bin());
-    hcmd.env_clear().envs(&sandbox.env).current_dir(&sandbox.home).args(["hold", "--run"]).arg(&sandbox.run).arg("--data").arg(&sandbox.data).arg("--again");
-    let mut holder = GroupChild::spawn(hcmd);
+    let mut holder = HolderGuard::spawn(sandbox);
 
     let deadline = Instant::now() + SOON;
     loop {
@@ -570,9 +810,7 @@ fn start_holder(sandbox: &Sandbox) -> (GroupChild, ProcessId) {
         {
             break;
         }
-        if let Some(child) = holder.child.as_mut()
-            && let Some(status) = child.try_wait().expect("try_wait holder")
-        {
+        if let Some(status) = holder.try_wait() {
             panic!("holder exited early with {status}");
         }
         let left = deadline.saturating_duration_since(Instant::now());
@@ -581,8 +819,8 @@ fn start_holder(sandbox: &Sandbox) -> (GroupChild, ProcessId) {
     }
     drop(watcher);
 
-    let pid = rustix::process::Pid::from_raw(holder.pgid).expect("holder pid");
-    let holder_who = ProcessId { pid: holder.pgid as u32, started: process::born(pid).expect("holder born") };
+    let pid = holder.pid();
+    let holder_who = ProcessId { pid: pid.as_raw_nonzero().get() as u32, started: process::born(pid).expect("holder born") };
     (holder, holder_who)
 }
 

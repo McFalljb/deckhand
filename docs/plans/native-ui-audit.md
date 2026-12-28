@@ -2,6 +2,8 @@
 
 Baseline: `512d81275` (after Jobs). This is a work list, **not** a claim that every variant passed. Check a row off only after comparing the listed states, checking the keyboard path and verifying any change. Record intentional differences instead of flattening them.
 
+**Review complete: [80 baseline decisions and evidence](native-ui-findings.md).** The boxes below track verification after fixes, not whether a surface was reviewed. “Source” and “Pair” describe the initial inventory; see the numbered results for follow-up fixtures, keyboard evidence and outstanding manual checks.
+
 ## How to read the inventory
 
 - **Pair**: reviewed the visible viewport at 640×560 light and 1100×760 dark in isolated GPUI. The key in parentheses names the two captures, `<key>-light.png` and `<key>-dark.png`, in the local `native/census` evidence set. These are **not** controlled comparisons of color alone. For fixes compare the same size, theme and state before and after.
@@ -9,14 +11,18 @@ Baseline: `512d81275` (after Jobs). This is a work list, **not** a claim that ev
 - A pair covers the named state, not every follow-up in the row. The isolated renderer has no attached core. Disconnected errors are not evidence of a production outage; they do **not** count as a populated success state. No real jobs, connections, installs, permissions, destructive commands or real agents are needed for this review.
 - Across every row: compare empty, populated, pending, error, long names, disabled and active states where applicable. Check minimum and wide layouts, keyboard traversal, visible focus, Enter, Escape, return focus, draft retention, scroll reachability and screen-reader labels. Check light and dark on all four themes for shared changes. Keep a clear distinction between *tested*, *visually inspected* and *installed*.
 
-## Fix order
+## Acceptance criteria
+
+Use the [ranked findings](native-ui-findings.md#what-should-change-first) for fix order. These are the original checks plus the priority issues found in the second pass.
 
 | Priority | Finding and evidence | Acceptance condition |
 | --- | --- | --- |
+| 1 · Consequential actions | Browser permission, download and question bars (75–76), Safety labels (49), empty replacement (39), held messages (13), mod actions (44, 53). | Show full target, action and consequence before confirmation. Check 260/320 px browser panes and 640 px windows. Preserve the protected host and cancel behavior. |
+| 1 · Forms | New Session (21), Message (27), Notifications (35). | Typed paths cannot launch on the old project. No field covers explanatory text; every control has a visible event name. Test tab, submit and return. |
 | 1 · Draft loss | Machines marks edits dirty, but × calls `host.end` → `fresh` + `dismiss`, unlike Escape. Dry Docks `startFrom` resets drafts and `select` can release a partly completed addition. `modals/{machines,main}.js`, `dry_dock/main.js`. | Close, switch and replace must preserve input until an explicit discard. Keep editing must resume the original draft. Test cancellation and success separately. |
 | 1 · Page layout | `inbox`, `memory`, `log`, `services`, `mods`: the Bridge leaves ~366 px. Inbox's 280 px rail crushes words into fragments. The other four leave a narrow sliver for detail; Mods counts cover its actions. | Use **measured work area**, not window or requested column size. Show one pane at a time when both won't fit. Preserve selection, search and draft. All actions and a return path must fit. Compare Jobs at 640×480. |
 | 1 · Navigation | `safety.3` clips Undo history, `project_tools` loses the last categories, `idebranch` shows Search clipped behind the modal even at a requested 300 px. | Reach every destination without guessing or scrolling an unmarked strip. Keep names/counts, selection and shortcut semantics. |
-| 1 · Results | Unified Search counts every match but slices each group at 30 without the Bridge's Show more. `sidebar/main.js::searchDialog`. | Result 31 is reachable in every group, narrowing resets the limit, first-result Enter still works. |
+| 1 · Results | Unified Search counts every match but slices each group at 30 without the Bridge's Show more. `sidebar/main.js::searchDialog`. | Result 31 is reachable in every group and saved session 9 in Projects; changing query resets the limit, first-result Enter still works. |
 | 2 · Scope and copy | `alerts` title says Notifications, rail says Alerts. `alerts.2` version collapses to “…”. `instructions` inheritance diagram loses labels. `sessions` descriptions and `web` helper text truncate. `handoff` note prompt cuts off. | Same name in navigation and heading. Wrap explanations, not critical controls. Keep version, inheritance, selected scope and next step legible. |
 | 2 · Routing | `atlas/inbox.js` “Open in Mods” goes to Settings → Mods. `atlas/memory.js` describes conversations and notes even when limited to skills/timelines. | Label the actual destination and selected scope. Verify navigation and zero/one/many results. |
 | 2 · Interaction parity to investigate | New session focuses Title for kinds without Title; verify Enter when adding a path. Compare mod disable/revert and dropping held messages across entry points **including core confirmations**. Compare Prompt recall with learning off. | Establish intended behavior before changing commands, defaults, permissions or confirmation policy. |

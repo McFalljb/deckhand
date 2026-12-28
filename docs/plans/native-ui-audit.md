@@ -1,8 +1,18 @@
 # Native UI audit
 
-Baseline: `512d81275` (after Jobs). This is a work list, **not** a claim that every variant passed. Check a row off only after comparing the listed states, checking the keyboard path and verifying any change. Record intentional differences instead of flattening them.
+Baseline: `512d81275` (after Jobs). [The 80 numbered findings](native-ui-findings.md) record the original problems, not the current UI. The implementation pass is complete. Installation of the native changes and hands-on verification are separate.
 
-**Review complete: [80 baseline decisions and evidence](native-ui-findings.md).** The boxes below track verification after fixes, not whether a surface was reviewed. “Source” and “Pair” describe the initial inventory; see the numbered results for follow-up fixtures, keyboard evidence and outstanding manual checks.
+## Implementation disposition
+
+Each baseline row occurs once below. The 23 rows with P1 findings and 20 with P2 findings overlap in five places. “Addressed” means a code change with targeted evidence, not that every interaction has passed on a Mac.
+
+| Disposition | Baseline rows |
+| --- | --- |
+| Addressed priority findings (38) | 01, 04, 07, 09, 13, 16, 17, 21, 22, 24, 27, 29, 30, 33, 35, 37, 39, 40, 44, 46, 47, 48, 49, 50, 52, 53, 54, 55, 59, 60, 61, 62, 68, 69, 75, 76, 77, 78 |
+| Additional fixes from follow-up checks and the Jobs redesign (13) | 02, 08, 14, 20, 25, 56, 57, 58, 65, 71, 73, 74, 79 |
+| Retain current behavior; no additional change justified by the review (29) | 03, 05, 06, 10, 11, 12, 15, 18, 19, 23, 26, 28, 31, 32, 34, 36, 38, 41, 42, 43, 45, 51, 63, 64, 66, 67, 70, 72, 80 |
+
+The individual boxes below are the **full interaction checklist**. Check one only after comparing all listed states, checking the keyboard path and verifying any change. “Source” and “Pair” describe the initial inventory. In particular, retain explicit session close decisions (12), distinguish Usage from unreported data (28), and keep Merge and Rebase separate (66). Physical Enter, scrolling and focus behavior still need hands-on checks.
 
 ## Follow-up verification
 
@@ -18,8 +28,11 @@ These are specific fixes, **not** sign-off on every variant of the corresponding
 | 21, 31–51, 62, 65 | `6d979fc78` · reachable categories, Undo history and release actions; inheritance, recall, mod confirmations; Add by path selects the folder before launch; IDE follows measured width | `final-settings/`, `final-workspace/`, including 640×480 confirmations. Mod checks use the latest visible snapshot, not an atomic core revision. New Session and IDE require bundled code; real Git, launches and keyboard traversal remain manual. |
 | 56–58 | `713deda24` · edit the selected job in place, keep Runs accessible, collapse settings and steps, preserve drafts on a job switch or compact Back | `native/jobsfinal/` vs `native/inplace3/`, `native/inplace-final/` (four themes × light/dark), `native/inplace-installed/` (isolated installed binary), `native/inplace-review/` (post-review). No jobs run. Physical keyboard focus across tabs, horizontal scrolling and live save races remain manual. |
 | 68–69, 71, 73–77, 79 | `f005e0006` · distinguish Close Window from stopping sessions, align the prompt caret, retain invalid line input, show image loading and comment targets, improve Find, jump-down, menu semantics and narrow browser controls | `final-host/`, `final-browser/compare-{toolbar,requests}.png`. 89 shared kit checks and 30 targeted host checks passed locally. Fake browser engine; no VoiceOver, real page or OS handoff claim. |
+| 01, 06, 21, 25 | `d4c87445c` · restore pi’s three-colour artwork in native icons, menus and buttons without tinting other symbols | `native/logo-before/`, `native/logo-after/`, `native/logo-final/`, `native/pi-eight.png`. All three original fills measured in the Bridge, tab strip and project button across eight appearances. Compiled only. |
+| 14, 20, 25, 79 | `7c242b408` · wrap handoff destinations, move Modified beside file counts, keep the fold button beside long mod titles, show Unread separately from Waiting, place Setup output and failures first | `close-inspect/{before,after,pane-before,pane-after}`. Synthetic terminal slot, no real installation. Long pane title used synthetic metadata, not a running mod. The section header fix is native. |
+| 02, 07, 35, 37, 46, 54, 56–58, 59, 61, 78 | `7ffe187bc` · omit Continue for missing transcripts, name Work menus, align Notifications labels, explain unavailable accounts and Workspace requirements, correct timeline plurals, bound divider travel and prevent gallery count overlap | `close-work/`, `close-settings/`, `close-manage/`, `close-width/`. Maximum divider positions were simulated, not physically dragged. The shared splitter remains pointer-operated; Settings also provides Inspector width and layout reset. |
 
-**Running copy:** 53 changed panel/theme files matched the live overrides; the six changed IDE and overlay files stayed bundled-only to preserve trusted operations. The installed checker accepted the overrides. File parity and isolated renders do not prove a live interaction. Rust changes were compiled and checked in isolation, not installed.
+**Running copy:** 55 changed panel/theme files matched the live overrides; the six changed IDE and overlay files stayed bundled-only to preserve trusted operations. The installed checker accepted the overrides. File parity and isolated renders do not prove a live interaction. Rust changes were compiled and checked in isolation, not installed.
 
 ## How to read the inventory
 

@@ -891,10 +891,10 @@ export default class Sidebar extends View {
           .spacing("xs")
           .when(!this.noPi.value, (row) =>
             row.child(
-              Area.new("atlas").min_w_0().child(
+              Area.new("atlas").flex_1().min_w_0().child(
                 Row.new()
                   .spacing("xs")
-                  .child(Button.new("atlas").label(agent).icon("bot").variant("subtle").selected(this.homeOpen.value).min_w_0().on_click(() => run("toggle_agent")))
+                  .child(Button.new("atlas").label(agent).icon("bot").variant("subtle").selected(this.homeOpen.value).flex_1().min_w_0().on_click(() => run("toggle_agent")))
                   .when(inbox > 0, (row) => row.child(Row.new().flex_none().label(`${agent}: ${inbox} for you`).on_click(() => run("atlas_tab_inbox")).child(Badge.new(short(inbox)).tone("accent")))),
               ),
             ),

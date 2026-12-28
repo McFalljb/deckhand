@@ -133,15 +133,18 @@ impl Schema {
             if let Some(missing) = of["required"].as_array().into_iter().flatten().find(|name| !fields.contains_key(name.as_str().unwrap())) {
                 return Err(format!("{value} is without {missing}"));
             }
+            // A map keyed by Line is a patternProperties object, not a fixed record.
+            let lines = of["patternProperties"].get(self.whole["$defs"]["Line"]["pattern"].as_str().unwrap());
             for (name, value) in fields {
-                match (of["properties"].get(name), &of["additionalProperties"]) {
+                let field = of["properties"].get(name).or_else(|| lines.filter(|_| Line::new(name).is_ok()));
+                match (field, &of["additionalProperties"]) {
                     (Some(field), _) => self.inside(name, field, value)?,
                     (None, Value::Bool(false)) => return Err(format!("{name:?} isn't a field")),
                     (None, every) if every.is_object() => self.inside(name, every, value)?,
                     _ => {}
                 }
             }
-            let record = of["type"] == "object" && !of["additionalProperties"].is_object() && !self.within.iter().any(|within| within == "Refusal");
+            let record = of["type"] == "object" && lines.is_none() && !of["additionalProperties"].is_object() && !self.within.iter().any(|within| within == "Refusal");
             if record && self.wanted.contains(&(RECORD, None)) {
                 let kind = of["properties"].as_object().into_iter().flatten().filter_map(|(_, field)| field["const"].as_str());
                 let named = self.within.last().map(String::as_str).into_iter().chain(kind).collect::<Vec<_>>().join(" ");
@@ -177,7 +180,7 @@ impl Schema {
     fn example(&self, of: &Value, turn: usize, depth: usize) -> Value {
         let mut made = Value::Null;
         if let Some(name) = name_in(of) {
-            const RULES: [&str; 8] = ["Grid", "ServiceSpec", "AppCall", "DocImage", "Refusal", "StyleMatch", "ToolScope", "ThesePlaces"];
+            const RULES: [&str; 9] = ["Grid", "PluginBundle", "ServiceSpec", "AppCall", "DocImage", "Refusal", "StyleMatch", "ToolScope", "ThesePlaces"];
             let named = &self.whole["$defs"][name];
             let as_seen = named["type"] == "string" && named.get("enum").is_none() || depth > 12 || RULES.contains(&name) || name.ends_with("Id") || name.ends_with("Ref");
             made = match self.seen.get(name) {

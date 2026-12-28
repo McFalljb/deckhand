@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use deckhand_holder_wire::ChildKey;
 use deckhand_os::{fd, poll, process};
 use rustix::fs::{self, AtFlags, FileType, FlockOperation, Mode, OFlags, RenameFlags};
-use rustix::io::{Errno, Result, read, write};
+use rustix::io::{Errno, Result, write};
 
 const LIMIT: usize = 10 << 20;
 const STALL: Duration = Duration::from_secs(30);
@@ -60,7 +60,7 @@ impl Writer {
     fn run(&self, reply: OwnedFd) -> Result<()> {
         rustix::process::setsid()?;
         let want = [poll::Want { name: (), fd: self.input.as_fd(), read: true, write: false }];
-        if poll::wait(&want, Some(START)).map_err(|_| Errno::IO)?.is_empty() || read(&self.input, &mut [0])? == 0 {
+        if poll::wait(&want, Some(START)).map_err(|_| Errno::IO)?.is_empty() || rustix::io::read(&self.input, &mut [0])? == 0 {
             return Ok(()); // no service fork, a cancelled receipt, or a timed out start
         }
         let prepared = self.prepare();
@@ -71,7 +71,7 @@ impl Writer {
         let Ok(log) = prepared else { return Ok(()) }; // the child reports Step::Log and the errno
         let mut buffer = [0; 16 << 10];
         loop {
-            let n = match read(&self.input, &mut buffer) {
+            let n = match rustix::io::read(&self.input, &mut buffer) {
                 Ok(0) => return Ok(()),
                 Err(Errno::INTR) => continue,
                 other => other?,
@@ -90,7 +90,7 @@ impl Writer {
             match log.append(&[]) {
                 Err(Errno::AGAIN) if Instant::now() < until => {
                     // Only EOF can come before we have replied. Don't outlive a refused start.
-                    if read(&self.input, &mut [0]) != Err(Errno::AGAIN) {
+                    if rustix::io::read(&self.input, &mut [0]) != Err(Errno::AGAIN) {
                         return Err(Errno::PIPE);
                     }
                     std::thread::sleep(Duration::from_millis(10));

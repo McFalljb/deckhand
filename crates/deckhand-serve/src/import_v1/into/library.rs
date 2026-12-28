@@ -3,7 +3,7 @@ use super::{
     Snapshot,
     workspace::{WorkspaceImportReport, push_unique, resolve_place, valid_place},
 };
-use crate::import_v1::read::{self, Found, Not, V1};
+use crate::import_v1::read::{self, Found, Not, Unread, V1};
 use deckhand_core::{
     activity::Account,
     engine::Cx,
@@ -55,6 +55,7 @@ impl Report {
     }
 }
 fn clean(s: &str) -> Line {
+    let s = if s.contains("://") { s.split(['?', '#']).next().unwrap_or("") } else { s };
     Line::cleaned(&deckhand_files::secrets::hidden(s))
 }
 fn at(seconds: i64) -> Wall {
@@ -74,6 +75,10 @@ fn history(v1: &V1, report: &mut Report) -> Past {
                 push_unique(&mut report.unreadable, file.into());
             }
             Ok(undos) => {
+                if !undos.lost.is_empty() {
+                    past.review.all = true;
+                    push_unique(&mut report.unreadable, file.into());
+                }
                 for member in undos.it.iter().filter(|u| u.is_unfinished()).flat_map(|u| &u.members) {
                     let label = clean(&member.id).as_str().to_owned();
                     report.hold(&label, file);
@@ -203,6 +208,34 @@ pub(super) fn stage(cx: &mut Cx<'_>, v1: &V1, ws: &WorkspaceImportReport, report
             } else {
                 report.hold("project harness choices", file);
             }
+        }
+    }
+    // Shared profiles stay in place. Rewriting their command words requires a backed-up cutover,
+    // not permission to write external files in this offline transaction.
+    if v1.workspace.as_ref().is_ok_and(|w| !w.it.settings.home_dir.is_empty()) {
+        report.hold("agent profile rewrite awaiting cutover", "instructions/agents");
+    }
+    let mut lost = Vec::new();
+    v1.library.skills.unread("skills", &mut lost);
+    for item in lost {
+        let file = item.what.split(": ").next().unwrap_or("skills").to_string();
+        push_unique(&mut report.unreadable, file.clone());
+        push_unique(&mut report.names, file);
+    }
+    if let Some(overlays) = report.inspect(&v1.stores.overlays, "harness-overlays.json") {
+        for row in &overlays.overlays {
+            report.hold(&format!("overlay:{}", clean(&row.overlay_id).as_str()), "harness-overlays.json");
+        }
+    }
+    if let Some(catalog) = report.inspect(&v1.stores.tools, "tool-catalog.json") {
+        for (index, tool) in catalog.globals.iter().chain(catalog.workspaces.iter().flatten().flat_map(|w| &w.tools)).enumerate() {
+            let name = tool.as_ref().and_then(|t| t.id.0.as_deref()).unwrap_or("unknown");
+            report.hold(&format!("choice[{index}]:{}", clean(name).as_str()), "tool-catalog.json");
+        }
+    }
+    if let Some(evidence) = report.inspect(&v1.stores.instructions_applied, "instruction-plans/evidence.json") {
+        for (index, target) in evidence.targets.iter().enumerate() {
+            report.hold(&format!("instruction[{index}]:{}", clean(&target.harness).as_str()), "instruction-plans/evidence.json");
         }
     }
     for (present, name) in [

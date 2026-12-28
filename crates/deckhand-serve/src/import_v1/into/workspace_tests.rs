@@ -223,6 +223,10 @@ fn whole_fixture_imports_projects_and_settings_preserves_counts_ids_and_leaves_v
     // Reopen committed SQLite store and verify every staged value directly from disk.
     let reopened = open_offline(&places[0], stage_db).unwrap();
     assert_eq!(report.library.choices, expected["project_harnesses"].as_array().unwrap().len());
+    assert_eq!(report.library.held["agent profile rewrite awaiting cutover"], "instructions/agents");
+    for (key, prefix) in [("tool_choices", "choice["), ("overlays", "overlay:"), ("instruction_plans", "instruction[")] {
+        assert_eq!(report.library.held.keys().filter(|item| item.starts_with(prefix)).count(), expected[key].as_array().unwrap().len(), "{key}");
+    }
     assert_eq!(report.library.seen as u64, expected["skill_uses_seen"].as_u64().unwrap());
     assert_eq!(report.library.changes as u64, expected["ledger_changes"].as_u64().unwrap());
     use deckhand_core::sessions::{Dormant, stored_desk};

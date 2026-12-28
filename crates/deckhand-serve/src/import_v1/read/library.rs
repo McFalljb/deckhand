@@ -82,7 +82,8 @@ pub(super) fn read_with_evidence(data: &Path, skills: Result<PathBuf, Not>, stor
     (library, accounts_ev, profiles_ev)
 }
 
-pub(super) fn activity(data: &Path) -> (Found<Vec<SkillUse>>, Found<Vec<(String, String)>>) {
+type SkillActivity = (Found<Vec<SkillUse>>, Found<Vec<(String, String)>>);
+pub(super) fn activity(data: &Path) -> SkillActivity {
     (
         here(|at| lines(&data.join("metrics/skill-usage.jsonl"), 64 * MIB, at, |_, line, at| SkillUse::stored(parse(line.as_bytes()).map_err(|why| at.lose(why)).ok()?, at))),
         here(|at| {

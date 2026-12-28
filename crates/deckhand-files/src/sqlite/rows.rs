@@ -33,6 +33,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, co
 use std::{
     fs::File,
     io,
+    ops::Deref,
     os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
@@ -75,6 +76,45 @@ const LOG_MOST_EVER: u64 = 32 << 20;
 
 /// A row, or that there is none any more: its table, its key and its text.
 pub type Change<'a> = (&'a str, &'a str, Option<&'a str>);
+
+/// Bounded immutable serialized SQLite image returned by [`Rows::seal_into`].
+/// Keeps SQLite's owned serialization buffer directly when available so sealing never allocates
+/// a third full database copy alongside the in-memory connection.
+pub struct SealedImage(ImageBytes);
+
+enum ImageBytes {
+    Owned(rusqlite::serialize::OwnedData),
+    Copied(Vec<u8>),
+}
+
+impl std::fmt::Debug for SealedImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SealedImage").field("len", &self.len()).finish()
+    }
+}
+
+impl AsRef<[u8]> for SealedImage {
+    fn as_ref(&self) -> &[u8] {
+        match &self.0 {
+            ImageBytes::Owned(data) => data.as_ref(),
+            ImageBytes::Copied(bytes) => bytes.as_slice(),
+        }
+    }
+}
+
+impl Deref for SealedImage {
+    type Target = [u8];
+    fn deref(&self) -> &Self::Target {
+        self.as_ref()
+    }
+}
+
+#[cfg(test)]
+impl SealedImage {
+    pub(crate) fn is_sqlite_owned(&self) -> bool {
+        matches!(self.0, ImageBytes::Owned(_))
+    }
+}
 
 #[derive(Debug)]
 pub struct Rows {
@@ -156,9 +196,11 @@ impl Rows {
         Ok((rows, Vec::new()))
     }
 
-    /// Binds `store.file` to an open file descriptor's metadata using [`name_of_meta`] (preserving
-    /// copied-store detection) and serializes this in-memory store into a bounded SQLite image.
-    pub fn seal_for(&mut self, about: &std::fs::Metadata, max_bytes: usize) -> Result<(Vec<u8>, String), OpenError> {
+    /// Consumes this pathless in-memory store, binds `store.file` to an open file descriptor's
+    /// metadata using [`name_of_meta`] (preserving copied-store detection), verifies page footprint
+    /// fits within `max_bytes` before serializing, and returns a bounded immutable [`SealedImage`]
+    /// without allocating a third simultaneous copy.
+    pub fn seal_into(mut self, about: &std::fs::Metadata, max_bytes: usize) -> Result<(SealedImage, String), OpenError> {
         if self.log.is_some() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "only pathless in-memory stores can be sealed").into());
         }
@@ -169,15 +211,40 @@ impl Rows {
         transaction.commit()?;
         self.since = self.revision;
         self.file = file.clone();
-        let data = self.connection.serialize(c"main")?;
-        let bytes: &[u8] = data.as_ref();
-        if bytes.is_empty() {
+
+        let page_count: i64 = self.connection.pragma_query_value(None, "page_count", |row| row.get(0))?;
+        let page_size: i64 = self.connection.pragma_query_value(None, "page_size", |row| row.get(0))?;
+        let est_bytes = usize::try_from(page_count).ok().and_then(|c| usize::try_from(page_size).ok().and_then(|s| c.checked_mul(s))).unwrap_or(usize::MAX);
+        if est_bytes == 0 {
             return Err(OpenError::Damaged);
         }
-        if bytes.len() > max_bytes {
-            return Err(io::Error::other(format!("serialized store ({} bytes) exceeds budget ({max_bytes} bytes)", bytes.len())).into());
+        if est_bytes > max_bytes {
+            return Err(io::Error::other(format!("store ({est_bytes} bytes) exceeds serialization budget ({max_bytes} bytes)")).into());
         }
-        Ok((bytes.to_vec(), file))
+
+        let image = match self.connection.serialize(c"main")? {
+            rusqlite::serialize::Data::Owned(owned) => {
+                if owned.is_empty() {
+                    return Err(OpenError::Damaged);
+                }
+                if owned.len() > max_bytes {
+                    return Err(io::Error::other(format!("serialized store ({} bytes) exceeds budget ({max_bytes} bytes)", owned.len())).into());
+                }
+                SealedImage(ImageBytes::Owned(owned))
+            }
+            rusqlite::serialize::Data::Shared(shared) => {
+                let bytes: &[u8] = shared.as_ref();
+                if bytes.is_empty() {
+                    return Err(OpenError::Damaged);
+                }
+                if bytes.len() > max_bytes {
+                    return Err(io::Error::other(format!("serialized store ({} bytes) exceeds budget ({max_bytes} bytes)", bytes.len())).into());
+                }
+                SealedImage(ImageBytes::Copied(bytes.to_vec()))
+            }
+        };
+        drop(self);
+        Ok((image, file))
     }
 
     /// Loads a disposable writable in-memory copy from a serialized SQLite image, keeping `image`

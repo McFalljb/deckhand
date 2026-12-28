@@ -33,7 +33,7 @@ use deckhand_protocol::{
     which::{Place as PolicyPlace, Yes},
 };
 
-use super::workspace::{SkippedItem, push_unique, resolve_place, validate_candidate_place};
+use super::workspace::{SkippedItem, is_secret_place, overlaps, push_unique, resolve_place, valid_place, validate_candidate_place};
 use crate::import_v1::Places;
 use crate::import_v1::backup;
 use crate::import_v1::look;
@@ -136,17 +136,88 @@ fn collect_raw_account_paths(places: &Places, v1: &V1) -> Vec<String> {
     raw_paths
 }
 
-/// Separate staging ownership digest covering Antigravity accounts/profiles and resolved account roots.
-/// Kept out of persistent v1 `fingerprint` and carried through `Publishing` recovery.
-pub(crate) fn ownership_digest(places: &Places, v1: &V1) -> io::Result<String> {
-    let agy_ev = v1.evidence.antigravity_digest()?;
+/// Separate staging ownership digest covering semantic Antigravity accounts/profiles, resolved
+/// account roots, and resolved targets of all accepted staged endpoints. Kept out of persistent
+/// v1 `fingerprint` and carried through `Publishing` recovery.
+pub(crate) fn ownership_digest(places: &Places, v1: &V1, staged_endpoints: &[String]) -> io::Result<String> {
+    let agy_ev = v1.evidence.antigravity_semantic_digest(&places.folders.data)?;
     let mut resolved_roots = BTreeMap::new();
     for raw in collect_raw_account_paths(places, v1) {
         let res = backup::resolved(Path::new(&raw)).map(|p| p.to_string_lossy().into_owned()).map_err(|e| e.to_string());
         resolved_roots.insert(raw, res);
     }
-    let bytes = serde_json::to_vec(&(agy_ev, resolved_roots))?;
+    let mut resolved_endpoints = BTreeMap::new();
+    for raw in staged_endpoints {
+        let res = backup::resolved(Path::new(raw)).map(|p| p.to_string_lossy().into_owned()).map_err(|e| e.to_string());
+        resolved_endpoints.insert(raw.as_str(), res);
+    }
+    let bytes = serde_json::to_vec(&(agy_ev, resolved_roots, resolved_endpoints))?;
     Ok(look::digest(&bytes))
+}
+
+/// Re-verifies every accepted staged endpoint against current secret-path and lexical+resolved
+/// harness account boundaries (fail-closed on uncertain account ownership or unresolvable paths).
+pub(crate) fn verify_staged_endpoints(places: &Places, v1: &V1, staged_endpoints: &[String]) -> io::Result<()> {
+    if staged_endpoints.is_empty() {
+        return Ok(());
+    }
+    let account_roots = collect_verified_account_roots(places, v1)?;
+    for raw in staged_endpoints {
+        let place = valid_place(raw).map_err(|why| io::Error::other(format!("staged endpoint invalid ({raw}): {why}")))?;
+        let resolved = resolve_place(&place).map_err(|why| io::Error::other(format!("staged endpoint unresolvable ({raw}): {why}")))?;
+        if is_secret_place(&resolved) {
+            return Err(io::Error::other(format!("staged endpoint resolves to a credential or sign-in location ({raw})")));
+        }
+        if account_roots.iter().any(|acc| overlaps(acc, &place) || overlaps(acc, &resolved)) {
+            return Err(io::Error::other(format!("staged endpoint aliases a harness account ({raw})")));
+        }
+    }
+    Ok(())
+}
+
+fn collect_verified_account_roots(places: &Places, v1: &V1) -> io::Result<BTreeSet<Place>> {
+    let mut roots = BTreeSet::new();
+    let add_root = |roots: &mut BTreeSet<Place>, raw: &str, label: &str| -> io::Result<()> {
+        if !raw.starts_with('/') {
+            return Err(io::Error::other(format!("account ownership uncertain: {label} is not an absolute path")));
+        }
+        let lexical = Place::new(raw).map_err(|why| io::Error::other(format!("account ownership uncertain ({label}): {why}")))?;
+        let resolved_pb = backup::resolved(Path::new(raw)).map_err(|why| io::Error::other(format!("account ownership uncertain ({label}): {why}")))?;
+        let resolved_str = resolved_pb.to_str().ok_or_else(|| io::Error::other(format!("account ownership uncertain ({label}): non-UTF-8 resolved path")))?;
+        let resolved = Place::new(resolved_str).map_err(|why| io::Error::other(format!("account ownership uncertain ({label}): {why}")))?;
+        roots.insert(lexical);
+        roots.insert(resolved);
+        Ok(())
+    };
+    if matches!(v1.evidence.antigravity_profiles, DirEvidence::Unreadable { .. }) {
+        return Err(io::Error::other("antigravity/profiles cannot be inspected; account ownership is uncertain"));
+    }
+    if let Ok(here) = &v1.workspace
+        && let Some(item) = here.lost.iter().find(|l| {
+            l.what.starts_with("settings.claude_accounts")
+                || l.what.starts_with("settings.codex_accounts")
+                || matches!(l.what.as_str(), "settings.claude_account_default" | "settings.claude_account_last" | "settings.codex_account_default" | "settings.codex_account_last")
+        })
+    {
+        return Err(io::Error::other(format!("workspace.json has unreadable {}; account ownership is uncertain", item.what)));
+    }
+    match &v1.library.antigravity {
+        Ok(here) => {
+            if let Some(item) = here.lost.iter().find(|l| is_uncertain_agy_loss(&l.what)) {
+                return Err(io::Error::other(format!("{AGY_ACCOUNTS_FILE} has unreadable {}; account ownership is uncertain", item.what)));
+            }
+            if here.it.accounts.iter().any(|acc| matches!(acc.dir, Some(Told(None)))) {
+                return Err(io::Error::other(format!("{AGY_ACCOUNTS_FILE} has unreadable account dir; account ownership is uncertain")));
+            }
+        }
+        Err(Not::Missing) => {}
+        Err(Not::Readable(why)) => return Err(io::Error::other(format!("{AGY_ACCOUNTS_FILE} cannot be read ({why}); account ownership is uncertain"))),
+        Err(Not::Unchanged) => return Err(io::Error::other(format!("{AGY_ACCOUNTS_FILE} changed while read; account ownership is uncertain"))),
+    }
+    for raw in collect_raw_account_paths(places, v1) {
+        add_root(&mut roots, &raw, &raw)?;
+    }
+    Ok(roots)
 }
 
 fn is_uncertain_agy_loss(what: &str) -> bool {
@@ -310,6 +381,14 @@ pub fn stage_folders(cx: &mut Cx<'_>, v1: &V1, report: &mut SettingsImportReport
 
     let seen = if record_if_lost(lost, "settings.setup_seen", report) { false } else { st.setup_seen };
     harness::brings_folders(cx, chosen, seen)?;
+    // Revalidate every effective folder (including implicit defaults like `<main>/chats`, `<main>/jobs`,
+    // `<main>/memory`, `<main>/atlas`, or `<home>/Chats`) in both lexical and resolved representations.
+    for kind in [FolderKind::Main, FolderKind::Jobs, FolderKind::Memory, FolderKind::Atlas, FolderKind::Chats] {
+        if let Some(effective) = harness::folder(cx.model, kind) {
+            validate_candidate_place(cx.model, effective.told().as_str(), false)
+                .map_err(|why| Refusal::new(ErrorCode::NoAccess, format!("effective {kind:?} folder ({}): {why}", effective.told())))?;
+        }
+    }
     report.setup_seen = seen;
     Ok(())
 }

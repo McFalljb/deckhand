@@ -9,7 +9,10 @@ use deckhand_core::{
     model::rows::Change,
 };
 use deckhand_files::{
-    sqlite::{is_full, rows::Rows},
+    sqlite::{
+        is_full,
+        rows::{Rows, SealedImage},
+    },
     write,
 };
 use deckhand_os::{machine, places};
@@ -95,9 +98,10 @@ impl DraftStore {
         self.may_lack
     }
 
-    /// Binds `store.file` to `about` and serializes this in-memory store into a bounded immutable SQLite image.
-    pub fn seal_for(&mut self, about: &Metadata, max_bytes: usize) -> Result<(Vec<u8>, String), String> {
-        self.rows.as_mut().ok_or_else(|| "draft store was not loaded".to_owned())?.seal_for(about, max_bytes).map_err(|why| format!("cannot seal staged store: {why}"))
+    /// Consumes the in-memory connection, binds `store.file` to `about`, and serializes this
+    /// store into a bounded immutable [`SealedImage`] without allocating a third copy.
+    pub fn seal_into(&mut self, about: &Metadata, max_bytes: usize) -> Result<(SealedImage, String), String> {
+        self.rows.take().ok_or_else(|| "draft store was not loaded".to_owned())?.seal_into(about, max_bytes).map_err(|why| format!("cannot seal staged store: {why}"))
     }
 }
 

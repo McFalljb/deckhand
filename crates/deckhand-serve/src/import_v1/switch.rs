@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use super::Places;
 use super::backup::{self, Snapshot};
-use super::into::settings::ownership_digest;
+use super::into::settings::{ownership_digest, verify_staged_endpoints};
 use super::locks::{self, Id, LOCKS, Locks};
 use super::look::{self, Process, Processes, Report, digest};
 use super::publish::Plan;
@@ -128,8 +128,10 @@ pub struct Switch<'a> {
     pub(super) record: Record,
     pub(super) stage_id: Id,
     pub(super) import_bytes: u64,
-    pub(super) ownership_digest: String,
+    pub(super) ownership_digest: RefCell<String>,
+    pub(super) staged_endpoints: RefCell<Vec<String>>,
     pub(super) installed_db: RefCell<Option<InstalledDb>>,
+    pub(super) stage_tainted: Cell<bool>,
     pub(super) v1: V1,
 }
 impl Switch<'_> {
@@ -149,7 +151,19 @@ impl Switch<'_> {
     pub fn verified_stage(&self) -> io::Result<VerifiedStage<'_>> {
         let chosen = selected(self.places, &self.record.consent)?;
         let expected_name = format!("v2.partial-{}", self.generation());
-        VerifiedStage::verify(self.places, chosen, &self.v1, Some(&self.locks), &expected_name, self.stage_id, self.import_bytes, Some(&self.ownership_digest), Some(&self.installed_db))
+        VerifiedStage::verify(
+            self.places,
+            chosen,
+            &self.v1,
+            Some(&self.locks),
+            &expected_name,
+            self.stage_id,
+            self.import_bytes,
+            Some(&self.ownership_digest),
+            Some(&self.staged_endpoints),
+            Some(&self.installed_db),
+            Some(&self.stage_tainted),
+        )
     }
 }
 
@@ -177,7 +191,10 @@ pub struct VerifiedStage<'a> {
     stage_dir: File,
     import_bytes: u64,
     ownership_digest: String,
+    switch_ownership: Option<&'a RefCell<String>>,
+    staged_endpoints: Option<&'a RefCell<Vec<String>>>,
     installed_db: Option<&'a RefCell<Option<InstalledDb>>>,
+    stage_tainted: Option<&'a Cell<bool>>,
     installed: Cell<bool>,
 }
 
@@ -211,9 +228,18 @@ impl<'a> PinnedTempDb<'a> {
     }
 
     /// Writes the verified immutable SQLite image, fsyncs, checks exact length and SHA-256 by bounded
-    /// descriptor reads, rechecks all invariants immediately before strict native descriptor-relative
-    /// `NOREPLACE` rename to `core.db`, and syncs the pinned directory.
-    pub(crate) fn install(mut self, image: &[u8]) -> io::Result<()> {
+    /// descriptor reads, rechecks all invariants and staged endpoints immediately before strict native
+    /// descriptor-relative `NOREPLACE` rename to `core.db`, and syncs the pinned directory.
+    /// Any failure taints the owning `Switch` so publication cannot promote an unverified store.
+    pub(crate) fn install(mut self, image: &[u8], staged_endpoints: Vec<String>, final_ownership: String) -> io::Result<()> {
+        let result = self.install_inner(image, staged_endpoints, final_ownership);
+        if result.is_err() {
+            self.stage.taint();
+        }
+        result
+    }
+
+    fn install_inner(&mut self, image: &[u8], staged_endpoints: Vec<String>, final_ownership: String) -> io::Result<()> {
         let expected_sha256 = digest(image);
         self.file.write_all(image)?;
         write::sync(&self.file, write::Sync::InOrder)?;
@@ -232,6 +258,10 @@ impl<'a> PinnedTempDb<'a> {
 
         // Final recheck immediately before strict descriptor-relative NOREPLACE rename.
         self.stage.revalidate_pristine(Some((&self.name, self.id)))?;
+        verify_staged_endpoints(self.stage.chosen, self.stage.v1, &staged_endpoints)?;
+        if ownership_digest(self.stage.chosen, self.stage.v1, &staged_endpoints)? != final_ownership {
+            return Err(io::Error::other("staged endpoint or account ownership drifted before install"));
+        }
 
         #[cfg(test)]
         run_after_last_check_hook(&self.stage.stage)?;
@@ -256,6 +286,12 @@ impl<'a> PinnedTempDb<'a> {
 
         let installed = InstalledDb { id: self.id, sha256: expected_sha256 };
         self.stage.installed.set(true);
+        if let Some(slot) = self.stage.switch_ownership {
+            *slot.borrow_mut() = final_ownership;
+        }
+        if let Some(slot) = self.stage.staged_endpoints {
+            *slot.borrow_mut() = staged_endpoints;
+        }
         if let Some(slot) = self.stage.installed_db {
             *slot.borrow_mut() = Some(installed);
         }
@@ -274,9 +310,14 @@ impl<'a> VerifiedStage<'a> {
         expected_name: &str,
         expected_stage_id: Id,
         import_bytes: u64,
-        expected_ownership: Option<&str>,
+        switch_ownership: Option<&'a RefCell<String>>,
+        staged_endpoints: Option<&'a RefCell<Vec<String>>>,
         installed_db: Option<&'a RefCell<Option<InstalledDb>>>,
+        stage_tainted: Option<&'a Cell<bool>>,
     ) -> io::Result<Self> {
+        if stage_tainted.is_some_and(Cell::get) {
+            return Err(io::Error::other("stage installation failed; refusing to reuse tainted generation"));
+        }
         if let Some(locks) = locks {
             locks.verify(places)?;
         }
@@ -334,9 +375,9 @@ impl<'a> VerifiedStage<'a> {
         check_no_protected_alias(places, &stage, actual_stage_id)?;
         verify_stage_dir_pristine(&stage_dir, None)?;
         v1.evidence.verify(&root)?;
-        let actual_ownership = ownership_digest(chosen, v1)?;
-        if let Some(want) = expected_ownership
-            && want != actual_ownership
+        let actual_ownership = ownership_digest(chosen, v1, &[])?;
+        if let Some(want) = switch_ownership
+            && *want.borrow() != actual_ownership
         {
             return Err(io::Error::other("account ownership changed before staging"));
         }
@@ -355,7 +396,10 @@ impl<'a> VerifiedStage<'a> {
             stage_dir,
             import_bytes,
             ownership_digest: actual_ownership,
+            switch_ownership,
+            staged_endpoints,
             installed_db,
+            stage_tainted,
             installed: Cell::new(false),
         })
     }
@@ -367,7 +411,14 @@ impl<'a> VerifiedStage<'a> {
 
     #[cfg(test)]
     pub(crate) fn for_test_with_budget(places: &'a [Places; 2], chosen_idx: usize, v1: &'a V1, stage_name: &str, stage_id: Id, import_bytes: u64) -> io::Result<Self> {
-        Self::verify(places, &places[chosen_idx], v1, None, stage_name, stage_id, import_bytes, None, None)
+        Self::verify(places, &places[chosen_idx], v1, None, stage_name, stage_id, import_bytes, None, None, None, None)
+    }
+
+    fn taint(&self) {
+        self.installed.set(true);
+        if let Some(tainted) = self.stage_tainted {
+            tainted.set(true);
+        }
     }
 
     pub(crate) fn places(&self) -> &Places {
@@ -388,6 +439,9 @@ impl<'a> VerifiedStage<'a> {
     /// pristine stage contents (allowing at most one in-flight `allowed_temp` nonce file), decode-time
     /// source evidence, and account ownership digest.
     pub(crate) fn revalidate_pristine(&self, allowed_temp: Option<(&str, Id)>) -> io::Result<()> {
+        if self.stage_tainted.is_some_and(Cell::get) {
+            return Err(io::Error::other("stage installation failed; refusing to reuse tainted generation"));
+        }
         if self.installed.get() || self.installed_db.is_some_and(|slot| slot.borrow().is_some()) {
             return Err(io::Error::other("stage is not pristine; core.db was already installed"));
         }
@@ -413,7 +467,7 @@ impl<'a> VerifiedStage<'a> {
         check_no_protected_alias(self.places, &self.stage, self.stage_id)?;
         verify_stage_dir_pristine(&self.stage_dir, allowed_temp)?;
         self.v1.evidence.verify(&self.root)?;
-        if ownership_digest(self.chosen, self.v1)? != self.ownership_digest {
+        if ownership_digest(self.chosen, self.v1, &[])? != self.ownership_digest {
             return Err(io::Error::other("v1 source files changed (account ownership drifted)"));
         }
         Ok(())
@@ -641,6 +695,16 @@ pub fn may_start_core_with_holder(places: &[Places; 2], system: &mut impl Proces
     if fingerprint(&snapshot, &v1)? != record.fingerprint {
         return Err(io::Error::other("v1 changed; choose again"));
     }
+    if let Some(expected_sources) = record.plan.as_ref().and_then(|p| p.v1_sources.as_ref())
+        && v1.evidence.v1_semantic_digest()? != *expected_sources
+    {
+        return Err(io::Error::other("v1 decoded sources changed; choose again"));
+    }
+    if record.phase == Phase::Prepared
+        && let Some(plan) = &record.plan
+    {
+        verify_staged_endpoints(chosen, &v1, &plan.staged_endpoints)?;
+    }
     super::publish::verify(&record)?;
     locks.verify(places)?;
     let core_lock = locks.take_core_lock(&record.consent.data)?;
@@ -653,13 +717,21 @@ pub fn may_start_core_with_holder(places: &[Places; 2], system: &mut impl Proces
 }
 
 /// Called by rollback after v2 shutdown, before handing control back to v1.
+/// Also safely unwinds an interrupted `Phase::Publishing` when on-disk state is recognized,
+/// without stranding the switch or overwriting an unrecognized `v2` directory.
 pub fn rolled_back(places: &[Places; 2], generation: u64, system: &mut impl Processes) -> io::Result<()> {
-    let (_locks, mut record) = locked(places, system)?;
-    if record.generation != generation || !matches!(record.phase, Phase::Prepared | Phase::Active | Phase::RolledBack) {
+    let (mut locks, mut record) = locked(places, system)?;
+    if record.generation != generation {
         return Err(io::Error::other("not this generation"));
     }
-    record.phase = Phase::RolledBack;
-    record.save()
+    match record.phase {
+        Phase::Prepared | Phase::Active | Phase::RolledBack => {
+            record.phase = Phase::RolledBack;
+            record.save()
+        }
+        Phase::Publishing => super::publish::rollback_publishing(places, &mut locks, &mut record),
+        Phase::Started | Phase::Refused => Err(io::Error::other("not this generation")),
+    }
 }
 
 #[cfg(test)]

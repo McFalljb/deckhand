@@ -716,8 +716,9 @@ fn in_memory_draft_seals_verifies_and_preserves_copied_store_detection() {
     let temp_path = dir.join(".core.db.tmp-1");
     let mut temp = File::options().read(true).write(true).create_new(true).mode(0o600).open(&temp_path).unwrap();
     let temp_meta = temp.metadata().unwrap();
-    let (image, expected_file) = draft.seal_for(&temp_meta, 512 << 10).unwrap();
-    let image_copy = image.clone();
+    let (image, expected_file) = draft.seal_into(&temp_meta, 512 << 10).unwrap();
+    assert!(image.is_sqlite_owned(), "in-memory seal_into must retain SQLite-owned buffer without an extra Vec copy");
+    let image_copy = image.to_vec();
 
     // Reload a disposable writable copy without mutating `image`.
     let (mut reloaded, rows) = Rows::from_bytes(&image, "boot-1", &expected_file, 512 << 10).unwrap();
@@ -726,7 +727,7 @@ fn in_memory_draft_seals_verifies_and_preserves_copied_store_detection() {
     assert_eq!(reloaded.row("far/entries", "\"e1\"").unwrap().as_deref(), Some("\"body\""));
     // Writing to the disposable copy leaves the original image byte-for-byte immutable.
     reloaded.commit([("projects", "\"p2\"", Some("{\"name\":\"Beta\"}"))], Lasts::Crash).unwrap();
-    assert_eq!(image, image_copy);
+    assert_eq!(&*image, image_copy.as_slice());
     drop(reloaded);
 
     // Wrong expected file identity triggers copied-store detection (`may_lack == true`).
@@ -752,8 +753,12 @@ fn in_memory_draft_seals_verifies_and_preserves_copied_store_detection() {
     let (copied, _) = Rows::open(&copied_path, "boot-1").unwrap();
     assert!(copied.may_lack(), "copied store must still be detected by Rows::open");
 
-    // Hard memory/page bound enforced on oversized commit and oversized serialization.
+    // Hard memory/page bound enforced on oversized commit and pre-serialize budget check.
     let (mut tiny, _) = Rows::in_memory("boot-1", 16 * 1024).unwrap();
     let big = format!("\"{}\"", "x".repeat(64 * 1024));
     assert!(tiny.commit([("projects", "\"big\"", Some(big.as_str()))], Lasts::PowerCut).is_err());
+
+    let (over_budget, _) = Rows::in_memory("boot-1", 64 * 1024).unwrap();
+    let err = over_budget.seal_into(&temp_meta, 4096).expect_err("store larger than max_bytes must refuse before serialize");
+    assert!(err.to_string().contains("exceeds serialization budget"), "unexpected error: {err}");
 }

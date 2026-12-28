@@ -581,7 +581,7 @@ fn is_secret_dot_dir(name: &str) -> bool {
     SECRET_DOT_DIRS.iter().any(|dir| name.eq_ignore_ascii_case(dir))
 }
 
-fn is_secret_place(place: &Place) -> bool {
+pub(super) fn is_secret_place(place: &Place) -> bool {
     let text = place.told().into_string();
     if is_secret_path(&text) {
         return true;
@@ -595,7 +595,7 @@ pub(super) fn resolve_place(place: &Place) -> Result<Place, String> {
     Place::new(text).map_err(|why| format!("invalid resolved path: {why}"))
 }
 
-fn overlaps(a: &Place, b: &Place) -> bool {
+pub(super) fn overlaps(a: &Place, b: &Place) -> bool {
     a.way_to(b).is_some() || b.way_to(a).is_some()
 }
 
@@ -612,7 +612,9 @@ pub(super) fn validate_candidate_place(model: &Model, raw: &str, reject_chats: b
     }
     if reject_chats && let Some(chats) = workspace::chats(model) {
         let chats_resolved = resolve_place(chats)?;
-        if overlaps(chats, &place) || overlaps(chats, &resolved) || overlaps(&chats_resolved, &place) || overlaps(&chats_resolved, &resolved) {
+        // Match deckhand-workspace (`is_where_chats_run`): reject Chats itself (lexical or resolved),
+        // never an ancestor such as a legitimate project at the configured main folder.
+        if place == *chats || resolved == *chats || place == chats_resolved || resolved == chats_resolved {
             return Err("Chats folder cannot be used here".into());
         }
     }

@@ -229,10 +229,21 @@ pub fn stop<'a>(places: &'a [Places; 2], agreed: &Report, import_bytes: u64, sys
     record.save()?;
     let root = agreed.data.canonicalize()?;
     v1.evidence.verify(&root)?;
-    let ownership_digest = super::into::settings::ownership_digest(place, &v1)?;
+    let ownership_digest = super::into::settings::ownership_digest(place, &v1, &[])?;
     let stage = root.join(format!("v2.partial-{generation}"));
     snapshot.private(&stage)?;
     backup::make(&stage)?;
     let stage_id = locks::id(&stage)?.ok_or_else(|| io::Error::other("stage disappeared"))?;
-    Ok(Switch { places, locks, record, stage_id, import_bytes, ownership_digest, installed_db: std::cell::RefCell::new(None), v1 })
+    Ok(Switch {
+        places,
+        locks,
+        record,
+        stage_id,
+        import_bytes,
+        ownership_digest: std::cell::RefCell::new(ownership_digest),
+        staged_endpoints: std::cell::RefCell::new(Vec::new()),
+        installed_db: std::cell::RefCell::new(None),
+        stage_tainted: std::cell::Cell::new(false),
+        v1,
+    })
 }

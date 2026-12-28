@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use deckhand_files::read::{self, Links, Of, ReadError, Stamp};
 use serde::Serialize;
 
-use super::backup::Snapshot;
+use super::backup::{self, Snapshot};
 use super::look::digest;
 use super::{Places, is_real};
 pub(super) use fields::Told;
@@ -132,16 +132,74 @@ pub(crate) struct SourceEvidence {
     pub antigravity_profiles: DirEvidence,
 }
 
+#[derive(Serialize)]
+enum SemanticFile<'a> {
+    Missing,
+    Read(&'a str),
+    Unreadable,
+}
+
+#[derive(Serialize)]
+enum SemanticEntry<'a> {
+    File(SemanticFile<'a>),
+    Profile { is_dir: Option<bool>, resolved: Result<String, String> },
+}
+
+#[derive(Serialize)]
+enum SemanticDir<'a> {
+    Missing,
+    Listed(BTreeMap<&'a str, SemanticEntry<'a>>),
+    Unreadable,
+}
+
+fn semantic_file(ev: &FileEvidence) -> SemanticFile<'_> {
+    match ev {
+        FileEvidence::Missing => SemanticFile::Missing,
+        FileEvidence::Read { digest, .. } => SemanticFile::Read(digest),
+        FileEvidence::Unreadable { .. } => SemanticFile::Unreadable,
+    }
+}
+
+fn semantic_profiles<'a>(ev: &'a DirEvidence, data_root: &Path) -> SemanticDir<'a> {
+    match ev {
+        DirEvidence::Missing => SemanticDir::Missing,
+        DirEvidence::Unreadable { .. } => SemanticDir::Unreadable,
+        DirEvidence::Listed { entries, .. } => {
+            let profiles_root = data_root.join("antigravity/profiles");
+            let map = entries
+                .iter()
+                .map(|(name, entry)| {
+                    let item = match entry {
+                        EntryEvidence::Profile { target, .. } => {
+                            let resolved = backup::resolved(&profiles_root.join(name)).map(|p| p.to_string_lossy().into_owned()).map_err(|e| e.to_string());
+                            SemanticEntry::Profile { is_dir: target.map(|(_, _, is_dir)| is_dir), resolved }
+                        }
+                        EntryEvidence::File(file) => SemanticEntry::File(semantic_file(file)),
+                    };
+                    (name.as_str(), item)
+                })
+                .collect();
+            SemanticDir::Listed(map)
+        }
+    }
+}
+
 impl SourceEvidence {
     /// Re-verifies every tracked source against the pinned real data directory without refreshing the baseline.
+    /// v1-owned files are verified strictly; shared Antigravity accounts/profiles are verified by semantic
+    /// identity so identical atomic rewrites (new inode, same bytes/targets) do not spuriously fail.
     pub(crate) fn verify(&self, root: &Path) -> io::Result<()> {
+        let agy_accounts_now = probe_file(&root.join("antigravity/accounts.json"), Links::Follow, 2 * MIB);
+        let agy_profiles_now = probe_profiles(&root.join("antigravity/profiles"));
+        let agy_accounts_ok = serde_json::to_vec(&semantic_file(&agy_accounts_now))? == serde_json::to_vec(&semantic_file(&self.antigravity_accounts))?;
+        let agy_profiles_ok = serde_json::to_vec(&semantic_profiles(&agy_profiles_now, root))? == serde_json::to_vec(&semantic_profiles(&self.antigravity_profiles, root))?;
         let checks = [
             ("workspace.json", probe_file(&root.join(workspace::FILE), workspace::KIND.links, workspace::KIND.most) == self.workspace),
             ("workspace asides", probe_asides(root) == self.workspaces_aside),
             ("workspace-ids.json", probe_file(&root.join("workspace-ids.json"), Links::Follow, 4 * MIB) == self.workspace_ids),
             ("update.json", probe_file(&root.join("update.json"), Links::Follow, 4 * MIB) == self.update),
-            ("antigravity/accounts.json", probe_file(&root.join("antigravity/accounts.json"), Links::Follow, 2 * MIB) == self.antigravity_accounts),
-            ("antigravity/profiles", probe_profiles(&root.join("antigravity/profiles")) == self.antigravity_profiles),
+            ("antigravity/accounts.json", agy_accounts_ok),
+            ("antigravity/profiles", agy_profiles_ok),
         ];
         for (name, ok) in checks {
             if !ok {
@@ -198,9 +256,34 @@ impl SourceEvidence {
         Ok(())
     }
 
-    /// Canonical digest of Antigravity account/profile decode evidence (kept separate from persistent v1 fingerprint).
-    pub(crate) fn antigravity_digest(&self) -> io::Result<String> {
-        let bytes = serde_json::to_vec(&(&self.antigravity_accounts, &self.antigravity_profiles))?;
+    /// Stable semantic digest of v1-owned decoded sources (`workspace.json`, asides,
+    /// `workspace-ids.json`, and `update.json`), covering hardlinked files that backup marks
+    /// unreadable while keeping shared Antigravity accounts separate.
+    pub(crate) fn v1_semantic_digest(&self) -> io::Result<String> {
+        let asides = match &self.workspaces_aside {
+            DirEvidence::Missing => SemanticDir::Missing,
+            DirEvidence::Unreadable { .. } => SemanticDir::Unreadable,
+            DirEvidence::Listed { entries, .. } => SemanticDir::Listed(
+                entries
+                    .iter()
+                    .map(|(k, v)| {
+                        let entry = match v {
+                            EntryEvidence::File(f) => SemanticEntry::File(semantic_file(f)),
+                            EntryEvidence::Profile { .. } => SemanticEntry::File(SemanticFile::Unreadable),
+                        };
+                        (k.as_str(), entry)
+                    })
+                    .collect(),
+            ),
+        };
+        let bytes = serde_json::to_vec(&(semantic_file(&self.workspace), asides, semantic_file(&self.workspace_ids), semantic_file(&self.update)))?;
+        Ok(digest(&bytes))
+    }
+
+    /// Stable semantic digest of Antigravity account/profile decode evidence (invariant across
+    /// identical atomic rewrites with a new inode, sensitive to any content, entry, or target change).
+    pub(crate) fn antigravity_semantic_digest(&self, data_root: &Path) -> io::Result<String> {
+        let bytes = serde_json::to_vec(&(semantic_file(&self.antigravity_accounts), semantic_profiles(&self.antigravity_profiles, data_root)))?;
         Ok(digest(&bytes))
     }
 }

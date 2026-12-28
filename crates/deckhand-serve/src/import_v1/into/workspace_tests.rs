@@ -1064,3 +1064,412 @@ fn account_aliases_both_directions_uncertain_ownership_and_recency_counter_verif
         assert!(fs::read_dir(stage_tiny.path()).unwrap().next().is_none());
     }
 }
+
+#[test]
+fn publish_and_recovery_refuse_unverified_db_when_plan_db_absent() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+
+    // 1a: Collision after last check taints the switch so neither verified_stage nor publish can proceed.
+    {
+        let dir = root.join("collision_taint");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {}}), None);
+        let mut world = QuietWorld;
+        let report = look::check(&places, &mut world).unwrap();
+        let sw = stop::stop(&places, &report, 1 << 20, &mut world).unwrap();
+        let stage = sw.verified_stage().unwrap();
+        switch::AFTER_LAST_CHECK.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(|stage_path: &Path| {
+                fs::write(stage_path.join("core.db"), b"unverified-foreign-db")?;
+                Ok(())
+            }));
+        });
+        assert!(import_workspace_and_settings(&stage).is_err());
+        drop(stage);
+        assert!(sw.verified_stage().is_err(), "tainted switch must refuse fresh verified_stage");
+        assert!(publish::publish(sw).is_err(), "publish must never promote an unverified core.db after collision");
+        assert!(!places[0].folders.data.join("v2").exists());
+    }
+
+    // 1b: Persisted Publishing plan with `db: None` refuses recovery if an unverified core.db appears in stage.
+    {
+        let dir = root.join("plan_none_publishing");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {}}), None);
+        let mut world = QuietWorld;
+        let report = look::check(&places, &mut world).unwrap();
+        let sw = stop::stop(&places, &report, 1 << 20, &mut world).unwrap();
+        let stage_path = sw.stage();
+        switch::FAULT.set(Some((2, libc::ENOSPC)));
+        assert!(publish::publish(sw).is_err());
+        switch::FAULT.set(None);
+        fs::write(stage_path.join("core.db"), b"unverified-during-recovery").unwrap();
+        assert!(publish::recover(&places, &mut world).is_err(), "recovery must refuse unverified core.db when plan.db is None");
+        assert!(!places[0].folders.data.join("v2").exists());
+    }
+
+    // 1c: Persisted Prepared plan with `db: None` refuses activation if an unverified core.db appears in v2.
+    {
+        let dir = root.join("plan_none_prepared");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {}}), None);
+        let mut world = QuietWorld;
+        let report = look::check(&places, &mut world).unwrap();
+        let sw = stop::stop(&places, &report, 1 << 20, &mut world).unwrap();
+        publish::publish(sw).unwrap();
+        fs::write(places[0].folders.data.join("v2/core.db"), b"unverified-in-prepared").unwrap();
+        assert!(switch::may_start_core(&places, &mut world).is_err(), "activation must refuse unverified core.db when plan.db is None");
+    }
+}
+
+#[test]
+fn implicit_effective_folders_and_post_stage_endpoint_retarget_are_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+
+    // 2a: Implicit `<main>/chats` symlink into `~/.claude` must be refused without any race.
+    {
+        let dir = root.join("implicit_chats_symlink");
+        let main = dir.join("home/deckhand");
+        let acct = dir.join("home/.claude");
+        fs::create_dir_all(&main).unwrap();
+        fs::create_dir_all(&acct).unwrap();
+        symlink(&acct, main.join("chats")).unwrap();
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [], "settings": {"home_dir": main}}), None);
+        let v1 = read::read(&places[0]);
+        let stage = make_stage(&places, &v1, 1).unwrap();
+        assert!(import_workspace_and_settings(&stage).is_err(), "implicit <main>/chats symlink into an account must refuse");
+        assert!(fs::read_dir(stage.path()).unwrap().next().is_none());
+    }
+
+    // 2b: Implicit `<home>/Chats` symlink (no home_dir) and `<main>/jobs` symlink into `~/.ssh` must also refuse.
+    {
+        let dir = root.join("implicit_home_chats_symlink");
+        let home = dir.join("home");
+        let acct = home.join(".claude");
+        fs::create_dir_all(&acct).unwrap();
+        symlink(&acct, home.join("Chats")).unwrap();
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [], "settings": {}}), None);
+        let v1 = read::read(&places[0]);
+        let stage = make_stage(&places, &v1, 1).unwrap();
+        assert!(import_workspace_and_settings(&stage).is_err(), "implicit <home>/Chats symlink into an account must refuse");
+        assert!(fs::read_dir(stage.path()).unwrap().next().is_none());
+    }
+    {
+        let dir = root.join("implicit_main_jobs_secret");
+        let main = dir.join("home/deckhand");
+        let ssh = dir.join("home/.ssh");
+        fs::create_dir_all(&main).unwrap();
+        fs::create_dir_all(&ssh).unwrap();
+        symlink(&ssh, main.join("jobs")).unwrap();
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [], "settings": {"home_dir": main}}), None);
+        let v1 = read::read(&places[0]);
+        let stage = make_stage(&places, &v1, 1).unwrap();
+        assert!(import_workspace_and_settings(&stage).is_err(), "implicit <main>/jobs symlink into ~/.ssh must refuse");
+        assert!(fs::read_dir(stage.path()).unwrap().next().is_none());
+    }
+
+    // 2c: Retargeting an accepted project/memory-link symlink to an unchanged account after staging must fail publish.
+    {
+        let dir = root.join("retarget_after_stage");
+        let home = dir.join("home");
+        let acct = home.join(".claude");
+        let real_proj = home.join("work/real-proj");
+        let link_proj = home.join("work/link-proj");
+        let other_proj = home.join("work/other-proj");
+        fs::create_dir_all(&acct).unwrap();
+        fs::create_dir_all(&real_proj).unwrap();
+        fs::create_dir_all(&other_proj).unwrap();
+        symlink(&real_proj, &link_proj).unwrap();
+        let ws = json!({
+            "v": 1,
+            "projects": [{"cwd": link_proj, "added": true}, {"cwd": other_proj, "added": true}],
+            "settings": {"memory_project_links": [{"a": link_proj, "b": other_proj}]}
+        });
+        let places = write_workspace_pair(&dir, ws, None);
+        let mut world = QuietWorld;
+        let report = look::check(&places, &mut world).unwrap();
+        let sw = stop::stop(&places, &report, 1 << 20, &mut world).unwrap();
+        let stage = sw.verified_stage().unwrap();
+        let WorkspaceSettingsOutcome::Imported(res) = import_workspace_and_settings(&stage).unwrap() else {
+            panic!("initial stage should succeed");
+        };
+        assert_eq!(res.workspace.projects_listed, 2);
+        assert_eq!(res.settings.memory_links, 1);
+        drop(stage);
+
+        fs::remove_file(&link_proj).unwrap();
+        symlink(&acct, &link_proj).unwrap();
+        assert!(publish::publish(sw).is_err(), "retargeting accepted endpoint symlink to an account must fail publish");
+        assert!(!places[0].folders.data.join("v2").exists());
+    }
+
+    // 2d: Retargeting an accepted endpoint symlink during interrupted Publishing must fail recovery.
+    {
+        let dir = root.join("retarget_during_publishing");
+        let home = dir.join("home");
+        let acct = home.join(".claude");
+        let real_proj = home.join("work/real-proj");
+        let link_proj = home.join("work/link-proj");
+        fs::create_dir_all(&acct).unwrap();
+        fs::create_dir_all(&real_proj).unwrap();
+        symlink(&real_proj, &link_proj).unwrap();
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": link_proj, "added": true}], "settings": {}}), None);
+        let mut world = QuietWorld;
+        let report = look::check(&places, &mut world).unwrap();
+        let sw = stop::stop(&places, &report, 1 << 20, &mut world).unwrap();
+        let stage = sw.verified_stage().unwrap();
+        let WorkspaceSettingsOutcome::Imported(_) = import_workspace_and_settings(&stage).unwrap() else {
+            panic!("expected import");
+        };
+        drop(stage);
+
+        switch::FAULT.set(Some((2, libc::ENOSPC)));
+        assert!(publish::publish(sw).is_err());
+        switch::FAULT.set(None);
+
+        fs::remove_file(&link_proj).unwrap();
+        symlink(&acct, &link_proj).unwrap();
+        assert!(publish::recover(&places, &mut world).is_err(), "retargeting accepted endpoint during Publishing must fail recovery");
+        assert!(!places[0].folders.data.join("v2").exists());
+    }
+}
+
+#[test]
+fn identical_atomic_accounts_rewrite_recovers_and_real_drift_unstrands() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+
+    // 3a: Identical atomic rewrite of antigravity/accounts.json during Publishing recovers and activates cleanly.
+    {
+        let dir = root.join("atomic_identical_rewrite");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {}}), None);
+        let agy_dir = dir.join("data/antigravity");
+        fs::create_dir_all(&agy_dir).unwrap();
+        let acc_path = agy_dir.join("accounts.json");
+        let acc_bytes = json!({"accounts": [{"name": "work", "method": "oauth-personal"}]}).to_string();
+        fs::write(&acc_path, &acc_bytes).unwrap();
+
+        let mut world = QuietWorld;
+        let report = look::check(&places, &mut world).unwrap();
+        let sw = stop::stop(&places, &report, 1 << 20, &mut world).unwrap();
+        let stage = sw.verified_stage().unwrap();
+        let WorkspaceSettingsOutcome::Imported(_) = import_workspace_and_settings(&stage).unwrap() else {
+            panic!("expected import");
+        };
+        drop(stage);
+
+        switch::FAULT.set(Some((2, libc::ENOSPC)));
+        assert!(publish::publish(sw).is_err());
+        switch::FAULT.set(None);
+
+        // Atomic rewrite with identical bytes -> new inode!
+        let tmp = agy_dir.join("accounts.json.tmp");
+        fs::write(&tmp, &acc_bytes).unwrap();
+        fs::rename(&tmp, &acc_path).unwrap();
+
+        publish::recover(&places, &mut world).expect("identical atomic rewrite of accounts.json must not strand recovery");
+        assert!(switch::may_start_core(&places, &mut world).unwrap().is_some());
+    }
+
+    // 3b: Real semantic drift during untouched Publishing refuses recovery, but rollback unstrands and allows a fresh generation.
+    {
+        let dir = root.join("drift_rollback_unstrand");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {}}), None);
+        let agy_dir = dir.join("data/antigravity");
+        fs::create_dir_all(&agy_dir).unwrap();
+        let acc_path = agy_dir.join("accounts.json");
+        fs::write(&acc_path, json!({"accounts": [{"name": "work", "method": "oauth-personal"}]}).to_string()).unwrap();
+
+        let mut world = QuietWorld;
+        let report = look::check(&places, &mut world).unwrap();
+        let sw = stop::stop(&places, &report, 1 << 20, &mut world).unwrap();
+        let gen1 = sw.generation();
+        let stage = sw.verified_stage().unwrap();
+        let WorkspaceSettingsOutcome::Imported(_) = import_workspace_and_settings(&stage).unwrap() else {
+            panic!("expected import");
+        };
+        drop(stage);
+
+        switch::FAULT.set(Some((2, libc::ENOSPC)));
+        assert!(publish::publish(sw).is_err());
+        switch::FAULT.set(None);
+
+        let new_custom = dir.join("home/new-agy-acct");
+        fs::write(&acc_path, json!({"accounts": [{"name": "custom", "method": "oauth-personal", "dir": new_custom}]}).to_string()).unwrap();
+        assert!(publish::recover(&places, &mut world).is_err(), "semantic account change must refuse recovery");
+
+        switch::rolled_back(&places, gen1, &mut world).expect("rollback from untouched Publishing must succeed");
+        let report2 = look::check(&places, &mut world).unwrap();
+        let sw2 = stop::stop(&places, &report2, 1 << 20, &mut world).unwrap();
+        assert!(sw2.generation() > gen1);
+        let stage2 = sw2.verified_stage().unwrap();
+        let WorkspaceSettingsOutcome::Imported(_) = import_workspace_and_settings(&stage2).unwrap() else {
+            panic!("fresh generation after rollback should succeed");
+        };
+        drop(stage2);
+        publish::publish(sw2).expect("fresh generation publish must succeed");
+        assert!(switch::may_start_core(&places, &mut world).unwrap().is_some());
+    }
+
+    // 3c: Mid-move Publishing interruption (`v2` already moved to `v2.kept-<gen>`) with real drift:
+    //     rollback refuses foreign `v2`, restores `v2.kept-<gen>` -> `v2` cleanly, and allows fresh generation.
+    {
+        let dir = root.join("mid_move_rollback_unstrand");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {}}), None);
+        let agy_dir = dir.join("data/antigravity");
+        fs::create_dir_all(&agy_dir).unwrap();
+        let acc_path = agy_dir.join("accounts.json");
+        fs::write(&acc_path, json!({"accounts": [{"name": "work", "method": "oauth-personal"}]}).to_string()).unwrap();
+
+        let mut world = QuietWorld;
+        // Generation 1: publish and activate so `v2` exists, then roll back for generation 2.
+        let r1 = look::check(&places, &mut world).unwrap();
+        let sw1 = stop::stop(&places, &r1, 1 << 20, &mut world).unwrap();
+        let gen1 = sw1.generation();
+        let st1 = sw1.verified_stage().unwrap();
+        let WorkspaceSettingsOutcome::Imported(_) = import_workspace_and_settings(&st1).unwrap() else { panic!() };
+        drop(st1);
+        publish::publish(sw1).unwrap();
+        assert!(switch::may_start_core(&places, &mut world).unwrap().is_some());
+        switch::rolled_back(&places, gen1, &mut world).unwrap();
+
+        // Generation 2: interrupt right after moving `v2 -> v2.kept-2` (fault index 3: after plan save (0,1) + first move pre-check (2) -> fault after first move (3)).
+        let r2 = look::check(&places, &mut world).unwrap();
+        let sw2 = stop::stop(&places, &r2, 1 << 20, &mut world).unwrap();
+        let gen2 = sw2.generation();
+        let st2 = sw2.verified_stage().unwrap();
+        let WorkspaceSettingsOutcome::Imported(_) = import_workspace_and_settings(&st2).unwrap() else { panic!() };
+        drop(st2);
+        switch::FAULT.set(Some((3, libc::ENOSPC)));
+        assert!(publish::publish(sw2).is_err());
+        switch::FAULT.set(None);
+        assert!(!places[0].folders.data.join("v2").exists(), "old v2 should have moved to v2.kept-2");
+        assert!(places[0].folders.data.join(format!("v2.kept-{gen2}/core.db")).exists());
+
+        // Real account drift prevents recovery.
+        fs::write(&acc_path, json!({"accounts": [{"name": "changed", "method": "oauth-personal"}]}).to_string()).unwrap();
+        assert!(publish::recover(&places, &mut world).is_err());
+
+        // Foreign `v2` directory must NEVER be overwritten by rollback.
+        let foreign_v2 = places[0].folders.data.join("v2");
+        fs::create_dir(&foreign_v2).unwrap();
+        fs::write(foreign_v2.join("foreign"), b"keep").unwrap();
+        assert!(switch::rolled_back(&places, gen2, &mut world).is_err(), "rollback must refuse when foreign v2 exists");
+        assert_eq!(fs::read(foreign_v2.join("foreign")).unwrap(), b"keep");
+        fs::remove_dir_all(&foreign_v2).unwrap();
+
+        // Now rollback restores `v2.kept-2 -> v2` cleanly and a fresh generation succeeds.
+        switch::rolled_back(&places, gen2, &mut world).expect("mid-move rollback must restore previous v2");
+        assert!(places[0].folders.data.join("v2/core.db").exists());
+        assert!(!places[0].folders.data.join(format!("v2.kept-{gen2}")).exists());
+
+        let r3 = look::check(&places, &mut world).unwrap();
+        let sw3 = stop::stop(&places, &r3, 1 << 20, &mut world).unwrap();
+        assert!(sw3.generation() > gen2);
+        let st3 = sw3.verified_stage().unwrap();
+        let WorkspaceSettingsOutcome::Imported(_) = import_workspace_and_settings(&st3).unwrap() else { panic!() };
+        drop(st3);
+        publish::publish(sw3).unwrap();
+        assert!(switch::may_start_core(&places, &mut world).unwrap().is_some());
+    }
+}
+
+#[test]
+fn hardlinked_update_json_drift_during_publishing_and_activation_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+
+    // 4a: Drift during Publishing recovery.
+    {
+        let dir = root.join("publishing_recovery");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {}}), Some(r#"{"checks": true}"#));
+        let upd = places[0].folders.data.join("update.json");
+        fs::hard_link(&upd, places[0].folders.data.join("update-alias.json")).unwrap();
+
+        let mut world = QuietWorld;
+        let report = look::check(&places, &mut world).unwrap();
+        let sw = stop::stop(&places, &report, 1 << 20, &mut world).unwrap();
+        let stage = sw.verified_stage().unwrap();
+        let WorkspaceSettingsOutcome::Imported(res) = import_workspace_and_settings(&stage).unwrap() else {
+            panic!("expected import");
+        };
+        assert_eq!(res.settings.update_checks, UpdateChecksOutcome::Imported(true));
+        drop(stage);
+
+        switch::FAULT.set(Some((2, libc::ENOSPC)));
+        assert!(publish::publish(sw).is_err());
+        switch::FAULT.set(None);
+
+        fs::write(&upd, r#"{"checks": false}"#).unwrap();
+        assert!(publish::recover(&places, &mut world).is_err(), "recovery must refuse when hardlinked update.json changed from checks=true to false");
+    }
+
+    // 4b: Drift between Prepared and activation (`may_start_core`).
+    {
+        let dir = root.join("prepared_activation");
+        let proj = dir.join("home/work/harbor");
+        let places = write_workspace_pair(&dir, json!({"v": 1, "projects": [{"cwd": proj, "name": "Harbor", "added": true}], "settings": {}}), Some(r#"{"checks": true}"#));
+        let upd = places[0].folders.data.join("update.json");
+        fs::hard_link(&upd, places[0].folders.data.join("update-alias.json")).unwrap();
+
+        let mut world = QuietWorld;
+        let report = look::check(&places, &mut world).unwrap();
+        let sw = stop::stop(&places, &report, 1 << 20, &mut world).unwrap();
+        let stage = sw.verified_stage().unwrap();
+        let WorkspaceSettingsOutcome::Imported(_) = import_workspace_and_settings(&stage).unwrap() else { panic!() };
+        drop(stage);
+        publish::publish(sw).unwrap();
+
+        fs::write(&upd, r#"{"checks": false}"#).unwrap();
+        assert!(switch::may_start_core(&places, &mut world).is_err(), "activation must refuse when hardlinked update.json changed after Prepared");
+    }
+}
+
+#[test]
+fn project_at_main_folder_is_preserved_while_chats_itself_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let main = root.join("home/deckhand");
+    let chats = main.join("chats");
+    let chats_alias = root.join("home/work/chats-alias");
+    fs::create_dir_all(&chats).unwrap();
+    fs::create_dir_all(root.join("home/work")).unwrap();
+    symlink(&chats, &chats_alias).unwrap();
+
+    let ws = json!({
+        "v": 1,
+        "projects": [
+            {"cwd": main, "name": "MainDesk", "added": true},
+            {"cwd": chats, "name": "ChatsDirect", "added": true},
+            {"cwd": chats_alias, "name": "ChatsAlias", "added": true}
+        ],
+        "settings": {"home_dir": main}
+    });
+    let places = write_workspace_pair(&root, ws, None);
+    let mut world = QuietWorld;
+    let report_check = look::check(&places, &mut world).unwrap();
+    let sw = stop::stop(&places, &report_check, 1 << 20, &mut world).unwrap();
+    let stage = sw.verified_stage().unwrap();
+    let WorkspaceSettingsOutcome::Imported(report) = import_workspace_and_settings(&stage).unwrap() else {
+        panic!("expected import");
+    };
+    assert_eq!(report.workspace.projects_listed, 1, "legitimate project at main folder must be preserved");
+    let main_place = Place::new(main.to_str().unwrap()).unwrap();
+    assert!(report.workspace.project_ids.contains_key(&main_place), "main folder project must be imported");
+    assert_eq!(report.workspace.skipped.len(), 2, "Chats itself and its symlink alias must both be rejected");
+    drop(stage);
+
+    publish::publish(sw).unwrap();
+    assert!(switch::may_start_core(&places, &mut world).unwrap().is_some());
+    let live_core = open_offline(&places[0], places[0].folders.data.join("v2/core.db")).unwrap();
+    let stored = workspace::stored_projects(live_core.model());
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].folder, main_place);
+    assert_eq!(stored[0].name.as_ref().map(|n| n.as_str()), Some("MainDesk"));
+}

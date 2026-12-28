@@ -10,7 +10,7 @@ pub mod workspace;
 #[cfg(test)]
 mod workspace_tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex};
 
@@ -23,7 +23,7 @@ use deckhand_core::updates;
 use deckhand_core::workspace::{self as core_workspace, ProjectInfo};
 use deckhand_protocol::{caller::Caller, command::desk::FolderKind, id::ProjectId, policy::Policy as PolicyRules, settings::Setting};
 
-use self::settings::{SettingsImportReport, stage_account_roots, stage_folders, stage_settings_in_unit};
+use self::settings::{SettingsImportReport, ownership_digest, stage_account_roots, stage_folders, stage_settings_in_unit, verify_staged_endpoints};
 use self::workspace::{StopReport, WorkspaceGate, WorkspaceImportReport, check_gate, stage_in_unit};
 use crate::import_v1::switch::VerifiedStage;
 use crate::io::store::DraftStore;
@@ -116,10 +116,10 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
     drop(core);
 
     // 2. Create exclusive owner-private nonce file relative to the pinned stage descriptor, bind `store.file`
-    //    to its inode metadata, and serialize the immutable SQLite image within the admitted budget.
+    //    to its inode metadata, and seal into a SQLite-owned bounded image without allocating a third copy.
     let mut draft = Arc::try_unwrap(draft).map_err(|_| io::Error::other("draft store still referenced"))?.into_inner().map_err(|_| io::Error::other("draft store lock poisoned"))?;
     let temp = stage.open_temp_db()?;
-    let (image, expected_file) = draft.seal_for(temp.meta(), max_image_bytes).map_err(io::Error::other)?;
+    let (image, expected_file) = draft.seal_into(temp.meta(), max_image_bytes).map_err(io::Error::other)?;
     if image.len().saturating_mul(2) > budget {
         return Err(io::Error::other("serialized store and verification copy exceed admitted import budget"));
     }
@@ -136,11 +136,14 @@ pub fn import_workspace_and_settings(stage: &VerifiedStage<'_>) -> io::Result<Wo
     reopened.check();
     let actual = Snapshot::capture(&reopened);
     verify_snapshot(&expected, &actual, &ws_report, &st_report)?;
+    let staged_endpoints = actual.staged_endpoints();
+    verify_staged_endpoints(places, v1, &staged_endpoints)?;
+    let final_ownership = ownership_digest(places, v1, &staged_endpoints)?;
     drop(reopened);
     drop(reload_store);
 
-    // 4. Write, fsync, hash-verify, recheck all invariants, and install via strict native NOREPLACE rename.
-    temp.install(&image)?;
+    // 4. Write, fsync, hash-verify, recheck all invariants and staged endpoints, and install via strict native NOREPLACE rename.
+    temp.install(&image, staged_endpoints, final_ownership)?;
 
     Ok(WorkspaceSettingsOutcome::Imported(Box::new(WorkspaceSettingsReport { workspace: ws_report, settings: st_report })))
 }
@@ -208,6 +211,37 @@ impl Snapshot {
             memory_links: memory::linked_pairs(model),
             update_checks: updates::checks_enabled(model),
         }
+    }
+
+    /// Every accepted lexical path stored into the staged `core.db` (including implicit default folders).
+    fn staged_endpoints(&self) -> Vec<String> {
+        let mut out = BTreeSet::new();
+        for place in self.folders.values().flatten() {
+            out.insert(place.told().into_string());
+        }
+        for info in &self.projects {
+            out.insert(info.folder.told().into_string());
+        }
+        for recent in &self.recent_folders {
+            out.insert(recent.clone());
+        }
+        for (base, (folder, _)) in &self.tree_roots {
+            out.insert(base.told().into_string());
+            out.insert(folder.told().into_string());
+        }
+        for (root, (dirs, _)) in &self.expanded_trees {
+            out.insert(root.told().into_string());
+            for dir in dirs {
+                if let Some(full) = root.inside(dir) {
+                    out.insert(full.told().into_string());
+                }
+            }
+        }
+        for (a, b) in &self.memory_links {
+            out.insert(a.told().into_string());
+            out.insert(b.told().into_string());
+        }
+        out.into_iter().collect()
     }
 }
 

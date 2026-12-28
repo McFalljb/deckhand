@@ -30,11 +30,13 @@ use std::{
 
 use deckhand_core::{
     engine::{
+        Broken, Core,
         inbox::Inbox,
         io::{Event, LinkId, MessageBus, Peer, ProcessId, Sent, Signed},
         outbox::{Next, Outbox, Sending},
     },
     limits::LINKS_MAX,
+    model::Model,
 };
 use deckhand_os::{
     lock,
@@ -43,18 +45,22 @@ use deckhand_os::{
     wake::{self, Waker, Wakes},
 };
 use deckhand_protocol::{
+    caller::Caller,
     error::{ErrorCode, Refusal},
     frame::Channel,
     hello::Refused,
+    id::MachineId,
     message::{CoreMessage, write},
     version::PROTOCOL,
 };
 
+use crate::edge::machine::Mailbox;
 pub use run::{Around, End, Instead, Parts, live, part, serve, the_lock};
 pub use stream::ByteStream;
 pub(crate) use token::{Name as SocketName, pairing_socket};
 use who::Opener;
-use wire::{Reading, Writing};
+pub(crate) use wire::Reading;
+use wire::Writing;
 
 /// So many links are held at once: those that the core has, and some that are told why they can't be let in. With more, nobody
 /// is let in for a while, and whoever connects waits.
@@ -86,8 +92,13 @@ enum Comes {
     Broken(Refusal),
 }
 
+enum Transport {
+    Local(ByteStream),
+    Machine { mailbox: Mailbox, machine: MachineId, opened: bool },
+}
+
 struct Link {
-    stream: ByteStream,
+    stream: Transport,
     /// For the log: nothing that they say of themselves.
     name: String,
     /// The window, if it is one: nobody else speaks on its link.
@@ -109,7 +120,7 @@ struct Link {
 }
 
 impl Link {
-    fn new(stream: ByteStream, name: String, window: Option<Opener>) -> Self {
+    fn new(stream: Transport, name: String, window: Option<Opener>) -> Self {
         Self {
             stream,
             name,
@@ -137,7 +148,8 @@ impl Link {
     /// Reads once, and gives the inbox every message that is whole by then: nothing that could be heard waits here. After the
     /// end it is thrown away, and only matters for how they speak and whether they have hung up.
     fn read(&mut self, id: LinkId, into: &mut [u8], inbox: &mut Inbox) {
-        let count = match self.stream.read(into) {
+        let Transport::Local(stream) = &self.stream else { unreachable!("only descriptors are polled") };
+        let count = match stream.read(into) {
             Ok(0) => return self.comes = Comes::HungUp,
             Ok(count) => count,
             Err(e) if e.kind() == ErrorKind::Interrupted => return,
@@ -154,7 +166,7 @@ impl Link {
         if self.until.is_some() {
             return self.reading.begins(into[0]);
         }
-        if self.window.as_ref().is_some_and(|window| !window.still_speaks(self.stream.reads())) {
+        if self.window.as_ref().is_some_and(|window| !window.still_speaks(stream.reads())) {
             return self.breaks(Refusal::new(ErrorCode::NotDeckhand, "Another program speaks on this link than the one that opened it."));
         }
         self.reading.came(&into[..count]);
@@ -186,12 +198,19 @@ impl Link {
             }
             if self.writing.waiting().is_empty() {
                 if self.until.is_some() {
-                    self.stream.say_no_more();
+                    if let Transport::Local(stream) = &mut self.stream {
+                        stream.say_no_more();
+                    }
                     self.has_said_all = true;
                 }
                 break;
             }
-            match self.stream.write(self.writing.waiting()) {
+            let bytes = self.writing.waiting();
+            let wrote = match &self.stream {
+                Transport::Local(stream) => stream.write(bytes),
+                Transport::Machine { mailbox, .. } => mailbox.write(bytes),
+            };
+            match wrote {
                 Ok(count) => {
                     self.writing.went(count);
                     left = left.saturating_sub(count);
@@ -203,6 +222,25 @@ impl Link {
             }
         }
         wants_view
+    }
+
+    fn authorized(&mut self, model: &Model) -> bool {
+        if let Transport::Machine { mailbox, machine, .. } = &self.stream
+            && mailbox.machine(model) != Some(*machine)
+        {
+            self.retire();
+            return false;
+        }
+        true
+    }
+
+    /// Revocation and replacement invalidate even the bytes already in either queue.
+    fn retire(&mut self) {
+        let Transport::Machine { mailbox, .. } = &mut self.stream else { unreachable!() };
+        mailbox.input.close();
+        self.is_deaf = true;
+        self.is_dropped = true;
+        self.comes = Comes::HungUp;
     }
 
     // ---- its end
@@ -377,6 +415,84 @@ impl Links {
     pub fn next(&self) -> Option<Event> {
         self.0.borrow_mut().next()
     }
+    /// Number transports in acceptance order, not hello order. They are invisible to the
+    /// engine until a whole first message arrives. A probe never takes an engine slot.
+    pub(crate) fn incoming(&self, model: &Model, incoming: Vec<Mailbox>) {
+        let mut all = self.0.borrow_mut();
+        for mailbox in incoming {
+            if !all.has_place() {
+                break;
+            }
+            if let Some(machine) = mailbox.machine(model) {
+                let id = all.number();
+                let mut link = Link::new(Transport::Machine { mailbox, machine, opened: false }, "another machine".into(), None);
+                link.reading.begins(0);
+                all.links.insert(id, link);
+            }
+        }
+    }
+
+    /// Check queued output before `wait` hands it to the pump, including a last word
+    /// from a turn which itself revoked the peer. The pump checks again at the wire.
+    fn fence_output(&self, model: &Model) {
+        for link in self.0.borrow_mut().links.values_mut() {
+            if !link.is_deaf && (!link.outbox.is_empty() || !link.writing.waiting().is_empty()) {
+                link.authorized(model);
+            }
+        }
+    }
+
+    /// Never hold the bus across a turn: the engine may send or end this very link.
+    pub(crate) fn dispatch(&self, core: &mut Core, event: Event) -> Result<(), Broken> {
+        let id = match &event {
+            Event::Said { link, .. } | Event::OnChannel { link, .. } | Event::Room { link } | Event::Flows { link } => *link,
+            Event::Closed { link, .. } => {
+                // Only tear down the original, never-reused LinkId. A probe never opened one.
+                if matches!(self.0.borrow().links[link].stream, Transport::Machine { opened: false, .. }) {
+                    return Ok(());
+                }
+                return core.turn(event);
+            }
+            _ => return core.turn(event),
+        };
+        let hello = {
+            let mut all = self.0.borrow_mut();
+            let Some(link) = all.open(id) else { return Ok(()) };
+            if !link.authorized(core.model()) {
+                return Ok(());
+            }
+            match &mut link.stream {
+                Transport::Machine { machine, opened, .. } if !*opened => {
+                    *opened = true;
+                    Some(*machine)
+                }
+                _ => None,
+            }
+        };
+        let Some(machine) = hello else { return core.turn(event) };
+        assert!(matches!(event, Event::Said { .. }), "a machine starts with a message");
+        core.turn(Event::Opened { link: id, peer: Peer::Machine { machine } })?;
+        if !self.0.borrow_mut().open(id).is_some_and(|link| link.authorized(core.model())) {
+            return Ok(()); // The engine may have been full; preserve its refusal.
+        }
+        core.turn(event)?;
+        let welcomed = core.model().engine.links().any(|(key, link)| *key == id && link.caller == Some(Caller::UserElsewhere { machine }));
+        let mut all = self.0.borrow_mut();
+        let Some(link) = all.open(id) else { return Ok(()) };
+        if !welcomed {
+            link.retire();
+            return Ok(());
+        }
+        // A failed hello can't evict a working connection. A successful one also
+        // supersedes slower, still provisional transports of the same identity.
+        for (_, older) in all.links.range_mut(..id) {
+            if matches!(older.stream, Transport::Machine { machine: peer, .. } if peer == machine) {
+                older.retire();
+            }
+        }
+        Ok(())
+    }
+
     /// The core has ended, and hears nobody any more. What was on its way is still sent.
     fn part(&self) {
         let all = &mut *self.0.borrow_mut();
@@ -436,7 +552,10 @@ impl All {
 
     /// Whether the next round has something to do that no descriptor tells of.
     fn is_busy(&self) -> bool {
-        let is_busy = |(id, link): (&LinkId, &Link)| link.is_over(*id, &self.inbox) || link.is_deaf && link.wants_to_read(*id, &self.inbox);
+        let is_busy = |(id, link): (&LinkId, &Link)| {
+            let queued = matches!(&link.stream, Transport::Machine { mailbox, .. } if link.is_open() && !mailbox.input.is_empty());
+            queued || link.is_over(*id, &self.inbox) || link.is_deaf && link.wants_to_read(*id, &self.inbox)
+        };
         self.inbox.links().next().is_some() || !self.rooms.is_empty() || !self.flows.is_empty() || self.links.iter().any(is_busy)
     }
     fn has_place(&self) -> bool {
@@ -457,8 +576,9 @@ impl All {
         let lets_in = self.has_place() && self.let_in_again.is_none();
         wants.extend(self.listening.iter().filter(|_| lets_in).map(|it| Want { name: Ready::Listener, fd: it.as_fd(), read: true, write: false }));
         for (id, link) in &self.links {
-            wants.push(Want { name: Ready::Reads(*id), fd: link.stream.reads(), read: link.wants_to_read(*id, &self.inbox), write: false });
-            let writes = link.stream.writes().filter(|_| link.is_stuck && !link.is_deaf);
+            let Transport::Local(stream) = &link.stream else { continue };
+            wants.push(Want { name: Ready::Reads(*id), fd: stream.reads(), read: link.wants_to_read(*id, &self.inbox), write: false });
+            let writes = stream.writes().filter(|_| link.is_stuck && !link.is_deaf);
             wants.extend(writes.map(|fd| Want { name: Ready::Writes(*id), fd, read: false, write: true }));
         }
         poll::wait(&wants, most)
@@ -474,7 +594,18 @@ impl All {
             }
         }
         for (id, link) in &mut self.links {
-            if link.is_deaf && link.wants_to_read(*id, &self.inbox) {
+            if let Transport::Machine { mailbox, .. } = &mut link.stream {
+                link.is_stuck = false; // the pump wakes us whenever it takes a chunk
+                if mailbox.input.is_closed() {
+                    link.retire();
+                } else if link.until.is_none()
+                    && !link.is_dropped
+                    && self.inbox.has_room(*id)
+                    && let Ok(said) = mailbox.input.try_recv()
+                {
+                    self.inbox.put(*id, said);
+                }
+            } else if link.is_deaf && link.wants_to_read(*id, &self.inbox) {
                 link.read(*id, &mut self.space, &mut self.inbox);
             }
         }
@@ -532,7 +663,7 @@ impl All {
             return;
         }
         let id = it.was_looked_at.unwrap_or_else(|| self.number());
-        self.links.insert(id, Link::new(it.stream, it.name, it.window));
+        self.links.insert(id, Link::new(Transport::Local(it.stream), it.name, it.window));
         self.opened.push_back((id, it.peer));
     }
     fn number(&mut self) -> LinkId {

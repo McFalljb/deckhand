@@ -145,12 +145,16 @@ export class Notifications {
     const { rows = [], unread: count = 0 } = v.notifications ?? {};
     const waits = waitsOf(v);
     const shown = this.unread ? rows.filter((one) => !one.read) : rows;
-    const none = this.unread && rows.length > 0 ? ["Nothing unread", "All has been read."] : ["No notifications", "What agents and jobs finish, and what they need, is listed here."];
+    const none = count > 0
+      ? ["Loading notifications…", "Waiting for unread updates."]
+      : this.unread && rows.length > 0
+        ? ["Nothing unread", "You’ve read all your notifications."]
+        : ["No notifications", "You’ll see updates here when agents or jobs finish or need your attention."];
     return frame(this.modal, "Notifications", "feed").child(
       page(
         cx,
-        header(
-          { id: "notifications", icon: "bell", title: "Notifications", about: about(v.offline, "What agents and jobs finish, and what they need."), count: count + waits.filter((one) => one.awaiting).length, close: () => this.host.end("notifications") },
+        header(cx,
+          { id: "notifications", icon: "bell", title: "Notifications", about: about(v.offline, "Agent and job updates"), count: count + waits.filter((one) => one.awaiting).length, close: () => this.host.end("notifications") },
           Button.new("notices-clear").label("Clear").variant("ghost").disabled(rows.length === 0 || !may(v, "notice.clear")).on_click(() => void send({ type: "notice.clear" })),
           Button.new("notices-read-all").label("Mark all read").icon("check").variant("primary").disabled(count === 0 || !may(v, "notice.mark_read")).on_click(() => void send({ type: "notice.mark_read", which: { all: true } })),
         ),
@@ -166,8 +170,8 @@ export class Notifications {
           waits.length > 0 && group("Waiting messages", waits.length, waits.map((one) => this.waiting(one))),
           shown.length > 0 && group("", 0, shown.slice(0, this.limit).map((one) => this.row(one))),
           more("notices-more", shown.length - this.limit, () => (this.limit += PAGE)),
-          !v.notifications && unread("bell"),
-          v.notifications && shown.length === 0 && empty("bell", none[0], none[1]),
+          !v.notifications && waits.length === 0 && unread("bell"),
+          v.notifications && shown.length === 0 && waits.length === 0 && empty("bell", none[0], none[1]),
         ]),
       ),
     );

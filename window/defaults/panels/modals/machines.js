@@ -8,7 +8,7 @@ import { connect, openPage, rename, repair, repairable } from "../overlays/machi
 import { went, whyNot } from "../settings/model.js";
 import { count, follow } from "../sidebar/act.js";
 import { body, empty, frame, group, header, inside, page, row } from "./chrome.js";
-import { Ask, about, isOffline, machineOf, may, note, send, shows, unread, words } from "./parts.js";
+import { Ask, about, isOffline, machineOf, may, note, send, shows, words } from "./parts.js";
 
 /** @typedef {import("./parts.js").State} State */
 /** @typedef {import("./parts.js").Context} Context */
@@ -41,6 +41,8 @@ export class Machines {
     this.modal = OverlayState.new("modal");
     this.ask = new Ask();
     this.sure = OverlayState.new("modal");
+    this.discard = OverlayState.new("modal");
+    this.next = () => {};
     /** The machine that is to be paired again, once the user says so. @type {MachineRow["machine"] | ""} */
     this.repairing = "";
     follow((s) => (this.repairing !== "" && !repairable(s.views, this.repairing) ? Symbol() : null), (gone) => gone && this.unasked());
@@ -91,8 +93,28 @@ export class Machines {
     this.modal.set_dirty(this.draft);
   }
 
+  /** Like Escape, but only leave this layer, never another dialog above it. */
+  beforeLeaving(next) {
+    if (!this.draft) return next();
+    this.next = next;
+    this.discard.open();
+  }
+
+  close = () => this.beforeLeaving(() => this.host.end("machines"));
+
+  discardPrompt() {
+    return ConfirmModal.new(this.discard, "Discard changes?", "The address and name you entered will be cleared.")
+      .cancel_label("Keep editing").confirm_label("Discard").danger()
+      .on_confirm((cx) => {
+        this.next();
+        cx.notify();
+      });
+  }
+
   /** The form is done with, however it ended. */
   fresh() {
+    this.discard.dismiss();
+    this.next = () => {};
     Object.assign(this, { adding: false, form: { sending: false, problem: "" } });
     for (const field of [this.target, this.name]) field.set_value("");
     this.edited();
@@ -228,7 +250,7 @@ export class Machines {
       // where the button is for something else, it can have been put right on that machine
       .when(["needs_login", "not_installed", "needs_update", "unsupported"].includes(state), (line) => line.child(tool("again", "refresh-cw", `Connect to ${name} again`, "machine.connect", (cx) => this.run(cx, id, connect(one)))))
       .when(REPAIRED.includes(state), (line) => line.child(tool("repair", "wrench", `Repair ${name} over ssh…`, "machine.repair", (cx) => this.repair(cx, one))))
-      .child(tool("page", "globe", `Open a web page of ${name}…`, "machine.open_page", (cx) => this.ask.open(cx, openPage(one, () => this.host.end("machines"))), state !== "online"))
+      .child(tool("page", "globe", `Open a web page of ${name}…`, "machine.open_page", (cx) => this.ask.open(cx, openPage(one, this.close)), state !== "online"))
       .child(tool("rename", "pencil", `Rename ${name}…`, "machine.rename", (cx) => this.ask.open(cx, rename(one))))
       .child(tool("remove", "trash", `Remove ${name}…`, "machine.remove", (cx) => this.run(cx, id, { type: "machine.remove", machine: id })));
   }
@@ -238,14 +260,14 @@ export class Machines {
     const { sending, problem } = this.form;
     const field = (label, state, hint) => Stack.new().spacing("xs").flex_1().min_w(200).child(Text.new(label).weight("medium")).child(Input.new(state).label(label).invalid(state === this.target && problem !== "")).child(note(hint).wrap());
     const cancel = Button.new("machines-cancel").label("Cancel").on_click((_, cx) => {
-      this.fresh();
+      this.beforeLeaving(() => this.fresh());
       cx.notify();
     });
     return group(
       first ? "Add your first machine" : "Add a machine",
       0,
       inside(
-        first && note("Run agents on another Mac or a Linux computer, and work with them from here. Deckhand connects with your own ssh, and installs itself there if it has to.").wrap(),
+        first && note("Connect to a Mac or Linux computer using your SSH configuration. Deckhand installs itself there if needed.").wrap(),
         Row.new().align("start").spacing("md").flex_wrap().child(field("Address", this.target, "Or a name from ~/.ssh/config.")).child(field("Name", this.name, "Optional.")),
         problem && Text.new(problem).size("sm").ink("danger").wrap(),
         Row.new()
@@ -282,11 +304,14 @@ export class Machines {
       .child(
         page(
           cx,
-          header(
-            { id: "machines", icon: "server", title: "Machines", about: about(v.offline, "Other computers you work on from here."), count: items.length, close: () => this.host.end("machines") },
+          header(cx,
+            { id: "machines", icon: "server", title: "Machines", about: about(v.offline, "Remote workspaces over SSH"), count: items.length, close: this.close },
             on && !form && Button.new("machines-add").label("Add machine").icon("plus").variant("primary").disabled(!may(v, "machine.pair")).on_click((_, cx) => (this.add(), cx.notify())),
           ),
-          body("machines-list", !known ? unread("server") : !on ? this.off(v, items) : [form && this.addForm(v, first), items.length > 0 && group(form ? "Your machines" : "", 0, items.map((one) => this.machine(v, one, sessionsOn(one.machine))))]),
+          body("machines-list", !known ? empty("server", "Loading machines…", "Waiting for the list of remote computers.") : !on ? this.off(v, items) : [
+            form && this.addForm(v, first),
+            items.length > 0 && group(form ? "Your machines" : "", 0, items.map((one) => this.machine(v, one, sessionsOn(one.machine)))),
+          ]),
         ),
       );
   }

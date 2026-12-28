@@ -149,7 +149,7 @@ test("whatever is pressed answers with nothing, and asks the core only for what 
 
 test("before the core said anything it says that, claims no emptiness and has nothing to press but the way out", every(TITLES, async (name, title) => {
   await opened(name, null);
-  expect(nothings()).toEqual(["Not read yet"]);
+  expect(nothings()).toEqual([name === "machines" ? "Loading machines…" : "Not read yet"]);
   const ways = draw().filter(pressable).map((one) => one.args[0] ?? last(one, "label"));
   expect(ways.filter((id) => ![`${name}-close`, "usage-refresh", "Add project…"].includes(id))).toEqual([]);
   expect([rows().filter((label) => label !== "Add project…"), sent]).toEqual([[], []]);
@@ -244,6 +244,23 @@ describe("the projects", () => {
     expect(listed()).toEqual(["deckhand", "server"]);
     await search("far");
     expect(listed()).toEqual(["far"]);
+  });
+
+  test("Show more reaches saved session nine and resets when choosing another project", async () => {
+    await change((v) => {
+      v.history = {};
+      for (let n = 1; n <= 9; n++) v.history[`conv_${n}`] = conversation(n, `Saved ${n}`, { project: "prj_1", changed: NOW - n });
+    });
+    const ninth = "Resume Saved 9, pi";
+    expect(rows()).not.toContain(ninth);
+    await press("projects-more-saved");
+    expect(rows()).toContain(ninth);
+    await click("website");
+    await click("deckhand");
+    expect(rows()).not.toContain(ninth);
+    await press("projects-more-saved");
+    await click(ninth);
+    expect(sent.at(-1)).toEqual({ type: "session.open", conversation: "conv_9", project: "prj_1" });
   });
 
   test("the one that is chosen is selected, not opened: its folder, worktrees and sessions are shown", async () => {
@@ -544,7 +561,7 @@ describe("the usage", () => {
       v.usage.rows[0].limits = [{ name: "", percent: 96, minutes: 300, resets: NOW + 7_000_000 }, { name: "", percent: 50, minutes: 10080, resets: NOW - 1000 }];
       v.usage.rows[1].state = { kind: "no_limits", paid_by: "api_key" };
     });
-    expect([texts().includes("It did not answer"), named("StatusPill").map((one) => one.args[1])]).toEqual([true, ["Limit reached", "Could not be read"]]);
+    expect([texts().includes("It did not answer"), named("StatusPill").map((one) => one.args[1])]).toEqual([true, ["Limit reached", "Refresh failed"]]);
     expect(named("Badge").map((one) => [one.args[0], last(one, "tone")]).slice(1)).toEqual([["96% used", "neutral"], ["No new data", "neutral"]]);
     expect(facts()).toContainEqual(["Status", "No plan limits (API key)"]);
   });

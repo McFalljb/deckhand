@@ -95,8 +95,8 @@ export class Chats {
       .child(
         page(
           cx,
-          header(
-            { id: "chats", icon: "inbox", title: "Chats", about: about(v.offline, "Agents outside of your projects."), close: () => this.host.end("chats") },
+          header(cx,
+            { id: "chats", icon: "inbox", title: "Chats", about: about(v.offline, "Conversations outside projects"), close: () => this.host.end("chats") },
             Button.new("chats-new").label("New chat").icon("plus").variant("primary").disabled(!able || !usual).on_click(() => this.go(launch(usual.harness))),
           ),
           toolbar(SearchInput.new(this.search).label("Search chats").flex_1()),
@@ -107,7 +107,7 @@ export class Chats {
             saved.length > 0 && group("Saved", saved.length, saved.slice(0, this.limit).map((c) => this.savedRow(c))),
             more("chats-more", saved.length - this.limit, () => (this.limit += PAGE)),
             !known && unread("inbox"),
-            known && open.length + saved.length === 0 && empty("inbox", query ? `No chat matches “${query}”` : "No chats yet", query ? "Try another word." : "A chat is an agent outside of your projects."),
+            known && open.length + saved.length === 0 && empty("inbox", query ? `No chat matches “${query}”` : "No chats yet", query ? "Try a different search." : agents.length ? "Choose an agent above to chat outside a project." : "Set up an agent to start a conversation."),
           ]),
         ),
       );

@@ -68,7 +68,7 @@ describe("the setup checklist", () => {
     expect(toasts.map(([said]) => said)).toEqual(Array(2).fill("Copied: run it in a terminal, then Check again"));
   });
 
-  test("installs in a terminal below the agent, by the command that was shown, one at a time", async () => {
+  test("installs in a terminal above the checklist, by the command that was shown, one at a time", async () => {
     await setup();
     await press("setup-run-claude");
     expect(sent).toEqual([{ type: "agent.install", harness: "claude", action: "update", item: "cli", target: "one", command: "claude update" }]);
@@ -76,13 +76,13 @@ describe("the setup checklist", () => {
     expect(["setup-run-claude", "setup-run-antigravity", "setup-run-close"].map((id) => last(button(id), "disabled"))).toEqual([true, true, true]);
     install("exited", { code: 3 });
     await settle();
-    expect(texts()).toContain("It failed with exit code 3. The output says why.");
+    expect(texts()).toContain("Claude Code · Failed with exit code 3. See the output below.");
     install("exited", { signal: 9 });
     await settle();
-    expect(texts()).toContain("It failed. The output says why.");
+    expect(texts()).toContain("Claude Code · Failed. See the output below.");
     install("exited", { code: 0 });
     await settle();
-    expect(texts()).toContain("Finished.");
+    expect(texts()).toContain("Claude Code · Finished.");
     await press("setup-run-close");
     expect([sent.at(-1), named("Surface")]).toEqual([{ type: "agent.install", harness: "claude", action: "dismiss", tab: "tab_88" }, []]);
     await press("setup-run-antigravity");

@@ -22,7 +22,7 @@ const PAGE = 40;
 const ASKED = 20;
 /** How often git is waited for, and for how long each time, in milliseconds. */
 const [TRIES, WAIT] = [20, 250];
-/** How many saved sessions of a project are offered. */
+/** Saved sessions per page within one project. */
 const FEW = 8;
 /** What has the user as what it waits for. */
 const NEEDS = ["waiting", "question", "error"];
@@ -54,6 +54,7 @@ export class Projects {
     this.modal = OverlayState.new("modal");
     this.prompt = new Ask();
     this.scope = 0;
+    this.savedLimit = FEW;
     this.limit = PAGE;
     /** The project whose detail is shown; "": the core's selected one. @type {string} */
     this.chosen = "";
@@ -63,6 +64,7 @@ export class Projects {
     this.stale = false; // worktrees are asked for from render() so cx.notify() targets Modals
     this.search = InputState.new("Search projects");
     this.search.on("change", (_, cx) => {
+      this.savedLimit = FEW;
       this.limit = PAGE;
       cx.notify();
     });
@@ -71,6 +73,7 @@ export class Projects {
   }
 
   opened() {
+    this.savedLimit = FEW;
     this.search.focus();
     this.turn++;
     this.stale = true;
@@ -130,6 +133,7 @@ export class Projects {
 
   /** The core has its Files and its settings of the project that is selected. @param {ProjectRow} project */
   choose(cx, project) {
+    if (this.chosen !== project.project) this.savedLimit = FEW;
     this.chosen = project.project;
     if (may(this.state.value, "project.select")) void send({ type: "project.select", project: project.project });
     cx.spawn((cx) => this.look(cx, project));
@@ -195,7 +199,7 @@ export class Projects {
     const tool = (key, icon, label, act, off = false) => Button.new(`projects-${key}`).label(label).icon(icon).size("sm").disabled(off).on_click((_, cx) => act(cx));
     const rename = { title: "Rename project", label: "Project name", submit: "Rename", value: name, blank: true, help: "Leave it empty to use the folder's name.", make: (name) => ({ type: "project.rename", project: id, name }) };
     return detail(
-      header(
+      header(this.cx,
         { id: "projects", icon: dock ? "dry-dock" : "folder", title: name, about: about(v.offline, folder), close: this.close },
         !!machine && StatusPill.new(online(v, id) ? "success" : "neutral", machine.name),
         Button.new("projects-new").label(away ? "New pi session" : "New session…").icon("plus").variant("primary").disabled(!reachable).on_click(() => this.start(project)),
@@ -213,7 +217,12 @@ export class Projects {
           group("Open sessions", sessions.length, sessions.map((s) => sessionRow(v, s, { about: words(runsIn(v, s)[1], since(s.used)), verb: "Focus", off: v.offline, selected: s.session === v.desk?.session, go: () => this.go({ type: "session.focus", session: s.session }) }))),
         others.length > 0 && group("Worktrees", others.length, others.map((one) => this.checkoutRow(project, one, reachable))),
         saved.length > 0 &&
-          group("Saved sessions", saved.length, saved.slice(0, FEW).map((c) => savedRow(v, c, { about: words(harnessName(v, c.harness), since(c.changed)), verb: "Resume", off: !may(v, "session.open"), go: () => this.go({ type: "session.open", conversation: c.conversation, project: id }) }))),
+          group(
+            "Saved sessions",
+            saved.length,
+            saved.slice(0, this.savedLimit).map((c) => savedRow(v, c, { about: words(harnessName(v, c.harness), since(c.changed)), verb: "Resume", off: !may(v, "session.open"), go: () => this.go({ type: "session.open", conversation: c.conversation, project: id }) })),
+            more("projects-more-saved", saved.length - this.savedLimit, () => (this.savedLimit += FEW)),
+          ),
         (!v.sessions || !v.history) && note("Its sessions are not read yet."),
       ]),
     );
@@ -240,13 +249,13 @@ export class Projects {
       SegmentedControl.new("projects-scope", SCOPES.map(([label]) => label))
         .index(this.scope)
         .on_select((index, cx) => {
-          Object.assign(this, { scope: index, limit: PAGE });
+          Object.assign(this, { scope: index, limit: PAGE, savedLimit: FEW });
           cx.notify();
         }),
     );
     const recent = (v.workspaces?.recent ?? []).filter((one) => !one.missing).map(({ name, folder }) => ({ label: name, path: folder }));
     const add = { title: "Add project", label: "Folder", submit: "Add project", folder: true, offers: recent, make: (folder) => ({ type: "project.add", what: { kind: "folder", folder } }) };
-    const [none, how] = !v.projects ? ["Not read yet", "They are listed here as soon as Deckhand has them."] : some ? ["No matching projects", "Try another word or scope."] : ["No projects yet", "Add a folder to start agents in it."];
+    const [none, how] = !v.projects ? ["Not read yet", "They are listed here as soon as Deckhand has them."] : some ? ["No matching projects", "Change the search or scope to see more projects."] : ["No projects yet", "Add a folder to start your first project."];
     const left = [
       railRow({ icon: "plus", name: "Add project…", disabled: !may(v, "project.add"), go: (cx) => this.prompt.open(cx, add) }),
       railTitle("Projects"),
@@ -257,7 +266,7 @@ export class Projects {
         Button.new("projects-forget").label("Forget missing").size("sm").variant("ghost").tooltip("Takes out the projects whose folders are gone").disabled(!may(v, "project.forget_missing")).on_click(() => void send({ type: "project.forget_missing", which: { all: true } })),
     ];
     for (const one of left) if (one) list.row(one);
-    list.detail(shown ? this.detail(shown) : detail(header({ id: "projects", icon: "folder", title: "Projects", about: about(v.offline, "Folders your agents work in."), close: this.close }), empty("folder", none, how)));
+    list.detail(shown ? this.detail(shown) : detail(header(this.cx, { id: "projects", icon: "folder", title: "Projects", about: about(v.offline, "Folders your agents work in."), close: this.close }), empty("folder", none, how)));
     // Enter in the search starts in the one that is shown
     return frame(this.modal, "Projects", "split")
       .submit_disabled(!shown || !this.reachable(shown.project))

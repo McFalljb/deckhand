@@ -7,7 +7,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import type { Views } from "../../../schema/v2/protocol.gen.js";
 import { standIn } from "./core";
-import { all, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
+import { all, Background, COMPONENTS, type Drawn, last, load, made, ROOT, STATES } from "./load";
 export { LATER, NOT_YET, refuse } from "./core";
 
 export const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
@@ -178,7 +178,7 @@ let failed: any[] = [];
 export const forget = () => void (sent = []);
 
 export const cx: any = {
-  theme: () => ({ colors: { background: "the theme's" } }),
+  theme: () => ({ colors: { background: "the theme's", primary: "primary", surface: "surface" } }),
   notify() {},
   stop_propagation() {},
   sleep: async () => {},
@@ -206,7 +206,7 @@ const deckhand = {
 };
 // (loaded once: which core it is on is looked up at each use)
 export const [{ messageTo, refusalOf, sessionRefusal }, { default: Modals, FOCUS }, { WIDTHS }, { groupOf }, { spanOf, until }, { takersOf }, { PAGES }] = await load(
-  { "gpui-kit": { View: class {} }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand, "../../lib/store.js": { shallow: rig.lib.shallow, get store() { return rig.store; } } },
+  { "gpui-kit": { Background, View: class {}, div: () => ({ id: (id: string) => element("div", [id]) }) }, "deckhand-ui": { ...made(COMPONENTS, element), ...made(STATES, state) }, deckhand, "../../lib/store.js": { shallow: rig.lib.shallow, get store() { return rig.store; } } },
   "panels/modals/agents.js", "panels/modals/main.js", "panels/modals/chrome.js", "panels/modals/fleet.js", "panels/modals/usage.js", "panels/modals/message.js", "panels/settings/model.js",
 );
 

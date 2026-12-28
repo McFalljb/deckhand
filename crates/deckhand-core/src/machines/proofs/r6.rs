@@ -10,10 +10,10 @@ use deckhand_protocol::{
     caller::Placement,
     command::pages::BrowserOpen,
     error::{ErrorCode, Refusal},
-    frame::{Frame, Grid, SnapshotFormat},
+    frame::{Channel, Frame, Grid, SnapshotFormat},
     hello::write_hello,
     id::{SessionId, TabId},
-    message::{ClientMessage, CoreMessage, FromCore, PictureFormat, TerminalAttached, TerminalGone, TerminalTo, read_core, write},
+    message::{ClientMessage, CoreMessage, FromCore, PictureFormat, TerminalAttach, TerminalAttached, TerminalDetach, TerminalGone, TerminalTo, read_core, write},
     text::WebAddress,
     view::MachineState,
 };
@@ -21,13 +21,17 @@ use deckhand_protocol::{
 use super::TwoCores;
 use crate::{
     engine::{
+        LinkId,
         io::{Event, OnChannel, Peer},
         outbox::Sending,
         testing::{Heard, for_script},
         tokens::Token,
     },
     launch::{self, LaunchPlan},
-    machines::{TERMINAL_CREDIT_MAX, TerminalChange, TerminalOutput, TerminalReceipt, TerminalStream, adopt_connection, close_terminal, link_state, on_core_message, open_terminal},
+    machines::{
+        LinkEffect, TERMINAL_CREDIT_MAX, TerminalChange, TerminalOutput, TerminalReceipt, TerminalStream, adopt_connection, close_terminal, link_state, on_core_message, on_terminal_frame,
+        open_terminal, take_pending_effects,
+    },
     sessions, terminal,
 };
 
@@ -381,20 +385,146 @@ fn bad_terminal_stream_ends_alone() {
     }
 }
 
+fn effects(w: &mut TwoCores) -> Vec<LinkEffect> {
+    w.a.tries(|cx| Ok(take_pending_effects(cx, w.id_b))).unwrap()
+}
+
+fn frames(w: &mut TwoCores, stream: TerminalStream) -> Vec<Vec<u8>> {
+    effects(w)
+        .into_iter()
+        .map(|it| {
+            let LinkEffect::Terminal { machine, conn_gen, stream: owner, frame } = it else { panic!("unexpected effect: {it:?}") };
+            assert_eq!((machine, conn_gen, owner), (w.id_b, stream.generation(), stream));
+            frame
+        })
+        .collect()
+}
+
+fn attached(w: &mut TwoCores, link: LinkId) -> TerminalAttached {
+    w.a.reads(link).into_iter().find_map(|msg| if let CoreMessage::TerminalAttached(it) = msg { Some(it) } else { None }).expect("attached")
+}
+
+fn next_frame(w: &mut TwoCores, link: LinkId) -> Vec<u8> {
+    let Some(Sending::Frame(frame)) = w.a.takes(link) else { panic!("expected a viewer frame") };
+    frame
+}
+
+fn say(w: &mut TwoCores, link: LinkId, channel: Channel, said: OnChannel) {
+    w.a.turn(Event::OnChannel { link, channel, said });
+}
+
 #[test]
 fn viewer_attachment_is_routed_once_for_a_window_and_browser() {
-    use crate::machines::{LinkEffect, take_pending_effects};
-    use deckhand_protocol::message::TerminalAttach;
     let mut w = pair();
+    shell(&mut w, 1);
     let browser = w.a.browser();
     let tab = TabId::on(w.id_b, 1);
     let ask = TerminalAttach { tab, attach: Default::default(), formats: vec![PictureFormat::Vt], have: None };
     for who in [&w.win_a, &browser] {
         w.a.says(who, &ClientMessage::TerminalAttach(ask.clone()));
     }
-    let batch = w.a.tries(|cx| Ok(take_pending_effects(cx, w.id_b))).unwrap();
+    let batch = effects(&mut w);
     let [LinkEffect::Send { messages, .. }] = &batch[..] else { panic!("one subscription for two viewers: {batch:?}") };
     let [ClientMessage::TerminalAttach(remote)] = &messages[..] else { panic!() };
     assert_eq!(remote.tab, TabId::here(1));
     assert_ne!(remote.attach, ask.attach);
+    w.b.turn(Event::Said { link: w.b_link_for_a.unwrap(), bytes: write(&messages[0]) });
+    let TerminalChange::Attached { stream, .. } = next(&mut w).unwrap() else { panic!() };
+    let (win, page) = (w.win_a.link, browser.link);
+    let (window, phone) = (attached(&mut w, win), attached(&mut w, page));
+    for it in [&window, &phone] {
+        assert_eq!((it.tab, &it.to), (tab, &TerminalTo::Attach(ask.attach)));
+    }
+    let (a, b) = (window.channel, phone.channel);
+    assert_ne!(a, b);
+    assert_ne!(window.run, phone.run);
+    let snapshot = next(&mut w).unwrap_err();
+    w.a.does(|cx| on_terminal_frame(cx, stream, &snapshot));
+    for (link, local) in [(win, a), (page, b)] {
+        assert!(matches!(Frame::split(&next_frame(&mut w,link),u32::MAX),Ok(Some((Frame::Snapshot{channel,..},_))) if channel==local));
+    }
+    let channel = stream.channel();
+    let data = |offset| encoded(Frame::Data { channel, offset, bytes: b"abcdef" });
+    let ack = |bytes| encoded(Frame::Credit { channel, bytes });
+    w.a.does(|cx| on_terminal_frame(cx, stream, &data(0)));
+    for (link, channel) in [(win, a), (page, b)] {
+        assert_eq!(next_frame(&mut w, link), encoded(Frame::Data { channel, offset: 0, bytes: b"abcdef" }));
+    }
+    say(&mut w, win, b, OnChannel::Took(6));
+    say(&mut w, win, a, OnChannel::Took(4));
+    assert!(effects(&mut w).is_empty());
+    say(&mut w, page, b, OnChannel::Took(2));
+    assert_eq!(frames(&mut w, stream), [ack(2)]);
+    // A replacement returns exactly the unread tail. Late credit pays off only the old local windows.
+    w.a.does(|cx| on_terminal_frame(cx, stream, &snapshot));
+    assert_eq!(frames(&mut w, stream), [ack(4)]);
+    w.a.does(|cx| on_terminal_frame(cx, stream, &data(0)));
+    for (link, channel, old) in [(win, a, 2), (page, b, 4)] {
+        next_frame(&mut w, link);
+        next_frame(&mut w, link);
+        say(&mut w, link, channel, OnChannel::Took(old));
+    }
+    assert!(effects(&mut w).is_empty());
+    let key = |by_user| OnChannel::Typed { by_user, offset: 0, bytes: b"key".to_vec() };
+    say(&mut w, page, a, key(true));
+    say(&mut w, win, a, key(true));
+    say(&mut w, win, a, key(true));
+    say(&mut w, page, b, key(false));
+    assert_eq!(frames(&mut w, stream), [encoded(Frame::Data { channel, offset: 0, bytes: b"key" }), encoded(Frame::Report { channel, offset: 3, bytes: b"key" })]);
+    w.a.does(|cx| on_terminal_frame(cx, stream, &ack(4)));
+    assert_eq!(next_frame(&mut w, win), encoded(Frame::Credit { channel: a, bytes: 3 }));
+    assert_eq!(next_frame(&mut w, page), encoded(Frame::Credit { channel: b, bytes: 1 }));
+    say(&mut w, win, a, OnChannel::Took(6));
+    w.a.leaves(&browser);
+    assert_eq!(frames(&mut w, stream), [ack(6)]);
+    w.a.does(|cx| on_terminal_frame(cx, stream, &ack(2)));
+    assert!(w.a.takes(win).is_none());
+    w.a.says(&w.win_a, &ClientMessage::TerminalDetach(TerminalDetach { tab }));
+    let batch = effects(&mut w);
+    assert!(matches!(&batch[..],[LinkEffect::Send{messages,..}] if matches!(&messages[..],[ClientMessage::TerminalDetach(it)] if it.tab==TabId::here(1))));
+    assert!(!stream.is_current(w.a.model()));
+}
+
+#[test]
+fn viewer_join_waits_for_typing_and_a_late_reply_cannot_reopen_a_closed_channel() {
+    let mut w = pair();
+    shell(&mut w, 1);
+    let browser = w.a.browser();
+    let hub = w.a.pairs(crate::engine::testing::a_machine()).unwrap();
+    let tab = TabId::on(w.id_b, 1);
+    let ask = ClientMessage::TerminalAttach(TerminalAttach { tab, attach: 3u32.into(), formats: vec![PictureFormat::Vt], have: None });
+    w.a.says(&hub, &ask);
+    assert!(w.a.reads(hub.link).iter().any(|m| matches!(m,CoreMessage::TerminalGone(gone) if gone.tab==tab)));
+    assert!(effects(&mut w).is_empty());
+    w.a.says(&w.win_a, &ask);
+    let batch = effects(&mut w);
+    let [LinkEffect::Send { messages, .. }] = &batch[..] else { panic!() };
+    w.b.turn(Event::Said { link: w.b_link_for_a.unwrap(), bytes: write(&messages[0]) });
+    let TerminalChange::Attached { stream, .. } = next(&mut w).unwrap() else { panic!() };
+    let win = w.win_a.link;
+    let local = attached(&mut w, win).channel;
+    let snapshot = next(&mut w).unwrap_err();
+    w.a.does(|cx| on_terminal_frame(cx, stream, &snapshot));
+    next_frame(&mut w, win);
+    say(&mut w, win, local, OnChannel::Typed { by_user: true, offset: 0, bytes: b"k".to_vec() });
+    w.a.says(&browser, &ask);
+    assert!(stream.is_current(w.a.model()), "a new viewer must not cancel a pending keystroke");
+    let out = frames(&mut w, stream);
+    assert_eq!(out, [encoded(Frame::Data { channel: stream.channel(), offset: 0, bytes: b"k" })]);
+    w.a.does(|cx| on_terminal_frame(cx, stream, &encoded(Frame::Credit { channel: stream.channel(), bytes: 1 })));
+    assert_eq!(next_frame(&mut w, win), encoded(Frame::Credit { channel: local, bytes: 1 }));
+    let batch = effects(&mut w);
+    let [LinkEffect::Send { messages, .. }] = &batch[..] else { panic!() };
+    w.b.turn(Event::Said { link: w.b_link_for_a.unwrap(), bytes: write(&messages[0]) });
+    w.a.leaves(&browser);
+    let TerminalChange::Attached { stream: current, .. } = next(&mut w).unwrap() else { panic!() };
+    let fresh = attached(&mut w, win);
+    assert_eq!(fresh.to, TerminalTo::Channel(local));
+    say(&mut w, win, local, OnChannel::Took(42));
+    w.a.does(|cx| on_terminal_frame(cx, stream, &[]));
+    assert!(current.is_current(w.a.model()));
+    assert!(effects(&mut w).is_empty());
+    w.a.does(|cx| on_terminal_frame(cx, current, &[]));
+    assert!(w.a.reads(win).iter().any(|m| matches!(m,CoreMessage::TerminalGone(it) if it.to==TerminalTo::Channel(fresh.channel))));
+    assert!(!current.is_current(w.a.model()));
 }

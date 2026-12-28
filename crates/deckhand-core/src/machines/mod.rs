@@ -310,6 +310,9 @@ impl Domain for Machines {
             }
         }
         pairing::check(model, &state.pending, &state.records);
+        for (tab, screens) in state.screens.iter() {
+            screens.check(model, *tab);
+        }
         if let Some(q) = state.consent.get(&()) {
             assert!(q.ask.machine.is_none() && state.questions.get(&q.ask).is_none());
             assert_eq!(model.engine.window(), Some(q.window));

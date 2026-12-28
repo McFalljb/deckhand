@@ -32,6 +32,8 @@ use crate::{
 // The sender's machine picture budget, plus the offset, grid and format. Never decode a native picture.
 const FRAME_MAX: u32 = (2 << 20) + 17;
 const TERMINALS_MAX: usize = 256;
+// DATA has byte credit. Bound uncredited marks and tiny pieces while a local link is full, too.
+const WAITING_FRAMES_MAX: usize = 1024;
 
 #[derive(Default, Clone, PartialEq)]
 pub(super) struct RemoteTerminals {
@@ -460,6 +462,7 @@ struct Screen {
     unread: u32,
     retired: u32,
     waiting: u32,
+    picture_waits: bool,
     queue: VecDeque<Arc<[u8]>>,
 }
 
@@ -476,7 +479,20 @@ fn attach(cx: &mut Cx<'_>, link: LinkId, it: TerminalAttach) {
         why
     } else {
         let owner = cx.new_channel();
-        let screen = Screen { owner, to, run: String::new(), input: Count::default(), refused: Count::default(), pending: 0, credit: 0, unread: 0, retired: 0, waiting: 0, queue: VecDeque::new() };
+        let screen = Screen {
+            owner,
+            to,
+            run: String::new(),
+            input: Count::default(),
+            refused: Count::default(),
+            pending: 0,
+            credit: 0,
+            unread: 0,
+            retired: 0,
+            waiting: 0,
+            picture_waits: false,
+            queue: VecDeque::new(),
+        };
         let state = &mut cx.model[Machines];
         if state.screens.get(&tab).is_none() {
             state.screens.insert(tab, Screens::default());
@@ -490,7 +506,8 @@ fn attach(cx: &mut Cx<'_>, link: LinkId, it: TerminalAttach) {
 fn subscribe(cx: &mut Cx<'_>, machine: MachineId, tab: TabId) -> Result<(), Refusal> {
     let Some(generation) = super::current_gen(cx.model, machine) else { return Err(Refusal::new(ErrorCode::MachineOffline, "This machine isn't connected.")) };
     if let Some(viewer) = cx.model[Machines].links.change(&machine).and_then(|l| l.terminals.viewers.get_mut(&tab)) {
-        if viewer.asking.is_some() && viewer.drawn.is_none() {
+        // Reopening without a picture starts a new run there. Let preceding typing finish first.
+        if viewer.input.unacked_len() != 0 || viewer.asking.is_some() && viewer.drawn.is_none() {
             return Ok(());
         }
         // A new viewer has no picture. Never borrow a resume place supplied by another client.
@@ -566,6 +583,7 @@ pub(super) fn changed(cx: &mut Cx<'_>, change: &TerminalChange) {
     let output = viewer.live.as_ref().unwrap().start;
     let run = viewer.input.run().unwrap();
     let new = screens.run != run;
+    let continuing = !new && viewer.drawn.is_some();
     if new {
         screens.run = run.to_owned();
         screens.taken = 0;
@@ -578,6 +596,9 @@ pub(super) fn changed(cx: &mut Cx<'_>, change: &TerminalChange) {
         screens.owners.clear();
     }
     for (&link, screen) in &mut screens.clients {
+        if continuing && matches!(screen.to, TerminalTo::Attach(_)) {
+            continue;
+        }
         if new || screen.run.is_empty() {
             screen.run = cx.random_secret().reveal()[..16].to_string();
             screen.input = Count::default();
@@ -596,6 +617,7 @@ pub(super) fn changed(cx: &mut Cx<'_>, change: &TerminalChange) {
         screen.unread = 0;
         screen.retired = 0;
         screen.waiting = 0;
+        screen.picture_waits = false;
         screen.queue.clear();
         screen.credit = 0;
         let channel = cx.new_channel();
@@ -603,10 +625,18 @@ pub(super) fn changed(cx: &mut Cx<'_>, change: &TerminalChange) {
         cx.send(link, CoreMessage::TerminalAttached(TerminalAttached { tab, to, channel, run: screen.run.clone(), input: screen.input, refused: screen.refused, output, grid: *grid, takes: *takes }));
     }
     cx.model[Machines].screens.insert(tab, screens);
+    refresh_if_ready(cx, tab);
     for key in replay {
         if let Some(frame) = key.frame(cx.model) {
             queue(cx, *stream, frame);
         }
+    }
+}
+
+fn refresh_if_ready(cx: &mut Cx<'_>, tab: TabId) {
+    let Some(screens) = cx.model[Machines].screens.get(&tab) else { return };
+    if screens.owners.is_empty() && screens.clients.values().any(|s| matches!(s.to, TerminalTo::Attach(_))) {
+        let _ = subscribe(cx, tab.machine.unwrap(), tab);
     }
 }
 
@@ -652,6 +682,7 @@ pub fn on_terminal_frame(cx: &mut Cx<'_>, stream: TerminalStream, wire: &[u8]) {
             {
                 screens.accept(taken);
                 flush(cx, tab);
+                refresh_if_ready(cx, tab);
             }
         }
         TerminalOutput::Show { frame, through, credit: due } => {
@@ -665,14 +696,18 @@ pub fn on_terminal_frame(cx: &mut Cx<'_>, stream: TerminalStream, wire: &[u8]) {
             let bytes: Arc<[u8]> = bytes.into();
             let mut full = Vec::new();
             for (&link, screen) in &mut screens.clients {
+                if matches!(screen.to, TerminalTo::Attach(_)) {
+                    continue;
+                }
                 if matches!(frame, Frame::Snapshot { .. }) {
                     // Delayed returns for a superseded picture must still be consumed, but never credited twice.
+                    screen.picture_waits = true;
                     screen.retired += screen.unread;
                     screen.unread = 0;
                     screen.waiting = 0;
                     screen.queue.clear();
                 }
-                if screen.queue.len() >= 1024 {
+                if screen.queue.len() >= WAITING_FRAMES_MAX {
                     full.push(link);
                     continue;
                 }
@@ -694,6 +729,21 @@ pub fn on_terminal_frame(cx: &mut Cx<'_>, stream: TerminalStream, wire: &[u8]) {
 }
 
 impl Screens {
+    pub(super) fn check(&self, model: &Model, tab: TabId) {
+        let viewer = &model[Machines].links.get(&tab.machine.unwrap()).unwrap().terminals.viewers[&tab];
+        assert!(!self.clients.is_empty());
+        assert_eq!(self.taken, viewer.input.acked_offset());
+        assert_eq!(self.owners.back().map_or(self.taken, |(_, end)| *end), viewer.input.next_offset());
+        assert_eq!(self.owners.len(), viewer.input.unacked_len());
+        for screen in self.clients.values() {
+            assert!(screen.unread + screen.retired <= TERMINAL_CREDIT_MAX);
+            assert!(screen.waiting + screen.unread <= TERMINAL_CREDIT_MAX);
+            assert!(screen.queue.len() <= WAITING_FRAMES_MAX);
+            assert!(screen.pending <= TERMINAL_CREDIT_MAX);
+            assert!(matches!(screen.to, TerminalTo::Attach(_)) || self.stream == viewer.last);
+        }
+    }
+
     fn accept(&mut self, taken: u64) {
         while self.taken < taken {
             let &(owner, end) = self.owners.front().expect("every outstanding input byte has an owner");
@@ -714,6 +764,9 @@ impl Screens {
 fn acknowledge(cx: &mut Cx<'_>, tab: TabId) {
     let Some(screens) = cx.model[Machines].screens.get(&tab) else { return };
     let Some(mut through) = screens.through else { return };
+    if screens.clients.values().any(|s| s.picture_waits) {
+        return;
+    }
     // A returned byte covers all copies of it, never the sum of viewers' windows.
     let owed = screens.clients.values().map(|s| s.unread + s.waiting).max().unwrap_or_default();
     through.end = Count::new(through.end.get() - u64::from(owed)).unwrap();
@@ -727,6 +780,7 @@ fn flows(cx: &mut Cx<'_>, link: LinkId) {
     let tabs: Vec<_> = cx.model[Machines].screens.iter().filter_map(|(tab, s)| s.clients.contains_key(&link).then_some(*tab)).collect();
     for tab in tabs {
         flush(cx, tab);
+        acknowledge(cx, tab);
     }
 }
 
@@ -746,6 +800,9 @@ fn flush(cx: &mut Cx<'_>, tab: TabId) {
                 }
                 screen.waiting -= len;
                 screen.unread += len;
+            }
+            if matches!(frame, Frame::Snapshot { .. }) {
+                screen.picture_waits = false;
             }
             terminal::relay(cx, link, channel, frame);
             screen.queue.pop_front();

@@ -213,6 +213,7 @@ export default class Settings extends View {
     // empty until it opens, and then as the core has them (`sync`)
     this.selects = Object.fromEntries(Object.keys(DROPDOWNS).map((key) => [key, SelectState.new([], [])]));
     this.scope = SelectState.new([LIBRARY.value], [LIBRARY.label], LIBRARY.value);
+    this.grantAgent = SelectState.new(Object.keys(HARNESSES), Object.values(HARNESSES).map(({ name }) => name), "pi");
     this.grantee = SelectState.new([NO_PROJECT.value], [NO_PROJECT.label], NO_PROJECT.value);
     this.filters = {
       state: SelectState.new(FILTERS.map(([id]) => id), FILTERS.map(([, label]) => label), "all"),
@@ -863,9 +864,9 @@ export default class Settings extends View {
           .submitting(this.busy)
           .on_submit((cx) => void this.submit(cx))
           .on_close((_, cx) => void this.set(cx, { form: null, problem: "", busy: false, formGen: this.formGen + 1 }))
+          .when(warning !== "", (it) => it.child(Text.new(warning).size("sm").ink("warning").wrap()))
           .children(this.asked().map((field) => this.field(field)))
           .when(missing !== "" && this.changed(), (it) => it.child(Text.new(missing).size("sm").ink("muted").wrap()))
-          .when(warning !== "", (it) => it.child(Text.new(warning).size("sm").ink("warning").wrap()))
           .when(this.problem !== "", (it) => it.child(Text.new(this.problem).ink("danger").wrap())),
       question &&
         ConfirmModal.new(this.sure, question.title, question.message)

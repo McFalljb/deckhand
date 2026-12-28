@@ -422,7 +422,7 @@ const SCENES: [string, () => void][] = PAGES.flatMap(([page]: string[]) =>
 /** Goes to a page, and its tab by name. */
 const at = (page: string, tab?: string) => () => view.set(cx, { page, ...(page === "harnesses" ? { harness: tab ?? "" } : { tab: tab ? TABS[page].indexOf(tab) : 0 }) });
 /** What can be unfolded or shown on top of a page. */
-const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), ...["claude", "codex", "agy"].map((id) => ({ unfolded: `${id}-account-1` })), { unfolded: "pi-projects" }, { unfolded: "removed" }, { unfolded: "about" }, { unfolded: "tool-0" }, { unfolded: "grant-0", granting: { harness: "pi", actions: ["skill"] }, pairing: { code: "ABC-123", address: "http://mac:7433", ends: Date.now() + 1e9, known: ["d1"] }, planned: { harness: "claude", id: 1, name: "One", plan: REPLIES.instruction_plan.plans[0] } }];
+const DETAILS = [{}, ...[0, 1, 2, 3].map((i) => ({ unfolded: `skill-${i}` })), ...[0, 1, 2].map((i) => ({ unfolded: `profile-${i}` })), ...["claude", "codex", "agy"].map((id) => ({ unfolded: `${id}-account-1` })), { unfolded: "pi-projects" }, { unfolded: "removed" }, { unfolded: "about" }, { unfolded: "tool-0" }, { unfolded: "grant-0", granting: { actions: ["skill"] }, pairing: { code: "ABC-123", address: "http://mac:7433", ends: Date.now() + 1e9, known: ["d1"] }, planned: { harness: "claude", id: 1, name: "One", plan: REPLIES.instruction_plan.plans[0] } }];
 
 async function start(core: any = CORE) {
   [sent, ran, toasts, copied, failed, watches, layers, timers] = [[], [], [], [], [], [], [], []];
@@ -1241,6 +1241,9 @@ describe("what is changed", () => {
     expect(warned()).toBe(0);
     field("text").set_value("  ");
     expect(warned()).toBe(1);
+    const form = draw();
+    const editor = form.findIndex((one) => one.component === "CodeEditor");
+    expect(editor).toBeGreaterThan(form.findIndex((one) => one.component === "Text" && one.args[0].includes("no shared rules")));
     await fill({ text: "" });
     expect(changes().at(-1)).toEqual({ type: "instructions_set", target: "pi", mode: "replace", text: "", expected_hash: "p" });
     // and what was last written can be taken back, for as long as its project is there
@@ -1392,6 +1395,20 @@ describe("what is changed", () => {
     expect(changes()).toEqual([{ type: "set_project_memory_link", project_id: 1, target_project_id: 2, linked: true }]);
     onScreen(null);
     expect(named("Switch", "memory-2-linked")).toEqual([]);
+  });
+
+  test("a grant uses the selected agent, including the last choice, and a fresh grant starts on pi", async () => {
+    await open("safety/Agent access");
+    await press("grant-add");
+    const agent = () => named("Select").find((one) => last(one, "label") === "Agent of the grant")!;
+    agent().args[0].set_value("copilot");
+    last(agent(), "on_change")("copilot", cx);
+    await flip("grant-action-skill-on", true);
+    expect(last(named("SettingRow", "grant-go")[0], "description")).toMatch(/Copilot.*One/);
+    await press("grant-create");
+    expect(changes()).toMatchObject([{ type: "grant_create", harness: "copilot", targets: ["project:1"] }]);
+    await press("grant-add");
+    expect(agent().args[0].value()).toBe("pi");
   });
 
   test("a grant is for the project on screen until another is chosen, and for none when that goes", async () => {

@@ -14,29 +14,24 @@ const KINDS = {
   jobs: ["Jobs", "A scheduled job ran."],
 };
 
-/** A line of the grid: what it is about, then a cell for each way to hear of it, as wide as the heading of that. */
-const cells = (what, list, desk, sound) =>
-  Row.new()
-    .spacing("md")
-    .inset("lg", "sm")
-    .child(Stack.new().flex_1().min_w_0().children(what))
-    .children([[list, 88], [desk, 150], [sound, 130]].map(([cell, width]) => Row.new().flex_none().w(width).child(cell)));
-
-/** Every kind of notification on one line: whether it is listed, when macOS shows it, and what it sounds like. */
-const grid = (v) => [
-  cells([dim("When")], dim("In Deckhand"), dim("macOS"), dim("Sound")),
+/** Keep the labels with their controls when the selectors wrap below the event. */
+const grid = (v) =>
   (v.s.notifications ?? []).map(({ kind, bell }) => {
     const [label, hint] = KINDS[kind] ?? [kind, ""];
     const choice = (way, name, change) => (v.selects[`${way}_${kind}`] ? Select.new(v.selects[`${way}_${kind}`]).label(`${label}: ${name}`).w_full().on_change((value, cx) => void v.do(cx, { type: "set_notifications", [change]: { [kind]: value } })) : Text.new(""));
-    const one = cells(
-      [Text.new(label).weight("medium"), dim(hint)],
-      toggle(`bell-${kind}-on`, bell, (on, cx) => v.do(cx, { type: "set_notifications", [kind]: on })),
-      choice("os", "macOS notification", "macos"),
-      choice("sound", "sound", "sound"),
+    const one = Stack.new().inset("lg", "md").child(
+      columns(272,
+        Row.new().spacing("sm")
+          .child(Stack.new().flex_1().min_w_0().child(Text.new(label).weight("medium")).child(dim(hint).wrap()))
+          .child(toggle(`bell-${kind}-on`, bell, (on, cx) => v.do(cx, { type: "set_notifications", [kind]: on })).label("Bell")),
+        columns(132,
+          Stack.new().spacing("xs").child(dim("macOS")).child(choice("os", "macOS notification", "macos")),
+          Stack.new().spacing("xs").child(dim("Sound")).child(choice("sound", "sound", "sound")),
+        ),
+      ),
     );
     return kind === "finished" ? spot("notify_grid", spot("sound-finished", one)) : one;
-  }),
-];
+  });
 
 const notifications = (v) => [
   group(

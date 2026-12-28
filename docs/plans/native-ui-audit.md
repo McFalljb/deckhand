@@ -4,6 +4,16 @@ Baseline: `512d81275` (after Jobs). This is a work list, **not** a claim that ev
 
 **Review complete: [80 baseline decisions and evidence](native-ui-findings.md).** The boxes below track verification after fixes, not whether a surface was reviewed. “Source” and “Pair” describe the initial inventory; see the numbered results for follow-up fixtures, keyboard evidence and outstanding manual checks.
 
+## Follow-up verification
+
+These are specific fixes, **not** sign-off on every variant of the corresponding row. Paths below are relative to the [evidence root](native-ui-findings.md#evidence-and-limits).
+
+| Rows | Change | Evidence and remaining checks |
+| --- | --- | --- |
+| 04, 22, 24, 29–30 | `e2ce35d84` · independent Show more in Search and saved Projects history; confirm before losing machine or dock drafts | `fix1/` light and dark before/after. Visual fixtures used two-row pages to bring the buttons into view; handler tests use production limits (31st and 9th results), cancellation, discard and late responses. 227 focused tests passed. Physical focus return remains manual. |
+| 76 | `e4fbf59b2` · wrap browser requests above their controls | `host/` vs `fix2/` at 320 and 900px, plus 260px after. Automated geometry and clicks checked prompt, permission and download; 68 browser tests passed. Fake engine only, not installed. Toolbar overflow (75) is separate. |
+| 35, 39, 49 | Keep notification and permission labels visible; show the selected grant agent and project together; move the empty replacement warning ahead of the editor | `fix3/` before/after, `fix3-installed/` isolated renders with the installed binary. 137 Settings tests passed. Undo history and update offer overflow remain open. The shorter Alerts rail name is documented in the Guide, not a routing bug. |
+
 ## How to read the inventory
 
 - **Pair**: reviewed the visible viewport at 640×560 light and 1100×760 dark in isolated GPUI. The key in parentheses names the two captures, `<key>-light.png` and `<key>-dark.png`, in the local `native/census` evidence set. These are **not** controlled comparisons of color alone. For fixes compare the same size, theme and state before and after.
@@ -23,7 +33,7 @@ Use the [ranked findings](native-ui-findings.md#what-should-change-first) for fi
 | 1 · Page layout | `inbox`, `memory`, `log`, `services`, `mods`: the Bridge leaves ~366 px. Inbox's 280 px rail crushes words into fragments. The other four leave a narrow sliver for detail; Mods counts cover its actions. | Use **measured work area**, not window or requested column size. Show one pane at a time when both won't fit. Preserve selection, search and draft. All actions and a return path must fit. Compare Jobs at 640×480. |
 | 1 · Navigation | `safety.3` clips Undo history, `project_tools` loses the last categories, `idebranch` shows Search clipped behind the modal even at a requested 300 px. | Reach every destination without guessing or scrolling an unmarked strip. Keep names/counts, selection and shortcut semantics. |
 | 1 · Results | Unified Search counts every match but slices each group at 30 without the Bridge's Show more. `sidebar/main.js::searchDialog`. | Result 31 is reachable in every group and saved session 9 in Projects; changing query resets the limit, first-result Enter still works. |
-| 2 · Scope and copy | `alerts` title says Notifications, rail says Alerts. `alerts.2` version collapses to “…”. `instructions` inheritance diagram loses labels. `sessions` descriptions and `web` helper text truncate. `handoff` note prompt cuts off. | Same name in navigation and heading. Wrap explanations, not critical controls. Keep version, inheritance, selected scope and next step legible. |
+| 2 · Scope and copy | `alerts.2` version collapses to “…”. `instructions` inheritance diagram loses labels. `sessions` descriptions and `web` helper text truncate. `handoff` note prompt cuts off. | Wrap explanations, not critical controls. Keep version, inheritance, selected scope and next step legible. |
 | 2 · Routing | `atlas/inbox.js` “Open in Mods” goes to Settings → Mods. `atlas/memory.js` describes conversations and notes even when limited to skills/timelines. | Label the actual destination and selected scope. Verify navigation and zero/one/many results. |
 | 2 · Interaction parity to investigate | New session focuses Title for kinds without Title; verify Enter when adding a path. Compare mod disable/revert and dropping held messages across entry points **including core confirmations**. Compare Prompt recall with learning off. | Establish intended behavior before changing commands, defaults, permissions or confirmation policy. |
 | 2 · Native-only | Browser and terminal Find arrows vs editor at zero matches, long origin text in browser prompts, blank image loading, silent invalid Go to line, context menu checked/disabled semantics, keyboard access to splitters/jump-down. | Verify with host fixtures and VoiceOver before calling these resolved. No safety prompt or trusted surface should be replaced by user JS. |

@@ -3,8 +3,8 @@
 
 import { Icon, Select, Stack, Text } from "deckhand-ui";
 import { run, toast } from "deckhand";
-import { CALLERS, CLASSES, HARNESSES, TABS, facts, harnessName, nameOf, plural, titled, when } from "./model.js";
-import { beside, block, button, columns, group, line, note, option, parts, pick, pill, row, said, slim, spot, toggle, wide } from "./parts.js";
+import { CALLERS, CLASSES, TABS, facts, harnessName, nameOf, plural, titled, when } from "./model.js";
+import { beside, block, button, columns, group, line, note, option, parts, pick, pill, row, said, spot, toggle, wide } from "./parts.js";
 
 const LEVELS = [["strict", "Strict"], ["balanced", "Balanced"], ["free", "Free"]];
 /** What each comes to, in short: `PERMISSION_LEVEL_DESCRIPTIONS` in `src/core/safety_dial.odin` has all of it. */
@@ -94,7 +94,7 @@ function confirmations(v) {
       policy.length === 0 && said("Shown only at the Mac that Deckhand runs on."),
       policy.length > 0 && row("confirm_policy", "Asked by", custom > 0 ? `${plural(custom, "rule")} of your own.` : "As the permission level says.", pick("confirm-caller-pick", Object.entries(CALLERS), caller, (caller, cx) => v.set(cx, { caller }))),
       policy.filter((rule) => rule.caller === caller).map((rule) =>
-        slim(`confirm-${rule.class}`, CLASSES[rule.class] ?? titled(rule.class), null, pick(`confirm-${rule.class}-mode`, MODES, rule.mode, (mode, cx) => v.do(cx, { type: "set_confirm_policy", caller, class: rule.class, mode }))),
+        row(`confirm-${rule.class}`, CLASSES[rule.class] ?? titled(rule.class), "", pick(`confirm-${rule.class}-mode`, MODES, rule.mode, (mode, cx) => v.do(cx, { type: "set_confirm_policy", caller, class: rule.class, mode }))),
       ),
     ),
     closing.length > 0 &&
@@ -102,7 +102,7 @@ function confirmations(v) {
         "When you close a tab",
         "Whether Deckhand asks first.",
         closing.map(({ tab_kind, rule }, i) => {
-          const one = slim(`close-${tab_kind}`, titled(tab_kind), null, pick(`close-${tab_kind}-rule`, RULES, rule, (rule, cx) => v.do(cx, { type: "set_close_confirm", tab_kind, rule })));
+          const one = row(`close-${tab_kind}`, titled(tab_kind), "", pick(`close-${tab_kind}-rule`, RULES, rule, (rule, cx) => v.do(cx, { type: "set_close_confirm", tab_kind, rule })));
           return i === 0 ? spot("confirm_close", one) : one;
         }),
       ),
@@ -145,13 +145,14 @@ function grantRow(v, grant, i) {
 /** The switches of a new grant: for the project on screen, unless another is chosen. One that is gone is not replaced by another. */
 function granting(v) {
   const now = v.granting;
+  const harness = v.grantAgent.value();
   const project = v.projectOf(Number(v.grantee.value() || 0));
   const change = (cx, fields) => v.set(cx, { granting: { ...now, ...fields } });
   return group(
     "New grant",
     "The agent can change these in one project without asking, until you revoke it.",
-    row("grant-agent", "Agent", "", pick("grant-agent-pick", Object.entries(HARNESSES).map(([id, { name }]) => [id, name]), now.harness, (harness, cx) => change(cx, { harness }))),
-    row("grant-project", "Project", project ? project.cwd : "Choose the project it is for.", Select.new(v.grantee).label("Project of the grant").w(240).on_change((_, cx) => void cx.notify())),
+    row("grant-agent", "Agent", "", Select.new(v.grantAgent).label("Agent of the grant").w(200).on_change((_, cx) => void cx.notify())),
+    row("grant-project", "Project", project ? project.cwd : "Choose the project it is for.", Select.new(v.grantee).label("Project of the grant").w(200).on_change((_, cx) => void cx.notify())),
     wide(
       note("It may change:"),
       line(Object.entries(ACTIONS).map(([action, label]) => toggle(`grant-action-${action}-on`, now.actions.includes(action), (on, cx) => change(cx, { actions: on ? [...now.actions, action] : now.actions.filter((own) => own !== action) })).label(label))),
@@ -159,7 +160,7 @@ function granting(v) {
     row(
       "grant-go",
       now.actions.length > 0 ? plural(now.actions.length, "kind of change", "kinds of change") : "Choose what it may change.",
-      project ? `In ${project.name}` : "",
+      project ? facts(harnessName(harness), `In ${project.name}`) : "",
       beside(
         button("grant-cancel", "Cancel", (cx) => v.set(cx, { granting: null }), { variant: "ghost" }),
         button(
@@ -167,7 +168,7 @@ function granting(v) {
           "Grant",
           (cx) =>
             v.projectOf(project.id)
-              ? v.do(cx, { type: "grant_create", harness: now.harness, profile: "default", actions: now.actions, targets: [`project:${project.id}`], duration: "until_revoked", created_from: "ui_action" }, (_, cx) => v.set(cx, { granting: null }))
+              ? v.do(cx, { type: "grant_create", harness, profile: "default", actions: now.actions, targets: [`project:${project.id}`], duration: "until_revoked", created_from: "ui_action" }, (_, cx) => v.set(cx, { granting: null }))
               : toast("That project is gone: choose another", "warning"),
           { variant: "primary", disabled: now.actions.length === 0 || !project },
         ),
@@ -179,7 +180,8 @@ function granting(v) {
 /** Starts a grant for the project on screen. */
 const newGrant = (v, cx) => {
   v.grantee.set_value(String(v.projectOf(v.planTarget.id)?.id ?? 0));
-  v.set(cx, { granting: { harness: "pi", actions: [] } });
+  v.grantAgent.set_value("pi");
+  v.set(cx, { granting: { actions: [] } });
 };
 
 /** Whose saves a group is of: the agent of its grant, which may have been revoked since. */

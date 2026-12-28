@@ -2952,8 +2952,10 @@ machines/browsers/accounts, weaken sandbox flags, approve mods, or self-update, 
 job runs never auto-run permanent deletes. If legacy per-area dial overrides differ from the
 selected level, **One by one** below it shows each area's own level, and **Make all _level_** gives
 them all the same. Open **Confirmations** to override individual
-caller and class rules (`set_confirm_policy`); it says how many rules are your own. A paired browser shows the
-permission level read-only. For the switches of all mods, see [Extensions & mods](#extensions--mods).
+caller and class rules (`set_confirm_policy`); it says how many rules are your own. In **Agent access**,
+choose **New grant…** and check both the **Agent** and **Project** selectors before granting access.
+A paired browser shows the permission level read-only. For the switches of all mods, see
+[Extensions & mods](#extensions--mods).
 
 #### Instructions
 
@@ -2962,8 +2964,9 @@ Open **Settings → Instructions** to see three layers:
 1. **Shared** is the library’s `AGENTS.md` for every harness. Choose **Edit** or **Create**.
 2. **Each harness** has a file of its own. **Nothing extra** leaves the shared rules alone.
    **Add to shared** sends both. **Replace shared** sends only the harness file instead of
-   the shared rules. An empty replacement leaves the harness with no shared rules. These
-   choices apply across projects, not just to the one you’re looking at.
+   the shared rules. An empty replacement leaves the harness with no shared rules; a warning
+   appears above the editor before you save. These choices apply across projects, not just
+   to the one you’re looking at.
 3. **This project** shows the project’s `AGENTS.md` and `CLAUDE.md`. These files stay in the
    project. Choose **Create** for a missing file, or **Edit** here or in its **Tools** tab.
 
@@ -4771,13 +4774,13 @@ what happened while you were looking elsewhere. To see what still needs a respon
 - Looking at a session marks its entries read. Entries from the same session within 10 seconds
   replace each other, so a flapping session does not flood the list. At most 200 entries are
   kept, and they are not saved: the bell empties when Deckhand Core stops.
-- **To choose what you hear about**, use the **Notify me about** grid in Settings › Notifications, Keys & Updates, one row per kind
-  (Needs you, Finished, Errors: errors and exits, Jobs: runs that need you or failed). Click a
-  cell (or move to it with the arrow keys and press Enter or Space) to step to its next choice:
+- **To choose what you hear about**, open **What you hear of** in Settings › Notifications, Keys & Updates.
+  For each event, switch **Bell** on or off and choose **macOS** and **Sound** separately.
+  In a narrow window the two selectors appear below the event name.
 
   | Notify me about | Bell | macOS | Sound |
   |---|---|---|---|
-  | Needs you | on | background | Tink |
+  | Waiting | on | background | Tink |
   | Finished | on | never | none |
   | Errors | on | background | none |
   | Jobs | on | background | none |

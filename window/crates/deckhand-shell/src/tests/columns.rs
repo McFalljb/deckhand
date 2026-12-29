@@ -326,23 +326,34 @@ fn one_ground_continues_through_the_grips_and_work_corners() {
         }
         [at(270, 45), at(400, 90)]
     };
+    let half_cycle = std::time::Duration::from_secs(5);
+    rig.update(|_, window, cx| window.simulate_activation(true, cx));
     let renders = rig.tree("work");
     let still = sample(&mut rig);
-    rig.cx.advance_clock(std::time::Duration::from_secs(3));
+    rig.cx.advance_clock(half_cycle);
     rig.settle();
     let lit = sample(&mut rig);
     assert_ne!(still[0], lit[0], "the wash breathes");
     assert_eq!(still[1], lit[1], "never over Work");
     assert_eq!(rig.tree("work"), renders, "the wash does not re-run the panel script");
+    rig.cx.advance_clock(half_cycle);
+    rig.settle();
+    assert_eq!(sample(&mut rig), still, "one full breath takes ten seconds");
+    rig.update(|_, window, cx| window.simulate_activation(false, cx));
+    rig.cx.advance_clock(half_cycle);
+    rig.settle();
+    assert_eq!(sample(&mut rig), still, "inactive windows stay still");
+    rig.update(|_, window, cx| window.simulate_activation(true, cx));
+    assert_eq!(sample(&mut rig), lit, "rejoin the shared phase");
     rig.cx.simulate_window_visibility_change(rig.window, gpui_kit::WindowVisibility::Hidden);
     let hidden = sample(&mut rig);
-    rig.cx.advance_clock(std::time::Duration::from_secs(3));
+    rig.cx.advance_clock(half_cycle);
     rig.settle();
     assert_eq!(sample(&mut rig), hidden);
     rig.cx.simulate_window_visibility_change(rig.window, gpui_kit::WindowVisibility::Visible);
     rig.delta(2, json!({"settings":{"reduce_motion":true}}));
     let reduced = sample(&mut rig);
-    rig.cx.advance_clock(std::time::Duration::from_secs(3));
+    rig.cx.advance_clock(half_cycle);
     rig.settle();
     assert_eq!(sample(&mut rig), reduced);
 }

@@ -47,20 +47,20 @@ pub struct ChromeGround;
 impl RenderOnce for ChromeGround {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         use gpui_kit::{Animation, AnimationExt as _};
-        window.use_state(cx, |window, cx| cx.observe_window_visibility(window, |_, _, _, cx| cx.notify()));
+        window.use_state(cx, |window, cx| (cx.observe_window_visibility(window, |_, _, _, cx| cx.notify()), cx.observe_window_activation(window, |_, _, cx| cx.notify())));
         let kit = cx.kit();
         let palette = kit.theme.palette(kit.appearance);
         let (panel, accent) = (palette.bg.panel.hsla(), palette.accent.primary.hsla());
         let ground = div().absolute().inset_0().size_full();
         let paint = move |ground: Div, phase: f32| {
-            let tint = 0.10 - 0.09 * (phase * std::f32::consts::TAU).cos();
+            let tint = 0.06 - 0.05 * (phase * std::f32::consts::TAU).cos();
             let top = panel.blend(accent.opacity(0.085)).blend(accent.opacity(tint));
             ground.bg(gpui_kit::linear_gradient(180., gpui_kit::linear_color_stop(top, 0.), gpui_kit::linear_color_stop(panel, 1.)))
         };
-        if !window.is_visible() {
+        if !window.is_visible() || !window.is_window_active() {
             return paint(ground, 0.).into_any_element();
         }
-        let breath = Animation::new(std::time::Duration::from_secs(6)).repeat_synced().with_steps(90);
+        let breath = Animation::new(std::time::Duration::from_secs(10)).repeat_synced().with_steps(90);
         ground.with_animation("chrome", breath, paint).into_any_element()
     }
 }

@@ -159,9 +159,9 @@ browser gets no dock roots, sources or mount paths.
   (tab ID, 0 if empty), `active_kind`, `focused`, `zoomed`, `panes`, and, where applicable,
   `layout` and `split_axes`. `split_axes[destinationPane][sourcePane]` lists allowed axes for
   a tab drag (`x` for left/right, `y` for up/down, `xy` for both, or empty). `Panel.new().frame("work")`
-  clips and outlines the entire work area, including notices, with the theme's medium radius.
-  `.frame("sidebar")` clips a drawer to that radius without a border. Neither adds padding or shrinks the drop target. The Work panel
-  gives `DropArea.on_tab_drop` the tab IDs allowed to join, split horizontally or split
+  clips the top corners to the theme's medium radius and outlines the top and sides, including notices.
+  `.frame("sidebar")` clips a square, transparent drawer over the shared background. Neither adds
+  padding or shrinks the drop target. The Work panel gives `DropArea.on_tab_drop` the tab IDs allowed to join, split horizontally or split
   vertically. Only internal `/deckhand-tab/<id>/<name>` drags use those targets; Finder
   drops still go to the file handler. Pane and split IDs are unique across both trees. `status.active_tab`
   follows the current device's `status.left_tab`. Number shortcuts count tabs of the visible

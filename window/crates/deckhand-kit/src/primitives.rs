@@ -39,6 +39,32 @@ use crate::{
     theme::{Color, KitThemeExt as _, StatusTokens},
 };
 
+/// The row owns the wash, not its panels. A page stacked over Work needs the same opaque
+/// backing to hide the previous header. Lock both to GPUI's clock, even if the page opens later.
+#[derive(IntoElement)]
+pub struct ChromeGround;
+
+impl RenderOnce for ChromeGround {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui_kit::{Animation, AnimationExt as _};
+        window.use_state(cx, |window, cx| cx.observe_window_visibility(window, |_, _, _, cx| cx.notify()));
+        let kit = cx.kit();
+        let palette = kit.theme.palette(kit.appearance);
+        let (panel, accent) = (palette.bg.panel.hsla(), palette.accent.primary.hsla());
+        let ground = div().absolute().inset_0().size_full();
+        let paint = move |ground: Div, phase: f32| {
+            let tint = 0.10 - 0.09 * (phase * std::f32::consts::TAU).cos();
+            let top = panel.blend(accent.opacity(0.085)).blend(accent.opacity(tint));
+            ground.bg(gpui_kit::linear_gradient(180., gpui_kit::linear_color_stop(top, 0.), gpui_kit::linear_color_stop(panel, 1.)))
+        };
+        if !window.is_visible() {
+            return paint(ground, 0.).into_any_element();
+        }
+        let breath = Animation::new(std::time::Duration::from_secs(6)).repeat_synced().with_steps(90);
+        ground.with_animation("chrome", breath, paint).into_any_element()
+    }
+}
+
 /// Clip to the same curve that carries the hairline. Paint it last, without adding a hitbox
 /// or subtracting a border from the bounds of the surface or its drag targets.
 pub fn pane_frame(body: Div, cx: &App) -> Div {
@@ -46,10 +72,13 @@ pub fn pane_frame(body: Div, cx: &App) -> Div {
     let rim = gpui_kit::canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
-            window.paint_quad(gpui_kit::outline(bounds, line, gpui_kit::BorderStyle::Solid).corner_radii(radius));
+            let mut rim = gpui_kit::outline(bounds, line, gpui_kit::BorderStyle::Solid);
+            rim.corner_radii = gpui_kit::Corners { top_left: radius, top_right: radius, ..Default::default() };
+            rim.border_widths.bottom = px(0.);
+            window.paint_quad(rim);
         },
     );
-    div().relative().size_full().min_h_0().min_w_0().child(body.rounded(radius).overflow_hidden()).child(rim.absolute().inset_0().size_full())
+    div().relative().size_full().min_h_0().min_w_0().child(body.rounded_t(radius).overflow_hidden()).child(rim.absolute().inset_0().size_full())
 }
 
 /// The places a dragged tab can land in one pane. A refused edge is not a center drop.

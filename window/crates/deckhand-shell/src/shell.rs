@@ -1060,7 +1060,7 @@ impl Shell {
             let drag = titlebar_drag().absolute().top_0().left_0().w_full();
             match node.kind() {
                 Kind::Slot("update_bar") => this.child(drag.h_full()),
-                Kind::Row(_) => this.child(drag.h(LIGHTS_HEIGHT + COLUMN_LINE).bg(cx.kit().palette().title_gradient())),
+                Kind::Row(_) => this.child(drag.h(LIGHTS_HEIGHT + COLUMN_LINE)),
                 _ => this,
             }
         } else {
@@ -1154,15 +1154,9 @@ impl Shell {
             Kind::Slot(slot) if node.is_stacked() => div().relative().size_full().children(self.stacked(slot, cx)?).into_any_element(),
             Kind::Slot(slot) => self.slot(slot, fixed, cx)?,
             Kind::Row(nodes) => {
-                // Bundled panes draw their own rounded outlines. Keep the gap (and the grip)
-                // without running a square line through their corners or the common title row.
-                let framed = self.layout == self.shipped.0
-                    && ["sidebar", "work"].iter().all(|name| self.panels.get(*name).is_some_and(|panel| panel.manifest.slot == *name))
-                    && self
-                        .panels
-                        .values()
-                        .filter(|panel| matches!(panel.manifest.slot.as_str(), "sidebar" | "ide" | "work" | "inspector"))
-                        .all(|panel| panel.origin == Origin::Bundled && panel.view.is_ok());
+                // The frame already carries the side lines. Keep the space and grip even when
+                // a panel is hot-reloaded; painting over a column still requires bundled content.
+                let framed = self.layout == self.shipped.0 && ["sidebar", "work"].iter().all(|name| self.panels.get(*name).is_some_and(|panel| panel.manifest.slot == *name && panel.view.is_ok()));
                 let line = || {
                     div()
                         .flex_none()
@@ -1173,10 +1167,15 @@ impl Shell {
                 let grows = nodes.iter().position(|node| node.grow).unwrap_or(nodes.len());
                 let columns = nodes.iter().enumerate().filter_map(|(i, node)| self.draw(node, Some(if i < grows { Side::Right } else { Side::Left }), cx));
                 let lined = columns.enumerate().flat_map(|(i, column)| (i > 0).then(line).into_iter().chain([column]));
-                let row = div().size_full().flex().flex_row().children(lined);
+                let row = div().relative().size_full().flex().flex_row().when(framed, |row| row.child(deckhand_kit::ChromeGround)).children(lined);
                 let kit = cx.kit();
                 if framed
                     && kit.theme.name == "ghostty"
+                    && self
+                        .panels
+                        .values()
+                        .filter(|panel| matches!(panel.manifest.slot.as_str(), "sidebar" | "ide" | "work" | "inspector"))
+                        .all(|panel| panel.origin == Origin::Bundled && panel.view.is_ok())
                     && let Some(rail) = self.atlas_rail()
                     && let Some(atlas) = kit.palette().area(deckhand_kit::Area::Atlas)
                 {
@@ -1305,7 +1304,8 @@ fn paint_atlas_light(row: Bounds<Pixels>, work: Bounds<Pixels>, integrated: bool
     // The falloff starts just inside the corner so it doesn't go dark at the join.
     let r = radius.min(body.size.width / 2.).min(body.size.height / 2.);
     let spread = glow.blur_radius * 0.75;
-    let shape = body.dilate(spread);
+    let mut shape = body.dilate(spread);
+    shape.size.height += r; // continue the side light straight through the window bottom
     for bounds in
         [Bounds::from_corners(row.origin, point(row.right(), top)), Bounds::from_corners(point(row.left(), top), body.bottom_left()), Bounds::from_corners(body.top_right(), row.bottom_right())]
     {
@@ -1317,15 +1317,13 @@ fn paint_atlas_light(row: Bounds<Pixels>, work: Bounds<Pixels>, integrated: bool
     // cutouts outside the pane's quarter circles, never over the outline or its contents.
     if r > px(0.) {
         for (x, dx) in [(body.left(), r), (right, -r)] {
-            for (y, dy) in [(top, r), (body.bottom(), -r)] {
-                let mut corner = PathBuilder::fill();
-                corner.move_to(point(x, y));
-                corner.line_to(point(x + dx, y));
-                corner.arc_to(point(r, r), px(0.), false, dx != dy, point(x, y + dy));
-                corner.close();
-                if let Ok(path) = corner.build() {
-                    window.paint_path(path, glow.color.opacity(0.55));
-                }
+            let mut corner = PathBuilder::fill();
+            corner.move_to(point(x, top));
+            corner.line_to(point(x + dx, top));
+            corner.arc_to(point(r, r), px(0.), false, dx < px(0.), point(x, top + r));
+            corner.close();
+            if let Ok(path) = corner.build() {
+                window.paint_path(path, glow.color.opacity(0.55));
             }
         }
     }

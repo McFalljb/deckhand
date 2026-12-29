@@ -534,7 +534,7 @@ fn a_component_has_the_room_its_place_gives_it() {
     };
     const MARK: &str = "deckhand.ModSlot.new('mark', { mod: 'none', pane: 'none' })";
 
-    // Both surfaces clip the child. Only Work gets a stroke, even under a full-bleed child.
+    // Full-bleed content reaches the bottom. Only Work clips and outlines its upper corners.
     for surface in ["sidebar", "work"] {
         let body = format!("div().w(240).h(160).child(ui.Panel.new().frame('{surface}').child(div().size_full().bg('#ff0000').child({MARK})))");
         let mut rig = drawn(&panel("", &body));
@@ -551,15 +551,14 @@ fn a_component_has_the_room_its_place_gives_it() {
             for x in [0, right] {
                 let outlined = surface == "work";
                 assert_eq!(stroke(x, bottom / 2), outlined, "{surface}: side outline");
-                for y in [0, bottom] {
-                    assert_eq!(stroke(right / 2, y), outlined, "{surface}: horizontal outline");
-                    assert!(!stroke(x, y), "{surface}: square joint");
-                    // Along the diagonal, red starts just inside the arc (or its stroke).
-                    let red = (0..right / 2).find(|&d| image.get_pixel(x.abs_diff(d), y.abs_diff(d)).0[0] > 160).unwrap();
-                    let inner = if outlined { radius - 1. } else { radius };
-                    let edge = (radius - inner * std::f32::consts::FRAC_1_SQRT_2) * scale as f32;
-                    assert!((red as f32 - edge).abs() <= 0.55, "{surface}: red at {red}, expected {edge}");
-                }
+                assert_eq!(stroke(right / 2, 0), outlined, "{surface}: top outline");
+                assert_eq!(image.get_pixel(right / 2, bottom).0[..3], [255, 0, 0], "{surface}: bottom hairline");
+                assert_eq!(stroke(x, bottom), outlined, "{surface}: side reaches the bottom");
+                assert_eq!(image.get_pixel(x.abs_diff(scale), bottom).0[..3], [255, 0, 0], "{surface}: square foot");
+                // Along the diagonal, red starts just inside Work's stroke or at the very first pixel.
+                let red = (0..right / 2).find(|&d| image.get_pixel(x.abs_diff(d), d).0[0] > 160).unwrap();
+                let edge = if outlined { (radius - (radius - 1.) * std::f32::consts::FRAC_1_SQRT_2) * scale as f32 } else { 0. };
+                assert!((red as f32 - edge).abs() <= 0.55, "{surface}: red at {red}, expected {edge}");
             }
         }
     }

@@ -292,6 +292,72 @@ fn only_a_column_that_is_open_has_an_edge() {
     assert_eq!((rig.update(|shell, _, _| shell.state())["ui"]["ide_width"].as_f64(), rig.sent().len()), (Some(400.), 0));
 }
 
+/// A hot-reloaded panel keeps its provenance, but must not bring back a second line at Work.
+#[cfg(target_os = "macos")]
+#[test]
+fn one_ground_continues_through_the_grips_and_work_corners() {
+    let cx = HeadlessAppContext::with_platform(Arc::new(NoopTextSystem::new()), Arc::new(DeckhandAssets), gpui_kit::platform::current_headless_renderer);
+    let side = panel("", "ui.Panel.new().frame('sidebar')");
+    let work = panel("", "ui.Stack.new().size_full().spacing('none').child(div().h(45).flex_none().child(text(renders))).child(ui.Panel.new().frame('work').flex_1())");
+    let panels = [
+        in_slot("sidebar", "sidebar", &side),
+        in_slot("inspector", "inspector", &side),
+        in_slot("ide", "ide", &side),
+        in_slot("work", "work", &work),
+        in_slot("overlays", "overlays", &panel("", "div().hidden()")),
+    ]
+    .concat();
+    let mut rig = Rig::on(cx, &panels, &in_slot("sidebar", "sidebar", &side), Watch::Nothing);
+    rig.full(desk(true, true, 280, 320));
+    rig.update(Shell::integrate_titlebar);
+    let sample = |rig: &mut Rig| {
+        let image = rig.cx.capture_screenshot(rig.window).unwrap();
+        let scale = image.width() / 1200;
+        let at = |x: u32, y: u32| image.get_pixel(x * scale, y * scale).0;
+        // The GPU dithers the gradient by one channel step.
+        let continuous = |x, y| assert!((0..3).all(|i| at(x, y)[i].abs_diff(at(270, y)[i]) <= 1), "seam at {x},{y}: {:?} vs {:?}", at(x, y), at(270, y));
+        for y in [44, 45, 90] {
+            for x in [280, 879, 890] {
+                continuous(x, y);
+            }
+        }
+        for x in [281, 878] {
+            continuous(x, 45);
+        }
+        [at(270, 45), at(400, 90)]
+    };
+    let half_cycle = std::time::Duration::from_secs(5);
+    rig.update(|_, window, cx| window.simulate_activation(true, cx));
+    let renders = rig.tree("work");
+    let still = sample(&mut rig);
+    rig.cx.advance_clock(half_cycle);
+    rig.settle();
+    let lit = sample(&mut rig);
+    assert_ne!(still[0], lit[0], "the wash breathes");
+    assert_eq!(still[1], lit[1], "never over Work");
+    assert_eq!(rig.tree("work"), renders, "the wash does not re-run the panel script");
+    rig.cx.advance_clock(half_cycle);
+    rig.settle();
+    assert_eq!(sample(&mut rig), still, "one full breath takes ten seconds");
+    rig.update(|_, window, cx| window.simulate_activation(false, cx));
+    rig.cx.advance_clock(half_cycle);
+    rig.settle();
+    assert_eq!(sample(&mut rig), still, "inactive windows stay still");
+    rig.update(|_, window, cx| window.simulate_activation(true, cx));
+    assert_eq!(sample(&mut rig), lit, "rejoin the shared phase");
+    rig.cx.simulate_window_visibility_change(rig.window, gpui_kit::WindowVisibility::Hidden);
+    let hidden = sample(&mut rig);
+    rig.cx.advance_clock(half_cycle);
+    rig.settle();
+    assert_eq!(sample(&mut rig), hidden);
+    rig.cx.simulate_window_visibility_change(rig.window, gpui_kit::WindowVisibility::Visible);
+    rig.delta(2, json!({"settings":{"reduce_motion":true}}));
+    let reduced = sample(&mut rig);
+    rig.cx.advance_clock(half_cycle);
+    rig.settle();
+    assert_eq!(sample(&mut rig), reduced);
+}
+
 /// A divider reserves one point even above the resize grip. It must not cut a dark
 /// slit in the Atlas header, or leave its tint behind when the session changes.
 #[cfg(target_os = "macos")]

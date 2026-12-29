@@ -8,9 +8,9 @@
 use std::{cell::Cell, fmt, rc::Rc, str::FromStr, sync::Arc};
 
 use gpui_kit::{
-    App, Background, BoxShadow, Global, Hsla, Pixels, Rgba, SharedString, TextSystem,
+    App, BoxShadow, Global, Hsla, Pixels, Rgba, SharedString, TextSystem,
     component::{Theme, ThemeConfig, ThemeMode},
-    font, linear_color_stop, linear_gradient, point, px,
+    font, point, px,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -190,13 +190,6 @@ impl Shadow {
 }
 
 impl Palette {
-    /// Continue the top of the sidebars' 10% accent wash over the panel ground.
-    /// Keep both ends close to that tint, even on a very wide window.
-    pub fn title_gradient(&self) -> Background {
-        let stop = |alpha, at| linear_color_stop(self.bg.panel.hsla().blend(self.accent.primary.hsla().opacity(alpha)), at);
-        linear_gradient(180., stop(0.10, 0.), stop(0.085, 1.))
-    }
-
     /// Refuses a see-through colour where the kit paints a ground: what is behind it is not ours,
     /// so nothing on it could be promised to read.
     pub fn require_opaque(&self) -> Result<(), String> {

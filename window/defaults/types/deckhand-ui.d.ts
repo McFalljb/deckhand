@@ -460,7 +460,7 @@ declare module "deckhand-ui" {
      */
     justify(justify: "start" | "center" | "end" | "between"): PanelElement;
     /**
-     * Round a sidebar or the work area without taking space from its contents. Only work has an outline.
+     * Clip a transparent sidebar or outline the top and sides of Work without taking space from its contents.
      */
     frame(surface: "sidebar" | "work"): PanelElement;
     /**

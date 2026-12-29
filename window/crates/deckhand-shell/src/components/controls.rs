@@ -285,16 +285,19 @@ pub(super) fn all(for_mods: bool) -> Vec<ComponentDescriptor> {
             vec![],
             spacing_methods()
                 .into_iter()
-                .chain([method("frame", "Round a sidebar or the work area without taking space from its contents. Only work has an outline.", vec![one_of("surface", &["sidebar", "work"])])])
+                .chain([method("frame", "Clip a transparent sidebar or outline the top and sides of Work without taking space from its contents.", vec![one_of("surface", &["sidebar", "work"])])])
                 .collect(),
             |mut built| {
                 let mut panel = built.themed(|said, cx| {
                     let kit = cx.kit();
                     let (p, t) = (kit.palette(), kit.typography());
-                    let frame = said.text("frame");
-                    let ground = if frame.as_deref() == Some("work") { p.bg.base } else { p.bg.panel };
-                    spaced(said, v_flex().size_full().min_h_0().bg(ground.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)), cx)
-                        .when(frame.as_deref() == Some("sidebar"), |panel| panel.rounded(kit.radius_md()).overflow_hidden())
+                    let panel = v_flex().size_full().min_h_0().text_color(p.text.primary.hsla()).text_size(px(t.md));
+                    let panel = match said.text("frame").as_deref() {
+                        Some("work") => panel.bg(p.bg.base.hsla()),
+                        Some("sidebar") => panel.overflow_hidden(),
+                        _ => panel.bg(p.bg.panel.hsla()),
+                    };
+                    spaced(said, panel, cx)
                 })?;
                 if built.text("frame").as_deref() == Some("work") {
                     panel = panel.children(built.request.take_children()?);

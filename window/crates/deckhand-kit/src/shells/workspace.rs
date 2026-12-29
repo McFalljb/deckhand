@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    primitives::{ClickHandler, pane_frame},
+    primitives::{ChromeGround, ClickHandler, pane_frame},
     theme::KitThemeExt as _,
 };
 
@@ -106,12 +106,10 @@ impl RenderOnce for WorkspacePage {
             .child(h_flex().flex_1().min_w_0().gap(px(s.sm)).font_weight(FontWeight::MEDIUM).child(Breadcrumb::new().children(crumbs)).children(self.status))
             .children(self.modes)
             .child(h_flex().flex_1().justify_end().gap(px(s.xs)).children(self.actions));
-        // A stacked page must hide the previous header, but continue the window tint, not its area's.
-        let title = cx.kit().theme.palette(cx.kit().appearance).title_gradient();
-        let top = v_flex().flex_none().w_full().bg(title).child(self.header.unwrap_or_else(|| header.into_any_element()));
+        let top = v_flex().flex_none().w_full().child(self.header.unwrap_or_else(|| header.into_any_element()));
         let body = h_flex().size_full().bg(p.bg.base.hsla()).child(div().flex_1().min_w_0().h_full().overflow_hidden().children(self.main)).when_some(self.rail, |this, (rail, width)| {
             this.child(div().flex_none().w(width).h_full().overflow_hidden().bg(p.bg.panel.hsla()).border_l_1().border_color(p.border.subtle.hsla()).child(rail))
         });
-        v_flex().id(self.id).size_full().bg(p.bg.base.hsla()).text_color(p.text.primary.hsla()).text_size(px(t.md)).child(top).child(pane_frame(body, cx).flex_1())
+        v_flex().id(self.id).relative().size_full().child(ChromeGround).text_color(p.text.primary.hsla()).text_size(px(t.md)).child(top).child(pane_frame(body, cx).flex_1())
     }
 }
